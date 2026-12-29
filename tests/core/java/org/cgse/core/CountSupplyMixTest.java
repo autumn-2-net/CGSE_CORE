@@ -71,7 +71,7 @@ public final class CountSupplyMixTest {
             var plan = new GraphPlanner<>(compiler).plan("G", demand, stock, true, true, budget);
             check(plan.missingExact().equals(exact) && (exact.isEmpty() ? plan.feasible() :
                     plan.result() == GraphPlan.Result.MISSING_INPUT),
-                    "Expected " + exact + " got " + plan.result() + " " + plan.missingExact());
+                    "Expected " + exact + " got " + plan.result() + " " + plan.missingExact() + " " + budget.diagnostics());
             var needed = PlanVerifier.initialExact(plan.steps(), plan.recipes(), "G", demand, plan.seeds());
             var bill = new HashMap<String, BigInteger>();
             for (var item : needed.entrySet()) {
@@ -166,7 +166,7 @@ public final class CountSupplyMixTest {
         var budget = budget(new AtomicBoolean());
         try (var model = RecipeCountModel.forProofs(compiler, "G", 27, stock, Map.of(),
                      Set.of(), Set.of(), true, budget);
-             var bounds = new CountSupplyBounds(model.recipes.size(), model.constraints, budget, 16384);
+             var bounds = new CountSupplyBounds(model.recipes.size(), model.constraints, budget);
              var search = new CountCyclicStockSearch<>(compiler, "G", 27, stock, Set.of(),
                      Map.of(), Set.of(), true, true, budget, System.nanoTime())) {
             while (!bounds.step()) {}
@@ -197,7 +197,7 @@ public final class CountSupplyMixTest {
         for (int n = 0; !finished && n < 128; n++) {
             var stop = new AtomicBoolean();
             var budget = budget(stop);
-            try (var bounds = new CountSupplyBounds(160, rows, budget, 16384)) {
+            try (var bounds = new CountSupplyBounds(160, rows, budget)) {
                 for (int i = 0; i < n && !finished; i++) finished = bounds.step();
                 if (finished) check(bounds.blocked() && bounds.shortage(rows.size() - 1).equals(valueOf(333)),
                         "Shared cost omitted or counted twice");

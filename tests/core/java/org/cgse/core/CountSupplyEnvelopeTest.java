@@ -49,7 +49,7 @@ public final class CountSupplyEnvelopeTest {
         envelope.add(1, ZERO, y.multiply(valueOf(6)));
         envelope.add(2, x.multiply(valueOf(5)), y.multiply(valueOf(4)));
         while (!envelope.build()) budget.check();
-        while (!envelope.step(budget.remainingWork())) budget.check();
+        while (!envelope.step()) budget.check();
         if (!envelope.blocked() || envelope.tightPurchases() != 1 ||
                 !envelope.purchased(0).equals(x.multiply(valueOf(5))) || !envelope.purchased(1).equals(ZERO) ||
                 !ONE.equals(envelope.assigned(2)) || !lots.subtract(ONE).equals(envelope.assigned(1)))
@@ -135,7 +135,7 @@ public final class CountSupplyEnvelopeTest {
             var budget = budget();
             try (var model = RecipeCountModel.forProofs(compiler, "G", count, Map.of("a", a, "b", b),
                     Map.of(), Set.of(), Set.of(), true, budget);
-                 var bounds = new CountSupplyBounds(model, budget, 128L * model.constraints.size() + 4000)) {
+                 var bounds = new CountSupplyBounds(model, budget)) {
                 while (!bounds.step()) {}
                 int left = model.rowKeys.indexOf("a"), right = model.rowKeys.indexOf("b");
                 var payX = bounds.purchased(left);

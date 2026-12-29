@@ -111,7 +111,7 @@ public final class CountSeedFloorTest {
             }
             Collections.shuffle(rows, random);
             var budget = budget();
-            try (var supply = new CountSupplyBounds(variables, rows, budget, 100_000)) {
+            try (var supply = new CountSupplyBounds(variables, rows, budget)) {
                 while (!supply.step()) {}
                 var floors = supply.groupedFloors();
                 check(!supply.blocked() && floors != null && floors[1] == null, "Invalid equivalent columns");

@@ -72,6 +72,7 @@ public final class CountSupplySearchTest {
                 Collections.shuffle(recipes, new Random(121 + b));
                 var compiler = new GraphCompiler<>(recipes);
                 var budget = new PlanningBudget(0, 450000, 450000, 450000, MEMORY, () -> false, System::nanoTime, true);
+                budget.enableMetrics();
                 var request = new RequestPlanningWork<>(compiler, "G", 8, stock, Set.of(), null, true, false,
                         "REPORT_MISSING_ITEMS", new CatalystPolicy(16, 10), false, false,
                         budget, () -> false, report -> { throw new AssertionError("Unexpected fallback"); });
@@ -79,7 +80,15 @@ public final class CountSupplySearchTest {
                 var expected = b == 7 ? Map.of("a", ONE, "b", ONE) : Map.of("a", ONE);
                 check(plan.missingExact().equals(expected), "Wrong raw materials " + plan.missingExact());
                 verify(plan, stock, Set.of());
-                check(budget.diagnostics().contains("policy_independent_supply"), "Repeated supply " + budget.diagnostics());
+                // A global stop during optional seed optimization may retain
+                // the first verified bill. It must fit the original request.
+                var attempts = request.attempts();
+                var paid = request.costs();
+                check(plan.result() == GraphPlan.Result.MISSING_INPUT && attempts.fallback() == null &&
+                        attempts.primary().fullInfeasibilityProven(), "Lost original shortage proof " + attempts);
+                check(attempts.primary().refill() == plan.result() && paid.fallback() == null &&
+                        paid.totalSearchWork() == budget.searchWork() && paid.totalCompilationWork() == budget.compilationWork(),
+                        "Verified bill did not use just the primary account " + attempts);
                 check(budget.reservedBytes() == 0 && compiler.cacheMetrics().activeSearches() == 0, "Leaked request");
             }
         }

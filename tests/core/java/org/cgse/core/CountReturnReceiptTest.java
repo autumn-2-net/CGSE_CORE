@@ -30,8 +30,8 @@ public final class CountReturnReceiptTest {
         var seeds = retained == 0 ? Map.<String, Long>of() : Map.of("R", (long) retained);
         try (var m = RecipeCountModel.forProofs(new GraphCompiler<>(recipes), "G", goal, stock, seeds,
                 Set.of(), Set.of(), true, b);
-             var count = physical ? new CountSupplyBounds(m, b, 8192) :
-                     new CountSupplyBounds(m.recipes.size(), m.constraints, b, 8192)) {
+             var count = physical ? new CountSupplyBounds(m, b) :
+                     new CountSupplyBounds(m.recipes.size(), m.constraints, b)) {
             while (!count.step()) {}
             return count.shortage(m.rowKeys.indexOf("P"));
         } finally {

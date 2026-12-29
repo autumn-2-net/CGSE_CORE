@@ -19,6 +19,7 @@ public final class CountSupplyBoundsTest {
         equivalentSources();
         separation();
         feedbackAlternatives();
+        closedPath();
         enumerateAlternatives();
         integerPivots();
         atomicSplits();
@@ -30,6 +31,27 @@ public final class CountSupplyBoundsTest {
         replayMixedBounds();
         limits();
         System.out.println("CountSupplyBoundsTest PASS checks=" + checks);
+    }
+
+    private static void closedPath() {
+        // x >= y+1, y >= a*x-b. At x=1 the smallest feasible b is a.
+        // If b<a then increasing x cannot help, even with arbitrarily many firings.
+        for (int a : new int[]{1, 2, 19}) for (int spare : new int[]{-1, 0, 1}) {
+            var rows = new ArrayList<>(List.of(row(-1, -1, 1), row(a + spare, a, -1)));
+            for (int order = 0; order < 2; order++) {
+                Collections.reverse(rows);
+                var budget = new PlanningBudget(0, 4096, MEMORY, () -> false, System::nanoTime);
+                try (var bounds = new CountSupplyBounds(2, rows, budget)) {
+                    while (!bounds.step()) {}
+                    check(bounds.blocked() == (spare < 0), "Closed path " + a + "/" + spare);
+                    if (spare >= 0) check(valid(rows, new BigInteger[]{ONE, ZERO}), "Invalid control");
+                }
+                check(budget.reservedBytes() == 0, "Closed path leak");
+            }
+        }
+        var productive = List.of(row(-1, -1, 1), row(0, 1, -2));
+        check(valid(productive, new BigInteger[]{TWO, ONE}) && !proof(2, productive, true),
+                "A productive feedback loop was excluded");
     }
 
     private static void equivalentSources() {
@@ -45,7 +67,7 @@ public final class CountSupplyBoundsTest {
             var distinct = new ArrayList<>(shortOne);
             distinct.add(extra);
             var b = budget(MEMORY, new AtomicBoolean());
-            try (var bound = new CountSupplyBounds(3, distinct, b, 500)) {
+            try (var bound = new CountSupplyBounds(3, distinct, b)) {
                 while (!bound.step()) {}
                 check(bound.start(0).equals(ZERO) && bound.start(1).equals(ZERO),
                         "Grouped columns with a different final condition");
@@ -60,7 +82,7 @@ public final class CountSupplyBoundsTest {
         check(!proof(3, rawSwap, true) && !proof(3, rawSwap, false),
                 "Disregarded the cheaper interchangeable source");
         var budget = budget(MEMORY, new AtomicBoolean());
-        try (var bound = new CountSupplyBounds(3, shortOne, budget, 500)) {
+        try (var bound = new CountSupplyBounds(3, shortOne, budget)) {
             while (!bound.step()) {}
             check(bound.shortage(0).signum() == 0 && bound.shortage(2).equals(ONE), "Wrong raw lower bound");
         }
@@ -117,7 +139,7 @@ public final class CountSupplyBoundsTest {
 
     private static long shortage(int columns, List<Constraint> rows) {
         var budget = budget(MEMORY, new AtomicBoolean());
-        try (var bounds = new CountSupplyBounds(columns, rows, budget, 4096)) {
+        try (var bounds = new CountSupplyBounds(columns, rows, budget)) {
             while (!bounds.step()) {}
             var shortage = bounds.shortage(rows.size() - 1);
             check(bounds.blocked() == (shortage.signum() > 0), "Incorrect terminal proof");
@@ -223,7 +245,7 @@ public final class CountSupplyBoundsTest {
             var rows = new ArrayList<>(List.of(root, pool, feed));
             rows.addAll(prices);
             var budget = budget(MEMORY, new AtomicBoolean());
-            try (var bounds = new CountSupplyBounds(4, rows, budget, 2048)) {
+            try (var bounds = new CountSupplyBounds(4, rows, budget)) {
                 while (!bounds.step()) {}
                 int x = bounds.proposal(0).intValueExact(), y = bounds.proposal(1).intValueExact();
                 check(bounds.hasMix(), "No split after pricing the return");
@@ -285,7 +307,7 @@ public final class CountSupplyBoundsTest {
         for (int i = 0; i < rows.size(); i++) {
             Collections.rotate(rows, 1);
             var budget = budget(MEMORY, new AtomicBoolean());
-            try (var bounds = new CountSupplyBounds(4, rows, budget, 1000)) {
+            try (var bounds = new CountSupplyBounds(4, rows, budget)) {
                 while (!bounds.step()) {}
                 for (int n = 1; n <= 2; n++) {
                     var selected = bounds.support();
@@ -299,7 +321,7 @@ public final class CountSupplyBoundsTest {
                         if (row == unrelated || n == 1 && row == b) check(at < 0, "Unrelated import priced");
                         else check(at >= 0 && selected.rows().get(at) == row, "Price mapped to another constraint");
                     }
-                    try (var dual = new CountFarkasProof(4, selected.rows(), budget, 20_000)) {
+                    try (var dual = new CountFarkasProof(4, selected.rows(), budget)) {
                         while (!dual.step()) {}
                         check(dual.blocked() == (n == 2), "Dropped producer or failed to certify both imports");
                         if (!dual.blocked()) continue;
@@ -318,12 +340,15 @@ public final class CountSupplyBoundsTest {
         var budget = budget(MEMORY, new AtomicBoolean());
         boolean blocked;
         if (singleSource) {
-            try (var work = new CountSupplyBounds(size, rows, budget, 2048)) {
-                while (!work.step()) {}
+            try (var work = new CountSupplyBounds(size, rows, budget)) {
+                try { while (!work.step()) {} }
+                catch (PlanningBudget.Exhausted stop) {
+                    throw new AssertionError("Propagation failed to complete for " + rows + ", blocked=" + work.blocked(), stop);
+                }
                 blocked = work.blocked();
             }
         } else {
-            try (var work = new CountFarkasProof(size, rows, budget, 50_000)) {
+            try (var work = new CountFarkasProof(size, rows, budget)) {
                 while (!work.step()) {}
                 blocked = work.blocked();
             }
@@ -412,7 +437,7 @@ public final class CountSupplyBoundsTest {
             for (int pass = 0; pass < 3; pass++) {
                 Collections.shuffle(rows, random);
                 var b = budget(MEMORY, new AtomicBoolean());
-                try (var bounds = new CountSupplyBounds(variables, rows, b, 128L * rows.size())) {
+                try (var bounds = new CountSupplyBounds(variables, rows, b)) {
                     while (!bounds.step()) {}
                     check(bounds.blocked() && required.equals(bounds.shortage(rows.indexOf(raw))),
                             "Lost a feedback tier: " + width + "/" + length + "/" + pass);
@@ -448,7 +473,7 @@ public final class CountSupplyBoundsTest {
             // Each private raw input can be supplied by buying exactly x[j].
             Collections.shuffle(rows, random);
             var b = budget(MEMORY, new AtomicBoolean());
-            try (var bounds = new CountSupplyBounds(n, rows, b, 128L * rows.size())) {
+            try (var bounds = new CountSupplyBounds(n, rows, b)) {
                 while (!bounds.step()) {}
                 for (int v = 0; v < n; v++) check(bounds.start(v).compareTo(x[v]) <= 0,
                         "Lower bound exceeded known witness at " + run + "/" + v);
@@ -458,15 +483,18 @@ public final class CountSupplyBoundsTest {
     }
 
     private static BigInteger[] trim(List<Constraint> rows, BigInteger[] point, long cap, long bytes) {
-        var budget = budget(bytes, new AtomicBoolean());
+        var budget = new PlanningBudget(0, cap, bytes, () -> false, System::nanoTime);
         var saved = point.clone();
         BigInteger[] result;
-        try (var work = new CountDemandTrim(rows, point, budget, cap)) {
-            while (!work.step()) {}
+        try (var work = new CountDemandTrim(rows, point, budget)) {
+            try { while (!work.step()) {} }
+            catch (PlanningBudget.Exhausted stop) {
+                if (stop.limit() != PlanningBudget.Limit.SEARCH_LIMIT) throw stop;
+            }
             result = work.result();
         }
         check(Arrays.equals(point, saved), "Modified original multiset");
-        check(budget.reservedBytes() == 0 && budget.threadWork() <= cap, "Reduction exceeded quota");
+        check(budget.reservedBytes() == 0, "Interrupted reduction leaked memory");
         check(valid(rows, result), "Stopped between dependent moves with infeasible counts");
         for (int i = 0; i < point.length; i++)
             check(result[i].signum() >= 0 && result[i].compareTo(point[i]) <= 0, "New firing introduced");
@@ -480,8 +508,8 @@ public final class CountSupplyBoundsTest {
         for (long bytes : new long[]{1, 4096, 32768, 80_000, MEMORY}) {
             var budget = budget(bytes, cancel);
             trim(rows, new BigInteger[]{ONE, ONE}, 2048, bytes);
-            try (var a = new CountFarkasProof(2, rows, budget, 1024);
-                 var b = new CountSupplyBounds(2, rows, budget, 1024)) {
+            try (var a = new CountFarkasProof(2, rows, budget);
+                 var b = new CountSupplyBounds(2, rows, budget)) {
                 while (!a.step()) {}
                 while (!b.step()) {}
                 check(!a.blocked() && !b.blocked(), "Resource refusal published as a proof");
@@ -489,9 +517,9 @@ public final class CountSupplyBoundsTest {
             check(budget.peakBytes() <= bytes && budget.reservedBytes() == 0, "Leaked partial proof");
         }
         var budget = budget(MEMORY, cancel);
-        try (var a = new CountFarkasProof(2, rows, budget, 5000);
-             var b = new CountSupplyBounds(2, rows, budget, 5000);
-             var c = new CountDemandTrim(rows, new BigInteger[]{ONE, ONE}, budget, 5000)) {
+        try (var a = new CountFarkasProof(2, rows, budget);
+             var b = new CountSupplyBounds(2, rows, budget);
+             var c = new CountDemandTrim(rows, new BigInteger[]{ONE, ONE}, budget)) {
             for (Runnable step : List.<Runnable>of(a::step, b::step, c::step)) {
                 cancel.set(false);
                 step.run();

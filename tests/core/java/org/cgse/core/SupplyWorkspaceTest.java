@@ -93,7 +93,7 @@ public final class SupplyWorkspaceTest {
             var rows = List.of(
                     new ExactLinearProgram.Constraint(Map.of(0, BigInteger.ONE.negate()), BigInteger.ONE.negate()),
                     new ExactLinearProgram.Constraint(Map.of(0, BigInteger.ONE), BigInteger.valueOf(stock)));
-            try (var floors = new CountSupplyBounds(1, rows, b, 1024)) {
+            try (var floors = new CountSupplyBounds(1, rows, b)) {
                 while (!floors.step()) {}
                 check(!floors.hasMix() && floors.blocked() == (stock == 0), "wrong status before compaction");
                 long live = b.reservedBytes();
