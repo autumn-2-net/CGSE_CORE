@@ -17,6 +17,7 @@ public final class CountLpProximityTest {
         for (int sample = 0; sample < 600; sample++) equalities(sample);
         equalityCollisions();
         factoredEqualities();
+        wideEqualities();
         threeFlips();
         limits();
         changedScope();
@@ -112,13 +113,20 @@ public final class CountLpProximityTest {
             rows.add(new ExactLinearProgram.Constraint(opposite, BigInteger.valueOf(-4)));
         }
         double[] point = new double[32]; Arrays.fill(point, 0, 8, .5);
-        var budget = budget(8_000_000, 64L << 20);
+        var budget = budget(65_000, 250_000);
         try (var search = CountLpProximity.create(rows, filled(32, 0), filled(32, 1), point, budget)) {
             while (!search.step()) {}
-            check(search.counts() == null && budget.diagnostics().contains("neighborhood_exhausted"), "Equality join never reached its queries");
-            check(budget.nodes() < 65000, "Repeated equality combinations consumed the scout cap");
-            check(budget.reservedBytes() < 250000, "Factored equality table retained Cartesian workspace");
+            check(search.counts() == null, "Unsupported equality witness");
         }
+        var reachable = rows.stream().map(r -> new ExactLinearProgram.Constraint(r.terms(),
+                BigInteger.valueOf(r.upper().signum()))).toList();
+        var paired = budget(65_000, 250_000);
+        try (var search = CountLpProximity.create(reachable, filled(32, 0), filled(32, 1), point, paired)) {
+            while (!search.step()) {}
+            check(search.counts() != null && valid(reachable, filled(32, 0), filled(32, 1), search.counts()),
+                    "Factored equality witness lost under the same storage and work");
+        }
+        check(paired.reservedBytes() == 0, "Reachable equality index leaked");
         // The original model is feasible (all ones), outside this neighborhood.
         check(valid(rows, filled(32, 0), filled(32, 1), filled(32, 1)), "Bad restricted-exhaustion oracle");
         check(budget.reservedBytes() == 0, "Factored equality run leaked");
@@ -130,6 +138,39 @@ public final class CountLpProximityTest {
             } catch (CancellationException expected) {}
             check(cancelled.reservedBytes() == 0, "Partial equality index leaked on cancellation");
         }
+    }
+
+    private static void wideEqualities() {
+        int n = 132;
+        var low = filled(n, 0);
+        var high = filled(n, 1);
+        var rows = new ArrayList<ExactLinearProgram.Constraint>();
+        for (int i = 0; i < 10; i++) {
+            int id = i == 9 ? n - 1 : i;
+            var scale = BigInteger.ONE.shiftLeft(1100);
+            rows.add(new ExactLinearProgram.Constraint(Map.of(id, scale), scale));
+            rows.add(new ExactLinearProgram.Constraint(Map.of(id, scale.negate()), scale.negate()));
+        }
+        var point = new double[n];
+        Arrays.fill(point, 0, 9, 0.5);
+        var budget = budget(8_000_000, 512L << 10);
+        try (var search = CountLpProximity.create(rows, low, high, point, budget)) {
+            check(search != null, "Wide factored join unavailable");
+            CountFrontierChecks.finish(budget, 4096, search::step);
+            check(search.counts() != null && valid(rows, low, high, search.counts()), "Factored witness lost");
+        }
+        check(budget.reservedBytes() == 0, "Wide equality index leaked");
+        Arrays.fill(point, 0, 32, 0.5);
+        check(CountLpProximity.create(rows, low, high, point, budget) == null, "Unrepresentable mask admitted");
+        var price = new TreeMap<Integer, BigInteger>();
+        for (int i = 9; i < 32; i++) price.put(i, BigInteger.ONE);
+        try (var search = CountLpProximity.createPriced(rows, low, high, point,
+                new ExactLinearProgram.Constraint(price, BigInteger.ZERO), budget)) {
+            check(search != null, "Priced projection did not recompute the real dimension");
+            while (!search.step()) {}
+            check(search.counts() != null && valid(rows, low, high, search.counts()), "Priced witness lost");
+        }
+        check(budget.reservedBytes() == 0, "Restricted equality index leaked");
     }
 
     private static void random(int sample) {

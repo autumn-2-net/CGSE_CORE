@@ -13,13 +13,15 @@ public final class CountLpPricedTest {
     public static void main(String[] args) throws Exception {
         for (int sample = 0; sample < 600; sample++) model(sample);
         for (int sample = 0; sample < 200; sample++) subsets(sample);
+        wideQueue();
+        equalCosts();
         radii();
         widePrices();
         scope();
         limits();
         handoffs();
         System.out.println("Priced LP neighborhoods: 600 exact model oracles in two orders, 200 exhaustive subset oracles, " +
-                "four/five changes, wide prices, scope, queue/work/memory limits, cancellation and worker handoffs");
+                "widened choices, wide prices, scope, queue/work/memory limits, cancellation and worker handoffs");
     }
 
     private static void model(int sample) {
@@ -57,7 +59,7 @@ public final class CountLpPricedTest {
         boolean expected = false;
         for (int bits = 0; bits < 1 << n; bits++) {
             var value = decode(bits, n);
-            expected |= neighborhood(value, low, high, point, 5) && valid(rows, value);
+            expected |= inside(value, low, high) && valid(rows, value);
         }
         for (int order = 0; order < 2; order++) {
             if (order != 0) Collections.shuffle(rows, random);
@@ -67,7 +69,7 @@ public final class CountLpPricedTest {
                 while (!search.step()) {}
                 var value = search.counts();
                 check((value != null) == expected, "Priced finite oracle mismatch " + sample + " " + budget.diagnostics());
-                if (value != null) check(valid(rows, value) && neighborhood(value, low, high, point, 5), "Invalid priced witness");
+                if (value != null) check(valid(rows, value) && inside(value, low, high), "Invalid priced witness");
             }
             check(budget.reservedBytes() == 0, "Priced model leaked");
         }
@@ -82,7 +84,6 @@ public final class CountLpPricedTest {
         long capacity = prices[n - 1] * random.nextInt(5);
         var expected = new HashSet<Integer>();
         for (int mask = 0; mask < 1 << n; mask++) {
-            if (Integer.bitCount(mask) > 4) continue;
             long sum = 0;
             for (int i = 0; i < n; i++) if ((mask & (1 << i)) != 0) sum += prices[i];
             if (sum <= capacity) expected.add(mask);
@@ -97,9 +98,13 @@ public final class CountLpPricedTest {
                     check(index > last, "Non-increasing subset"); last = index;
                     mask |= 1 << index; sum += prices[index];
                 }
-                check(sum >= previous && actual.add(mask), "Repeated or out-of-price-order subset"); previous = sum;
-                for (int i = 0; i < n; i++)
-                    check(queue.permits(i) == ((mask & (1 << i)) == 0 && sum + prices[i] <= capacity), "Bad extra-flip price/overlap filter");
+                check(sum >= previous, "Out-of-price-order prefix");
+                previous = sum;
+                for (int i = -1; i < n; i++) {
+                    boolean allowed = i < 0 ? mask == 0 : i > last && sum + prices[i] <= capacity;
+                    check(queue.permits(i) == allowed, "Bad extra-flip price/ordering filter");
+                    if (allowed) check(actual.add(i < 0 ? mask : mask | (1 << i)), "Duplicate joined subset");
+                }
                 queue.advance();
             }
             check(!queue.limited() && actual.equals(expected), "Incomplete bounded subset enumeration " + sample);
@@ -107,10 +112,59 @@ public final class CountLpPricedTest {
         check(budget.reservedBytes() == 0, "Price queue leaked");
     }
 
+    private static void wideQueue() {
+        int n = 132;
+        long[] prices = new long[n];
+        Arrays.fill(prices, 1);
+        var budget = budget(40_000_000, 2L << 20);
+        var pairs = new BitSet(n * n);
+        try (var queue = new CountLpPriceQueue(prices, 2, budget)) {
+            while (!queue.complete()) {
+                if (queue.length() == 1) {
+                    int a = queue.at(0);
+                    for (int b = 0; b < n; b++) if (queue.permits(b)) {
+                        check(a < b && !pairs.get(a * n + b), "Repeated or aliased coordinate");
+                        pairs.set(a * n + b);
+                    }
+                }
+                queue.advance();
+            }
+            check(pairs.cardinality() == n * (n - 1) / 2, "Wide pair coverage");
+        }
+        long[] huge = {Long.MAX_VALUE / 2, Long.MAX_VALUE / 2 + 1, Long.MAX_VALUE};
+        try (var queue = new CountLpPriceQueue(huge, Long.MAX_VALUE, budget)) {
+            queue.advance();
+            check(queue.permits(1) && !queue.permits(2), "Overflow accepted a price beyond capacity");
+        }
+        check(budget.reservedBytes() == 0, "Wide queue leaked");
+    }
+
+    private static void equalCosts() {
+        int n = 20;
+        var seen = new BitSet(1 << n);
+        var budget = budget(40_000_000, 8L << 20);
+        try (var queue = new CountLpPriceQueue(new long[n], 0, budget)) {
+            while (!queue.complete()) {
+                int prefix = 0;
+                for (int i = 0; i < queue.length(); i++) prefix |= 1 << queue.at(i);
+                if (queue.permits(-1)) seen.set(0);
+                int first = queue.length() == 0 ? 0 : queue.at(queue.length() - 1) + 1;
+                for (int i = first; i < n; i++) {
+                    int chosen = prefix | (1 << i);
+                    check(queue.permits(i) && !seen.get(chosen), "Lost or repeated equal-price subset");
+                    seen.set(chosen);
+                }
+                queue.advance();
+            }
+            check(!queue.limited() && seen.cardinality() == 1 << n, "Incomplete equal-price coverage");
+        }
+        check(budget.reservedBytes() == 0, "Equal-price frontier leaked");
+    }
+
     private static void radii() {
         int n = 8;
         var preference = sumRow(n, 1, n);
-        for (int required = 4; required <= 6; required++) {
+        for (int required = 4; required <= n; required++) {
             var rows = List.of(sumRow(n, -1, -required));
             var budget = budget(40_000_000, 64L << 20);
             try (var shallow = CountLpProximity.create(rows, filled(n, 0), filled(n, 1), new double[n], preference, budget)) {
@@ -119,8 +173,7 @@ public final class CountLpPricedTest {
             }
             try (var deep = CountLpProximity.createPriced(rows, filled(n, 0), filled(n, 1), new double[n], preference, budget)) {
                 while (!deep.step()) {}
-                check((deep.counts() != null) == (required <= 5), "Five-change radius mismatch");
-                if (required == 6) check(budget.diagnostics().contains("neighborhood_exhausted"), "Local exhaustion was lost");
+                check(deep.counts() != null && valid(rows, deep.counts()), "Lost a price-admissible subset");
             }
             check(valid(rows, filled(n, 1)), "Restricted failure is not an original infeasibility oracle");
             check(budget.reservedBytes() == 0, "Radius run leaked");
@@ -130,7 +183,7 @@ public final class CountLpPricedTest {
     private static void widePrices() {
         int n = 8;
         var weights = new TreeMap<Integer, BigInteger>();
-        var large = BigInteger.ONE.shiftLeft(200);
+        var large = BigInteger.ONE.shiftLeft(1100);
         for (int i = 0; i < n; i++) weights.put(i, large.add(BigInteger.valueOf(i * 17L + 3)));
         var row = new ExactLinearProgram.Constraint(weights,
                 weights.values().stream().limit(5).reduce(BigInteger.ZERO, BigInteger::add));
@@ -157,7 +210,10 @@ public final class CountLpPricedTest {
         }
         check(CountLpProximity.createPriced(rows, low, high, new double[n], null, budget) == null, "No aggregate should decline");
         var wrongDirection = new double[n]; Arrays.fill(wrongDirection, 1);
-        check(CountLpProximity.createPriced(rows, low, high, wrongDirection, sumRow(n, 1, 8), budget) == null, "Misaligned price cone admitted");
+        try (var search = CountLpProximity.createPriced(rows, low, high, wrongDirection, sumRow(n, 1, 8), budget)) {
+            while (!search.step()) {}
+            check(search.counts() != null && valid(rows, search.counts()), "Rounded point overrode cheaper endpoints");
+        }
         check(budget.reservedBytes() == 0, "Scope run leaked");
     }
 
@@ -165,8 +221,13 @@ public final class CountLpPricedTest {
         for (long bytes : new long[] {1, 100, 10000, 1L << 20}) {
             var budget = budget(40_000_000, bytes);
             try (var queue = new CountLpPriceQueue(new long[128], 0, budget)) {
-                while (!queue.complete()) queue.advance();
-                check(queue.limited(), "Unbounded queue grew past its memory/state allowance");
+                int drained = 0;
+                while (!queue.complete()) {
+                    if (queue.limited()) drained++;
+                    queue.advance();
+                }
+                check(queue.limited(), "Unbounded queue grew past available memory");
+                if (bytes >= 10000) check(drained > 1, "Paid prefixes lost on extension refusal");
             }
             check(budget.reservedBytes() == 0, "Limited queue leaked");
         }
@@ -218,14 +279,11 @@ public final class CountLpPricedTest {
         } finally { worker.shutdownNow(); }
     }
 
-    private static boolean neighborhood(BigInteger[] value, BigInteger[] low, BigInteger[] high, double[] point, int radius) {
-        int changes = 0;
+    private static boolean inside(BigInteger[] value, BigInteger[] low, BigInteger[] high) {
         for (int i = 0; i < value.length; i++) {
             if (value[i].compareTo(low[i]) < 0 || value[i].compareTo(high[i]) > 0) return false;
-            if (low[i].equals(high[i]) || point[i] > 1e-6 && point[i] < 1 - 1e-6) continue;
-            if (value[i].intValue() != (point[i] >= .5 ? 1 : 0)) changes++;
         }
-        return changes <= radius;
+        return true;
     }
 
     private static boolean valid(List<ExactLinearProgram.Constraint> rows, BigInteger[] value) {

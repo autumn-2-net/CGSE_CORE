@@ -146,7 +146,13 @@ final class CountLpSearch implements AutoCloseable {
                             search.relaxationPoint(), search.relaxationPreference(), budget)
                     : CountLpProximity.create(canonical.rows(), canonical.lower(), canonical.upper(),
                             search.relaxationPoint(), search.relaxationPreference(), budget);
-            if (proximity == null) { near.finish(); return false; }
+            if (proximity == null) {
+                // A price restriction can eliminate enough coordinates for
+                // the next index to fit even when the ordinary one could not.
+                if (priced || search.relaxationPreference() == null) near.finish();
+                priced = true;
+                return false;
+            }
         }
         if (!proximity.step()) return false;
         accept(proximity.counts());
