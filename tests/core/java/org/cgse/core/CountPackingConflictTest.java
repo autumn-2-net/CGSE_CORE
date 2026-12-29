@@ -3,7 +3,6 @@
 
 package org.cgse.core;
 
-import java.lang.reflect.Field;
 import java.math.BigInteger;
 import java.util.*;
 import java.util.concurrent.*;
@@ -74,16 +73,15 @@ public final class CountPackingConflictTest {
                 check(first == second, "Different original prefix");
                 if (first) break;
             }
-            Object oldChoices = get(resumed, "choices"), oldSlacks = get(resumed, "slacks");
-            int depth = (int) get(resumed, "depth");
+            long before = budget.reservedBytes();
             resumed.reuse(learned);
-            check(get(resumed, "choices") == oldChoices && get(resumed, "slacks") == oldSlacks &&
-                    (int) get(resumed, "depth") == depth, "Import rebuilt the retained DFS");
-            Object imported = get(resumed, "conflicts");
-            if (imported != null) {
-                long bytes = budget.reservedBytes();
+            long bytes = budget.reservedBytes();
+            check(bytes >= before, "Import displaced an existing frontier");
+            if (bytes > before) {
+                long spent = budget.threadTicks();
                 resumed.reuse(learned);
-                check(get(resumed, "conflicts") == imported && budget.reservedBytes() == bytes, "Repeated import renewed storage");
+                check(budget.threadTicks() == spent && budget.reservedBytes() == bytes,
+                        "Repeated import recopied the same snapshot");
             }
             while (!original.step()) {}
             for (int turns = 0; ; turns++) {
@@ -96,7 +94,6 @@ public final class CountPackingConflictTest {
                 check(valid(a, b, resumed.assignment()), "Invalid restored witness");
                 check(resumed.assignment() == original.assignment(), "Changed first feasible Boolean assignment");
             }
-            if (imported != null) forced += (long) get(imported, "forced");
             continuations++;
             if (journal != null) for (var entry : journal.entries())
                 check(CountProof.verify(entry, 2_000_000) == CountProof.Verdict.VERIFIED, "Invalid source proof");
@@ -119,15 +116,27 @@ public final class CountPackingConflictTest {
                  var search = new CountPackingSearch(a, b, -1L, budget)) {
                 source.preferPhases(-1L);
                 while (!source.step()) {}
+                long high = 1L << (n - 1), variables = -1L >>> (Long.SIZE - n);
+                try (var snapshot = CountPackingConflicts.create(source, n, 0, -1L,
+                        new long[] {variables}, new long[1], new int[1], budget)) {
+                    var forces = new long[2];
+                    check(snapshot != null, "Missing snapshot at width " + n);
+                    // Both choices of y must imply that the high bit x is zero.
+                    for (int y = 0; y <= 1; y++) {
+                        snapshot.branch(0, n - 2, y != 0);
+                        Arrays.fill(forces, 0);
+                        check(snapshot.propagate(1, variables & ~(high >>> 1), forces) && forces[0] == high && forces[1] == 0,
+                                "Lost high-bit implication at width " + n);
+                        forced++;
+                    }
+                }
+                long memory = budget.reservedBytes();
                 search.reuse(source);
-                var imported = get(search, "conflicts");
-                check(imported != null, "Lost derived unit at width " + n);
+                check(budget.reservedBytes() > memory, "Did not attach the unit reason to the live search");
                 while (!worker.submit(search::step).get()) {}
                 check(search.feasible() && valid(a, b, search.assignment()) &&
                         (search.assignment() & (1L << (n - 1))) == 0, "Lost high-bit implication");
-                long implications = (long) get(imported, "forced");
-                check(implications > 0, "Copied unit was never used");
-                forced += implications;
+                check(search.forcedValues() > 0, "Did not propagate before deciding the high bit");
             }
             check(budget.reservedBytes() == 0, "Word boundary leaked");
         }
@@ -203,66 +212,91 @@ public final class CountPackingConflictTest {
         check(budget.reservedBytes() == 0, "Bounded snapshot leaked");
     }
 
-    private static void scopeAndRefusal() throws Exception {
+    private static void scopeAndRefusal() {
         var a = unitRows(2); var b = new long[] {1, 0};
         var budget = budget(() -> false);
+        var otherBudget = budget(() -> false);
         try (var source = new CountPackingNeighborhood(a, b, -1, budget, true);
              var same = new CountPackingNeighborhood(a, b, -1, budget, false);
+             var foreign = new CountPackingNeighborhood(a, b, -1, otherBudget, false);
              var differentRows = new CountPackingNeighborhood(new long[][] {{-1, 0}, {0, -1}}, new long[] {-1, -1}, -1, budget, false);
              var copiedRows = new CountPackingNeighborhood(a.clone(), b, -1, budget, false);
              var copiedBounds = new CountPackingNeighborhood(a, b.clone(), -1, budget, false)) {
             while (!source.step()) {}
-            for (var other : List.of(differentRows, copiedRows, copiedBounds)) {
+            for (var other : List.of(differentRows, copiedRows, copiedBounds, foreign)) {
+                long here = budget.threadTicks(), there = otherBudget.threadTicks();
                 other.reuse(source);
-                check(get(get(other, "propagation"), "conflicts") == null, "Cross-projection private clause escaped");
+                check(budget.threadTicks() == here && otherBudget.threadTicks() == there,
+                        "Copied private clauses across projections or planning accounts");
                 while (!other.step()) {}
                 check(other.feasible(), "Private clause removed an exterior witness");
             }
             check(differentRows.assignment() == 3, "Different face was affected by x=0");
             long occupied = budget.availableBytes();
+            long before = budget.reservedBytes();
             budget.reserve(occupied);
+            long[] parked = {occupied};
+            var previous = budget.parked(need -> {
+                if (need > parked[0]) return false;
+                budget.release(need);
+                parked[0] -= need;
+                return true;
+            });
+            try {
+                same.reuse(source);
+                check(parked[0] == occupied && budget.availableBytes() == 0, "Optional import displaced a paid frontier");
+            } finally {
+                budget.parked(previous);
+                budget.release(parked[0]);
+            }
             same.reuse(source);
-            check(get(get(same, "propagation"), "conflicts") == null, "Memory refusal changed the frontier");
-            budget.release(occupied);
-            same.reuse(source);
-            check(get(get(same, "propagation"), "conflicts") != null, "Identical face refused its own clauses");
+            check(budget.reservedBytes() > before, "Identical face refused its own clauses after memory became available");
             while (!same.step()) {}
             check(same.feasible() && valid(a, b, same.assignment()), "Invalid same-face continuation");
         }
-        check(budget.reservedBytes() == 0, "Scope/refusal leaked");
+        check(budget.reservedBytes() == 0 && otherBudget.reservedBytes() == 0, "Scope/refusal leaked");
     }
 
-    private static void spentFrontier() throws Exception {
-        // x is coordinate zero here: the failed x=1 branch has already closed,
-        // and only its x=0 sibling remains. All imported reasons concern x=1.
+    private static void spentFrontier() {
+        // x=1 fails. All reasons concern x=1 and have no use once only x=0 remains.
         var a = new long[][] {{1, 1}, {1, -1}}; var b = new long[] {1, 0};
         var budget = budget(() -> false);
-        try (var source = cdcl(a, b, budget); var search = new CountPackingSearch(a, b, -1, budget)) {
+        try (var source = cdcl(a, b, budget); var baseline = new CountPackingSearch(a, b, -1, budget)) {
             source.preferPhases(-1L);
             while (!source.step()) {}
-            for (int turn = 0; ; turn++) {
-                check(turn < 20, "Did not reach the unvisited sibling");
-                search.step();
-                int depth = (int) get(search, "depth");
-                var choices = (int[]) get(search, "choices");
-                if (depth == 1 && choices[0] == 2) break;
+            int length = 1;
+            while (!baseline.step()) length++;
+            check(baseline.feasible() && valid(a, b, baseline.assignment()), "Missing x=0 sibling");
+            boolean pruned = false, spent = false;
+            for (int cut = 0; cut < length; cut++) {
+                try (var search = new CountPackingSearch(a, b, -1, budget)) {
+                    for (int i = 0; i < cut; i++) check(!search.step(), "Premature termination");
+                    long memory = budget.reservedBytes();
+                    search.reuse(source);
+                    boolean attached = budget.reservedBytes() > memory;
+                    int turns = cut + 1;
+                    while (!search.step()) turns++;
+                    check(search.feasible() && search.assignment() == baseline.assignment(), "Discarded useful subtree");
+                    if (attached) pruned |= turns < length;
+                    else {
+                        check(turns == length, "No-op import restarted a retained prefix");
+                        spent = true;
+                    }
+                }
             }
-            long memory = budget.reservedBytes();
-            search.reuse(source);
-            check(get(search, "conflicts") == null && budget.reservedBytes() == memory, "Stored clauses excluded from the remaining frontier");
-            while (!search.step()) {}
-            check(search.feasible() && valid(a, b, search.assignment()), "Discarded useful remaining subtree");
+            check(pruned && spent, "Expected useful root and fully spent residual imports");
         }
         check(budget.reservedBytes() == 0, "Residual filtering leaked");
     }
 
-    private static void interruption(boolean workLimit) throws Exception {
+    private static void interruption(boolean workLimit) {
         var stop = new AtomicBoolean();
         var budget = budget(stop::get);
         var a = unitRows(64); var b = new long[] {1, 0};
         try (var source = cdcl(a, b, budget); var search = new CountPackingSearch(a, b, -1, budget)) {
             source.preferPhases(-1L);
             while (!source.step()) {}
+            long before = budget.reservedBytes();
             if (workLimit) budget.charge(budget.remainingWork() - 4);
             else stop.set(true);
             try {
@@ -273,7 +307,14 @@ public final class CountPackingConflictTest {
             } catch (CancellationException cancelled) {
                 check(!workLimit, "Unexpected cancellation");
             }
-            check(get(search, "conflicts") == null, "Partial import published");
+            check(budget.reservedBytes() == before, "Partial import published");
+            if (!workLimit) {
+                stop.set(false);
+                search.reuse(source);
+                check(budget.reservedBytes() > before, "Could not retry interrupted import");
+                while (!search.step()) {}
+                check(search.feasible() && valid(a, b, search.assignment()), "Corrupt continuation after interruption");
+            }
         }
         check(budget.reservedBytes() == 0, "Interrupted import leaked");
     }
@@ -300,10 +341,6 @@ public final class CountPackingConflictTest {
     }
     private static PlanningBudget budget(java.util.function.BooleanSupplier stop) {
         return new PlanningBudget(0, 40_000_000, 64L << 20, stop, System::nanoTime);
-    }
-    private static Object get(Object object, String name) throws Exception {
-        Field field = object.getClass().getDeclaredField(name);
-        field.setAccessible(true); return field.get(object);
     }
     private static void check(boolean valid, String message) { if (!valid) throw new AssertionError(message); }
 }
