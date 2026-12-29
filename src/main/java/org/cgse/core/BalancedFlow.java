@@ -1000,7 +1000,7 @@ final class BalancedFlow<K> implements AutoCloseable {
             if (order.get(0).raw || !reserve(192L * (columns + order.size()))) { phase = Phase.DONE; return; }
             // One final assembly fed by two mutually exclusive uses of
             // each raw. No projection or pairing of captured slots here.
-            if (compiler != null && coupled && alternatives && terminals > 1 &&
+            if (compiler != null && coupled && alternatives && terminals > 0 &&
                     purchaseDomain == null && returned == null && incumbent == null && prepaid == 0 &&
                     columns == 2L * terminals + 1) {
                 inventory = CountSplitRepair.stock(order, stock, columns, amount, budget);

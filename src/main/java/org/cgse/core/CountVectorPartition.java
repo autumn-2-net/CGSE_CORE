@@ -30,6 +30,7 @@ final class CountVectorPartition implements CountContinuation {
     private CountAffineLattice alternatives;
     private enum Strategy { AFFINE, MATCH, RELAXED, CENTERED }
     private AnytimeQueue choices;
+    private boolean repairsDeferred;
     record Residual(int destination, List<BigInteger> capacities) {
         Residual { capacities = List.copyOf(capacities); }
         Residual(int destination, BigInteger[] remaining) { this(destination, List.of(remaining)); }
@@ -41,7 +42,8 @@ final class CountVectorPartition implements CountContinuation {
     private List<ExactLinearProgram.Constraint> projected;
     private BigInteger[] binLower, binUpper;
     private long memory, work, completedProgress;
-    private int bin, attempt, verified;
+    private int bin, verified;
+    private long attempt;
     private boolean complete, verifying;
 
     CountVectorPartition(CountAllocationLayout.Input input, CountAllocationLayout layout, PlanningBudget budget,
@@ -182,8 +184,12 @@ final class CountVectorPartition implements CountContinuation {
                         closeBin(); retry(); return complete;
                     }
                 } else if (strategy == Strategy.AFFINE) {
-                    if (!affine.step()) return false;
+                    if (!affine.step()) {
+                        if (affine.recovering()) offerRepairs();
+                        return false;
+                    }
                     found = affine.counts();
+                    if (found == null) offerRepairs();
                 } else {
                     if (strategy == Strategy.RELAXED && relaxed == null)
                         relaxed = CountVectorNeighborhood.create(projected, binLower, binUpper, budget);
@@ -222,8 +228,8 @@ final class CountVectorPartition implements CountContinuation {
         }
     }
 
-    private Bin currentBin() { return bins.get((bin + attempt) % bins.size()); }
-    private int groupAt(int i) { return order[(i + attempt / bins.size()) % order.length]; }
+    private Bin currentBin() { return bins.get((int) ((bin + attempt) % bins.size())); }
+    private int groupAt(int i) { return order[(int) ((i + attempt / bins.size()) % order.length)]; }
     private void beginBin() {
         projected = new ArrayList<>(); var target = currentBin();
         var lo = new BigInteger[order.length]; var hi = new BigInteger[order.length]; Arrays.fill(lo, BigInteger.ZERO);
@@ -237,11 +243,11 @@ final class CountVectorPartition implements CountContinuation {
         }
         binLower = lo; binUpper = hi;
         choices = new AnytimeQueue(budget);
+        if (CountMeetInMiddle.supports(projected, lo, hi, budget)) choices.add(Strategy.MATCH);
         int active = 0;
         for (var end : hi) if (end.signum() > 0) active++;
-        if (CountMeetInMiddle.supports(projected, lo, hi, budget)) choices.add(Strategy.MATCH);
-        if (CountVectorNeighborhood.supports(active, true)) choices.add(Strategy.CENTERED);
-        if (CountVectorNeighborhood.supports(active, false)) choices.add(Strategy.RELAXED);
+        repairsDeferred = active >= 2;
+        if (CountVectorNeighborhood.savesBasisSpace(active, (long) projected.size() * order.length)) offerRepairs();
         affine = new CountAffineLattice(projected, lo, hi, budget).enumerateBox();
         choices.add(Strategy.AFFINE);
         // A half-box target can exhaust a shared capacity too early.
@@ -259,6 +265,13 @@ final class CountVectorPartition implements CountContinuation {
         }
     }
 
+    private void offerRepairs() {
+        if (!repairsDeferred) return;
+        choices.add(Strategy.CENTERED);
+        choices.add(Strategy.RELAXED);
+        repairsDeferred = false;
+    }
+
     private void retry() {
         if (alternatives != null) {
             if (alternatives.counts() == null || alternatives.nextCandidate()) {
@@ -272,14 +285,14 @@ final class CountVectorPartition implements CountContinuation {
             completedProgress += alternatives.progress();
             alternatives.close(); alternatives = null;
         }
-        if (++attempt >= groups.size() * bins.size()) { finish("decompositions_unresolved"); return; }
+        if (++attempt >= (long) groups.size() * bins.size()) { finish("decompositions_unresolved"); return; }
         restart();
     }
     private Residual residualKey() {
         // Keep exact, immutable source multiplicities in original group
         // order. A rejection is specific to this bin and this stock.
         budget.charge(remaining.length);
-        return new Residual((bin + attempt) % bins.size(), remaining);
+        return new Residual((int) ((bin + attempt) % bins.size()), remaining);
     }
 
     private void restart() {
@@ -326,5 +339,6 @@ final class CountVectorPartition implements CountContinuation {
         if (centered != null) { completedProgress += centered.progress(); centered.close(); centered = null; }
         if (relaxed != null) { completedProgress += relaxed.progress(); relaxed.close(); relaxed = null; }
         projected = null; binLower = binUpper = null;
+        repairsDeferred = false;
     }
 }

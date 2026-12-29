@@ -9,7 +9,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 /** A two-source trial must respect physical batch sizes and may use spare lots. */
 public final class CountStockSplitTest {
-    private enum Case { SPARE, REMAINDER, DIFFERENT_COST, PARITY, CANCEL, MEMORY }
+    private enum Case { SINGLE, SPARE, REMAINDER, DIFFERENT_COST, PARITY, CANCEL, MEMORY }
 
     private static void check(boolean ok) {
         if (!ok) throw new AssertionError();
@@ -24,7 +24,9 @@ public final class CountStockSplitTest {
         // so with one spare lot the first marker must be overproduced.
         // When each lot makes two units and nine are required on each
         // side, no assignment of nine lots suffices, even with excess dust.
-        for (int i = 0; i < 3; i++) {
+        // A single paired raw is already a complete allocation domain.
+        int sources = which == Case.SINGLE ? 1 : 3;
+        for (int i = 0; i < sources; i++) {
             String raw = "raw" + i, marker = "frame" + i;
             long lots = i == 0 && !odd && which != Case.REMAINDER ? 4 : 3;
             stock.put(raw, lots * cost + cost - 1);
@@ -40,7 +42,7 @@ public final class CountStockSplitTest {
             }
         }
         for (int j = 0; j < 2; j++) {
-            inputs.add(new GraphRecipe.Slot<>("part" + j, odd ? 9 : 5));
+            inputs.add(new GraphRecipe.Slot<>("part" + j, which == Case.SINGLE ? 2 : odd ? 9 : 5));
             if (odd) inputs.add(new GraphRecipe.Slot<>("dust" + j, 1));
         }
         catalog.add(new GraphRecipe<>("finish", "finish", inputs, Map.of("goal", 1L)));
@@ -48,6 +50,17 @@ public final class CountStockSplitTest {
         var stop = new AtomicBoolean();
         var b = new PlanningBudget(0, 100_000, 100_000, 8192, 1L << 20, stop::get, System::nanoTime, true);
         var compiler = new GraphCompiler<>(catalog);
+        if (which == Case.SINGLE) {
+            try (var trial = new BalanceTrial<>(compiler, "goal", 1, stock, Set.of(), false, false, b, System.nanoTime())) {
+                while (!trial.step()) {}
+                var plan = trial.result();
+                check(plan != null && plan.feasible());
+                check(plan.initialExact().equals(Map.of("raw0", BigInteger.valueOf(cost * 4))));
+                PlanVerifier.verify(plan);
+                PlanVerifier.verifyRuntimeInventory(plan);
+            }
+            check(b.reservedBytes() == 0);
+        }
         try (var root = RecipeCountModel.create(compiler, "goal", 1, stock, Map.of(), Set.of(), Set.of(), true, b);
              var relaxed = root.terminalView(stock.keySet())) {
             var x = new BigInteger[root.recipes.size()];
@@ -94,9 +107,11 @@ public final class CountStockSplitTest {
 
     public static void main(String[] args) {
         for (boolean reverse : new boolean[]{false, true}) {
+            run(1, Case.SINGLE, reverse);
             run(1, Case.SPARE, reverse);
             run(1, Case.PARITY, reverse);
             for (long cost : new long[]{3, 1L << 55}) {
+                run(cost, Case.SINGLE, reverse);
                 run(cost, Case.SPARE, reverse);
                 run(cost, Case.REMAINDER, reverse);
                 run(cost, Case.DIFFERENT_COST, reverse);

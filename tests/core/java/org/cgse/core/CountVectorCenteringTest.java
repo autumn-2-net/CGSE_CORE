@@ -34,6 +34,7 @@ public final class CountVectorCenteringTest {
                     "Worker handoff changed the candidate");
         } finally { worker.shutdownNow(); }
         boundaries();
+        smallWideBox();
         System.out.println("Interior vector repairs: planted bins, sliced/worker handoffs, exact scope and lifetime checks passed");
     }
 
@@ -75,6 +76,29 @@ public final class CountVectorCenteringTest {
         }
         check(budget.reservedBytes() == 0, "Interior or exact repair workspace leaked");
         return new Result(counts, budget.nodes(), pauses);
+    }
+
+    // Two active coordinates suffice to retain an exact repair variable.
+    // Neither a narrow bin nor a coordinate beyond int range excludes it.
+    private static void smallWideBox() {
+        for (var shift : List.of(BigInteger.ZERO, BigInteger.ONE.shiftLeft(40),
+                                BigInteger.ONE.shiftLeft(40).negate())) {
+            var low = new BigInteger[]{shift, shift};
+            var high = new BigInteger[]{shift.add(BigInteger.valueOf(12)), shift.add(BigInteger.valueOf(12))};
+            var sum = shift.add(shift).add(BigInteger.valueOf(18));
+            var rows = List.of(
+                    new ExactLinearProgram.Constraint(Map.of(0, BigInteger.ONE, 1, BigInteger.ONE), sum),
+                    new ExactLinearProgram.Constraint(Map.of(0, BigInteger.ONE.negate(), 1, BigInteger.ONE.negate()),
+                            sum.negate()));
+            var budget = new PlanningBudget(0, 4096, 64L << 10, () -> false, System::nanoTime);
+            try (var search = CountVectorNeighborhood.centered(rows, low, high, budget)) {
+                check(search != null, "No two-column repair");
+                CountFrontierChecks.finish(budget, 1, search::step);
+                check(search.counts() != null && valid(new Model(rows, low, high, null), search.counts()),
+                        "Center truncated a wide endpoint");
+            }
+            check(budget.reservedBytes() == 0, "Small projection leak");
+        }
     }
 
     private static void boundaries() throws Exception {
