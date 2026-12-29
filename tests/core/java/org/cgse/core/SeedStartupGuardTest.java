@@ -394,7 +394,7 @@ public final class SeedStartupGuardTest {
                 Map.of("A", BigInteger.valueOf(3), "ore", BigInteger.ONE, "X", BigInteger.ONE),
                 Map.of(), Map.of("X", BigInteger.ONE), GraphPlan.Result.MISSING_INPUT, 0, 0);
         var budget = budget();
-        try (var pruning = new RefillWordPruning<>(original, Map.of("A", 3L, "ore", 30L), Set.of(), true, false, budget, 100000)) {
+        try (var pruning = new RefillWordPruning<>(original, Map.of("A", 3L, "ore", 30L), Set.of(), true, false, budget)) {
             while (!pruning.step()) {}
             var result = pruning.result(); verify(result);
             var finalStock = finish(result, Map.of("A", 3L, "ore", 30L, "X", 1L));

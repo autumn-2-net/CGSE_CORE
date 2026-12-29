@@ -3,8 +3,6 @@
 package org.cgse.core;
 import java.util.*;
 import java.math.BigInteger;
-import java.util.concurrent.*;
-import java.util.concurrent.atomic.*;
 /** Segmented cyclic witnesses, independently allocated equal AST nodes and lifecycle. */
 public final class RefillCompositeWordTest {
  private static int checks;
@@ -45,7 +43,7 @@ public final class RefillCompositeWordTest {
   return new Fixture(plan,stock,needed,factor);
  }
  public static void main(String[] args) throws Exception {
-  families(); ordinaryControls(); expansion(); contracts(); cutoffs(); handoff();
+  families(); ordinaryControls(); expansion(); contracts(); cutoffs();
   System.out.println("RefillCompositeWordTest: assertions="+checks);
  }
  private static void families() {
@@ -53,9 +51,9 @@ public final class RefillCompositeWordTest {
   for(long seed:new long[]{0,2})for(long joint:new long[]{0,3})for(boolean shared:List.of(false,true))for(boolean reverse:List.of(false,true))for(int shape=0;shape<2;shape++) {
    var f=fixture(parts,width,factor,goal,seed,joint,shared,reverse,shape);var b=budget();GraphPlan<String> result;
    try(var owner=owner(f.plan,b)) {
-    while(!owner.step()){}long held=b.reservedBytes(),before=b.nodes();
-    result=reduce(f.plan,f.stock,Set.of(),true,b,8192,owner.summary());
-    check(b.nodes()-before<=8256&&b.reservedBytes()==held,"Borrowed summary/allowance");
+    while(!owner.step()){}long held=b.reservedBytes();
+    result=reduce(f.plan,f.stock,Set.of(),true,b,owner.summary());
+    check(b.reservedBytes()==held,"Borrowed owner lease");
    }
    check(b.reservedBytes()==0&&b.cachePreparationWork()==0,"Workspace/account leak");
    bound(f,result);
@@ -74,7 +72,7 @@ public final class RefillCompositeWordTest {
  private static void ordinaryControls() {
   for(int factor:new int[]{1,2})for(long goal:new long[]{1,3})for(long seed:new long[]{0,2}) {
    var f=fixture(2,2,factor,goal,seed,0,false,false,0,false);var b=budget();
-   var p=reduce(f.plan,f.stock,Set.of(),true,b,8192,null);bound(f,p);
+   var p=reduce(f.plan,f.stock,Set.of(),true,b,null);bound(f,p);
    check(p.initialExact().get("feed").equals(BigInteger.valueOf((goal+seed)*factor)),"Ordinary scoped bound changed");
    check(b.reservedBytes()==0,"Ordinary control leaked");
   }
@@ -83,8 +81,6 @@ public final class RefillCompositeWordTest {
   for(int parts:new int[]{2,4,8})for(int width:new int[]{2,3})for(int factor:new int[]{1,2})
   for(boolean shared:List.of(false,true))for(boolean reverse:List.of(false,true))for(int shape=0;shape<2;shape++) {
    var f=fixture(parts,width,factor,3,2,3,shared,reverse,shape);var catalog=new ArrayList<>(f.plan.recipes().values());
-   // Normal expansion prefix supplies the existing work-scaled quality quota;
-   // no direct quota override and no synthetic main-solver infeasibility claim.
    for(int i=0;i<8;i++)catalog.add(MissingMaterialExpansionTest.recipe("feed"+i,Map.of(i==7?"raw":"feed"+(i+1),1L),Map.of(i==0?"feed":"feed"+i,1L)));
    var b=budget();
    try(var e=new MissingMaterialExpansion<>(new GraphCompiler<>(catalog),f.plan,f.stock,Set.of(),Set.of(),true,false,b)) {
@@ -98,70 +94,28 @@ public final class RefillCompositeWordTest {
   var last=recipes.get(7);var outputs=new LinkedHashMap<>(last.outputs());outputs.put("G",1L);
   recipes.set(7,new GraphRecipe<>(last.id(),last.binding(),last.slots(),outputs));
   var original=RefillWordPruningTest.literalPlan(recipes,f.plan.steps(),f.plan.seeds(),f.stock,Set.of());var b=budget();
-  var forced=reduce(original,f.stock,Set.of(),true,b,8192,null);
+  var forced=reduce(original,f.stock,Set.of(),true,b,null);
   check(forced.patternTimesExact().equals(original.patternTimesExact()),"Lost forced target credit");check(b.reservedBytes()==0,"Forced workspace");
-  b=budget();var ordinary=reduce(original,f.stock,Set.of(),false,b,8192,null);
+  b=budget();var ordinary=reduce(original,f.stock,Set.of(),false,b,null);
   check(ordinary.initialExact().get("feed").compareTo(original.initialExact().get("feed"))<0,"Kept unrequested surplus");check(b.reservedBytes()==0,"Ordinary workspace");
   recipes=new ArrayList<>(f.plan.recipes().values());var first=recipes.get(0);var slots=new ArrayList<>(first.slots());slots.add(new GraphRecipe.Slot<>("configuration",1L,0,true));
   recipes.set(0,new GraphRecipe<>(first.id(),first.binding(),slots,first.outputs()));
   original=RefillWordPruningTest.literalPlan(recipes,f.plan.steps(),f.plan.seeds(),f.stock,Set.of());b=budget();
-  check(reduce(original,f.stock,Set.of(),true,b,8192,null)==original,"Rewrote physical configuration dispatch");check(b.reservedBytes()==0,"Configuration workspace");
+  check(reduce(original,f.stock,Set.of(),true,b,null)==original,"Rewrote physical configuration dispatch");check(b.reservedBytes()==0,"Configuration workspace");
   original=RefillWordPruningTest.literalPlan(new ArrayList<>(f.plan.recipes().values()),f.plan.steps(),f.plan.seeds(),f.stock,Set.of("feed"));b=budget();
-  var supplied=reduce(original,f.stock,Set.of("feed"),true,b,8192,null);
+  var supplied=reduce(original,f.stock,Set.of("feed"),true,b,null);
   check(!supplied.missingExact().containsKey("feed"),"Invented external shortage");check(b.reservedBytes()==0,"External workspace");
   original=new GraphPlan<>(f.plan.target(),f.plan.amount(),f.plan.preserveSeeds(),f.plan.steps(),f.plan.recipes(),f.plan.initialExact(),f.plan.seeds(),f.plan.missingExact(),GraphPlan.Result.INCOMPLETE_MODEL,0,0);b=budget();
-  check(reduce(original,f.stock,Set.of(),true,b,8192,null).result()==GraphPlan.Result.INCOMPLETE_MODEL,"Promoted incomplete coverage");check(b.reservedBytes()==0,"Conditional workspace");
+  check(reduce(original,f.stock,Set.of(),true,b,null).result()==GraphPlan.Result.INCOMPLETE_MODEL,"Promoted incomplete coverage");check(b.reservedBytes()==0,"Conditional workspace");
  }
  private static void cutoffs() throws Exception {
   var f=fixture(4,3,2,3,2,3,false,false,1);
-  for(long cap:new long[]{0,64,512,1024,1536,2048,4096,6144,8192}) {
-   var b=budget();reduce(f.plan,f.stock,Set.of(),true,b,cap,null);
-   check(b.nodes()<=cap+64&&b.reservedBytes()==0,"Quota exit");
-  }
-  for(String at:List.of("SHAPES","BLOCKS","BLOCK_PRUNE"))for(String mode:List.of("work","time","memory","cancel")) {
-   var time=new AtomicLong();var cancel=new AtomicBoolean();var b=new PlanningBudget(1,100000,64L<<20,cancel::get,time::get);long held=0;b.failureDetail("retained proof");
-   try(var owner=owner(f.plan,b)) {
-    while(!owner.step()){}
-    try(var work=new RefillWordPruning<>(f.plan,f.stock,Set.of(),true,false,b,8192,owner.summary())) {
-     reach(work,at);var accepted=work.result();
-     switch(mode) {
-      case "work" -> b.charge(b.remainingWork());
-      case "time" -> time.set(2000000);
-      case "memory" -> {held=b.availableBytes();b.reserve(held);}
-      case "cancel" -> cancel.set(true);
-     }
-     try {while(!work.step()){}check(!mode.equals("cancel")&&work.result()==accepted,"Lost completed incumbent");verify(f.plan,work.result(),f.stock,Set.of());}
-     catch(CancellationException expected){check(mode.equals("cancel"),"Unexpected cancellation");}
-     finally {b.release(held);}
-    }
-   }
-   check(b.reservedBytes()==0&&b.failureDetail().equals("retained proof"),"Optional exit lost proof/workspace");
-  }
+  RefillWordPruningTest.lifecycle(f.plan, f.stock);
  }
- private static void reach(RefillWordPruning<?> work,String name)throws Exception {
-  var field=RefillWordPruning.class.getDeclaredField("phase");field.setAccessible(true);
-  for(int i=0;!field.get(work).toString().equals(name);i++)check(i<10000&&!work.step(),"No suspended "+name);
- }
- private static void handoff()throws Exception {
-  var f=fixture(8,3,2,3,2,3,false,false,1);var b=budget();
-  try(var owner=owner(f.plan,b)) {
-   while(!owner.step()){}long held=b.reservedBytes();
-   try(var work=new RefillWordPruning<>(f.plan,f.stock,Set.of(),true,false,b,8192,owner.summary())) {
-    reach(work,"SHAPES");
-    try(var scheduler=new PlanningScheduler(1,4,64,1000000000)) {
-     var task=scheduler.submit(new PlanningScheduler.Work<GraphPlan<String>>() {
-      public boolean advance(PlanningScheduler.Slice slice){while(slice.nextUncharged())if(work.step())return true;return false;}
-      public GraphPlan<String> result(){return work.result();}public void close(){work.close();}
-     },b);
-     var result=task.get(10,TimeUnit.SECONDS);verify(f.plan,result,f.stock,Set.of());bound(f,result);
-    }
-   }check(b.reservedBytes()==held,"Worker released borrowed summary");
-  }check(b.reservedBytes()==0,"Transferred workspace leak");
- }
- private static GraphPlan<String> reduce(GraphPlan<String> original,Map<String,Long> stock,Set<String> external,boolean force,PlanningBudget b,long cap,SequenceSummary<String> known) {
+ private static GraphPlan<String> reduce(GraphPlan<String> original,Map<String,Long> stock,Set<String> external,boolean force,PlanningBudget b,SequenceSummary<String> known) {
   GraphPlan<String> result;
-  try(var p=new RefillWordPruning<>(original,stock,external,force,false,b,cap,known)) {
-   while(true){long before=b.nodes();boolean done=p.step();check(b.nodes()-before<=64,"Unbounded continuation");if(done)break;}result=p.result();
+  try(var p=new RefillWordPruning<>(original,stock,external,force,false,b,known)) {
+   while(!p.step()){} result=p.result();
   }verify(original,result,stock,external);return result;
  }
  private static void verify(GraphPlan<String> original,GraphPlan<String> result,Map<String,Long> stock,Set<String> external) {

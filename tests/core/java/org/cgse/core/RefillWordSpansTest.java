@@ -61,33 +61,40 @@ public final class RefillWordSpansTest {
         sameTrace(input, run(input, 100000, 64L << 20));
     }
     private static void cutoffs() {
-        for (long cap : new long[]{0, 1, 31, 63, 64, 65, 128, 512}) check(run(sample(), cap, 64L << 20) == null, "Published partial spans");
+        for (long cap : new long[]{1, 31, 63, 64, 65, 128, 512}) check(run(sample(), cap, 64L << 20) == null, "Published partial spans");
         for (String mode : List.of("work", "time", "memory", "cancel")) {
             var clock = new AtomicLong(); var cancelled = new AtomicBoolean();
             var b = new PlanningBudget(1, 100000, 64L << 20, cancelled::get, clock::get); long held = 0;
-            try (var work = new RefillWordSpans(sample(), b, 200000)) {
-                check(!work.step() && work.result() == null, "Early span result");
-                switch (mode) {
-                    case "work" -> b.charge(b.remainingWork());
-                    case "time" -> clock.set(2000000);
-                    case "memory" -> { held = b.availableBytes(); b.reserve(held); }
-                    case "cancel" -> cancelled.set(true);
+            try (var index = new RefillWordBlocks(sample(), b, 2)) {
+                while (!index.step()) {}
+                try (var work = new RefillWordSpans(index, b)) {
+                    check(!work.step() && work.result() == null, "Early span result");
+                    switch (mode) {
+                        case "work" -> b.charge(b.remainingWork());
+                        case "time" -> clock.set(2000000);
+                        case "memory" -> { held = b.availableBytes(); b.reserve(held); }
+                        case "cancel" -> cancelled.set(true);
+                    }
+                    try { while (!work.step()) {} throw new AssertionError("Ignored boundary: " + mode); }
+                    catch (PlanningBudget.Exhausted expected) { check(!mode.equals("cancel"), "Unexpected exhaustion"); }
+                    catch (CancellationException expected) { check(mode.equals("cancel"), "Unexpected cancellation"); }
+                    check(work.result() == null, "Published interrupted spans");
                 }
-                try { while (!work.step()) {} throw new AssertionError("Ignored boundary: " + mode); }
-                catch (PlanningBudget.Exhausted expected) { check(!mode.equals("cancel"), "Unexpected exhaustion"); }
-                catch (CancellationException expected) { check(mode.equals("cancel"), "Unexpected cancellation"); }
-                check(work.result() == null, "Published interrupted spans");
             } finally { b.release(held); }
             check(b.reservedBytes() == 0, "Span workspace leak");
         }
     }
     private static PlanStep run(List<PlanStep> reverse, long cap, long bytes) {
-        var b = new PlanningBudget(0, 1000000, bytes, () -> false, System::nanoTime); PlanStep result;
-        var work = new RefillWordSpans(reverse, b, cap);
-        try {
-            while (true) { long before = b.nodes(); boolean done = work.step(); check(b.nodes() - before <= 64, "Unbounded span turn"); if (done) break; }
-            result = work.result(); check(b.nodes() <= cap, "Exceeded scan allowance");
-        } finally { work.close(); work.close(); }
+        var b = new PlanningBudget(0, cap, bytes, () -> false, System::nanoTime); PlanStep result = null;
+        try (var index = new RefillWordBlocks(reverse, b, 2)) {
+            while (!index.step()) {}
+            if (index.hasSpans()) try (var work = new RefillWordSpans(index, b)) {
+                while (!work.step()) {}
+                result = work.result();
+            }
+        } catch (PlanningBudget.Exhausted stop) {
+            check(stop.limit() == PlanningBudget.Limit.SEARCH_LIMIT, "Unexpected span failure");
+        }
         check(b.reservedBytes() == 0 && b.cachePreparationWork() == 0, "Span account leak"); return result;
     }
     private static void check(boolean condition, String why) { checks++; if (!condition) throw new AssertionError(why); }

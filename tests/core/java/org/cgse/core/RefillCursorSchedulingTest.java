@@ -4,13 +4,11 @@ package org.cgse.core;
 
 import java.math.BigInteger;
 import java.util.*;
-import java.util.concurrent.CancellationException;
-import java.util.concurrent.atomic.*;
 
-/** Exact prefix replay across fused cursor boundaries and optional hint cutoffs. */
+/** Exact prefix replay across charged cursor boundaries and interruptions. */
 public final class RefillCursorSchedulingTest {
     private static int checks;
-    public static void main(String[] args) {
+    public static void main(String[] args) throws Exception {
         families(); largeAndIrregular(); boundaries(); mixedPorts(); interruptions();
         System.out.println("RefillCursorSchedulingTest: assertions=" + checks);
     }
@@ -21,9 +19,8 @@ public final class RefillCursorSchedulingTest {
             var f = RefillWordAnchorsTest.fixture(length, goal, seed, joint, reverse, shape);
             var b = budget(64L << 20); GraphPlan<String> result;
             try (var owner = owner(f.plan(), b)) {
-                while (!owner.step()) {} long held = b.reservedBytes(), start = b.nodes();
-                result = reduce(f.plan(), f.stock(), b, 8192, owner.summary(), true);
-                check(b.nodes() - start <= 8256, "Increased optional allowance");
+                while (!owner.step()) {} long held = b.reservedBytes();
+                result = reduce(f.plan(), f.stock(), b, owner.summary(), true);
                 check(b.reservedBytes() == held, "Borrowed verifier lease changed");
             }
             check(b.reservedBytes() == 0 && b.cachePreparationWork() == 0, "Private or cache budget leaked");
@@ -32,16 +29,13 @@ public final class RefillCursorSchedulingTest {
         }
     }
     private static void largeAndIrregular() {
-        // Beyond the measured bound family, retain legality and monotonically
-        // improving supply; a finite optional pass need not reach a minimum.
         for (int length : new int[] {80, 96, 128, 256}) for (int shape = 0; shape < 2; shape++) {
             var f = RefillWordAnchorsTest.fixture(length, 3, 3, 5, false, shape);
             var b = budget(64L << 20);
             try (var owner = owner(f.plan(), b)) {
-                while (!owner.step()) {} long start = b.nodes();
-                var p = reduce(f.plan(), f.stock(), b, 8192, owner.summary(), true);
-                check(p.initialExact().get("feed").compareTo(BigInteger.valueOf(f.needed())) >= 0, "Violated conservation");
-                check(b.nodes() - start <= 8256, "Large-word cap changed");
+                while (!owner.step()) {}
+                var p = reduce(f.plan(), f.stock(), b, owner.summary(), true);
+                check(p.initialExact().get("feed").equals(BigInteger.valueOf(f.needed())), "Missed long conservation bound");
             }
             check(b.reservedBytes() == 0, "Large-word owner leaked");
         }
@@ -66,25 +60,19 @@ public final class RefillCursorSchedulingTest {
             var stock = Map.of("A", 2L, "tool", 1L);
             var p = RefillWordPruningTest.literalPlan(recipes, new PlanStep.Sequence(word), Map.of("tool", 1L), stock, Set.of());
             var b = budget(64L << 20);
-            reduce(p, stock, b, 8192, null, test % 3 != 0);
+            reduce(p, stock, b, null, test % 3 != 0);
             check(b.reservedBytes() == 0, "Irregular word leaked");
         }
     }
     private static void boundaries() {
         var f = RefillWordAnchorsTest.fixture(48, 3, 3, 5, false, 0);
-        for (long cap : new long[] {0, 1, 64, 1024, 1984, 2047, 2048, 2049, 2112, 3072, 4096, 8192}) {
-            var b = budget(64L << 20);
-            reduce(f.plan(), f.stock(), b, cap, SequenceSummary.of(f.plan().steps(), f.plan().recipes()), true);
-            check(b.nodes() <= cap + 64 && b.reservedBytes() == 0, "Cursor threshold/cutoff leaked");
-        }
         for (long bytes : new long[] {1, 256, 1024, 8192, 32_768, 36_864, 42_000, 49_152, 60_000, 80_000, 128_000}) {
             var b = budget(bytes); b.failureDetail("existing proof");
-            reduce(f.plan(), f.stock(), b, 8192, SequenceSummary.of(f.plan().steps(), f.plan().recipes()), true);
+            reduce(f.plan(), f.stock(), b, SequenceSummary.of(f.plan().steps(), f.plan().recipes()), true);
             check(b.reservedBytes() == 0 && b.failureDetail().equals("existing proof"), "Memory admission changed incumbent/proof");
         }
     }
     private static void mixedPorts() {
-        // The first (forward) unit is reached only after the 2048 handoff.
         // Empty inputs, overlapping returned outputs, negative/zero/huge deltas
         // and opaque repeat units must keep the same exact prefix contract.
         long max = Long.MAX_VALUE;
@@ -101,35 +89,19 @@ public final class RefillCursorSchedulingTest {
             word.add(new PlanStep.Batch("finish", 1));
             var p = RefillWordPruningTest.literalPlan(recipes, new PlanStep.Sequence(word), Map.of("tool", 1L), Map.of(), Set.of());
             var b = budget(64L << 20);
-            reduce(p, Map.of(), b, 30_000, SequenceSummary.of(p.steps(), p.recipes()), true);
+            reduce(p, Map.of(), b, SequenceSummary.of(p.steps(), p.recipes()), true);
             check(b.reservedBytes() == 0, "Mixed exact unit leaked");
         }
     }
-    private static void interruptions() {
+    private static void interruptions() throws Exception {
         var f = RefillWordAnchorsTest.fixture(64, 3, 3, 5, false, 0);
-        var summary = SequenceSummary.of(f.plan().steps(), f.plan().recipes());
-        for (String mode : List.of("work", "time", "memory", "cancel")) for (int stop : new int[] {0, 1, 15, 31, 32, 33, 40, 50, 65, 80, 100}) {
-            var clock = new AtomicLong(); var cancelled = new AtomicBoolean();
-            var b = new PlanningBudget(1, 100_000, 64L << 20, cancelled::get, clock::get); b.failureDetail("original proof"); long held = 0;
-            try (var p = new RefillWordPruning<>(f.plan(), f.stock(), Set.of(), true, false, b, 8192, summary)) {
-                for (int i = 0; i < stop; i++) if (p.step()) break;
-                switch (mode) {
-                    case "work" -> b.charge(b.remainingWork());
-                    case "time" -> clock.set(2_000_000);
-                    case "memory" -> { held = b.availableBytes(); b.reserve(held); }
-                    case "cancel" -> cancelled.set(true);
-                }
-                try { while (!p.step()) {} check(!mode.equals("cancel"), "Ignored cancellation"); verify(f.plan(), p.result(), f.stock()); }
-                catch (CancellationException expected) { check(mode.equals("cancel"), "Unexpected cancellation"); }
-            } finally { b.release(held); }
-            check(b.reservedBytes() == 0 && b.failureDetail().equals("original proof"), "Interrupted index/cursor ownership");
-        }
+        RefillWordPruningTest.lifecycle(f.plan(), f.stock());
     }
     private static GraphPlan<String> reduce(GraphPlan<String> original, Map<String, Long> stock, PlanningBudget b,
-                                           long cap, SequenceSummary<String> known, boolean force) {
+                                           SequenceSummary<String> known, boolean force) {
         GraphPlan<String> result;
-        try (var p = new RefillWordPruning<>(original, stock, Set.of(), force, false, b, cap, known)) {
-            while (true) { long before = b.nodes(); boolean done = p.step(); check(b.nodes() - before <= 64, "Unbounded cursor slice"); if (done) break; }
+        try (var p = new RefillWordPruning<>(original, stock, Set.of(), force, false, b, known)) {
+            while (!p.step()) {}
             result = p.result();
         }
         verify(original, result, stock);

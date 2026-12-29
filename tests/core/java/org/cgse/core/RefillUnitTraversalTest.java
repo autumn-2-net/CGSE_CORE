@@ -48,18 +48,13 @@ public final class RefillUnitTraversalTest {
             var original = RefillWordPruningTest.literalPlan(new ArrayList<>(ordinary.recipes().values()),
                     ordinary.steps(), Map.of("tool", 1L, "A", 10L), Map.of(), Set.of());
             var b = budget(100_000, 8L << 20);
-            var result = reduce(original, b, 8192, SequenceSummary.of(original.steps(), original.recipes()), true);
-            // Twelve wide firings reach the exact preserving bound within
-            // the existing allowance. Both the old and new pruning pass can
-            // exhaust that allowance on 32 firings; its safe incumbent must
-            // survive without charging more work or consuming the seed.
-            if (copies == 12) check(result.patternTimesExact().equals(Map.of("grow", BigInteger.valueOf(11), "finish", ONE)),
+            var result = reduce(original, b, SequenceSummary.of(original.steps(), original.recipes()), true);
+            check(result.patternTimesExact().equals(Map.of("grow", BigInteger.valueOf(11), "finish", ONE)),
                     "Wide PRESERVE word missed its exact funded bound");
             var summary = SequenceSummary.of(result.steps(), result.recipes());
             var finalA = result.initialExact().get("A").add(summary.delta("A"));
-            check(finalA.compareTo(BigInteger.TEN) >= 0 && (copies != 12 || finalA.equals(BigInteger.TEN)),
+            check(finalA.equals(BigInteger.TEN),
                     "Wide PRESERVE word lost its actual growth startup");
-            check(b.nodes() <= 8192 + 64, "Wide PRESERVE exceeded its unchanged allowance");
             check(b.reservedBytes() == 0, "Wide PRESERVE workspace leaked");
         }
     }
@@ -67,14 +62,12 @@ public final class RefillUnitTraversalTest {
     private static void boundedWideWords() {
         for (boolean reverse : List.of(false, true)) for (int width : new int[] {32, 128}) {
             var original = wide(width, width == 32 ? 32 : 8, reverse);
-            // This is the existing optional allowance, with the exact fold
-            // already available from the enclosing refill verifier.
             var b = budget(1_000_000, width == 32 ? 30_000 : 120_000);
             try (var v = PlanVerification.refill(funded(original), b)) {
                 while (!v.step()) {}
-                long before = b.nodes(), held = b.reservedBytes();
-                var p = reduce(original, b, 8192, v.summary(), true);
-                check(p.patternTimesExact().equals(Map.of("grow", ONE, "finish", ONE)), "Repeated wide word exceeded unchanged allowance");
+                long held = b.reservedBytes();
+                var p = reduce(original, b, v.summary(), true);
+                check(p.patternTimesExact().equals(Map.of("grow", ONE, "finish", ONE)), "Repeated wide word lost exact reduction");
                 // One grow firing is necessary to supply joint; it yields the
                 // required A and returns every tool. All other raw uses vanish.
                 for (int i = 0; i < width; i++) {
@@ -82,7 +75,6 @@ public final class RefillUnitTraversalTest {
                     check(p.initialExact().get("return" + i).equals(ONE), "Lost zero-net startup token");
                 }
                 check(p.initialExact().get("A").equals(BigInteger.TEN), "Changed startup bound");
-                check(b.nodes() - before <= 8192, "Increased optional allowance");
                 check(b.reservedBytes() == held, "Borrowed fold ownership changed");
             }
             check(b.reservedBytes() == 0, "Wide-word workspace leaked");
@@ -112,7 +104,7 @@ public final class RefillUnitTraversalTest {
             word.add(new PlanStep.Batch("finish", 1));
             if (test % 2 == 0) Collections.reverse(recipes);
             var p = RefillWordPruningTest.literalPlan(recipes, new PlanStep.Sequence(word), Map.of("tool", 1L), Map.of(), Set.of());
-            var b = budget(100_000, 8L << 20); reduce(p, b, 8192, null, test % 3 != 0);
+            var b = budget(100_000, 8L << 20); reduce(p, b, null, test % 3 != 0);
             check(b.reservedBytes() == 0, "Repeated word retained private maps");
         }
     }
@@ -125,7 +117,7 @@ public final class RefillUnitTraversalTest {
         var p = RefillWordPruningTest.preservation(
                 RefillWordPruningTest.literalPlan(recipes, word, Map.of("tool", max), Map.of(), Set.of()), false);
         check(p.missingExact().get("raw").compareTo(BigInteger.valueOf(max)) > 0, "Not an exact oversized fixture");
-        var b = budget(100_000, 8L << 20); p = reduce(p, b, 8192, null, true);
+        var b = budget(100_000, 8L << 20); p = reduce(p, b, null, true);
         check(p.patternTimesExact().equals(Map.of("grow", ONE, "finish", ONE)), "Exact port subtraction or counts overflowed");
         check(p.missingExact().get("raw").equals(BigInteger.valueOf(max)), "Large negative port delta changed");
         check(p.initialExact().get("tool").equals(BigInteger.valueOf(max)), "Large zero-net token lost");
@@ -140,28 +132,31 @@ public final class RefillUnitTraversalTest {
         var word = new PlanStep.Sequence(List.of(new PlanStep.Batch("grow", 10), new PlanStep.Repeat(body, 3),
                 new PlanStep.Batch("grow", 0), new PlanStep.Batch("finish", 1)));
         var p = RefillWordPruningTest.literalPlan(recipes, word, Map.of(), Map.of(), Set.of());
-        var b = budget(100_000, 8L << 20); p = reduce(p, b, 8192, null, true);
+        var b = budget(100_000, 8L << 20); p = reduce(p, b, null, true);
         check(p.patternTimesExact().equals(Map.of("grow", ONE, "side", ONE, "finish", ONE)), "Mixed direct/composite unit data crossed boundaries");
         check(b.reservedBytes() == 0, "Mixed unit workspace leaked");
     }
 
     private static void interruptions() {
         var p = wide(32, 32, false);
-        for (long allowance : new long[] {0, 1, 64, 256, 1024, 4096, 8192}) {
-            var b = budget(100_000, 8L << 20); b.failureDetail("retained proof");
-            reduce(p, b, allowance, null, true);
-            check(b.nodes() <= allowance + 64, "Cursor overshot one cooperative slice");
-            check(b.failureDetail().equals("retained proof") && b.reservedBytes() == 0, "Optional cutoff damaged completed result");
+        for (long limit : new long[]{1, 64, 256, 1024, 4096}) {
+            var b = budget(limit, 8L << 20);
+            try (var work = new RefillWordPruning<>(p, Map.of(), Set.of(), true, false, b)) {
+                try { while (!work.step()) {} throw new AssertionError("Expected request limit"); }
+                catch (PlanningBudget.Exhausted e) { check(e.limit() == PlanningBudget.Limit.SEARCH_LIMIT, "Unexpected limit"); }
+                RefillWordPruningTest.literalVerify(work.result(), Map.of(), Set.of());
+            }
+            check(b.reservedBytes() == 0, "Global cutoff leaked");
         }
         for (long memory : new long[] {1, 256, 1024, 16_384}) {
             var b = budget(100_000, memory); b.failureDetail("retained proof");
-            reduce(p, b, 50_000, null, true);
+            reduce(p, b, null, true);
             check(b.failureDetail().equals("retained proof") && b.reservedBytes() == 0, "Memory cutoff leaked or replaced proof");
         }
         for (int stop : new int[] {0, 1, 20, 200, 1000}) {
             var cancelled = new AtomicBoolean();
             var b = new PlanningBudget(0, 100_000, 8L << 20, cancelled::get, System::nanoTime);
-            try (var w = new RefillWordPruning<>(p, Map.of(), Set.of(), true, false, b, 50_000)) {
+            try (var w = new RefillWordPruning<>(p, Map.of(), Set.of(), true, false, b)) {
                 for (int i = 0; i < stop; i++) if (w.step()) break;
                 cancelled.set(true);
                 try { w.step(); throw new AssertionError("Cancellation ignored"); }
@@ -171,11 +166,11 @@ public final class RefillUnitTraversalTest {
         }
     }
 
-    private static GraphPlan<String> reduce(GraphPlan<String> original, PlanningBudget b, long allowance,
+    private static GraphPlan<String> reduce(GraphPlan<String> original, PlanningBudget b,
                                              SequenceSummary<String> known, boolean force) {
         GraphPlan<String> p;
-        try (var w = new RefillWordPruning<>(original, Map.of(), Set.of(), force, false, b, allowance, known)) {
-            while (true) { long before = b.nodes(); boolean done = w.step(); check(b.nodes() - before <= 64, "Unbounded port walk"); if (done) break; }
+        try (var w = new RefillWordPruning<>(original, Map.of(), Set.of(), force, false, b, known)) {
+            while (!w.step()) {}
             p = w.result();
         }
         RefillWordPruningTest.literalVerify(p, Map.of(), Set.of());

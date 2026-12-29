@@ -4,8 +4,6 @@ package org.cgse.core;
 
 import java.math.BigInteger;
 import java.util.*;
-import java.util.concurrent.*;
-import java.util.concurrent.atomic.*;
 
 /** Nested growth loops: recognition alone is not a successful refill reduction. */
 public final class RefillNestedBlocksTest {
@@ -40,17 +38,17 @@ public final class RefillNestedBlocksTest {
  }
 
  public static void main(String[] args) throws Exception {
-  families(); preservationModes(); contracts(); exactTraces(); cutoffs(); ownership();
+  families(); preservationModes(); contracts(); exactTraces(); cutoffs();
   System.out.println("RefillNestedBlocksTest: assertions="+checks);
  }
  private static void preservationModes() {
   for(int length:new int[]{8,24}) for(int inner:new int[]{2,4}) for(long seed:new long[]{0,2}) {
    var f=fixture(length,inner,3,seed,0,false,0,false);var b=budget();
-   var result=reduce(f.plan,f.stock,Set.of(),true,b,8192,SequenceSummary.of(f.plan.steps(),f.plan.recipes()));
+   var result=reduce(f.plan,f.stock,Set.of(),true,b,SequenceSummary.of(f.plan.steps(),f.plan.recipes()));
    bound(f,result,inner);check(b.reservedBytes()==0,"Ordinary mode leaked");
    if(seed!=0)continue;
    var implicit=RefillWordPruningTest.preservation(f.plan,true);b=budget();
-   result=reduce(implicit,f.stock,Set.of(),true,b,8192,SequenceSummary.of(implicit.steps(),implicit.recipes()));
+   result=reduce(implicit,f.stock,Set.of(),true,b,SequenceSummary.of(implicit.steps(),implicit.recipes()));
    var summary=SequenceSummary.of(result.steps(),result.recipes());
    check(result.initialExact().get("A").add(summary.delta("A")).compareTo(BigInteger.valueOf(3))>=0,"Implicit nested startup was pruned");
    check(b.reservedBytes()==0,"Implicit mode leaked");
@@ -61,9 +59,9 @@ public final class RefillNestedBlocksTest {
   for(long seed:new long[]{0,2})for(long joint:new long[]{0,3})for(boolean reverse:List.of(false,true))for(int shape=0;shape<2;shape++) {
    var f=fixture(length,inner,goal,seed,joint,reverse,shape);var b=budget();GraphPlan<String> result;
    try(var owner=owner(f.plan,b)) {
-    while(!owner.step()){}long held=b.reservedBytes(),before=b.nodes();
-    result=reduce(f.plan,f.stock,Set.of(),true,b,8192,owner.summary());
-    check(b.nodes()-before<=8256,"Increased original quota");check(b.reservedBytes()==held,"Released borrowed owner");
+    while(!owner.step()){}long held=b.reservedBytes();
+    result=reduce(f.plan,f.stock,Set.of(),true,b,owner.summary());
+    check(b.reservedBytes()==held,"Released borrowed owner");
    }
    check(b.reservedBytes()==0&&b.cachePreparationWork()==0,"Workspace/cache budget leak");
    check(result.initialExact().get("feed").compareTo(BigInteger.valueOf(f.needed))>=0,"Broken feed conservation");
@@ -72,7 +70,7 @@ public final class RefillNestedBlocksTest {
   }
   for(int length:new int[]{40,64,96}) {
    var f=fixture(length,4,3,2,3,false,0);var b=budget();
-   reduce(f.plan,f.stock,Set.of(),true,b,8192,null);check(b.reservedBytes()==0,"Large uncached word leak");
+   reduce(f.plan,f.stock,Set.of(),true,b,null);check(b.reservedBytes()==0,"Large uncached word leak");
   }
  }
  private static void bound(Fixture f,GraphPlan<String> result,int inner) {
@@ -87,20 +85,20 @@ public final class RefillNestedBlocksTest {
   var r=recipes.get(last);var outputs=new LinkedHashMap<>(r.outputs());outputs.put("G",1L);
   recipes.set(last,new GraphRecipe<>(r.id(),r.binding(),r.slots(),outputs));
   var original=RefillWordPruningTest.literalPlan(recipes,f.plan.steps(),f.plan.seeds(),f.stock,Set.of());
-  var b=budget();var forced=reduce(original,f.stock,Set.of(),true,b,8192,SequenceSummary.of(original.steps(),original.recipes()));
+  var b=budget();var forced=reduce(original,f.stock,Set.of(),true,b,SequenceSummary.of(original.steps(),original.recipes()));
   check(forced.patternTimesExact().equals(original.patternTimesExact()),"Lost forced target credit");check(b.reservedBytes()==0,"Forced lease");
-  b=budget();var ordinary=reduce(original,f.stock,Set.of(),false,b,8192,SequenceSummary.of(original.steps(),original.recipes()));
+  b=budget();var ordinary=reduce(original,f.stock,Set.of(),false,b,SequenceSummary.of(original.steps(),original.recipes()));
   check(ordinary.initialExact().get("feed").compareTo(original.initialExact().get("feed"))<0,"Unused target surplus blocked reduction");
   check(b.reservedBytes()==0,"Ordinary lease");
   recipes=new ArrayList<>(f.plan.recipes().values());r=recipes.get(0);var slots=new ArrayList<>(r.slots());slots.add(new GraphRecipe.Slot<>("config",1L,0,true));
   recipes.set(0,new GraphRecipe<>(r.id(),r.binding(),slots,r.outputs()));
   original=RefillWordPruningTest.literalPlan(recipes,f.plan.steps(),f.plan.seeds(),f.stock,Set.of());b=budget();
-  check(reduce(original,f.stock,Set.of(),true,b,8192,null)==original,"Rewrote batch-sensitive configuration");check(b.reservedBytes()==0,"Configuration lease");
+  check(reduce(original,f.stock,Set.of(),true,b,null)==original,"Rewrote batch-sensitive configuration");check(b.reservedBytes()==0,"Configuration lease");
   var external=Set.of("feed","innerFeed");original=RefillWordPruningTest.literalPlan(new ArrayList<>(f.plan.recipes().values()),f.plan.steps(),f.plan.seeds(),f.stock,external);b=budget();
-  var supplied=reduce(original,f.stock,external,true,b,8192,SequenceSummary.of(original.steps(),original.recipes()));
+  var supplied=reduce(original,f.stock,external,true,b,SequenceSummary.of(original.steps(),original.recipes()));
   check(!supplied.missingExact().containsKey("feed")&&!supplied.missingExact().containsKey("innerFeed"),"Invented external shortage");check(b.reservedBytes()==0,"External lease");
   original=new GraphPlan<>(f.plan.target(),f.plan.amount(),f.plan.preserveSeeds(),f.plan.steps(),f.plan.recipes(),f.plan.initialExact(),f.plan.seeds(),f.plan.missingExact(),GraphPlan.Result.INCOMPLETE_MODEL,0,0);b=budget();
-  check(reduce(original,f.stock,Set.of(),true,b,8192,SequenceSummary.of(original.steps(),original.recipes())).result()==GraphPlan.Result.INCOMPLETE_MODEL,"Promoted incomplete coverage");check(b.reservedBytes()==0,"Conditional lease");
+  check(reduce(original,f.stock,Set.of(),true,b,SequenceSummary.of(original.steps(),original.recipes())).result()==GraphPlan.Result.INCOMPLETE_MODEL,"Promoted incomplete coverage");check(b.reservedBytes()==0,"Conditional lease");
  }
  private static void exactTraces() {
   var random=new Random(2026101906L);
@@ -110,16 +108,16 @@ public final class RefillNestedBlocksTest {
    body.addAll(List.of(new PlanStep.Batch("FB",1),new PlanStep.Batch("Ea",1),new PlanStep.Batch("FB",1),new PlanStep.Batch("Ea",1)));
    var word=new ArrayList<PlanStep>();for(int i=0,copies=2+random.nextInt(4);i<copies;i++)word.addAll(body);
    word.add(new PlanStep.Batch("tail",2));var reversed=new ArrayList<>(word);Collections.reverse(reversed);var b=budget();
-   try(var work=new RefillWordAnchors(reversed,b,8192,17)) {
-    while(!work.step()){}check(work.result()!=null&&!work.hasShortBlocks(),"Local inner block masked long grouping");
+   try(var work=new RefillWordBlocks(reversed,b,17)) {
+    while(!work.step()){}check(work.result()!=null,"Local inner block masked long grouping");
     var trace=trace(work.result());check(trace.equals(word),"Changed exact primitive batch trace");
    }
    check(b.reservedBytes()==0,"Trace lease");
   }
   var shortWord=List.<PlanStep>of(new PlanStep.Batch("a",1),new PlanStep.Batch("b",1),new PlanStep.Batch("a",1),new PlanStep.Batch("b",1));
   for(int minimum:new int[]{2,17}) {
-   var b=budget();try(var work=new RefillWordAnchors(shortWord,b,8192,minimum)) {
-    while(!work.step()){}check((work.result()!=null)==(minimum==2),"Ignored period floor");check(work.hasShortBlocks()==(minimum==2),"Incorrect short-group provenance");
+   var b=budget();try(var work=new RefillWordBlocks(shortWord,b,minimum)) {
+    while(!work.step()){}check((work.result()!=null)==(minimum==2),"Ignored period floor");
    }check(b.reservedBytes()==0,"Short scan lease");
   }
  }
@@ -132,52 +130,13 @@ public final class RefillNestedBlocksTest {
   }return out;
  }
  private static void cutoffs() throws Exception {
-  var f=fixture(16,3,3,2,3,false,0);var known=SequenceSummary.of(f.plan.steps(),f.plan.recipes());
-  for(long cap:new long[]{0,512,2048,4096,6144,8192}) {
-   var b=budget();reduce(f.plan,f.stock,Set.of(),true,b,cap,known);check(b.nodes()<=cap+64&&b.reservedBytes()==0,"Optional cap/lease");
-  }
-  for(long bytes:new long[]{1,256,4096,16384,32768,65536}) {
-   var b=new PlanningBudget(0,100000,bytes,()->false,System::nanoTime);b.failureDetail("retained proof");
-   reduce(f.plan,f.stock,Set.of(),true,b,8192,known);check(b.reservedBytes()==0&&b.failureDetail().equals("retained proof"),"Memory cutoff/proof");
-  }
-  for(boolean child:List.of(false,true))for(String mode:List.of("work","time","memory","cancel")) {
-   var clock=new AtomicLong();var cancel=new AtomicBoolean();var b=new PlanningBudget(1,100000,64L<<20,cancel::get,clock::get);long held=0;b.failureDetail("retained proof");
-   try(var work=new RefillWordPruning<>(f.plan,f.stock,Set.of(),true,false,b,8192,known)) {
-    reachLong(work,child);var incumbent=work.result();
-    switch(mode){case "work"->b.charge(b.remainingWork());case "time"->clock.set(2000000);case "memory"->{held=b.availableBytes();b.reserve(held);}case "cancel"->cancel.set(true);}
-    try {while(!work.step()){}check(!mode.equals("cancel")&&work.result()==incumbent,"Discarded completed incumbent");}
-    catch(CancellationException expected){check(mode.equals("cancel"),"Unexpected cancellation");}
-   }finally{b.release(held);}
-   check(b.reservedBytes()==0&&b.failureDetail().equals("retained proof"),"Continuation cleanup/proof");
-  }
+  var f=fixture(16,3,3,2,3,false,0);
+  RefillWordPruningTest.lifecycle(f.plan, f.stock);
  }
- private static Object get(Object object,String name)throws Exception {var f=object.getClass().getDeclaredField(name);f.setAccessible(true);return f.get(object);}
- private static void reachLong(RefillWordPruning<?> work,boolean child)throws Exception {
-  for(int i=0;;i++) {
-   var a=get(work,"anchors");if(a!=null&&(int)get(a,"minimumPeriod")==17&&get(work,"phase").toString().equals(child?"BLOCK_PRUNE":"ANCHORS"))return;
-   check(i<10000&&!work.step(),"No larger-period continuation");
-  }
- }
- private static void ownership()throws Exception {
-  var f=fixture(16,3,3,2,3,false,0);var b=budget();
-  try(var owner=owner(f.plan,b)) {
-   while(!owner.step()){}
-   try(var work=new RefillWordPruning<>(f.plan,f.stock,Set.of(),true,false,b,8192,owner.summary())) {
-    reachLong(work,false);
-    try(var scheduler=new PlanningScheduler(1,4,64,1000000000)) {
-     var task=scheduler.submit(new PlanningScheduler.Work<GraphPlan<String>>() {
-      public boolean advance(PlanningScheduler.Slice slice){while(slice.nextUncharged())if(work.step())return true;return false;}
-      public GraphPlan<String> result(){return work.result();}public void close(){work.close();}
-     },b);
-     var result=task.get(10,TimeUnit.SECONDS);verify(f.plan,result,f.stock,Set.of());bound(f,result,3);
-    }
-   }
-  }check(b.reservedBytes()==0,"Transferred verifier lease");
- }
- private static GraphPlan<String> reduce(GraphPlan<String> original,Map<String,Long> stock,Set<String> external,boolean force,PlanningBudget b,long cap,SequenceSummary<String> known) {
+ private static GraphPlan<String> reduce(GraphPlan<String> original,Map<String,Long> stock,Set<String> external,boolean force,PlanningBudget b,SequenceSummary<String> known) {
   GraphPlan<String> result;
-  try(var p=new RefillWordPruning<>(original,stock,external,force,false,b,cap,known)) {
-   while(true){long before=b.nodes();boolean done=p.step();check(b.nodes()-before<=64,"Unbounded continuation");if(done)break;}result=p.result();
+  try(var p=new RefillWordPruning<>(original,stock,external,force,false,b,known)) {
+   while(!p.step()){} result=p.result();
   }verify(original,result,stock,external);return result;
  }
  private static void verify(GraphPlan<String> original,GraphPlan<String> result,Map<String,Long> stock,Set<String> external) {

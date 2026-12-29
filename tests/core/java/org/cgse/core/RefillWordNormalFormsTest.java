@@ -10,7 +10,7 @@ import java.util.concurrent.atomic.*;
 public final class RefillWordNormalFormsTest {
     private static int checks;
     public static void main(String[] args) {
-        generated(); identities(); large(); cutoffs();
+        generated(); copiedTrees(); identities(); large(); cutoffs();
         System.out.println("RefillWordNormalFormsTest: assertions=" + checks);
     }
     private static void generated() {
@@ -22,6 +22,26 @@ public final class RefillWordNormalFormsTest {
             check(result != null, "Small normalization incomplete");
             check(traceWord(reverse).equals(traceWord(result)), "Changed dispatch trace");
         }
+    }
+    private static void copiedTrees() {
+        var random = new Random(2026101907L);
+        for (int test = 0; test < 160; test++) {
+            var word = new ArrayList<PlanStep>();
+            for (int i = 0; i < 12; i++) {
+                var tree = tree(random, 4); word.add(tree); word.add(copy(tree));
+                if (random.nextBoolean()) word.add(tree);
+            }
+            Collections.shuffle(word, random);
+            var result = run(word, 100000, 64L << 20);
+            check(result != null && traceWord(result).equals(traceWord(word)), "Changed copied structure");
+        }
+    }
+    private static PlanStep copy(PlanStep p) {
+        if (p instanceof PlanStep.Batch b) return new PlanStep.Batch(b.recipe(), b.runs());
+        if (p instanceof PlanStep.Repeat r) return new PlanStep.Repeat(copy(r.body()), r.times());
+        var children = new ArrayList<PlanStep>();
+        for (var child : ((PlanStep.Sequence) p).children()) children.add(copy(child));
+        return new PlanStep.Sequence(children);
     }
     private static PlanStep tree(Random r, int depth) {
         int kind = depth == 0 ? 0 : r.nextInt(3);
@@ -76,7 +96,9 @@ public final class RefillWordNormalFormsTest {
         result = run(List.of(deep, flat), 100000, 64L << 20);
         check(result != null && result.get(0) == result.get(1), "Deep identity used recursive stack");
         var children = new ArrayList<PlanStep>(); for (int i = 0; i < 16384; i++) children.add(flat);
-        check(run(List.of(new PlanStep.Sequence(children)), 100000, 64L << 20) == null, "Unbounded wide workspace");
+        result = run(List.of(new PlanStep.Sequence(children)), 100000, 64L << 20);
+        check(result != null && result.equals(children), "Truncated a wide execution trace");
+        check(run(List.of(new PlanStep.Sequence(children)), 100000, 8192) == null, "Ignored memory limit");
     }
     static List<PlanStep> sample() {
         var word = new ArrayList<PlanStep>();
@@ -84,12 +106,12 @@ public final class RefillWordNormalFormsTest {
         return word;
     }
     private static void cutoffs() {
-        for (long cap : new long[]{0, 1, 31, 63, 64, 65, 128, 512}) check(run(sample(), cap, 64L << 20) == null, "Published partial normalization");
-        for (long bytes : new long[]{1, 8191, 8192, 16384, 65536}) check(run(sample(), 100000, bytes) == null, "Exceeded private memory share");
+        for (long cap : new long[]{1, 31, 63, 64, 65, 128, 512}) check(run(sample(), cap, 64L << 20) == null, "Published partial normalization");
+        for (long bytes : new long[]{1, 8191, 8192, 16384}) check(run(sample(), 100000, bytes) == null, "Exceeded memory limit");
         for (String mode : List.of("work", "time", "memory", "cancel")) {
             var clock = new AtomicLong(); var cancelled = new AtomicBoolean();
             var b = new PlanningBudget(1, 100000, 64L << 20, cancelled::get, clock::get); long held = 0; b.failureDetail("proof");
-            try (var work = new RefillWordNormalForms(sample(), b, 200000)) {
+            try (var work = new RefillWordNormalForms(sample(), b)) {
                 check(!work.step() && work.result() == null, "Unexpected early result");
                 switch (mode) {
                     case "work" -> b.charge(b.remainingWork());
@@ -97,7 +119,7 @@ public final class RefillWordNormalFormsTest {
                     case "memory" -> { held = b.availableBytes(); b.reserve(held); }
                     case "cancel" -> cancelled.set(true);
                 }
-                try { check(work.step() && mode.equals("memory"), "Ignored boundary"); }
+                try { while (!work.step()) {} check(mode.equals("memory"), "Ignored boundary"); }
                 catch (PlanningBudget.Exhausted expected) { check(mode.equals("work") || mode.equals("time"), "Unexpected exhaustion"); }
                 catch (CancellationException expected) { check(mode.equals("cancel"), "Unexpected cancellation"); }
                 check(work.result() == null, "Published incomplete normalization");
@@ -107,13 +129,16 @@ public final class RefillWordNormalFormsTest {
         }
     }
     private static List<PlanStep> run(List<PlanStep> input, long cap, long bytes) {
-        var b = new PlanningBudget(0, 1000000, bytes, () -> false, System::nanoTime); List<PlanStep> result;
-        var work = new RefillWordNormalForms(input, b, cap);
+        var b = new PlanningBudget(0, cap, bytes, () -> false, System::nanoTime); List<PlanStep> result;
+        var work = new RefillWordNormalForms(input, b);
         try {
-            while (true) { long before = b.nodes(); boolean done = work.step(); check(b.nodes() - before <= 64, "Unbounded turn"); if (done) break; }
+            try { while (!work.step()) {} }
+            catch (PlanningBudget.Exhausted stop) {
+                check(stop.limit() == PlanningBudget.Limit.SEARCH_LIMIT && work.result() == null, "Unverified partial result");
+            }
             result = work.result();
-            check(b.nodes() <= cap && b.peakBytes() <= Math.min(262144, bytes / 16), "Exceeded optional allowance");
-            check(b.reservedBytes() == (work.changed() && result != null ? 32L * result.size() : 0), "Retained traversal scratch");
+            check(b.peakBytes() <= bytes, "Exceeded request memory");
+            if (result != null) check(b.reservedBytes() <= 32L * result.size(), "Retained traversal scratch");
         } finally { work.close(); work.close(); }
         check(b.reservedBytes() == 0 && b.cachePreparationWork() == 0, "Workspace/account leak"); return result;
     }

@@ -4,17 +4,10 @@ package org.cgse.core;
 
 import java.math.BigInteger;
 import java.util.*;
-import java.util.concurrent.*;
-import java.util.concurrent.atomic.*;
 
 /** Exact trace, conservation and incumbent-lifecycle checks for long tandem hints. */
 public final class RefillWordAnchorsTest {
     private static int checks;
-    private static final java.lang.reflect.Field PHASE;
-    static {
-        try { PHASE = RefillWordPruning.class.getDeclaredField("phase"); PHASE.setAccessible(true); }
-        catch (ReflectiveOperationException e) { throw new ExceptionInInitializerError(e); }
-    }
     record Fixture(List<GraphRecipe<String>> recipes, GraphPlan<String> plan, Map<String, Long> stock, long needed) {}
     static Fixture fixture(int length, long goal, long seed, long joint, boolean reverse, int shape) {
         return fixture(length, goal, seed, joint, reverse, shape, true);
@@ -48,7 +41,7 @@ public final class RefillWordAnchorsTest {
         return new Fixture(recipes, plan, stock, needed);
     }
     public static void main(String[] args) throws Exception {
-        families(false); families(true); implicitStartup(); contracts(); traces(); opaque(); limits(); ownership();
+        families(false); families(true); implicitStartup(); contracts(); traces(); opaque(); limits();
         System.out.println("RefillWordAnchorsTest: assertions=" + checks);
     }
     private static void families(boolean preserve) {
@@ -58,18 +51,18 @@ public final class RefillWordAnchorsTest {
             var b = budget(100_000); GraphPlan<String> result;
             // A real verifier owns the borrowed vectors throughout child work.
             try (var owner = owner(f.plan, b)) {
-                while (!owner.step()) {} long start = b.nodes();
-                try (var work = new RefillWordPruning<>(f.plan, f.stock, Set.of(), true, false, b, 8192, owner.summary())) {
+                while (!owner.step()) {} long held = b.reservedBytes();
+                try (var work = new RefillWordPruning<>(f.plan, f.stock, Set.of(), true, false, b, owner.summary())) {
                     while (!work.step()) {} result = work.result();
                 }
-                check(b.nodes() - start <= 8256, "Exceeded existing optional quota");
+                check(b.reservedBytes() == held, "Released borrowed verifier");
             }
             check(b.reservedBytes() == 0, "Borrowed fold leaked"); verify(f, result);
             check(result.initialExact().get("feed").equals(BigInteger.valueOf(f.needed)), "Missed feed conservation bound");
             for (int i = 0; i < length; i++) check(result.patternTimesExact().get("r" + i).equals(BigInteger.valueOf(f.needed)), "Split ordered loop");
         }
         // Exercise the shared production refinement entry, including a finite
-        // upstream chain for feed. Its work-scaled allowance remains unchanged.
+        // upstream chain for feed.
         for (int length : new int[] {17, 24, 32}) {
             var f = fixture(length, 1, 0, 0, false, 0, preserve); var recipes = new ArrayList<>(f.recipes);
             for (int i = 0; i < 16; i++) recipes.add(MissingMaterialExpansionTest.recipe("feed" + i,
@@ -130,7 +123,7 @@ public final class RefillWordAnchorsTest {
         var b = budget(100_000); GraphPlan<String> result;
         try (var owner = owner(original, b)) {
             while (!owner.step()) {}
-            try (var work = new RefillWordPruning<>(original, stock, external, force, false, b, 8192, owner.summary())) {
+            try (var work = new RefillWordPruning<>(original, stock, external, force, false, b, owner.summary())) {
                 while (!work.step()) {} result = work.result();
             }
         }
@@ -173,7 +166,7 @@ public final class RefillWordAnchorsTest {
     }
     private static void regroup(List<PlanStep> flat, Set<PlanStep> opaque, boolean mustGroup) {
         var reverse = new ArrayList<>(flat); Collections.reverse(reverse); var b = budget(100_000);
-        try (var work = new RefillWordAnchors(reverse, b, 8192)) {
+        try (var work = new RefillWordBlocks(reverse, b, 2)) {
             while (!work.step()) {}
             if (mustGroup) check(work.result() != null, "Failed long tandem recognition");
             if (work.result() != null) {
@@ -197,55 +190,9 @@ public final class RefillWordAnchorsTest {
         return PlanVerification.refill(new GraphPlan<>(p.target(), p.amount(), p.preserveSeeds(), p.steps(), p.recipes(),
                 p.initialExact(), p.seeds(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0), b);
     }
-    private static String phase(RefillWordPruning<?> work) {
-        try { return PHASE.get(work).toString(); } catch (IllegalAccessException e) { throw new AssertionError(e); }
-    }
-    private static void reach(RefillWordPruning<?> work, String at) {
-        for (int i = 0; !phase(work).equals(at); i++) check(i < 10_000 && !work.step(), "No suspended " + at);
-    }
-    private static void limits() {
+    private static void limits() throws Exception {
         var f = fixture(24, 1, 0, 0, false, 0);
-        for (String at : List.of("ANCHORS", "BLOCK_PRUNE")) for (String mode : List.of("work", "time", "memory", "cancel")) {
-            var clock = new AtomicLong(); var cancel = new AtomicBoolean();
-            var b = new PlanningBudget(1, 100_000, 8L << 20, cancel::get, clock::get); b.failureDetail("retained proof"); long held = 0;
-            try (var work = new RefillWordPruning<>(f.plan, f.stock, Set.of(), true, false, b, 8192, SequenceSummary.of(f.plan.steps(), f.plan.recipes()))) {
-                reach(work, at); var retained = work.result();
-                switch (mode) {
-                    case "work" -> b.charge(b.remainingWork());
-                    case "time" -> clock.set(2_000_000);
-                    case "memory" -> { held = b.availableBytes(); b.reserve(held); }
-                    case "cancel" -> cancel.set(true);
-                }
-                try { while (!work.step()) {} check(!mode.equals("cancel") && work.result() == retained, "Discarded incumbent"); }
-                catch (CancellationException expected) { check(mode.equals("cancel"), "Unexpected cancellation"); }
-                finally { b.release(held); }
-            }
-            check(b.reservedBytes() == 0 && b.failureDetail().equals("retained proof"), "Limit cleanup changed proof/accounting");
-        }
-        for (long cap : new long[] {0, 64, 512, 1024, 2048, 3072, 4096, 8192}) {
-            var b = budget(100_000);
-            try (var work = new RefillWordPruning<>(f.plan, f.stock, Set.of(), true, false, b, cap)) { while (!work.step()) {} verify(f, work.result()); }
-            check(b.nodes() <= cap + 64 && b.reservedBytes() == 0, "Optional quota/reset changed");
-        }
-    }
-    private static void ownership() throws Exception {
-        var f = fixture(24, 1, 0, 0, false, 0); var b = budget(100_000);
-        try (var owner = owner(f.plan, b)) {
-            while (!owner.step()) {}
-            try (var work = new RefillWordPruning<>(f.plan, f.stock, Set.of(), true, false, b, 8192, owner.summary())) {
-                reach(work, "ANCHORS");
-                try (var scheduler = new PlanningScheduler(1, 4, 64, 1_000_000_000)) {
-                    var future = scheduler.submit(new PlanningScheduler.Work<GraphPlan<String>>() {
-                        public boolean advance(PlanningScheduler.Slice slice) { while (slice.nextUncharged()) if (work.step()) return true; return false; }
-                        public GraphPlan<String> result() { return work.result(); }
-                        public void close() { work.close(); }
-                    }, b);
-                    var p = future.get(10, TimeUnit.SECONDS); verify(f, p);
-                    check(p.initialExact().get("feed").equals(BigInteger.valueOf(f.needed)), "Lost scheduled refinement");
-                }
-            }
-        }
-        check(b.reservedBytes() == 0, "Transferred borrowed fold leaked");
+        RefillWordPruningTest.lifecycle(f.plan, f.stock);
     }
     private static void verify(Fixture f, GraphPlan<String> result) {
         RefillWordPruningTest.literalVerify(result, f.stock, Set.of());

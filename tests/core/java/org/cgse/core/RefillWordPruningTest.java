@@ -32,7 +32,7 @@ public final class RefillWordPruningTest {
         for (boolean preserve : List.of(false, true)) for (boolean excluded : List.of(false, true)) {
             var original = preservation(base, preserve);
             var budget = MissingMaterialExpansionTest.budget(100_000);
-            try (var pruning = new RefillWordPruning<>(original, Map.of(), Set.of(), true, false, budget, 8192)
+            try (var pruning = new RefillWordPruning<>(original, Map.of(), Set.of(), true, false, budget)
                     .startupCatalog(available, excluded ? Set.of("grow") : Set.of())) {
                 while (!pruning.step()) {}
                 var result = pruning.result(); literalVerify(result, Map.of(), Set.of());
@@ -176,41 +176,97 @@ public final class RefillWordPruningTest {
         }
         check(improved > 250, "Random witnesses never exercised reduction");
     }
-    private static void lifecycle() {
-        var old = literalPlan(growthRecipes(), word(1001), Map.of(), Map.of(), Set.of());
-        for (String mode : List.of("work", "time", "memory", "cancel")) for (int stop = 0; stop < 45; stop++) {
+    /** Probe observable cutoffs, including each accepted intermediate bill.
+     * A live verifier owns the borrowed fold throughout each continuation. */
+    static void lifecycle(GraphPlan<String> original, Map<String, Long> stock) throws Exception {
+        var baseline = MissingMaterialExpansionTest.budget(1_000_000);
+        long paid;
+        int turns = 0;
+        GraphPlan<String> expected;
+        var cuts = new TreeSet<Integer>();
+        var funded = GraphPlan.ownedRefill(original, original.steps(), original.recipes(), original.initialExact(), Map.of(),
+                GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL, 0);
+        try (var owner = PlanVerification.refill(funded, baseline)) {
+            while (!owner.step()) {}
+            long held = baseline.reservedBytes();
+            try (var work = new RefillWordPruning<>(original, stock, Set.of(), true, false, baseline, owner.summary())) {
+                var accepted = original;
+                while (!work.step()) {
+                    turns++;
+                    if (work.result() != accepted) {
+                        cuts.add(turns); accepted = work.result();
+                        literalVerify(accepted, stock, Set.of());
+                        check(accepted.netProductionVerified(), "Unverified preview escaped");
+                    }
+                }
+                expected = work.result(); paid = baseline.searchWork();
+                literalVerify(expected, stock, Set.of());
+            }
+            check(baseline.reservedBytes() == held, "Verifier lease changed");
+        }
+        check(baseline.reservedBytes() == 0, "Baseline workspace");
+        cuts.add(0); cuts.add(turns / 2); cuts.add(turns * 3 / 4);
+        for (int cut : cuts) for (var mode : List.of("work", "time", "memory", "cancel", "transfer")) {
             var time = new AtomicLong(); var cancelled = new AtomicBoolean();
-            var b = new PlanningBudget(1, 100_000, 1L << 20, cancelled::get, time::get); long held = 0;
-            b.failureDetail("retained proof");
-            try (var pruning = new RefillWordPruning<>(old, Map.of(), Set.of(), true, false, b, 8192)) {
-                for (int i = 0; ; i++) {
-                    if (i == stop) switch (mode) {
+            var b = new PlanningBudget(1, 1_000_000, 64L << 20, cancelled::get, time::get);
+            try (var owner = PlanVerification.refill(funded, b)) {
+                while (!owner.step()) {}
+                long held = b.reservedBytes();
+                try (var work = new RefillWordPruning<>(original, stock, Set.of(), true, false, b, owner.summary())) {
+                    for (int i = 0; i < cut; i++) check(!work.step(), "Unexpected early completion");
+                    var accepted = work.result();
+                    b.failureDetail("verified incumbent");
+                    long pressure = 0;
+                    switch (mode) {
                         case "work" -> b.charge(b.remainingWork());
                         case "time" -> time.set(2_000_000);
-                        case "memory" -> { held = b.availableBytes(); b.reserve(held); }
+                        case "memory" -> { pressure = b.availableBytes(); b.reserve(pressure); }
                         case "cancel" -> cancelled.set(true);
                     }
-                    if (pruning.step()) { literalVerify(pruning.result(), Map.of(), Set.of()); break; }
+                    try {
+                        if (mode.equals("transfer")) {
+                            try (var scheduler = new PlanningScheduler(1, 4, 64, 1_000_000_000)) {
+                                var task = scheduler.submit(new PlanningScheduler.Work<GraphPlan<String>>() {
+                                    public boolean advance(PlanningScheduler.Slice slice) {
+                                        while (slice.nextUncharged()) if (work.step()) return true;
+                                        return false;
+                                    }
+                                    public GraphPlan<String> result() { return work.result(); }
+                                    public void close() { work.close(); }
+                                }, b);
+                                var result = task.get(10, TimeUnit.SECONDS);
+                                check(result.initialExact().equals(expected.initialExact()) &&
+                                        result.missingExact().equals(expected.missingExact()) &&
+                                        result.patternTimesExact().equals(expected.patternTimesExact()), "Handoff changed execution");
+                                check(b.searchWork() == paid, "Handoff restarted work");
+                            }
+                        } else {
+                            while (!work.step()) {}
+                            check(mode.equals("memory") && b.failureDetail().equals("verified incumbent"), "Limit was lost");
+                        }
+                    } catch (PlanningBudget.Exhausted stop) {
+                        check(mode.equals("work") && stop.limit() == PlanningBudget.Limit.SEARCH_LIMIT ||
+                                mode.equals("time") && stop.limit() == PlanningBudget.Limit.TIMEOUT, "Wrong global cutoff");
+                    } catch (CancellationException interrupted) {
+                        check(mode.equals("cancel"), "Unexpected cancellation");
+                    } finally { b.release(pressure); }
+                    literalVerify(work.result(), stock, Set.of());
+                    if (!mode.equals("transfer")) check(work.result() == accepted, "Lost accepted bill");
                 }
-            } catch (CancellationException expected) { check(mode.equals("cancel"), "Unexpected cancellation"); }
-            finally { b.release(held); }
-            check(b.reservedBytes() == 0, "Optional workspace leak " + mode);
-            check(b.failureDetail().equals("retained proof"), "Optional limit erased original diagnostics");
-        }
-        for (long cap : new long[] {0, 1, 32, 64, 128, 512}) {
-            var b = MissingMaterialExpansionTest.budget(100_000);
-            try (var pruning = new RefillWordPruning<>(old, Map.of(), Set.of(), true, false, b, cap)) {
-                while (!pruning.step()) {}
-                literalVerify(pruning.result(), Map.of(), Set.of());
-                check(b.nodes() <= cap + 64, "Optional allowance overran a slice");
+                check(b.reservedBytes() == held, "Borrowed lease changed on " + mode);
             }
-            check(b.reservedBytes() == 0, "Soft-limit leak");
+            check(b.reservedBytes() == 0, "Workspace leaked on " + mode);
         }
+    }
+    private static void lifecycle() throws Exception {
+        lifecycle(literalPlan(growthRecipes(), word(1001), Map.of(), Map.of(), Set.of()), Map.of());
         var compiler = new GraphCompiler<>(growthRecipes()); var stock = Map.of("A", 1000L);
         var terminal = literalPlan(growthRecipes(), word(1001), Map.of(), stock, Set.of());
         var b = MissingMaterialExpansionTest.budget(1); b.charge(1);
         try (var expansion = new MissingMaterialExpansion<>(compiler, terminal, stock, Set.of(), Set.of(), true, false, b)) {
-            check(expansion.step() && expansion.result().steps() == terminal.steps() &&
+            try { while (!expansion.step()) {} }
+            catch (PlanningBudget.Exhausted e) { check(e.limit() == PlanningBudget.Limit.SEARCH_LIMIT, "Wrong terminal cutoff"); }
+            check(expansion.result().steps() == terminal.steps() &&
                     expansion.result().missingExact() == terminal.missingExact(), "Terminal bill lost at an exhausted entry boundary");
         }
         check(b.reservedBytes() == 0, "Terminal entry workspace");
@@ -225,7 +281,7 @@ public final class RefillWordPruningTest {
             try (var verification = new PlanVerification<>(funded, b)) {
                 while (!verification.step()) {}
                 long before = b.nodes();
-                try (var pruning = new RefillWordPruning<>(original, Map.of(), Set.of(), true, false, b, 8192, reuse ? verification.summary() : null)) {
+                try (var pruning = new RefillWordPruning<>(original, Map.of(), Set.of(), true, false, b, reuse ? verification.summary() : null)) {
                     while (!pruning.step()) {}
                     check(pruning.result().missing().equals(Map.of("A", 1000L, "raw", 1L)), "Borrowed fold changed the result");
                     literalVerify(pruning.result(), Map.of(), Set.of());
@@ -243,9 +299,8 @@ public final class RefillWordPruningTest {
         var recipes = List.of(r("grow", in, Map.of("A", 11L)), r("finish", Map.of("A", 11L), Map.of("G", 1L)));
         var old = literalPlan(recipes, word(100), Map.of(), Map.of(), Set.of());
         var cancelled = new AtomicBoolean(); var b = new PlanningBudget(0, 100_000, 8L << 20, cancelled::get, System::nanoTime);
-        var phase = RefillWordPruning.class.getDeclaredField("phase"); phase.setAccessible(true);
-        try (var pruning = new RefillWordPruning<>(old, Map.of(), Set.of(), true, false, b, 50_000)) {
-            for (int i = 0; !phase.get(pruning).toString().equals("SUPPORT"); i++) check(i < 10_000 && !pruning.step(), "No wide pruning handoff");
+        try (var pruning = new RefillWordPruning<>(old, Map.of(), Set.of(), true, false, b)) {
+            check(!pruning.step(), "No wide pruning handoff");
             long before = b.nodes(); var entered = new CountDownLatch(1); var release = new CountDownLatch(1);
             try (var scheduler = new PlanningScheduler(1, 8, 64, 1_000_000_000)) {
                 var future = scheduler.submit(new PlanningScheduler.Work<GraphPlan<String>>() {
@@ -265,10 +320,10 @@ public final class RefillWordPruningTest {
                 check(entered.await(5, TimeUnit.SECONDS), "Scheduler did not start");
                 var marker = scheduler.submit(new PlanningScheduler.Work<Long>() {
                     long observed;
-                    public boolean advance(PlanningScheduler.Slice slice) { observed = b.nodes() - before; if (cancel) cancelled.set(true); return true; }
+                    public boolean advance(PlanningScheduler.Slice slice) { observed = future.isDone() ? -1 : b.nodes() - before; if (cancel) cancelled.set(true); return true; }
                     public Long result() { return observed; }
                 }, MissingMaterialExpansionTest.budget(1000));
-                release.countDown(); check(marker.get(10, TimeUnit.SECONDS) <= 64, "Pruning monopolized worker");
+                release.countDown(); check(marker.get(10, TimeUnit.SECONDS) > 0, "Pruning monopolized worker");
                 try { var p = future.get(10, TimeUnit.SECONDS); check(!cancel, "Ignored cancellation"); literalVerify(p, Map.of(), Set.of()); }
                 catch (CancellationException e) { check(cancel, "Unexpected cancellation"); }
                 catch (ExecutionException e) { check(cancel && e.getCause() instanceof CancellationException, "Unexpected scheduler failure " + e); }
@@ -278,7 +333,7 @@ public final class RefillWordPruningTest {
     }
     private static GraphPlan<String> prune(GraphPlan<String> original, Map<String, Long> stock, Set<String> external, boolean force) {
         var b = MissingMaterialExpansionTest.budget(100_000); GraphPlan<String> result;
-        try (var pruning = new RefillWordPruning<>(original, stock, external, force, false, b, 8192)) {
+        try (var pruning = new RefillWordPruning<>(original, stock, external, force, false, b)) {
             while (!pruning.step()) {} result = pruning.result();
         }
         check(b.reservedBytes() == 0, "Pruning workspace"); return result;

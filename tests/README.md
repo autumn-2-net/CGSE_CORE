@@ -251,41 +251,25 @@ It also checks summary-only metadata access, the 256-step boundary, work/time/
 cancellation cleanup and scheduler ownership transfer. Discovery includes it
 automatically with the other core programs.
 
-`RefillWordAnchorsTest` guards the optional long-period continuation after an
-unsuccessful short-block scan. It checks primitive execution and feed conservation
-for long growth loops, tool/seed/coproduct contracts, nested words and expanded
-prefixes. Exact batch traces cover collisions, zero counts, unmatched separators
-and opaque deep repeats. Budget exits retain the incumbent; real scheduler
-handoff checks borrowed-summary ownership. It is discovered automatically.
+`RefillBlockIndexTest` compares period, position and copy selection against a
+literal scan. Cases include colliding recipe names, zero runs, long periods,
+nested atoms, mismatched nearer occurrences and exact work and memory limits.
+`RefillWordSpansTest` verifies that nonadjacent matches preserve every gap.
+`RefillWordNormalFormsTest` and `RefillUnitPeriodsTest` check the ordered batch
+trace under reassociation, singleton wrappers and huge nested repeats.
 
-`RefillShortBlockHintTest` compares the optional negative structural certificate
-with the exact short-block recognizer, including distance16/17, recipe/count
-collisions, deep opaque identities and bounded index ownership.
-`RefillCursorSchedulingTest` checks 224 loop/nesting variants against independent
-primitive replay and feed conservation, plus larger/irregular words, exact ports,
-mixed units, 2048-work handoff boundaries and interruption cleanup. It charges
-the actual owning verifier, limits each cooperative turn and preserves the
-existing pruning allowance. Both are discovered as core programs automatically.
+`RefillWordBlocksTest`, `RefillWordAnchorsTest`, `RefillNestedBlocksTest`,
+`RefillCompositeWordTest`, `RefillNormalizedWordTest` and
+`RefillAcceptedPeriodsTest` check physical replay and feed conservation across
+flat, segmented, nested and separated loops. Their fixtures also cover forced
+output, external supplies, seed retention, fixed configuration pushes, startup
+catalogs, expanded prefixes and incomplete model scope.
 
-`RefillNestedBlocksTest` covers 384 nested-loop variants where necessary short
-rounds used to suppress an outer reduction. Independent feed bounds and primitive
-replay require completion within the unchanged 8192 allowance, with real verifier
-ownership. Force/seed/tool/configuration/coverage contracts, exact long-period
-traces, limits and worker transfer stay checked. `RefillBlockWindowTest` compares
-1840 indexed/unindexed words for identical grouping, including ring boundaries,
-collisions, repeated occurrences and zero/long counts. Deep opaque identities,
-memory refusal/pressure and interruptions cover optional-index ownership. Both
-programs are discovered automatically; no central test list is required.
-
-`RefillCompositeWordTest` adds 768 segmented-loop variants with equal but
-independently allocated execution nodes, plus 96 normal expanded-prefix cases.
-Primitive replay and scoped feed bounds cover both admission and structural
-identity, using the existing quality allowance and a charged owning verifier.
-Force/configuration/external/coverage contracts, interruptions and worker
-handoff remain explicit. `RefillWordShapesTest` independently compares exact
-AST identity classes and checks collisions, dispatch boundaries, huge counts,
-deep/wide words, per-turn work and optional-workspace refusal/release. Both
-programs are discovered automatically by the standard suite.
+`RefillWordPruningTest` exercises interruptions at observable intermediate
+bills and transfers live verifiers between workers. `RefillPruningRetentionTest`
+checks publication at successive request limits. `RefillCursorSchedulingTest`,
+`RefillUnitTraversalTest` and `RefillCycleStructureTest` exercise wide, repeated
+and irregular ports, budget exits, cancellation and workspace release.
 
 `RequestCoverageTest` keeps incomplete candidate/state domains distinct from
 complete infeasibility, including retained smaller requests and direct emission.

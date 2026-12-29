@@ -69,7 +69,8 @@ public final class RefillUnitPeriodsTest {
         check(result != null, "Unfolded enormous repeat counts");
         check(counts(unit).equals(counts(result)), "Overflow in symbolic dispatch multiplicities");
         for (int i = 0; i < 20000; i++) unit = new PlanStep.Repeat(unit, 1);
-        check(run(List.of(unit), unit, 100000, 64L << 20) == null, "Unbounded wrapper workspace");
+        check(run(List.of(unit), unit, 100000, 64L << 20) != null, "Dropped a deep, affordable period");
+        check(run(List.of(unit), unit, 100000, 8192) == null, "Exceeded wrapper memory");
     }
     private static Map<String, BigInteger> counts(PlanStep p) {
         if (p instanceof PlanStep.Batch b) return Map.of(b.recipe() + "=" + b.runs(), BigInteger.ONE);
@@ -80,12 +81,12 @@ public final class RefillUnitPeriodsTest {
     }
     private static void cutoffs() {
         var atom = repeated(32, 4, 20); var reverse = List.of(atom);
-        for (long cap : new long[]{0, 1, 31, 63, 64, 65, 128, 512}) check(run(reverse, atom, cap, 64L << 20) == null, "Published partial factorization");
-        for (long bytes : new long[]{1, 4096, 8192, 16384}) check(run(reverse, atom, 100000, bytes) == null, "Ignored optional memory share");
+        for (long cap : new long[]{1, 31, 63, 64, 65, 128, 512}) check(run(reverse, atom, cap, 64L << 20) == null, "Published partial factorization");
+        for (long bytes : new long[]{1, 4096, 8192, 16384}) check(run(reverse, atom, 100000, bytes) == null, "Ignored memory limit");
         for (String mode : List.of("work", "time", "memory", "cancel")) {
             var clock = new AtomicLong(); var cancelled = new AtomicBoolean();
             var b = new PlanningBudget(1, 100000, 64L << 20, cancelled::get, clock::get); long held = 0; b.failureDetail("proof");
-            try (var work = new RefillUnitPeriods(reverse, atom, b, 200000)) {
+            try (var work = new RefillUnitPeriods(reverse, atom, b)) {
                 check(!work.step() && work.result() == null, "Early factorization");
                 switch (mode) {
                     case "work" -> b.charge(b.remainingWork());
@@ -103,11 +104,14 @@ public final class RefillUnitPeriodsTest {
         }
     }
     private static PlanStep run(List<PlanStep> reverse, PlanStep selected, long cap, long bytes) {
-        var b = new PlanningBudget(0, 1000000, bytes, () -> false, System::nanoTime); PlanStep result;
-        var work = new RefillUnitPeriods(reverse, selected, b, cap);
+        var b = new PlanningBudget(0, cap, bytes, () -> false, System::nanoTime); PlanStep result;
+        var work = new RefillUnitPeriods(reverse, selected, b);
         try {
-            while (true) { long before = b.nodes(); boolean done = work.step(); check(b.nodes() - before <= 64, "Unbounded period turn"); if (done) break; }
-            result = work.result(); check(b.nodes() <= cap, "Exceeded local allowance");
+            try { while (!work.step()) {} }
+            catch (PlanningBudget.Exhausted stop) {
+                check(stop.limit() == PlanningBudget.Limit.SEARCH_LIMIT && work.result() == null, "Unverified partial period");
+            }
+            result = work.result();
         } finally { work.close(); work.close(); }
         check(b.reservedBytes() == 0 && b.cachePreparationWork() == 0, "Period workspace/account leak"); return result;
     }
