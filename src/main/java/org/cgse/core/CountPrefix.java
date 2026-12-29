@@ -120,7 +120,7 @@ final class CountPrefix<K> implements AutoCloseable {
     static <K> CountPrefix<K> fromGoals(GraphCompiler<K> compiler, GraphPlan<K> boundary, Map<K, Long> stock,
                                                      Set<K> external, Set<String> excluded, boolean force, PlanningBudget budget) {
         BigInteger production = force ? BigInteger.valueOf(boundary.amount()) : BigInteger.ZERO;
-        var work = new CountPrefix<>(compiler, boundary, stock, external, excluded, force, force, budget, false, null, production);
+        var work = new CountPrefix<>(compiler, boundary, stock, external, excluded, force, false, budget, false, null, production);
         work.goalConstruction = true;
         return work;
     }

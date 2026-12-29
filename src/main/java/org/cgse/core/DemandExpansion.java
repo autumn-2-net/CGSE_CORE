@@ -15,7 +15,7 @@ final class DemandExpansion<K> implements AutoCloseable {
     private final Map<String, GraphRecipe<K>> recipes;
     private final Map<K, List<GraphRecipe<K>>> producers = new HashMap<>();
     private final Map<K, BigInteger> held;
-    private final Map<K, BigInteger> goals;
+    private Map<K, BigInteger> goals;
     private final PlanningBudget budget;
     private final Iterator<GraphRecipe<K>> indexing;
     private final Deque<Frame> frames = new ArrayDeque<>();
@@ -445,6 +445,23 @@ final class DemandExpansion<K> implements AutoCloseable {
 
     PlanStep result() {
         return result;
+    }
+
+    /** A delivered word may have spent part of the circulating stock.
+     * Continue from its actual marking for a tighter final requirement.
+     * The earlier immutable word stays valid under its own contract.
+     */
+    boolean replenish(K key, BigInteger retained) {
+        if (result == null || external.contains(key) || retained.compareTo(amount(key)) <= 0 ||
+                retained.compareTo(goals.getOrDefault(key, BigInteger.ZERO)) <= 0 ||
+                !producers.containsKey(key)) return false;
+        reserve(160L + 64L * goals.size());
+        goals = new LinkedHashMap<>(goals);
+        goals.put(key, retained);
+        roots.reset();
+        observe(key);
+        result = null;
+        return true;
     }
 
     @Override public void close() {

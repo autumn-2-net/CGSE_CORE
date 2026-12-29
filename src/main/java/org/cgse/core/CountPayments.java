@@ -75,7 +75,7 @@ final class CountPayments<K> implements AutoCloseable {
             Map<K, Long> stock, Set<K> external, Map<K, Long> seeds, Set<String> excluded,
             boolean preserve, boolean force, PlanningBudget budget) {
         var prefix = CountPrefix.fromRequest(compiler, target, amount, stock, external, seeds, excluded, preserve, force, budget);
-        return new CountPayments<>(compiler, prefix, stock, external, excluded, force, force, budget);
+        return new CountPayments<>(compiler, prefix, stock, external, excluded, force, false, budget);
     }
 
     static <K> boolean needed(GraphCompiler<K> compiler, GraphPlan<K> plan, boolean sources) {
@@ -311,6 +311,11 @@ final class CountPayments<K> implements AutoCloseable {
 
     private void adjust(GraphPlan<K> paid, Task origin) {
         if (minimum || paid.feasible()) return;
+        if (origin == Task.MASKS || origin == Task.ENTRY || origin == Task.BALANCE) {
+            add(Task.PRUNE, paid);
+            reorder(paid);
+            return;
+        }
         if (origin == null || origin == Task.FRESH || origin == Task.MIX) {
             add(Task.PRUNE, paid);
         } else if (origin != Task.PRUNE && origin != Task.TRANSFER) return;
@@ -489,11 +494,6 @@ final class CountPayments<K> implements AutoCloseable {
                     if (!fresh.step()) return false;
                     var replacement = fresh.result();
                     if (replacement == null) return true;
-                    if (force && !ignoreTarget && stock.containsKey(request.target())) {
-                        if (rebase == null) rebase = new RefillDeficitNormalization<>(replacement, stock, external, false, budget);
-                        if (!rebase.step()) return false;
-                        replacement = rebase.result();
-                    }
                     return offer(replacement, true);
                 }
             }
@@ -508,7 +508,6 @@ final class CountPayments<K> implements AutoCloseable {
         }
     }
 
-    private RefillDeficitNormalization<K> rebase;
 
     private boolean describe() {
         var paid = book.result();
@@ -570,7 +569,6 @@ final class CountPayments<K> implements AutoCloseable {
         if (entry != null) entry.close();
         if (funding != null) funding.close();
         if (openings != null) openings.close();
-        if (rebase != null) rebase.close();
         if (fresh != null) fresh.close();
         trials.forEach(Trial::close);
         if (mixture != null) mixture.close();

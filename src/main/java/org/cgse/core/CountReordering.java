@@ -179,6 +179,7 @@ final class CountReordering<K> implements AutoCloseable {
             return false;
         }
         PlanStep word;
+        boolean resumed = false;
         try (var turn = ticket.begin()) {
             if (ticket.key() == Route.FIXED) {
                 if (fixed == null) fixed = new IncumbentOrder<>(original, held, goals, external, compiler.mode(), budget);
@@ -190,9 +191,17 @@ final class CountReordering<K> implements AutoCloseable {
                     searching = new DemandExpansion<>(original.recipes(), held, goals, external, budget).protectFinalGoals();
                 if (!searching.step()) return false;
                 word = searching.result();
-                searching.close(); searching = null;
+                // A former loan is a useful return target once deliveries
+                // are covered. Never require it of another permutation.
+                long reserve = original.seeds().getOrDefault(reduced, 0L);
+                if (word != null && reserve > mandatory.getOrDefault(reduced, 0L)) {
+                    var goal = BigInteger.valueOf(reserve);
+                    if (reduced.equals(original.target())) goal = goal.add(BigInteger.valueOf(original.amount()));
+                    resumed = searching.replenish(reduced, goal);
+                }
+                if (!resumed) { searching.close(); searching = null; }
             }
-            ticket.finish();
+            if (!resumed) ticket.finish();
         }
         if (word != null)
             assembling = new AllocationSearch.Candidate<>(word, original.recipes(), original.target(), original.amount(),
