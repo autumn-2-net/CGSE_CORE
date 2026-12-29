@@ -52,6 +52,9 @@ final class CountPrefix<K> implements AutoCloseable {
     private boolean outputSupport, comparingSelected, strict, mayMix, mixing;
     private boolean partialOpportunity, mixtureOpportunity;
     private boolean pairTried, repair;
+    private boolean firstRead, secondRead;
+    boolean firstRead() { return firstRead; }
+    boolean secondRead() { return secondRead; }
     private RefillPairCounts.Choice<K> jointChoice;
     private RefillCover<K> pair;
     private K refillInput, displaced;
@@ -499,6 +502,7 @@ final class CountPrefix<K> implements AutoCloseable {
                     // Use the shared producer index, retaining the ordinary
                     // scan for repeated visits, cycles and joint covers.
                     var choice = preferredSources.get(expanding);
+                    firstRead |= choice != null;
                     if (choice != null && !node.cycle && jointChoice == null &&
                             !usedSourcePreferences.contains(expanding) && order.binding(choice) != null) {
                         sources = Collections.singleton(order.binding(choice)).iterator();
@@ -547,7 +551,7 @@ final class CountPrefix<K> implements AutoCloseable {
                 } else if (selected != null && selected.funded || !sources.hasNext()) {
                     if ((selected == null || !selected.funded) && !pairTried && jointChoice != null &&
                             expanding.equals(jointChoice.key()) && preferred(expanding, jointChoice.first())) {
-                        pairTried = true;
+                        secondRead = pairTried = true;
                         var first = jointChoice.first(); var second = jointChoice.second();
                         if (!excluded.contains(first.id()) && !excluded.contains(second.id()) &&
                                 (recipes.get(first.id()) == null || recipes.get(first.id()).equals(first)) &&

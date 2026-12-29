@@ -40,7 +40,7 @@ public final class RefillJointSourceTest {
         return answer;
     }
     public static void main(String[] args) throws Exception {
-        entries(); exactCorners(); scopes(); largeCounts(); scheduler();
+        sharedPrices(); entries(); exactCorners(); scopes(); largeCounts(); scheduler();
         var recipes = routes(1, false);
         OpeningLifecycle.sources(recipes, old(recipes));
         System.out.println("RefillJointSourceTest: assertions=" + checks);
@@ -130,6 +130,52 @@ public final class RefillJointSourceTest {
         }
         check(budget.reservedBytes() == 0, "Joint owner leak");
         return result;
+    }
+    // Every lot must produce its own part. Changing the common
+    // byproduct never saves raw material, except when a part is in
+    // stock already. In that case an empty raw row must not suppress
+    // the alternative that uses the held intermediate.
+    private static long commonOutputs(int n, boolean held, boolean reverse) {
+        var craft = new LinkedHashMap<String, Long>();
+        craft.put("common", 1L);
+        var stock = new LinkedHashMap<String, Long>();
+        var routes = new ArrayList<GraphRecipe<String>>();
+        var prior = new ArrayList<PlanStep>();
+        for (int i = 0; i < n; i++) {
+            String part = "part" + i;
+            String raw = "raw" + i;
+            var input = Map.of(raw, 1L);
+            routes.add(r("left" + i, input, Map.of(part, 1L, "common", 1L)));
+            routes.add(r("right" + i, input, Map.of(part, 1L, "other", 1L)));
+            prior.add(new PlanStep.Batch("left" + i, 1));
+            craft.put(part, 1L);
+            if (i > 0) stock.put(raw, 1L);
+        }
+        if (held) stock.put("part0", 1L);
+        routes.add(r("finish", craft, Map.of("G", 1L)));
+        prior.add(new PlanStep.Batch("finish", 1));
+        if (reverse) Collections.reverse(routes);
+        var original = RefillWordPruningTest.literalPlan(routes, new PlanStep.Sequence(prior), Map.of(), stock, Set.of());
+        var b = budget();
+        try (var moves = new CountSourceMoves<>(new GraphCompiler<>(routes), original, stock, Set.of(),
+                Set.of(), true, false, b, null)) {
+            while (!moves.step()) { }
+            var best = moves.result();
+            check(best.feasible() == held, "Lost the stocked part");
+            if (!held) check(best.missing().equals(Map.of("raw0", 1L)), "Changed a forced terminal purchase");
+            RefillWordPruningTest.literalVerify(best, stock, Set.of());
+        }
+        check(b.reservedBytes() == 0, "Common-output search leak");
+        return b.searchWork();
+    }
+    private static void sharedPrices() {
+        for (boolean reverse : new boolean[]{false, true}) {
+            commonOutputs(16, true, reverse);
+            // Doubling a tight family should take less than quadratic
+            // work. An unindexed pair fan-out repeats the entire word.
+            long small = commonOutputs(16, false, reverse), large = commonOutputs(32, false, reverse);
+            check(large < 4 * small, "Repeated common-output fan-out " + small + " -> " + large);
+        }
     }
     private static void scopes() {
         var recipes = routes(1, false); var original = old(recipes);

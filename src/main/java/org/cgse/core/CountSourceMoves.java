@@ -12,7 +12,7 @@ import java.util.*;
  * or neither of two producers. No product of choices, and no absence proof.
  */
 final class CountSourceMoves<K> implements AutoCloseable {
-    private enum Stage { CHECK, KEYS, PORTS, PRODUCERS, GOALS, DEMAND, ORDER, ANCHOR, TRIAL, SPLIT, DONE }
+    private enum Stage { CHECK, KEYS, PORTS, PRODUCERS, GOALS, DEMAND, ORDER, BOUNDS, ANCHOR, TRIAL, SPLIT, DONE }
 
     private final class Group {
         final K key;
@@ -80,7 +80,10 @@ final class CountSourceMoves<K> implements AutoCloseable {
             }
             boolean split = raw > 1 && other > 0 || raw == 1 && funded > 1;
             stockChoice |= split;
-            if (joint.size() >= 2) pairs.add(this);
+            if (joint.size() >= 2) {
+                pairs.add(this);
+                combinations += (long) joint.size() * (joint.size() - 1);
+            }
             if (indirect || joint.size() > 1) coupled = true;
             moves.add(this);
         }
@@ -123,7 +126,7 @@ final class CountSourceMoves<K> implements AutoCloseable {
     SequenceSummary<K> offeredSummary() { return attempt == null ? null : attempt.summary(); }
     private Iterator<Map.Entry<K, Long>> seeds;
     private Iterator<Map.Entry<K, BigInteger>> needs;
-    private boolean ranked, outputs, stockChoice, coupled, normalize = true;
+    private boolean ranked, outputs, stockChoice, coupled, heldProduct, normalize = true;
     private boolean replayTarget, stockTried;
     private K changed;
     private GraphRecipe<K> prior;
@@ -132,7 +135,9 @@ final class CountSourceMoves<K> implements AutoCloseable {
     private CountPrefix<K> attempt;
     private CountSplitTrail splits;
     private RefillFrontier.Comparison<K> comparison;
-    private long memory;
+    private long memory, combinations;
+    private CountOpeningBounds<K> bounds;
+    private int row, tight;
 
     CountSourceMoves(GraphCompiler<K> compiler, GraphPlan<K> original, Map<K, Long> stock,
                      Set<K> external, Set<String> excluded, boolean force, boolean ignoreTargetStock,
@@ -215,6 +220,7 @@ final class CountSourceMoves<K> implements AutoCloseable {
                         break;
                     }
                     var key = ports.next();
+                    heldProduct |= outputs && stock.containsKey(key);
                     // A stocked carrier produced inside this word can be purchased
                     // instead of more of its feed, even with only one producer.
                     if (outputs && !borrowed && compiler.mode() == GraphMode.FULL &&
@@ -263,15 +269,44 @@ final class CountSourceMoves<K> implements AutoCloseable {
                         boundary = GraphPlan.ownedRefill(original, new PlanStep.Sequence(List.of()), original.recipes(),
                                 initial, deficits, original.result(), budget.nodes());
                         if (!ranked) order = new RefillProducerOrder<>(compiler, initial.keySet(), external, excluded, budget);
-                        stage = ranked ? Stage.TRIAL : Stage.ORDER;
+                        stage = ranked ? Stage.BOUNDS : Stage.ORDER;
                     }
                 }
                 case ORDER -> {
                     if (!order.step()) return false;
                     ranked = true;
                     if (!multiple) return done();
-                    stage = Stage.TRIAL;
+                    stage = Stage.BOUNDS;
                     return false;
+                }
+                case BOUNDS -> {
+                    // Amortize a linear pass only over a larger family of
+                    // source trials. A scalar price never ends this search.
+                    if (bounds == null) {
+                        if (combinations <= compiler.catalog().size() || !order.terminalOnly() || heldProduct ||
+                                displacing || splits != null || !original.seeds().isEmpty() || ignoreTargetStock || !force) {
+                            stage = Stage.TRIAL;
+                            break;
+                        }
+                        bounds = new CountOpeningBounds<>(compiler.catalog(), initial, original.initialExact(), external, budget);
+                    }
+                    if (!bounds.step()) return false;
+                    if (!bounds.blocked() && row < bounds.size()) {
+                        int r = row++;
+                        K key = bounds.key(r);
+                        // Changing the supply of an intermediate can relax
+                        // a raw-material price. Other raw inputs cannot.
+                        if (!order.produces(key) || !stock.containsKey(key)) {
+                            if (original.initialExact().containsKey(key) && bounds.usedUp(r)) tight++;
+                            break;
+                        }
+                        tight = -1;
+                    }
+                    boolean covered = !bounds.blocked() && tight == original.initialExact().size();
+                    bounds.close();
+                    bounds = null;
+                    if (covered) return done();
+                    stage = Stage.TRIAL;
                 }
                 // Hold the incumbent's final producer when changing its inputs.
                 // Otherwise an incidental coproduct can make every upstream
@@ -430,6 +465,13 @@ final class CountSourceMoves<K> implements AutoCloseable {
         }
         guideComparison = false;
         boolean retry = !exchange && !result.feasible() && !replayTarget && attempt.preferredTargetPlateau();
+        // The two-source trial reads neither choice before its
+        // output is reached, and the partner only for an unfunded
+        // cover. All unread suffixes replay exactly this same word.
+        if (pair != null && !retry && !replayTarget && !attempt.secondRead()) {
+            if (attempt.firstRead()) second = pairs.get(jointGroup).joint.size();
+            else { jointGroup++; first = second = 0; }
+        }
         attempt.close(); attempt = null;
         comparison = null;
         if (retry) {
@@ -471,6 +513,7 @@ final class CountSourceMoves<K> implements AutoCloseable {
     }
 
     @Override public void close() {
+        if (bounds != null) { bounds.close(); bounds = null; }
         if (verification != null) { verification.close(); verification = null; }
         if (attempt != null) { attempt.close(); attempt = null; }
         if (splits != null) { splits.close(); splits = null; }

@@ -744,7 +744,12 @@ final class CountSupplyBounds implements AutoCloseable {
                 price.total = total;
                 estimate = total;
             }
-            var next = price.obligation.max(demand[row].add(estimate));
+            // Zero here means all held units are required. Keep that
+            // price even when no additional stock must be purchased.
+            var value = demand[row].add(estimate);
+            if (value.signum() >= 0 && producer[row] == -1 && pairShortage[row] == null)
+                pairShortage[row] = ZERO;
+            var next = price.obligation.max(value);
             if (!account(price.obligation, next)) return false;
             price.obligation = next;
             return true;
@@ -1363,7 +1368,8 @@ final class CountSupplyBounds implements AutoCloseable {
     // this row cannot weaken the propagated count floors. Even an
     // interrupted pass may establish that every supplied unit is needed.
     boolean usedUp(int row) {
-        return indexed && producer[row] == -1 && demand[row].signum() >= 0;
+        return indexed && producer[row] == -1 &&
+                (demand[row].signum() >= 0 || pairShortage != null && pairShortage[row] != null);
     }
 
     /** Independent of any other producer-free row's stock. */

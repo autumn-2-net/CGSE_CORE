@@ -67,7 +67,7 @@ final class RefillProducerOrder<K> implements AutoCloseable {
             Comparator.comparingInt(Source::nextOrdinal));
     private final Deque<Vertex> dfs = new ArrayDeque<>(), component = new ArrayDeque<>();
     private int phase, next, serial, outputSerial;
-    private boolean cyclic, joint, several;
+    private boolean cyclic, joint, several, special;
     private K terminal;
     private long memory;
 
@@ -116,6 +116,13 @@ final class RefillProducerOrder<K> implements AutoCloseable {
     boolean singleInput() { return !joint; }
     boolean onlyTerminal(K key) { return terminal != null && !several && terminal.equals(key); }
     boolean hasCycles() { return cyclic; }
+    // On an ordinary DAG every expanded intermediate has a
+    // descending whole-source choice. Payment moves therefore
+    // terminate on unproduced resources, even with co-products.
+    boolean terminalOnly() {
+        return !cyclic && !special && excluded.isEmpty() && external.isEmpty() &&
+                compiler.mode() == GraphMode.FULL;
+    }
     int rank(K key) { Node node = get(key); return node == null ? 0 : node.rank; }
 
     boolean step() {
@@ -158,6 +165,7 @@ final class RefillProducerOrder<K> implements AutoCloseable {
             if (inputs.hasNext()) {
                 reserve(48);
                 Node dependency = node(inputs.next());
+            special |= linking.recipe.outputs().containsKey(dependency.key);
                 linking.inputs.add(dependency); dependency.consumers.add(linking);
             }
             if (!inputs.hasNext()) { inputs = null; linking = null; }
@@ -170,6 +178,7 @@ final class RefillProducerOrder<K> implements AutoCloseable {
                     recipe.inputs().getOrDefault(building.key, 0L)) return;
             Source source = shared.get(recipe);
             if (source == null) {
+                special |= !recipe.configurationInputs().isEmpty();
                 joint |= !RefillBatchCounts.ordinary(recipe, building.key);
                 reserve(192); source = new Source(recipe); shared.put(recipe, source);
                 if (source.remaining != 0) { linking = source; inputs = recipe.inputs().keySet().iterator(); }
