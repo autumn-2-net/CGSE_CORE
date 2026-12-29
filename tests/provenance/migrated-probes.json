@@ -1128,6 +1128,42 @@
       "migration": "Retain 500 generated clause families over all 343 points, 100000 interval propagations, repeated permutations, cancellation, scoped pressure, large coefficients and alias re-admission. Exercise actual byte pressure and signed interval endpoints without the obsolete pool capacity or private age counter.",
       "source_artifact_sha256": "c9634ebe6d0558e5e5c4bcc8a5632397aa8a9e77a5f8065c8a77f63f691f2de2",
       "original_sha256_lf": "6660ae8fa9eb85e87d1a20706dc7e4c28a337befa5c209d7a348ce7535ede2d1"
+    },
+    {
+      "id": "ColdHall-6b3a102ed466",
+      "original_path": "probes/java/review-followup-20261004/ColdHall-6b3a102ed466/ColdHall.java",
+      "replacement": "core/java/org/cgse/core/HallCapacityTest.java",
+      "class": "org.cgse.core.HallCapacityTest",
+      "migration": "The archived comparison helper has an empty main. Keep the original source for parameterized callers and run the maintained capacity, feasible-neighbor, exhaustive assignment and certificate checks for this standalone entry.",
+      "source_artifact_sha256": "6b3a102ed4668a6b0dc5d077cbd06aaa55609f97c440c6720f0ddc0325b09e20",
+      "original_sha256_lf": "5760821855c15d0008d613f46247d201b15ff9b225bdc936dcff0e2936c319c9"
+    },
+    {
+      "id": "ColdRecipeCountModel-632fc2ef06aa",
+      "original_path": "probes/java/review-followup-20261004/ColdRecipeCountModel-632fc2ef06aa/ColdRecipeCountModel.java",
+      "replacement": "core/java/org/cgse/core/CountRowReuseTest.java",
+      "class": "org.cgse.core.CountRowReuseTest",
+      "migration": "The archived comparison helper has an empty main. Keep it for parameterized callers and check current cold and warm recipe rows on changed targets, stock, exclusions, external ports and concurrent requests.",
+      "source_artifact_sha256": "632fc2ef06aa55a86a943acfb5c2b24faf79f3f6de46c5efc063f227f232899d",
+      "original_sha256_lf": "1ed216baf90e7fe8b84fe19fe50cfaad3628766df50a4b591da9f5b89ff29268"
+    },
+    {
+      "id": "ForceProofQuota-8a360a001b0b",
+      "original_path": "probes/java/solver-expansion-20261003/ForceProofQuota-8a360a001b0b/ForceProofQuota.java",
+      "replacement": "core/java/org/cgse/core/ForceProofScopeTest.java",
+      "class": "org.cgse.core.ForceProofScopeTest",
+      "migration": "Preserve the 60 circulation cases through Long.MAX_VALUE, inferred bonus seeds and low memory. Replay a smaller physical counterexample and require that a request limit cannot certify the redundant word.",
+      "source_artifact_sha256": "8a360a001b0b8f7ccc64e552f88ef889c789bf61fdbf2d4820c063b6634d9b11",
+      "original_sha256_lf": "544ceff7322bb78724a92773f8c285c7f80ece7cb81d64f8cb1783899eff99c6"
+    },
+    {
+      "id": "CanonicalModelProbe-ce4c96f759c4",
+      "original_path": "probes/java/solver-weighted-20261003/CanonicalModelProbe-ce4c96f759c4/CanonicalModelProbe.java",
+      "replacement": "core/java/org/cgse/core/CountCanonicalModelTest.java",
+      "class": "org.cgse.core.CountCanonicalModelTest",
+      "migration": "Retain the 2500 enumerated boxes, 1000 renamings and cancellation and ownership checks. Check a real 2200-row sparse model and a measured whole-request boundary after removal of fixed row and work ceilings.",
+      "source_artifact_sha256": "ce4c96f759c4fd8023722f5160234bae97420d3f3600ddaa6bbddb687b9f7628",
+      "original_sha256_lf": "8dc9cf34ea61fa0367e00982d2a0c40f91b59014c327f3c960cc20b18540d87f"
     }
   ]
 }
