@@ -34,45 +34,65 @@ public final class NormalizedArchiveTest {
         return p;
     }
 
-    private static void run(String mode) {
-        var old = RECIPES.stream().map(r -> option(r, Map.of())).toList();
-        var paid = RECIPES.stream().map(r -> option(r, CURRENT)).toList();
-        var original = old.get(0).withAlternatives(old.subList(1, 3));
-        long bytes = switch (mode) {
-            case "before" -> 1_200; // X paid, Y not yet imported.
-            case "prefix" -> 1_970; // X and Y paid, insufficient memory for Z.
-            case "pack" -> 2_563;   // X,Y,Z paid, old separate archive copy refused.
-            default -> 1L << 20;
-        };
-        var b = new PlanningBudget(0, 65_536, bytes, () -> false, System::nanoTime);
-        GraphPlan<String> got;
-        boolean stopped = false;
-        try (var norm = new RefillDeficitNormalization<>(original, CURRENT, Set.of(), false, b)
-                .recheckOptions(new RefillWitnessCheck<>(new GraphCompiler<>(RECIPES),
-                        CURRENT, Set.of(), Map.of(), Set.of(), true, b))) {
-            try { while (!norm.step()) {} }
-            catch (PlanningBudget.Exhausted ex) {
-                if (ex.limit() != PlanningBudget.Limit.MEMORY_LIMIT) throw ex;
-                stopped = true;
-            }
-            got = norm.result();
+    static PaymentBook<String> open(GraphCompiler<String> compiler, GraphPlan<String> original,
+            Map<String, Long> stock, Set<String> excluded, PlanningBudget budget) {
+        var book = new PaymentBook<>(compiler, original, stock, Set.of(), Map.of(), excluded, true,
+                key -> !compiler.producers(key).isEmpty(), budget);
+        book.offer(original, false, false);
+        return book;
+    }
+
+    private static Set<String> inspect(GraphPlan<String> result, List<GraphPlan<String>> old) {
+        Set<String> choices = new HashSet<>();
+        if (result == null) return choices;
+        var rows = new ArrayList<>(result.alternatives());
+        rows.add(result.withAlternatives(List.of()));
+        for (var row : rows) {
+            String id = row.recipes().keySet().iterator().next();
+            if (!choices.add(id) || !row.netProductionVerified() || !row.conditionalPreview()
+                    || row.refillOptimality() != null || !row.missing().equals(Map.of(id, 1L))
+                    || old.stream().noneMatch(p -> p.steps() == row.steps()))
+                throw new AssertionError("Duplicate, stale price, proof or word " + row.missing());
+            checked(row, CURRENT);
         }
-        if (b.reservedBytes() != 0) throw new AssertionError("Normalization leaked");
-        int count = switch (mode) { case "before" -> 1; case "prefix" -> 2; default -> 3; };
-        var entries = new ArrayList<GraphPlan<String>>();
-        entries.add(got.withAlternatives(List.of()));
-        entries.addAll(got.alternatives());
-        for (int i=0; i<entries.size(); i++) {
-            var p=entries.get(i);
-            if (!p.netProductionVerified() || p.steps() != old.get(i).steps()
-                    || p.result() != paid.get(i).result() || !p.missing().equals(paid.get(i).missing()))
-                throw new AssertionError("Changed request, bill or status: " + p.missing());
-            checked(p, CURRENT);
-        }
-        if (entries.size() != count) throw new AssertionError("Expected "+count+" completed bills, got "+entries.size());
+        return choices;
     }
 
     public static void main(String[] args) {
-        for (String mode : args.length == 0 ? new String[]{"whole","before","prefix","pack"} : args) run(mode);
+        var compiler = new GraphCompiler<>(RECIPES);
+        var old = RECIPES.stream().map(r -> option(r, Map.of())
+                .withRefillOptimality(new GraphPlan.RefillOptimality(true, true))).toList();
+        var original = old.get(0).withAlternatives(old.subList(1, 3));
+        boolean before = false, after = false;
+        long peak = -1;
+        for (long free = 65_536; ; ) {
+            var b = new PlanningBudget(0, 65_536, 65_536, () -> false, System::nanoTime);
+            long pressure = 65_536 - free;
+            b.reserve(pressure);
+            try (var book = open(compiler, original, CURRENT, Set.of(), b)) {
+                Set<String> published = Set.of();
+                try {
+                    while (book.busy()) book.step();
+                } catch (PlanningBudget.Exhausted ex) {
+                    if (ex.limit() != PlanningBudget.Limit.MEMORY_LIMIT || pressure == 0) throw ex;
+                    published = inspect(book.result(), old);
+                    before |= published.isEmpty();
+                    after |= !published.isEmpty();
+                    b.release(pressure);
+                    pressure = 0;
+                    while (book.busy()) book.step();
+                }
+                var entries = inspect(book.result(), old);
+                if (entries.isEmpty() || !entries.containsAll(published)
+                        || (entries.size() != old.size() && !book.result().alternativesLimited())
+                        || free == 65_536 && entries.size() != old.size())
+                    throw new AssertionError("Unreported archive loss " + published + " -> " + entries);
+            }
+            b.release(pressure);
+            if (b.reservedBytes() != 0 || b.peakBytes() > 65_536) throw new AssertionError("Leaked rebase");
+            if (peak < 0) { peak = b.peakBytes(); free = 0; }
+            else if (++free > peak) break;
+        }
+        if (!before || !after) throw new AssertionError("Did not induce both early and late memory pressure");
     }
 }

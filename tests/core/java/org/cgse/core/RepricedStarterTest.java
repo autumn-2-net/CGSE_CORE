@@ -45,8 +45,7 @@ public final class RepricedStarterTest {
         var option = new GraphPlan<>("T", 1, preserve, new PlanStep.Batch("spend", 1),
                 Map.of("spend", SPEND), Map.of("A", 1L, "T", 1L), Map.<String,Long>of(),
                 Map.of("T", 1L), GraphPlan.Result.MISSING_INPUT, 0, 0);
-        var b = new PlanningBudget(0, 100_000, 100_000, 8192, 8L << 20, () -> false,
-                System::nanoTime, mode.endsWith("Next"));
+        var b = new PlanningBudget(0, 100_000, 8L << 20, () -> false, System::nanoTime);
         var compiler = new GraphCompiler<>(ALL);
         for (var p : List.of(primary, option)) {
             PlanVerifier.verify(p.fundedForVerification());
@@ -63,10 +62,9 @@ public final class RepricedStarterTest {
         var expected = excluded.equals(Set.of("source")) && !spare ? Map.of("A", 1L) : Map.<String,Long>of();
         if (!expected.equals(finalLoss)) throw new AssertionError("Guard setup " + finalLoss);
         GraphPlan<String> result;
-        var scope = new RefillWitnessCheck<>(compiler, stock, Set.of(), Map.of(), excluded, true, b);
-        try (var normalization = new RefillDeficitNormalization<>(primary.withAlternatives(List.of(option)),
-                stock, Set.of(), false, b).recheckOptions(scope)) {
-            while (!normalization.step()) {}
+        try (var normalization = NormalizedArchiveTest.open(compiler,
+                primary.withAlternatives(List.of(option)), stock, excluded, b)) {
+            while (normalization.busy()) normalization.step();
             result = normalization.result();
         }
         if (b.reservedBytes() != 0) throw new AssertionError("Leaked memory");
@@ -79,6 +77,6 @@ public final class RepricedStarterTest {
 
     public static void main(String[] args) {
         for (String m : args.length == 0 ? new String[]{"allowed", "spare", "raw", "ordinary",
-                "lost", "lostNext", "drain", "drainNext", "cold", "unfunded"} : args) run(m);
+                "lost", "drain", "cold", "unfunded"} : args) run(m);
     }
 }

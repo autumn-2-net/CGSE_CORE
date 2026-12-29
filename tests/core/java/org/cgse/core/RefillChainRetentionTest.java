@@ -31,9 +31,10 @@ public final class RefillChainRetentionTest {
         if (options) before = before.withAlternatives(List.of(other));
         var stock = gap ? Map.of("T", 1L) : rule.inputs();
         var b = new PlanningBudget(0, 65536, bytes, () -> false, System::nanoTime);
-        try (var rebasing = new RefillDeficitNormalization<>(before, stock, Set.of(), false, b)) {
+        var compiler = new GraphCompiler<>(List.of(rule, other.recipes().get("alt")));
+        try (var rebasing = NormalizedArchiveTest.open(compiler, before, stock, Set.of(), b)) {
             try {
-                while (!rebasing.step()) {}
+                while (rebasing.busy()) rebasing.step();
             } catch (PlanningBudget.Exhausted limit) {
                 if (limit.limit() != PlanningBudget.Limit.MEMORY_LIMIT) throw limit;
             }

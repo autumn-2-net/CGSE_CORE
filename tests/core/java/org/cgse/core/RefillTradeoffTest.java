@@ -49,7 +49,7 @@ public final class RefillTradeoffTest {
     }
     private static void verify(GraphPlan<String> p, Map<String, Long> stock, Set<String> external) {
         var all = new ArrayList<GraphPlan<String>>(); all.add(p); all.addAll(p.alternatives());
-        check(p.alternatives().size() <= 4, "Unbounded archive");
+        check(!p.alternativesLimited(), "Archive was trimmed without pressure");
         for (var q : all) {
             RefillWordPruningTest.literalVerify(q, stock, external);
             check(q.seeds().equals(RefillCycleCompletionTest.obligations(p, q)), "Changed final seed obligations");

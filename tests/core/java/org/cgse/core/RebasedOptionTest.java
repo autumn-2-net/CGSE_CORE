@@ -38,9 +38,9 @@ public final class RebasedOptionTest {
         if (!fake) option.markNetProductionVerified();
         var archive = control ? p : p.withAlternatives(List.of(option));
         GraphPlan<String> answer;
-        try (var normal = new RefillDeficitNormalization<>(archive, stock, Set.of(), false, budget)
-                .recheckOptions(new RefillWitnessCheck<>(c, stock, Set.of(), Map.of(), Set.of(), true, budget))) {
-            while (!normal.step()) {
+        try (var normal = NormalizedArchiveTest.open(c, archive, stock, Set.of(), budget)) {
+            while (normal.busy()) {
+                normal.step();
                 var partial = normal.result();
                 if (partial != null) {
                     if (partial.feasible() && !accept) throw new AssertionError("Early promotion");
@@ -71,7 +71,7 @@ public final class RebasedOptionTest {
         var c = new GraphCompiler<>(List.of(costly, loan));
         var stock = covered ? Map.of("T",1L, "X",1L) : Map.of("T",1L);
         var held = new GraphPlan<>("T",1,false,new PlanStep.Batch("costly",1),Map.of("costly",costly),
-                costly.inputs(),Map.of(),Map.of("X", covered ? 1L : 2L), GraphPlan.Result.MISSING_INPUT,0,0);
+                costly.inputs(),Map.of(), Map.of("X",1L), GraphPlan.Result.MISSING_INPUT,0,0);
         var next = new GraphPlan<>("T",1,false,new PlanStep.Batch("loan",1),Map.of("loan",loan),
                 loan.inputs(),Map.of(),covered ? Map.of("T",1L) : loan.inputs(),GraphPlan.Result.MISSING_INPUT,0,0);
         PlanVerifier.verify(held.fundedForVerification());
@@ -80,14 +80,13 @@ public final class RebasedOptionTest {
         next.markNetProductionVerified();
         var archive = next.withAlternatives(List.of(held));
         long complete = -1;
-        boolean early = false, late = false;
+        boolean early = false;
         for (long bytes = 1L << 16; ; ) {
             var b = new PlanningBudget(0, 65_536, bytes, () -> false, System::nanoTime);
-            try (var normal = new RefillDeficitNormalization<>(archive, stock, Set.of(), false, b)
-                    .recheckOptions(new RefillWitnessCheck<>(c, stock, Set.of(), Map.of(), Set.of(), true, b))) {
+            try (var normal = NormalizedArchiveTest.open(c, archive, stock, Set.of(), b)) {
                 boolean stopped = false;
                 try {
-                    while (!normal.step()) {}
+                    while (normal.busy()) normal.step();
                 } catch (PlanningBudget.Exhausted ex) {
                     if (ex.limit() != PlanningBudget.Limit.MEMORY_LIMIT) throw ex;
                     stopped = true;
@@ -98,7 +97,6 @@ public final class RebasedOptionTest {
                     early = true;
                     answer = held;
                 } else {
-                    if (stopped) late = true;
                     if (!answer.steps().equals(next.steps()) || answer.feasible() != covered ||
                             !answer.missing().equals(covered ? Map.of() : Map.of("X",1L)))
                         throw new AssertionError("Incomplete rebase at " + bytes);
@@ -109,7 +107,26 @@ public final class RebasedOptionTest {
             if (complete < 0) { complete = b.peakBytes(); bytes = 1; }
             else if (++bytes > complete) break;
         }
-        if (!early || !late) throw new AssertionError("Did not interrupt both sides of commit");
+        if (!early) throw new AssertionError("No interruption before publication");
+        if (!covered) {
+            var b = new PlanningBudget(0, 65_536, 65_536, () -> false, System::nanoTime);
+            try (var book = NormalizedArchiveTest.open(c, archive, stock, Set.of(), b)) {
+                while (book.busy() && book.result() == null) book.step();
+                if (!book.busy()) throw new AssertionError("Expected a live second receipt");
+                long pressure = 65_536 - b.reservedBytes();
+                b.reserve(pressure);
+                try {
+                    while (book.busy()) book.step();
+                    throw new AssertionError("Failed to interrupt the second receipt");
+                } catch (PlanningBudget.Exhausted ex) {
+                    if (ex.limit() != PlanningBudget.Limit.MEMORY_LIMIT ||
+                            !book.result().missing().equals(Map.of("X",1L)))
+                        throw new AssertionError("Lost the earlier improvement");
+                    PlanVerifier.verify(book.result().fundedForVerification());
+                } finally { b.release(pressure); }
+            }
+            if (b.reservedBytes() != 0) throw new AssertionError("Interrupted receipt leaked memory");
+        }
     }
 
     public static void main(String[] args) throws Exception {

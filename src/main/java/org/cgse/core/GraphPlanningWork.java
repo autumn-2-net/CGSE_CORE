@@ -3157,25 +3157,17 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
     private boolean expandMissing(GraphPlan<K> plan) {
         if (!missingPreview) return false;
         boolean priced = verifiedMinimum(terminalMinimum, plan);
-        if (priced && !CountPayments.needed(compiler, plan, nesting == 0)) return false;
-        if (priced || verifiedMinimum(returnMinimum, plan) || settledSeedTrade(plan)) {
-            // A tight bound settles the primary price. It doesn't preclude
-            // a different source attaining the same bound.
-            if (verifying != null) { verifying.close(); verifying = null; }
-            missingExpansion = new CountPayments<>(compiler, plan, stock, external,
-                    excluded, forceCraft, false, budget).atMinimum().requestedSeeds(requiredSeeds)
-                    .exploreAllocations(expandAllocations).publishTo(this::publishExpansion);
-            inheritApproval();
-            phase = 21;
-            return true;
-        }
-        if (!CountPayments.needed(compiler, plan, nesting == 0)) return false;
+        boolean minimum = priced || verifiedMinimum(returnMinimum, plan) || settledSeedTrade(plan);
+        if (!CountPayments.needed(compiler, plan, nesting == 0) && (!minimum || priced)) return false;
+        // An exact price bound is guidance on further improvements. Ownership
+        // of a verified receipt does not depend on how the bound was found.
         var known = verifying != null ? verifying.checkedFold(plan) : null;
         if (verifying != null) { verifying.close(); verifying = null; }
-        refillBoundaryPending = true;
+        refillBoundaryPending = !minimum;
         missingExpansion = new CountPayments<>(compiler, plan, stock, external, excluded, forceCraft, false, budget)
                 .requestedSeeds(requiredSeeds).exploreAllocations(expandAllocations).publishTo(this::publishExpansion);
-        if (nesting != 0) missingExpansion.bootstrap();
+        if (minimum) missingExpansion.atMinimum();
+        else if (nesting != 0) missingExpansion.bootstrap();
         if (productionApproved(plan) && (plan.alternatives().isEmpty() || alternativesApproved(plan)))
             missingExpansion.retainUnchanged(completeDomain() && outcomes.latest().originalInfeasible());
         if (known != null) missingExpansion.reuseSuffix(plan, known);

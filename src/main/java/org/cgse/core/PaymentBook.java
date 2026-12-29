@@ -123,10 +123,21 @@ final class PaymentBook<K> implements AutoCloseable, PlanningBudget.Reclaimable 
             ranking = null;
             return;
         } else if (candidate != null) {
-            if (!check.reprice(candidate)) return;
+            try {
+                if (!(bundle == request ? check.importWord(candidate) : check.reprice(candidate))) return;
+            } catch (PlanningBudget.Exhausted stop) {
+                // An interrupted import has no authority over the prefix.
+                // A new memory grant can retry only this outstanding word.
+                if (bundle == request && stop.limit() == PlanningBudget.Limit.MEMORY_LIMIT) {
+                    check.reset();
+                    check.compareOpening(current == null ? null : RefillFrontier.flat(current));
+                }
+                throw stop;
+            }
             if (check.accepted() && (!force || current == null || !current.netProductionVerified()
                     || check.netProduction(candidate))) {
                 if (check.netProduction(candidate)) candidate.markNetProductionVerified();
+                candidate = check.priced();
                 commit(check.reducesBill(current));
             }
             check.reset();

@@ -28,6 +28,9 @@ final class RefillWitnessCheck<K> {
     private GraphRecipe<K> indexed;
     private RefillProducerOrder<K> bindings;
     private GraphPlan<K> subject, reference;
+    private boolean importing;
+    private ReceiptAmounts<K, BigInteger> repricedGaps;
+    private long pricingBytes;
     private boolean differentOpening, differentReserve, cheaper, costlier;
     private boolean terminal, repriced, done, retired, accepted;
 
@@ -108,6 +111,36 @@ final class RefillWitnessCheck<K> {
         return step(plan, false, true);
     }
 
+    // A supplied archive is evidence of possible words, not of the current
+    // gaps. Validate bindings, seeds and delivery in the very same pass.
+    // An ordinary in-search proposal still has to quote the exact bill.
+    boolean importWord(GraphPlan<K> plan) {
+        importing = true;
+        return reprice(plan);
+    }
+
+    GraphPlan<K> priced() {
+        if (!accepted()) throw new IllegalStateException("Unverified invoice");
+        if (!importing) return subject;
+        var gaps = repricedGaps == null ? subject.missingExact() : repricedGaps;
+        // A changed inventory does not inherit optimality, source
+        // annotations or a proof that purchases are necessary.
+        return GraphPlan.ownedRefill(subject, subject.steps(), subject.recipes(), subject.initialExact(),
+                gaps, gaps.isEmpty() ? GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL :
+                GraphPlan.Result.INCOMPLETE_MODEL, budget.nodes());
+    }
+
+    private boolean rebuildPrice() {
+        if (!importing) return false;
+        budget.reserve(320);
+        pricingBytes = 320;
+        repricedGaps = new ReceiptAmounts<>();
+        initial = subject.initialExact().entrySet().iterator();
+        cheaper = costlier = false;
+        deficits = 0;
+        return true;
+    }
+
     private boolean step(GraphPlan<K> plan, boolean terminalOnly, boolean reprice) {
         if (subject == null) {
             subject = Objects.requireNonNull(plan);
@@ -151,8 +184,15 @@ final class RefillWitnessCheck<K> {
                     differentOpening = !entry.getValue().equals(reference.initialExact().get(key));
                 var gap = external.contains(key) ? BigInteger.ZERO :
                         entry.getValue().subtract(PlanningInventory.exactAmount(stock, key)).max(BigInteger.ZERO);
-                if (!gap.equals(plan.missingExact().getOrDefault(key, BigInteger.ZERO))) return true;
+                if (repricedGaps == null && !gap.equals(plan.missingExact().getOrDefault(key, BigInteger.ZERO)))
+                    return !rebuildPrice();
                 if (gap.signum() > 0) {
+                    if (repricedGaps != null) {
+                        long bytes = 192L + (gap.bitLength() + 7L) / 8;
+                        budget.reserve(bytes);
+                        pricingBytes += bytes;
+                        repricedGaps.put(key, gap);
+                    }
                     if (reference != null && !costlier) {
                         int relation = gap.compareTo(reference.missingExact().getOrDefault(key, BigInteger.ZERO));
                         cheaper |= relation < 0;
@@ -161,7 +201,7 @@ final class RefillWitnessCheck<K> {
                     if (terminalOnly && !compiler.producers(key).isEmpty()) return true;
                     deficits++;
                 }
-            } else if (deficits != plan.missingExact().size()) return true;
+            } else if (repricedGaps == null && deficits != plan.missingExact().size()) return !rebuildPrice();
             else if (reserveCheck != null && !differentReserve && !differentOpening && reserveCheck.hasNext()) {
                 var entry = reserveCheck.next();
                 differentReserve = !entry.getValue().equals(reference.seeds().get(entry.getKey()));
@@ -248,6 +288,10 @@ final class RefillWitnessCheck<K> {
     }
 
     void reset() {
+        budget.release(pricingBytes);
+        pricingBytes = 0;
+        repricedGaps = null;
+        importing = false;
         if (startup != null) { startup.close(); startup = null; }
         if (proof != null) proof.close();
         if (replay != null) replay.close();

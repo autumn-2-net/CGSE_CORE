@@ -70,9 +70,8 @@ public final class ArchiveScopeTest {
                 }
             }
         }
-        try (var norm=new RefillDeficitNormalization<>(source,current,Set.of(),false,b)
-                .recheckOptions(new RefillWitnessCheck<>(after,current,Set.of(),Map.of(),excluded,true,b))) {
-            while(!norm.step()) {}
+        try (var norm = NormalizedArchiveTest.open(after, source, current, excluded, b)) {
+            while (norm.busy()) norm.step();
             result=norm.result();
         }
         if(publication) {

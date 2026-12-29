@@ -45,11 +45,7 @@ public final class CanonicalTradeTest {
         try(var fresh=CountPayments.fromRequest(compiler,"G",1,STOCK,
                 Set.of(),Map.of(),Set.of(),false,true,b).deferDiagnostics()) {
             while(!fresh.step()) {}
-            try(var norm=new RefillDeficitNormalization<>(fresh.result(),STOCK,Set.of(),false,b)
-                    .recheckOptions(new RefillWitnessCheck<>(compiler,STOCK,Set.of(),Map.of(),Set.of(),true,b))) {
-                while(!norm.step()) {}
-                result=norm.result();
-            }
+            result = fresh.result();
         }
         if(b.reservedBytes()!=0) throw new AssertionError("fresh leak");
         return result;

@@ -8,11 +8,10 @@ import java.util.*;
 /** Force-production stock loans remain usable when importing canonical refill alternatives. */
 public final class RefillDeficitNormalizationTest {
     private static void check(boolean okay, String why) { if (!okay) throw new AssertionError(why); }
-    private static void bill(GraphPlan<String> plan, Map<String, Long> stock, boolean ignoreTarget) {
+    private static void bill(GraphPlan<String> plan, Map<String, Long> stock) {
         var expected = new LinkedHashMap<String, BigInteger>();
         plan.initialExact().forEach((key, amount) -> {
-            BigInteger available = ignoreTarget && key.equals(plan.target()) ? BigInteger.ZERO :
-                    BigInteger.valueOf(stock.getOrDefault(key, 0L));
+            BigInteger available = BigInteger.valueOf(stock.getOrDefault(key, 0L));
             BigInteger gap = amount.subtract(available);
             if (gap.signum() > 0) expected.put(key, gap);
         });
@@ -22,26 +21,28 @@ public final class RefillDeficitNormalizationTest {
                         "Unfunded physical prefix/final reserve: " + key));
         check(SequenceSummary.of(plan.steps(), plan.recipes()).delta(plan.target()).compareTo(BigInteger.valueOf(plan.amount())) >= 0,
                 "Target stock loan replaced manufacturing");
-        for (var alternative : plan.alternatives()) bill(alternative, stock, ignoreTarget);
+        for (var alternative : plan.alternatives()) bill(alternative, stock);
     }
     public static void main(String[] args) {
-        var random = new Random(2992026);
-        for (int trial = 0; trial <= 296; trial++) {
-            var recipes = new ArrayList<GraphRecipe<String>>(); var stock = new HashMap<String, Long>();
-            for (int i = 0; i < 6; i++) stock.put("k" + i, (long) random.nextInt(8));
-            for (int i = 0; i < 8; i++) {
-                var in = new LinkedHashMap<String, Long>(); var out = new LinkedHashMap<String, Long>();
-                for (int j = 0; j < 1 + random.nextInt(2); j++) in.merge("k" + random.nextInt(6), 1L + random.nextInt(3), Long::sum);
-                for (int j = 0; j < 1 + random.nextInt(2); j++) out.merge("k" + random.nextInt(6), 1L + random.nextInt(3), Long::sum);
-                recipes.add(new GraphRecipe<>("r" + i, "r" + i, in.entrySet().stream()
-                        .map(e -> new GraphRecipe.Slot<>(e.getKey(), e.getValue())).toList(), out));
-            }
-            int amount = 1 + random.nextInt(6);
-            if (trial != 296) continue;
-            run(recipes, stock, amount, true);
-            run(recipes, stock, amount, false);
-        }
+        // Trial 296, seed 2992026. k0 can be borrowed for r0 but not credited as production.
+        var recipes = List.of(
+                row("r0", Map.of("k0", 3L, "k5", 1L), Map.of("k5", 2L, "k0", 3L)),
+                row("r1", Map.of("k4", 2L, "k5", 1L), Map.of("k0", 1L, "k4", 2L)),
+                row("r2", Map.of("k2", 2L, "k5", 3L), Map.of("k2", 1L, "k3", 3L)),
+                row("r3", Map.of("k2", 1L), Map.of("k3", 5L)),
+                row("r4", Map.of("k0", 6L), Map.of("k4", 4L)),
+                row("r5", Map.of("k5", 2L, "k0", 3L), Map.of("k2", 5L)),
+                row("r6", Map.of("k0", 1L, "k4", 1L), Map.of("k1", 1L)),
+                row("r7", Map.of("k0", 1L), Map.of("k4", 2L)));
+        var stock = Map.of("k0", 1L, "k1", 6L, "k2", 3L, "k3", 3L, "k4", 3L, "k5", 0L);
+        run(recipes, stock, 2, true);
+        run(recipes, stock, 2, false);
         System.out.println("RefillDeficitNormalizationTest PASS");
+    }
+
+    private static GraphRecipe<String> row(String id, Map<String, Long> in, Map<String, Long> out) {
+        return new GraphRecipe<>(id, id, in.entrySet().stream().sorted(Map.Entry.comparingByKey())
+                .map(e -> new GraphRecipe.Slot<>(e.getKey(), e.getValue())).toList(), out);
     }
 
     private static void run(List<GraphRecipe<String>> recipes, Map<String, Long> stock, int amount, boolean automatic) {
@@ -53,14 +54,15 @@ public final class RefillDeficitNormalizationTest {
                 Set.of(), automatic ? Map.of() : Map.of("k5", 1L), automatic, true, budget);
         try {
             while (!work.step()) {}
-            plan = work.result(); bill(plan, stock, false);
+            plan = work.result(); bill(plan, stock);
             // These bills are incomparable. The target loan spends less
             // of the k5 reserve and can itself be primary. Both witnesses
             // must survive, including their independent production proofs.
             var choices = new ArrayList<>(plan.alternatives());
             choices.add(plan.withAlternatives(List.of()));
             var loan = choices.stream().filter(p -> p.patternTimesExact().containsKey("r0") &&
-                    p.missingExact().containsKey("k0")).findFirst().orElseThrow();
+                    p.missingExact().equals(Map.of("k0", BigInteger.TWO, "k5", BigInteger.ONE)))
+                    .findFirst().orElseThrow();
             GraphPlan<String> direct;
             if (automatic) {
                 // Only r0 increases k0+k5. After delivery, r1 can convert k5
@@ -86,32 +88,31 @@ public final class RefillDeficitNormalizationTest {
             var labelled = loan.withMissingSources(GraphPlan.MissingSource.CYCLE_BOUNDARY, Map.of())
                     .withRefillCycles(List.of(List.of(recipes.get(0))));
             var frontier = labelled.withAlternatives(List.of(direct, labelled.withAlternatives(List.of())));
-            for (boolean ignore : List.of(false, true)) {
-                var normalizedBudget = new PlanningBudget(0, 10000, 1L << 20, () -> false, System::nanoTime);
-                try (var normalizer = new RefillDeficitNormalization<>(frontier, stock, Set.of(), ignore, normalizedBudget)) {
-                    while (!normalizer.step()) {}
-                    var normalized = normalizer.result(); bill(normalized, stock, ignore);
-                    check(normalized.alternatives().size() == 2, "Imported alternatives lost");
-                    check(normalized.steps() == loan.steps() && normalized.initialExact() == loan.initialExact(), "Physical witness changed");
-                    check(normalized.netProductionVerified(), "Production certificate lost");
-                    check(normalized.missingBoundary("k0").source() == GraphPlan.MissingSource.CYCLE_BOUNDARY &&
-                            normalized.alternatives().get(1).missingBoundary("k0").source() == GraphPlan.MissingSource.CYCLE_BOUNDARY,
-                            "Existing alternative source labels lost");
-                    check(normalized.refillCycles().equals(labelled.refillCycles()), "Display cycles lost");
+            var compiler = new GraphCompiler<>(recipes);
+            for (long onHand : new long[]{1, 2}) {
+                var available = new HashMap<>(stock);
+                available.put("k0", onHand);
+                var b = new PlanningBudget(0, 10_000, 1L << 20, () -> false, System::nanoTime);
+                try (var ledger = NormalizedArchiveTest.open(compiler, frontier, available, Set.of(), b)) {
+                    while (ledger.busy()) ledger.step();
+                    var result = ledger.result();
+                    bill(result, available);
+                    var options = new ArrayList<>(result.alternatives());
+                    options.add(result);
+                    check(options.size() == 2, "Duplicate lost a distinct bill or was admitted twice");
+                    var rebound = options.stream().filter(p -> p.steps() == loan.steps()).findFirst().orElseThrow();
+                    check(rebound.netProductionVerified() && rebound.initialExact() == loan.initialExact(),
+                            "Repricing replaced physical witness");
+                    check(rebound.missing().equals(Map.of("k0", 3 - onHand, "k5", 1L)), "Incorrect loan");
+                    check(rebound.refillCycles().isEmpty() && rebound.refillOptimality() == null,
+                            "Old domain annotation reused");
+                    check(options.stream().anyMatch(p -> p.steps() == direct.steps()), "Alternative lost");
                 }
-                check(normalizedBudget.reservedBytes() == 0, "Normalization memory leaked");
-                check(normalizedBudget.nodes() > 0, "Normalization did not charge real work");
+                check(b.reservedBytes() == 0 && b.nodes() > 0, "Import work or lifetime");
             }
-            var limitedBudget = new PlanningBudget(0, 10000, 900, () -> false, System::nanoTime);
-            try (var normalizer = new RefillDeficitNormalization<>(frontier, stock, Set.of(), false, limitedBudget)) {
-                try { while (!normalizer.step()) {} throw new AssertionError("Memory refusal not exercised"); }
-                catch (PlanningBudget.Exhausted expected) {
-                    check(expected.limit() == PlanningBudget.Limit.MEMORY_LIMIT, "Wrong optional-pass limit");
-                    check(normalizer.result() == null, "Incomplete frontier was exported");
-                    bill(frontier, stock, false);
-                }
-            }
-            check(limitedBudget.reservedBytes() == 0, "Partial normalization memory leaked");
+            check(frontier.refillCycles().equals(labelled.refillCycles()) &&
+                    frontier.missingBoundary("k0").source() == GraphPlan.MissingSource.CYCLE_BOUNDARY,
+                    "Source plan was mutated");
         } finally { work.close(); }
         check(budget.reservedBytes() == 0, "Canonical import leaked memory");
     }
