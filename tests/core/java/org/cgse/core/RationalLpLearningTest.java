@@ -37,13 +37,13 @@ public final class RationalLpLearningTest {
             var low = filled(n, 0);
             var high = filled(n, 1);
             var budget = budget(4_000_000, 64L << 20);
-            try (var session = new CountLpLearning.Session()) {
+            try (var session = new CountLpLearning.Session(false)) {
                 for (int domain = 0; domain < 4; domain++) {
                     if (domain > 0) {
                         int id = random.nextInt(n);
                         low[id] = high[id] = BigInteger.valueOf(random.nextInt(2));
                     }
-                    try (var proposal = session.solve(rows, low, high, budget, 200_000)) {
+                    try (var proposal = session.solve(rows, low, high, budget)) {
                         if (proposal == null || proposal.cut == null) continue;
                         var cut = proposal.cut;
                         var derivation = new CountProof.Derivation("original_rows", n, rows.stream().map(CountProof::row).toList(),
@@ -58,13 +58,8 @@ public final class RationalLpLearningTest {
             }
             check(budget.reservedBytes() == 0, "LP session leaked");
             var solverBudget = budget(4_000_000, 64L << 20);
-            try (var solver = new CountLcg(rows, filled(n, 0), filled(n, 1), solverBudget, 1024, sample % 7 == 0).learnedRelaxation()) {
-                while (true) {
-                    while (!solver.step()) {}
-                    if (!solver.paused()) break;
-                    pauses++;
-                    solver.resume(128);
-                }
+            try (var solver = new CountLcg(rows, filled(n, 0), filled(n, 1), solverBudget, sample % 7 == 0).learnedRelaxation()) {
+                while (!LpTurns.visit(solverBudget, solver::step)) pauses++;
                 if (solver.counts() != null) {
                     int point = 0;
                     for (int i = 0; i < n; i++) {
@@ -101,14 +96,14 @@ public final class RationalLpLearningTest {
             int limit = stop;
             var checks = new AtomicInteger();
             var budget = new PlanningBudget(0, 1_000_000, 64L << 20, () -> checks.incrementAndGet() > limit, System::nanoTime);
-            try (var session = new CountLpLearning.Session(); var result = session.solve(rows, filled(2, 0), filled(2, 1), budget, 200_000)) {
+            try (var session = new CountLpLearning.Session(false); var result = session.solve(rows, filled(2, 0), filled(2, 1), budget)) {
                 // A late cancellation may occur after this small model completes.
             } catch (CancellationException expected) {}
             check(budget.reservedBytes() == 0, "Cancelled LP leaked");
         }
         for (long work : new long[] {1, 16, 128, 1024}) for (long bytes : new long[] {512, 16384, 1 << 20}) {
             var budget = budget(work, bytes);
-            try (var session = new CountLpLearning.Session(); var result = session.solve(rows, filled(2, 0), filled(2, 1), budget, 200_000)) {
+            try (var session = new CountLpLearning.Session(false); var result = session.solve(rows, filled(2, 0), filled(2, 1), budget)) {
                 if (result != null && result.cut != null) for (int point : enumerate(rows, 2)) check(satisfies(result.cut.row(), point), "Invalid limited cut");
             } catch (PlanningBudget.Exhausted expected) {}
             check(budget.reservedBytes() == 0, "Budget-limited LP leaked");

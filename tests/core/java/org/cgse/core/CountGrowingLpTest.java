@@ -55,9 +55,10 @@ public final class CountGrowingLpTest {
     }
 
     private static CountNumericRelaxation.Result complete(CountNumericRelaxation.Session session, Projection p,
-                                                         PlanningBudget budget, boolean lift, long grant) {
+                                                         PlanningBudget budget, boolean lift) {
         for (int attempts = 0; attempts < 256; attempts++) {
-            var answer = session.solve(p.costs.length, p.rows, p.costs, budget, grant, lift && attempts == 0 ? p.map : null);
+            var mapping = lift && attempts == 0 ? p.map : null;
+            var answer = LpTurns.visit(budget, () -> session.solve(p.costs.length, p.rows, p.costs, budget, mapping));
             if (answer != null || !session.pending()) return answer;
         }
         throw new AssertionError("No progress");
@@ -75,8 +76,8 @@ public final class CountGrowingLpTest {
         try (var session = new CountNumericRelaxation.Session(true)) {
             var old = projection(k, seed, false, 0);
             var now = projection(k, seed, true, 0);
-            check(complete(session, old, b, false, 10_000), old);
-            check(complete(session, now, b, true, k == 20 ? 256 : 10_000), now);
+            check(complete(session, old, b, false), old);
+            check(complete(session, now, b, true), now);
             if (session.reused() != 1 || k == 20 && session.resumed() == 0) throw new AssertionError("Lost basis");
         }
         if (b.reservedBytes() != 0) throw new AssertionError("Projection leaked");
@@ -88,9 +89,9 @@ public final class CountGrowingLpTest {
             try (var session = new CountNumericRelaxation.Session(true)) {
                 var old = projection(8, 5, false, 0);
                 var now = projection(8, 5, true, changed);
-                check(complete(session, old, b, false, 10_000), old);
-                var got = complete(session, now, b, true, 10_000);
-                var cold = CountNumericRelaxation.solve(now.costs.length, now.rows, now.costs, b, 10_000);
+                check(complete(session, old, b, false), old);
+                var got = complete(session, now, b, true);
+                var cold = CountNumericRelaxation.solve(now.costs.length, now.rows, now.costs, b);
                 if (session.reused() != 0 || got == null || cold == null ||
                         !Arrays.equals(got.point(), cold.point()) || !Arrays.equals(got.dual(), cold.dual()))
                     throw new AssertionError("Stale basis " + changed);
@@ -100,8 +101,8 @@ public final class CountGrowingLpTest {
     }
 
     private static void denseAdmission() {
-        // Nearly every old slack is nonbasic. Transforming all new columns
-        // exceeds a single grant, while the ordinary solve still fits.
+        // Nearly every old slack is nonbasic. The lifted basis spans many
+        // scheduler turns and must preserve every original coefficient.
         int width = 40;
         List<ExactLinearProgram.Constraint> a = new ArrayList<>(), c = new ArrayList<>();
         var costs = new BigInteger[width];
@@ -125,9 +126,9 @@ public final class CountGrowingLpTest {
         try (var session = new CountNumericRelaxation.Session(true)) {
             var old = new Projection(List.copyOf(a), costs, null, Arrays.copyOf(optimum, width));
             var now = new Projection(List.copyOf(c), extended, map, optimum);
-            check(complete(session, old, b, false, 16_384), old);
-            check(complete(session, now, b, true, 16_384), now);
-            if (session.reused() != 0 || session.rebuilt() != 2) throw new AssertionError("Truncated lift escaped");
+            check(complete(session, old, b, false), old);
+            check(complete(session, now, b, true), now);
+            if (session.reused() != 1 || session.rebuilt() != 1) throw new AssertionError("Paid lift discarded");
         }
         if (b.reservedBytes() != 0) throw new AssertionError("Dense rejection leaked");
     }
@@ -141,9 +142,9 @@ public final class CountGrowingLpTest {
             var both = new ExactLinearProgram.Constraint(Map.of(0, BigInteger.ONE.negate(), 1, BigInteger.ONE.negate()), BigInteger.ONE.negate());
             var now = new Projection(List.of(both, limit), new BigInteger[]{BigInteger.ONE.negate(), BigInteger.ONE.negate()},
                     new int[]{0}, new double[]{0, 1});
-            var answer = complete(session, impossible, b, false, 1_000);
+            var answer = complete(session, impossible, b, false);
             if (answer == null || !answer.phaseOneInfeasible()) throw new AssertionError("Expected infeasible restriction");
-            check(complete(session, now, b, true, 1_000), now);
+            check(complete(session, now, b, true), now);
             if (session.reused() != 0) throw new AssertionError("Phase one became a feasible basis");
         }
         if (b.reservedBytes() != 0) throw new AssertionError("Phase one leaked");
@@ -156,12 +157,12 @@ public final class CountGrowingLpTest {
             var countdown = new AtomicInteger(Integer.MAX_VALUE);
             var b = new PlanningBudget(0, 100_000, () -> countdown.getAndDecrement() == 0);
             try (var session = new CountNumericRelaxation.Session(true)) {
-                check(complete(session, old, b, false, 10_000), old);
+                check(complete(session, old, b, false), old);
                 if (after < 0) {
                     long held = b.availableBytes() - 128;
                     b.reserve(held);
                     try {
-                        var answer = complete(session, now, b, true, 10_000);
+                        var answer = complete(session, now, b, true);
                         if (answer != null) check(answer, now);
                     } finally { b.release(held); }
                     session.close();
@@ -170,7 +171,7 @@ public final class CountGrowingLpTest {
                 }
                 countdown.set(after);
                 try {
-                    check(complete(session, now, b, true, 256), now);
+                    check(complete(session, now, b, true), now);
                     if (countdown.get() < 0) throw new AssertionError("Ignored cancellation");
                 } catch (CancellationException expected) {
                     if (b.reservedBytes() != 0) throw new AssertionError("Counter leaked on interruption");

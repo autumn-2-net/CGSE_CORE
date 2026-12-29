@@ -42,8 +42,9 @@ public final class CountLpProjectionRowsTest {
                             hi[i] = p[i].add(TWO);
                             if (i == fixed) lo[i] = hi[i] = p[i];
                         }
-                        try (var hint = CountLpHint.solve(rows, lo, hi, budget, 65536);
-                             var result = session.solve(rows, lo, hi, budget, 65536)) {
+                        try (var hints = new CountLpHint.Session();
+                             var hint = hints.start(rows, lo, hi, budget);
+                             var result = session.solve(rows, lo, hi, budget)) {
                             if (hint == null || hint.point == null || result == null || !Arrays.equals(p, result.integerPoint))
                                 throw new AssertionError("Lost exact projection " + n + "/" + offset + "/" + fixed);
                             for (int i = 0; i < n; i++) {

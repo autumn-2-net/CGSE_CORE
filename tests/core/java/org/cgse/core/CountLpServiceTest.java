@@ -16,12 +16,6 @@ public final class CountLpServiceTest {
     private static final int N = 64;
 
     public static void main(String[] args) throws Exception {
-        long limit = CountPortfolioPolicy.extendTurn(90, 105, 8, 100);
-        if (limit != 98 || CountPortfolioPolicy.extendTurn(limit, 105, 40, 100) != 138 ||
-                CountPortfolioPolicy.extendTurn(400, 100, 1000, 20) != 120 ||
-                CountPortfolioPolicy.extendTurn(103, 99, 100, 400) != 203 ||
-                CountPortfolioPolicy.extendTurn(Long.MAX_VALUE - 1, 3, 4096, Long.MAX_VALUE) != Long.MAX_VALUE)
-            throw new AssertionError("Grant was reset, duplicated or overflowed");
         var rows = model();
         var workers = new ExecutorService[] {Executors.newSingleThreadExecutor(), Executors.newSingleThreadExecutor()};
         try {
@@ -38,20 +32,15 @@ public final class CountLpServiceTest {
 
     private static Receipt visit(List<Constraint> rows, ExecutorService[] workers, boolean migrate) throws Exception {
         var budget = budget(new AtomicBoolean());
-        try (var owner = new CountLcg(rows, bounds(ZERO), bounds(ONE), budget, 16384).learnedRelaxation()) {
+        try (var owner = new CountLcg(rows, bounds(ZERO), bounds(ONE), budget).learnedRelaxation()) {
             long calls = 0;
             boolean partial = false;
-            while (owner.relaxationPoint() == null && calls < 256) {
+            while (owner.relaxationPoint() == null && calls < 100_000) {
                 int worker = migrate ? (int) (calls & 1) : 0;
-                workers[worker].submit(() -> {
-                    if (owner.paused()) owner.resume(512);
-                    while (!owner.step() && owner.relaxationPoint() == null) {}
-                }).get(30, TimeUnit.SECONDS);
+                var done = workers[worker].submit(() -> LpTurns.visit(budget, owner::step)).get(30, TimeUnit.SECONDS);
                 calls++;
-                if (budget.searchWork() > 16384 + 512L * (calls - 1) + 4096)
-                    throw new AssertionError("Exceeded cumulative grants by more than a pivot");
                 partial |= owner.pendingRelaxation();
-                if (owner.relaxationPoint() == null && !owner.paused()) throw new AssertionError("Lost LP proposal");
+                if (done && owner.relaxationPoint() == null) throw new AssertionError("Lost LP proposal");
             }
             if (!partial || owner.relaxationPoint() == null || owner.pendingRelaxation()) throw new AssertionError("LP failed to resume");
             return new Receipt(budget.searchTicks(), calls, owner.cutProgress(),
@@ -67,13 +56,13 @@ public final class CountLpServiceTest {
             var budget = budget(stop);
             var low = bounds(ZERO);
             var high = bounds(ONE);
-            try (var lp = new CountLpLearning.Session(false, true)) {
-                try (var first = lp.solve(rows, low, high, budget, 16384)) {
+            try (var lp = new CountLpLearning.Session(false)) {
+                try (var first = LpTurns.visit(budget, () -> lp.solve(rows, low, high, budget))) {
                     if (first != null || !lp.pending()) throw new AssertionError("Missing partial LP");
                 }
                 stop.set(cancel);
                 low[0] = high[0];
-                try (var next = lp.solve(rows, low, high, budget, 1_000_000)) {
+                try (var next = lp.solve(rows, low, high, budget)) {
                     if (cancel || next == null || lp.pending() || next.point == null || next.point[0] != 1)
                         throw new AssertionError("Continued the previous RHS");
                 } catch (CancellationException expected) {

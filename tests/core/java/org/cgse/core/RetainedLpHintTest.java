@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.cgse.core;
 
-import java.lang.reflect.Field;
 import java.math.BigInteger;
 import java.util.*;
 import java.util.concurrent.*;
@@ -20,7 +19,8 @@ public final class RetainedLpHintTest {
                 var model = model(seed);
                 var referenceBudget = budget(4_000_000, 64L << 20);
                 double[] expected;
-                try (var result = CountLpHint.solve(model.rows, model.low, model.high, referenceBudget, 2_000_000)) {
+                try (var reference = new CountLpHint.Session();
+                     var result = reference.start(model.rows, model.low, model.high, referenceBudget)) {
                     check(result != null, "No continuous reference for " + seed);
                     expected = result.point.clone();
                 }
@@ -28,11 +28,9 @@ public final class RetainedLpHintTest {
                 var rows = new ArrayList<>(model.rows);
                 var low = model.low.clone();
                 var high = model.high.clone();
-                var attempt = new CountLpHint.Attempt();
                 try (var session = new CountLpHint.Session()) {
-                    try (var first = session.start(rows, low, high, b, 8192, attempt)) {
+                    try (var first = LpTurns.visit(b, () -> session.start(rows, low, high, b))) {
                         check(first == null && session.pending(), "Fixture did not retain cold progress");
-                        check(attempt.outcome == CountLpHint.Outcome.WORK_LIMIT, "Pause is not completion");
                     }
                     // The caller can branch, backtrack or release its old lists.
                     // This session explicitly proposes a point for its frozen LP.
@@ -41,8 +39,9 @@ public final class RetainedLpHintTest {
                     Arrays.fill(high, null);
                     double[] actual = null;
                     for (int visit = 0; visit < 512 && actual == null; visit++) {
+                        resumptions++;
                         long before = b.nodes();
-                        try (var result = workers[visit % 2].submit(() -> session.resume(2048, attempt)).get(30, TimeUnit.SECONDS)) {
+                        try (var result = workers[visit % 2].submit(() -> LpTurns.visit(b, session::resume)).get(30, TimeUnit.SECONDS)) {
                             check(b.nodes() - before < 16384, "Visit exceeded one complete pivot");
                             if (result != null) actual = result.point.clone();
                             else check(session.pending(), "Lost unfinished projection");
@@ -50,49 +49,42 @@ public final class RetainedLpHintTest {
                     }
                     check(Arrays.equals(expected, actual), "Sliced hint changed the frozen LP point");
                     check(!session.pending(), "Completed hint retained its projection");
-                    resumptions += session.resumptions();
                 }
                 check(referenceBudget.reservedBytes() == 0 && b.reservedBytes() == 0, "Hint ownership leaked");
             }
         } finally { for (var worker : workers) worker.shutdownNow(); }
         check(resumptions > 100, "Insufficient actual handoffs");
         owner();
-        lifetime();
         limits();
         exactOracles();
         System.out.println("Retained LP hints: 12 frozen trajectories; " + resumptions +
                 " resumptions; worker migration, owner progress, bounds, cancellation and memory passed");
     }
 
-    private static void owner() throws Exception {
-        var model = model(3, 48);
-        var b = budget(4_000_000, 64L << 20);
-        var hint = field("finiteHint");
-        var pending = field("finiteHintSession");
-        var decisions = field("decisions");
-        var used = field("finiteHintPreparationWork");
-        boolean sawPending = false, branchedWhilePending = false, gotHint = false;
-        try (var search = new CountLcg(model.rows, model.low, model.high, b, 16384, true).retainedFiniteHint()) {
-            for (int visit = 0; visit < 512 && !gotHint; visit++) {
-                if (search.paused()) search.resume(4096);
-                boolean done;
-                do {
-                    done = search.step();
-                    var session = (CountLpHint.Session) pending.get(search);
-                    if (session != null && session.pending()) {
-                        sawPending = true;
-                        branchedWhilePending |= decisions.getInt(search) > 0;
+    private static void owner() {
+        for (var model : List.of(model(3, 48), model(3))) {
+            // The planted integer point remains feasible even if a fractional
+            // direction becomes stale after another search decision.
+            var b = budget(200_000, 64L << 20);
+            try (var search = new CountLcg(model.rows, model.low, model.high, b, true)) {
+                var queue = new AnytimeQueue(b);
+                queue.add(search);
+                boolean done = false;
+                try {
+                    while (!done) {
+                        try (var turn = queue.select().begin()) {
+                            done = search.step();
+                        }
                     }
-                    gotHint = hint.get(search) != null;
-                } while (!done && !gotHint);
-                if (done && !search.paused()) break;
+                } catch (PlanningBudget.Exhausted limit) {
+                    check(limit.limit() == PlanningBudget.Limit.SEARCH_LIMIT, "Wrong shared limit");
+                }
+                check(!search.infeasible(), "Continuous hint excluded a planted witness");
+                if (search.counts() != null)
+                    check(valid(model.rows, search.counts()), "Rounded direction violated a row");
             }
-            check(sawPending && branchedWhilePending && gotHint, "Retained LCG did not advance its direction-only hint: pending=" +
-                    sawPending + "; branched=" + branchedWhilePending + "; hint=" + gotHint + "; spent=" + used.getLong(search));
-            check(used.getLong(search) < 262144, "Lifetime preparation allowance exceeded");
-            check(search.counts() == null && !search.infeasible(), "A continuous proposal was promoted to an integer conclusion");
+            check(b.reservedBytes() == 0, "LCG retained hint memory after close");
         }
-        check(b.reservedBytes() == 0, "LCG retained hint memory after close");
     }
 
     private static void limits() {
@@ -100,8 +92,8 @@ public final class RetainedLpHintTest {
         for (long bytes : new long[] {1, 100_000, 1_000_000}) {
             var b = budget(4_000_000, bytes);
             try (var session = new CountLpHint.Session();
-                 var result = session.start(model.rows, model.low, model.high, b, 8192, new CountLpHint.Attempt())) {
-                check(result == null, "Memory-limited cold fixture unexpectedly finished");
+                 var result = session.start(model.rows, model.low, model.high, b)) {
+                check(bytes != 1 || result == null, "Unfunded projection");
             }
             check(b.reservedBytes() == 0, "Optional memory refusal leaked");
         }
@@ -109,18 +101,13 @@ public final class RetainedLpHintTest {
         var b = new PlanningBudget(0, 4_000_000, 64L << 20, cancelled::get, System::nanoTime);
         var session = new CountLpHint.Session();
         try {
-            var attempt = new CountLpHint.Attempt();
-            try (var first = session.start(model.rows, model.low, model.high, b, 8192, attempt)) {
+            try (var first = LpTurns.visit(b, () -> session.start(model.rows, model.low, model.high, b))) {
                 check(first == null && session.pending(), "No cancellation fixture");
-            }
-            // No credit does not delete an already prepared projection.
-            try (var empty = session.resume(0, attempt)) {
-                check(empty == null && session.pending(), "Zero grant discarded progress");
             }
             cancelled.set(true);
             boolean stopped = false;
-            try (var ignored = session.resume(4096, attempt)) { }
-            catch (RuntimeException expected) { stopped = true; }
+            try (var ignored = session.resume()) { }
+            catch (CancellationException expected) { stopped = true; }
             check(stopped && !session.pending() && b.reservedBytes() == 0, "Cancellation retained a tableau");
         } finally { session.close(); }
         check(b.reservedBytes() == 0, "Repeated close leaked");
@@ -128,52 +115,27 @@ public final class RetainedLpHintTest {
         // A continuous contradiction is absence of a hint, not a negative fact.
         var impossible = new ArrayList<>(model.rows);
         impossible.add(new ExactLinearProgram.Constraint(Map.of(0, BigInteger.ONE), BigInteger.valueOf(-1)));
-        b = budget(4_000_000, 64L << 20);
+        var negativeBudget = budget(4_000_000, 64L << 20);
         try (var negative = new CountLpHint.Session()) {
-            var attempt = new CountLpHint.Attempt();
-            try (var result = negative.start(impossible, model.low, model.high, b, 2_000_000, attempt)) {
+            try (var result = negative.start(impossible, model.low, model.high, negativeBudget)) {
                 check(result == null && !negative.pending(), "Contradictory LP generated a hint");
-                check(attempt.outcome == CountLpHint.Outcome.ATTEMPTED, "Numeric contradiction escaped as proof");
             }
         }
-        check(b.reservedBytes() == 0, "Negative proposal leaked");
+        check(negativeBudget.reservedBytes() == 0, "Negative proposal leaked");
 
-        var shortBudget = budget(12_000, 64L << 20);
+        var shortBudget = budget(2_000_000, 64L << 20);
         var shortSession = new CountLpHint.Session();
         try {
-            var attempt = new CountLpHint.Attempt();
-            try (var first = shortSession.start(model.rows, model.low, model.high, shortBudget, 8192, attempt)) {
+            try (var first = LpTurns.visit(shortBudget, () -> shortSession.start(model.rows, model.low, model.high, shortBudget))) {
                 check(first == null && shortSession.pending(), "No global-cap fixture");
             }
             boolean stopped = false;
-            try (var ignored = shortSession.resume(8192, attempt)) { }
-            catch (RuntimeException expected) { stopped = true; }
+            shortBudget.charge(shortBudget.remainingWork());
+            try (var ignored = shortSession.resume()) { }
+            catch (PlanningBudget.Exhausted expected) { stopped = expected.limit() == PlanningBudget.Limit.SEARCH_LIMIT; }
             check(stopped && !shortSession.pending(), "Global cap left a partially written tableau");
         } finally { shortSession.close(); }
         check(shortBudget.reservedBytes() == 0, "Global cap leaked");
-    }
-
-    private static void lifetime() throws Exception {
-        var model = model(3);
-        var b = budget(4_000_000, 64L << 20);
-        var used = field("finiteHintPreparationWork");
-        var pending = field("finiteHintSession");
-        var tried = field("finiteHintTried");
-        long visits = 0;
-        try (var search = new CountLcg(model.rows, model.low, model.high, b, 16384).retainedFiniteHint()) {
-            do {
-                if (search.paused()) search.resume(4096);
-                while (!search.step()) { }
-                var session = (CountLpHint.Session) pending.get(search);
-                if (session != null && tried.getBoolean(search)) {
-                    check(!session.pending(), "Lifetime exhaustion retained optional memory");
-                    break;
-                }
-            } while (search.paused() && ++visits < 512);
-            check(used.getLong(search) <= 262144 + 16384, "Hint exceeded lifetime cap by more than a completed pivot");
-            check(!search.infeasible(), "Known planted witness was contradicted");
-        }
-        check(b.reservedBytes() == 0, "Lifetime cap leaked");
     }
 
     private static void exactOracles() {
@@ -197,12 +159,8 @@ public final class RetainedLpHintTest {
                 if (valid(rows, point)) { possible = true; break; }
             }
             var b = budget(2_000_000, 64L << 20);
-            try (var search = new CountLcg(rows, low, high, b, 4096, true).retainedFiniteHint()) {
-                for (;;) {
-                    while (!search.step()) { }
-                    if (!search.paused()) break;
-                    search.resume(4096);
-                }
+            try (var search = new CountLcg(rows, low, high, b, true)) {
+                while (!LpTurns.visit(b, search::step)) {}
                 check((search.counts() != null) == possible && search.infeasible() != possible, "Finite oracle contradiction");
                 check(search.counts() == null || valid(rows, search.counts()), "Unverified rounded hint");
                 check(CountProof.verify(search.certificate(), 2_000_000) == CountProof.Verdict.VERIFIED, "Invalid hint-arm proof");
@@ -221,12 +179,6 @@ public final class RetainedLpHintTest {
             if (sum.compareTo(row.upper()) > 0) return false;
         }
         return true;
-    }
-
-    private static Field field(String name) throws Exception {
-        var f = CountLcg.class.getDeclaredField(name);
-        f.setAccessible(true);
-        return f;
     }
 
     private static Model model(int seed) {

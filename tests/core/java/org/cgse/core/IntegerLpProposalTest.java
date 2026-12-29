@@ -22,7 +22,7 @@ public final class IntegerLpProposalTest {
 
     public static void main(String[] args) throws Exception {
         var budget = budget();
-        try (var probe = new CountIntegerLpLearning(); var result = probe.solve(ROWS, values(0, 0), values(10, 10), -1, budget, 16384)) {
+        try (var probe = new CountIntegerLpLearning(); var result = probe.solve(ROWS, values(0, 0), values(10, 10), -1, budget)) {
             check(result != null && result.integerPoint != null && result.cut == null, "Fixture must yield a point without a cut");
         }
         check(budget.reservedBytes() == 0, "Probe leaked");

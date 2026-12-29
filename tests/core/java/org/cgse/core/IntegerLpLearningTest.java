@@ -51,7 +51,7 @@ public final class IntegerLpLearningTest {
                         int id = random.nextInt(n);
                         low[id] = high[id] = plant[id];
                     }
-                    try (var result = session.solve(rows, low, high, budget, 200_000)) {
+                    try (var result = session.solve(rows, low, high, budget)) {
                         if (result == null || result.cut == null) continue;
                         checkCut(rows, n, result.cut, witnesses);
                         if (cuts < 64) journal.add(proof(rows, n, result.cut));
@@ -60,19 +60,14 @@ public final class IntegerLpLearningTest {
                 }
             }
             check(budget.reservedBytes() == 0, "Integer LP workspace leak");
-            if (admissions < 8 && sample % 5 != 0) portfolioAdmission(rows, lower, upper);
+            if (admissions < 8 && sample % 5 != 0) supportCut(rows, lower, upper);
             // Exercise ordinary nonnegative count domains, with proof retention,
             // exact integer rounding, restarts and short continuation slices.
             if (sample % 5 == 0) continue;
             budget = budget(4_000_000);
-            try (var solver = new CountLcg(rows, lower, upper, budget, 16384, sample % 7 == 0).integerRelaxation()) {
+            try (var solver = new CountLcg(rows, lower, upper, budget, sample % 7 == 0).integerRelaxation()) {
                 check(solver.learnedRelaxationEnabled(), "Integer arm not enabled");
-                for (;;) {
-                    while (!solver.step()) {}
-                    if (!solver.paused()) break;
-                    pauses++;
-                    solver.resume(4096);
-                }
+                while (!LpTurns.visit(budget, solver::step)) pauses++;
                 learnedCuts += (int) solver.cutProgress();
                 var values = solver.counts();
                 if (values != null) {
@@ -116,13 +111,8 @@ public final class IntegerLpLearningTest {
             rows.add(new ExactLinearProgram.Constraint(terms, bound));
         }
         var budget = budget(4_000_000);
-        try (var search = new CountLcg(rows, filled(64, 0), filled(64, 3), budget, 1024).integerRelaxation()) {
-            for (;;) {
-                while (!search.step()) {}
-                if (!search.paused()) break;
-                pauses++;
-                search.resume(32768);
-            }
+        try (var search = new CountLcg(rows, filled(64, 0), filled(64, 3), budget).integerRelaxation()) {
+            while (!LpTurns.visit(budget, search::step)) pauses++;
             var point = search.counts();
             check(point != null && rows.stream().allMatch(row -> satisfies(row, point)), "Lost retained large integer witness");
             for (var value : point) check(value.signum() >= 0 && value.compareTo(BigInteger.valueOf(3)) <= 0, "Retained endpoint escaped");
@@ -133,13 +123,8 @@ public final class IntegerLpLearningTest {
     private static void continuation(List<ExactLinearProgram.Constraint> rows, BigInteger[] low, BigInteger[] high,
                                      List<BigInteger[]> witnesses) {
         var budget = budget(4_000_000);
-        try (var search = new CountLcg(rows, low, high, budget, 1024).integerRelaxation()) {
-            for (;;) {
-                while (!search.step()) {}
-                if (!search.paused()) break;
-                pauses++;
-                search.resume(16384);
-            }
+        try (var search = new CountLcg(rows, low, high, budget).integerRelaxation()) {
+            while (!LpTurns.visit(budget, search::step)) pauses++;
             var point = search.counts();
             if (point == null) check(search.infeasible() && witnesses.isEmpty(), "Continuation changed the integer conclusion");
             else check(witnesses.stream().anyMatch(w -> Arrays.equals(w, point)), "Continuation lost exact bounds or rows");
@@ -147,23 +132,22 @@ public final class IntegerLpLearningTest {
         check(budget.reservedBytes() == 0, "Integer continuation leaked");
     }
 
-    private static void portfolioAdmission(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower, BigInteger[] upper) throws Exception {
+    private static void supportCut(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower, BigInteger[] upper) throws Exception {
         var budget = budget(1_000_000);
-        try (var models = CountModelViews.create(rows, lower, upper, budget); var search = new CountViewSearch(models, budget)) {
-            var scout = CountViewSearch.class.getDeclaredMethod("addIntegerLp");
-            scout.setAccessible(true);
-            check(!(Boolean) scout.invoke(search), "Integer LP displaced preliminary compilation");
-            models.compileLight();
-            if ((Boolean) scout.invoke(search)) {
-                if (models.cutVersion() > 0) admissions++;
-                else check(budget.diagnostics().contains("checked_point; candidate_only"), "Scout admitted neither a consequence nor a checked candidate");
-            }
-            check(!(Boolean) scout.invoke(search), "A parent handoff renewed the one-time scout");
-            search.resume(65536);
-            while (!search.step()) {}
-            if (search.counts() != null) for (var row : rows) check(satisfies(row, search.counts()), "Scout polluted the original count result");
+        int anchor = CountIntegerLpLearning.support(rows, lower, upper, budget);
+        if (anchor < 0) return;
+        try (var lp = new CountIntegerLpLearning()) {
+            do {
+                try (var result = LpTurns.visit(budget, () -> lp.solve(rows, lower, upper, anchor, budget))) {
+                    if (result != null && result.cut != null) {
+                        check(CountProof.verify(proof(rows, lower.length, result.cut), 1_000_000)
+                                == CountProof.Verdict.VERIFIED, "Invalid projected cut");
+                        admissions++;
+                    }
+                }
+            } while (lp.pending());
         }
-        check(budget.reservedBytes() == 0, "Portfolio scout leaked");
+        check(budget.reservedBytes() == 0, "Support LP leaked");
     }
 
     private static void sparseSupport() {
@@ -184,7 +168,7 @@ public final class IntegerLpLearningTest {
             }
             var budget = budget(1_000_000);
             try (var session = new CountIntegerLpLearning()) {
-                for (int repeat = 0; repeat < 2; repeat++) try (var result = session.solve(rows, low, high, 600, budget, 200_000)) {
+                for (int repeat = 0; repeat < 2; repeat++) try (var result = session.solve(rows, low, high, 600, budget)) {
                     if (result == null) continue;
                     if (result.point != null) check(Double.isNaN(result.point[2]), "Omitted column was assigned zero");
                     if (result.cut != null) {
@@ -205,23 +189,23 @@ public final class IntegerLpLearningTest {
             var checks = new AtomicInteger();
             int limit = stop;
             var budget = new PlanningBudget(0, 1_000_000, 64L << 20, () -> checks.incrementAndGet() > limit, System::nanoTime);
-            try (var session = new CountIntegerLpLearning(); var result = session.solve(rows, filled(2, 0), filled(2, 10), -1, budget, 200_000)) {
+            try (var session = new CountIntegerLpLearning(); var result = session.solve(rows, filled(2, 0), filled(2, 10), -1, budget)) {
                 if (result != null && result.cut != null) check(CountProof.verify(proof(rows, 2, result.cut), 1_000_000) == CountProof.Verdict.VERIFIED, "Cancelled cut invalid");
             } catch (CancellationException ignored) {}
             check(budget.reservedBytes() == 0, "Cancelled support leaked");
         }
         for (long work : new long[] {1, 16, 1024, 8192}) {
             var budget = budget(work);
-            try (var session = new CountIntegerLpLearning(); var result = session.solve(rows, filled(2, 0), filled(2, 10), -1, budget, 200_000)) {}
+            try (var session = new CountIntegerLpLearning(); var result = session.solve(rows, filled(2, 0), filled(2, 10), -1, budget)) {}
             catch (PlanningBudget.Exhausted ignored) {}
             check(budget.reservedBytes() == 0, "Work limit leaked");
         }
         for (long bytes : new long[] {512, 16384, 65536, 1 << 20}) {
             var limited = new PlanningBudget(0, 1_000_000, bytes, () -> false, System::nanoTime);
-            try (var session = new CountIntegerLpLearning(); var result = session.solve(rows, filled(2, 0), filled(2, 10), -1, limited, 200_000)) {}
+            try (var session = new CountIntegerLpLearning(); var result = session.solve(rows, filled(2, 0), filled(2, 10), -1, limited)) {}
             catch (PlanningBudget.Exhausted ignored) {}
             check(limited.reservedBytes() == 0, "Memory-limited kernel leaked");
-            try (var search = new CountLcg(rows, filled(2, 0), filled(2, 10), limited, 8192).integerRelaxation()) {
+            try (var search = new CountLcg(rows, filled(2, 0), filled(2, 10), limited).integerRelaxation()) {
                 while (!search.step()) {}
             } catch (PlanningBudget.Exhausted ignored) {}
             check(limited.reservedBytes() == 0, "Memory-limited integer LCG leaked");
@@ -231,16 +215,16 @@ public final class IntegerLpLearningTest {
         var hugeRows = List.of(new ExactLinearProgram.Constraint(Map.of(0, BigInteger.valueOf(2), 1, BigInteger.valueOf(3)), huge.multiply(BigInteger.valueOf(5)).add(BigInteger.ONE)),
                 new ExactLinearProgram.Constraint(Map.of(0, BigInteger.valueOf(-3), 1, BigInteger.valueOf(-2)), huge.multiply(BigInteger.valueOf(-5)).subtract(BigInteger.valueOf(4))));
         try (var session = new CountLpLearning.Session(true)) {
-            try (var result = session.solve(rows, filled(2, 0), new BigInteger[] {null, BigInteger.TEN}, budget, 200_000)) {
+            try (var result = session.solve(rows, filled(2, 0), new BigInteger[] {null, BigInteger.TEN}, budget)) {
                 check(result == null, "Unbounded integer domain was silently truncated");
             }
-            try (var result = session.solve(hugeRows, new BigInteger[] {huge, huge}, new BigInteger[] {huge.add(BigInteger.TEN), huge.add(BigInteger.TEN)}, budget, 200_000)) {
+            try (var result = session.solve(hugeRows, new BigInteger[] {huge, huge}, new BigInteger[] {huge.add(BigInteger.TEN), huge.add(BigInteger.TEN)}, budget)) {
                 check(result != null, "Exact nonzero large-count shift was rejected");
                 if (result.cut != null) check(CountProof.verify(proof(hugeRows, 2, result.cut), 1_000_000) == CountProof.Verdict.VERIFIED, "Large endpoint proof invalid");
             }
             var shifted = List.of(new ExactLinearProgram.Constraint(Map.of(0, BigInteger.ONE), huge.add(BigInteger.valueOf(3))),
                     new ExactLinearProgram.Constraint(Map.of(1, BigInteger.ONE.negate()), huge.add(BigInteger.ONE).negate()));
-            try (var result = session.solve(shifted, new BigInteger[] {huge, huge}, new BigInteger[] {huge.add(BigInteger.TEN), huge.add(BigInteger.TEN)}, budget, 200_000)) {
+            try (var result = session.solve(shifted, new BigInteger[] {huge, huge}, new BigInteger[] {huge.add(BigInteger.TEN), huge.add(BigInteger.TEN)}, budget)) {
                 check(result != null && result.integerPoint != null && shifted.stream().allMatch(row -> satisfies(row, result.integerPoint)),
                         "Rounding a numerical proposal lost the exact large offset");
             }

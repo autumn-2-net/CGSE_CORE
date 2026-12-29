@@ -15,12 +15,12 @@ public final class CountRelaxationNeighborhoodTest {
         try {
             for (int seed = 0; seed < 8; seed++) {
                 var view = model(seed, false);
-                var whole = solve(view, 1_000_000, null);
-                var sliced = solve(view, 1, worker);
+                var whole = solve(view, null);
+                var sliced = solve(view, worker);
                 check(Arrays.equals(whole, sliced), "Changed neighborhood after handoff");
                 if (whole != null) { check(valid(view, whole), "Invalid exact witness"); solved++; }
                 var impossible = model(seed, true);
-                check(solve(impossible, 17, null) == null, "Parity contradiction accepted");
+                check(solve(impossible, null) == null, "Parity contradiction accepted");
             }
         } finally { worker.shutdownNow(); }
         check(solved == 8, "Small arithmetic repair not reached: " + solved);
@@ -31,21 +31,21 @@ public final class CountRelaxationNeighborhoodTest {
                 Map.of(3 + i % 61, BigInteger.valueOf(i + 1)), BigInteger.ZERO));
         var padded = new CountModelViews.View("padded", paddedRows, view.lower(), view.upper(),
                 new CountModelViews.Shape(64, 312, 6, 3), null, CountModelViews.Semantics.EQUIVALENT, null);
-        var paddedCounts = solve(padded, 17, null);
+        var paddedCounts = solve(padded, null);
         check(paddedCounts != null && valid(padded, paddedCounts), "Small repair rejected behind fixed material rows");
         var cancelled = new AtomicBoolean();
         var budget = new PlanningBudget(0, 8_000_000, 64L << 20, cancelled::get, System::nanoTime);
-        try (var search = CountRelaxationNeighborhood.create(view, new CountModelViews.Domains(view.lower(), view.upper(), 0), budget, 1)) {
+        try (var search = CountRelaxationNeighborhood.create(view, new CountModelViews.Domains(view.lower(), view.upper(), 0), budget)) {
             check(search != null && search.matches(view.rows(), view.lower(), view.upper()), "Missing owned scope");
             var high = view.upper().clone(); high[0] = high[0].add(BigInteger.ONE);
             check(!search.matches(view.rows(), view.lower(), high), "Changed bound reused");
-            search.step(); cancelled.set(true);
+            LpTurns.visit(budget, search::step); cancelled.set(true);
             try { search.step(); throw new AssertionError("Ignored cancellation"); }
             catch (CancellationException expected) {}
         }
         check(budget.reservedBytes() == 0, "Cancelled workspace retained");
         var tiny = new PlanningBudget(0, 8_000_000, 1, () -> false, System::nanoTime);
-        check(CountRelaxationNeighborhood.create(view, new CountModelViews.Domains(view.lower(), view.upper(), 0), tiny, 1) == null,
+        check(CountRelaxationNeighborhood.create(view, new CountModelViews.Domains(view.lower(), view.upper(), 0), tiny) == null,
                 "Ignored memory refusal");
         check(tiny.reservedBytes() == 0, "Admission leaked");
         System.out.println("Retained relaxation neighborhoods: 8 constructive oracles, parity controls, worker handoffs and exact row/bound checks passed");
@@ -74,16 +74,14 @@ public final class CountRelaxationNeighborhoodTest {
     private static void exhaustedRelaxationTail() throws Exception {
         var view = tailModel(256, 9);
         var budget = new PlanningBudget(0, 278785, 64L << 20, () -> false, System::nanoTime);
-        try (var search = CountRelaxationNeighborhood.create(view, new CountModelViews.Domains(view.lower(), view.upper(), 0), budget, 1)) {
+        try (var search = CountRelaxationNeighborhood.create(view, new CountModelViews.Domains(view.lower(), view.upper(), 0), budget)) {
             check(search != null, "Tail-budget repair was not admitted");
-            int visits = 0;
-            for (;;) {
-                check(++visits < 1000, "Retried a retained LP without enough work to advance it");
-                if (!search.step()) continue;
-                if (!search.paused()) break;
-                search.resume(1);
+            try {
+                while (!LpTurns.visit(budget, search::step)) {}
+                check(search.counts() == null || valid(view, search.counts()), "Invalid tail-budget candidate");
+            } catch (PlanningBudget.Exhausted stop) {
+                check(stop.limit() == PlanningBudget.Limit.SEARCH_LIMIT && search.counts() == null, "Invalid terminal claim");
             }
-            check(search.counts() == null || valid(view, search.counts()), "Invalid tail-budget candidate");
         }
         check(budget.reservedBytes() == 0, "Tail-budget exit retained the LP");
 
@@ -91,25 +89,26 @@ public final class CountRelaxationNeighborhoodTest {
         var shared = new PlanningBudget(0, 8_000_000, 64L << 20, () -> false, System::nanoTime);
         var worker = Executors.newSingleThreadExecutor();
         try (var search = CountRelaxationNeighborhood.create(sharedView,
-                new CountModelViews.Domains(sharedView.lower(), sharedView.upper(), 0), shared, Long.MAX_VALUE)) {
-            check(search != null && !search.step() && search.progress() == 0, "Shared-tail fixture needs a retained LP");
+                new CountModelViews.Domains(sharedView.lower(), sharedView.upper(), 0), shared)) {
+            check(search != null && !LpTurns.visit(shared, search::step) && search.progress() == 0, "Shared-tail fixture needs a retained LP");
             worker.submit(() -> shared.charge(shared.remainingWork() - 900)).get(30, TimeUnit.SECONDS);
-            check(search.step() && !search.paused() && search.counts() == null, "Shared budget drain left a spinning LP");
+            try {
+                while (!LpTurns.visit(shared, search::step)) {}
+                throw new AssertionError("Missing shared exhaustion");
+            } catch (PlanningBudget.Exhausted stop) {
+                check(stop.limit() == PlanningBudget.Limit.SEARCH_LIMIT && search.counts() == null, "Spurious candidate");
+            }
         } finally { worker.shutdownNow(); }
         check(shared.reservedBytes() == 0, "Shared-tail exit retained the LP");
     }
 
-    private static BigInteger[] solve(CountModelViews.View view, long quantum, ExecutorService worker) throws Exception {
+    private static BigInteger[] solve(CountModelViews.View view, ExecutorService worker) throws Exception {
         var budget = new PlanningBudget(0, 8_000_000, 64L << 20, () -> false, System::nanoTime);
         BigInteger[] result;
-        try (var search = CountRelaxationNeighborhood.create(view, new CountModelViews.Domains(view.lower(), view.upper(), 0), budget, quantum)) {
+        try (var search = CountRelaxationNeighborhood.create(view, new CountModelViews.Domains(view.lower(), view.upper(), 0), budget)) {
             check(search != null, "Expected bounded neighborhood");
-            for (;;) {
-                boolean done = worker == null ? search.step() : worker.submit(search::step).get(30, TimeUnit.SECONDS);
-                if (!done) continue;
-                if (!search.paused()) break;
-                search.resume(quantum);
-            }
+            while (!(worker == null ? search.step() :
+                    worker.submit(() -> LpTurns.visit(budget, search::step)).get(30, TimeUnit.SECONDS))) {}
             result = search.counts();
         }
         check(budget.reservedBytes() == 0, "Retained repair workspace");
