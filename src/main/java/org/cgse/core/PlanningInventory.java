@@ -94,6 +94,15 @@ public final class PlanningInventory {
         return new FrozenAmounts<>(GraphRecipe.amounts(source), Map.of());
     }
 
+    // A purely emitted target may first acquire its proof ID in this set.
+    // Keep the caller's order so two such targets remain distinguishable.
+    static <K> Set<K> externalSnapshot(Set<K> source, K target) {
+        if (source.size() < 2 || !source.contains(target)) return Set.copyOf(source);
+        var ordered = new LinkedHashSet<K>();
+        for (K key : source) ordered.add(Objects.requireNonNull(key));
+        return Collections.unmodifiableSet(ordered);
+    }
+
     // Retained seeds must coexist in one physical ledger. Unlike stock,
     // they cannot be paid in installments by the execution adapter.
     static <K> Map<K, Long> seeds(Map<K, Long> source) {

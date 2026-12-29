@@ -320,7 +320,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         this.outcomes = new PlanChannel<>(amount);
         this.stock = PlanningInventory.snapshot(stock);
         this.requiredSeeds = PlanningInventory.seeds(requiredSeeds);
-        this.external = Set.copyOf(external);
+        this.external = PlanningInventory.externalSnapshot(external, target);
         // Emission satisfies dependency demand even where a producer is
         // registered. An order explicitly requiring production at the
         // root must still select its actual producing pattern.

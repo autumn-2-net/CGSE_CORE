@@ -304,7 +304,7 @@ public final class CapturedCatalog<K> {
             this.amount = amount;
             this.outcomes = new PlanChannel<>(amount);
             this.stock = PlanningInventory.snapshot(stock);
-            this.external = Set.copyOf(external);
+            this.external = PlanningInventory.externalSnapshot(external, target);
             this.requiredSeeds = PlanningInventory.seeds(requiredSeeds);
             this.preserve = preserve;
             this.forceCraft = forceCraft;

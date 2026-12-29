@@ -156,7 +156,7 @@ public final class RequestPlanningWork<K> implements PlanningScheduler.Work<Grap
         this.target = target;
         this.amount = amount;
         this.outcomes = new PlanChannel<>(amount);
-        this.emitable = Set.copyOf(emitable);
+        this.emitable = PlanningInventory.externalSnapshot(emitable, target);
         this.checkpoint = checkpoint;
         this.preserve = preserve;
         this.craftLess = craftLess;

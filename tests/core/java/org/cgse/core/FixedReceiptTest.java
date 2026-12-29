@@ -41,6 +41,81 @@ public final class FixedReceiptTest {
                 complete, WORK, MEMORY);
     }
 
+    private static void zeroAmounts(boolean emitted) {
+        var graph = new GraphCompiler<>(List.of(recipe(false, "machine-A", 4)));
+        // An emitted target has no catalog ID. A zero initial entry must
+        // not claim a new ID before the retained item and external inputs.
+        String target = emitted ? "emitted" : PRODUCT;
+        var external = Set.of(emitted ? target : "foil");
+        var stock = new LinkedHashMap<String, Long>();
+        stock.put("unused", 0L);
+        stock.put(target, 0L);
+        stock.put("held", 1L);
+        stock.put("ore", 4L);
+        stock.put("flux", 2L);
+        var required = Map.of("held", 1L, "unused-seed", 0L);
+        var b = budget();
+        var task = new GraphPlanningWork<>(graph, target, 6, stock, external, required, false, !emitted, b);
+        try {
+            while (!task.step()) {}
+            var receipt = task.latest().receipt();
+            check(task.result().feasible() && receipt != null, task.latest());
+            var proof = receipt.certificate(WORK, MEMORY);
+            var input = fixedTarget(graph, target, 6, stock, external, required, false, !emitted,
+                    GraphMode.FULL, true, WORK, MEMORY);
+            var replay = verifyAgainst(proof, input, WORK, MEMORY);
+            check(replay.anchored() && replay.execution() == VERIFIED, replay);
+            var clean = Map.of("held", 1L, "ore", 4L, "flux", 2L);
+            check(input.equals(fixedTarget(graph, target, 6, clean, external, Map.of("held", 1L),
+                    false, !emitted, GraphMode.FULL, true, WORK, MEMORY)), "Changed zero-amount order");
+            stock.put("unused", 1L);
+            for (var changed : List.of(
+                    fixedTarget(graph, target, 6, stock, external, required, false, !emitted, GraphMode.FULL, true, WORK, MEMORY),
+                    fixedTarget(graph, target, 6, clean, Set.of(), required, false, !emitted, GraphMode.FULL, true, WORK, MEMORY),
+                    fixedTarget(graph, target, 6, clean, external, Map.of("held", 2L), false, !emitted, GraphMode.FULL, true, WORK, MEMORY),
+                    fixedTarget(graph, "ore", 6, clean, external, required, false, !emitted, GraphMode.FULL, true, WORK, MEMORY)))
+                check(!verifyAgainst(proof, changed, WORK, MEMORY).anchored(), "Accepted changed order " + changed);
+        } finally { task.close(); }
+        check(b.reservedBytes() == 0, "Leaked fixed receipt");
+    }
+
+    private static void emittedOrder() {
+        var graph = new GraphCompiler<String>(List.of());
+        var catalog = new CapturedCatalog<String>(List.of());
+        var stock = new LinkedHashMap<String, Long>();
+        stock.put("spare", 2L);
+        stock.put("held", 3L);
+        // Both targets are absent from the catalog and stock. Their IDs
+        // come only from the supplied encounter order. They must not alias.
+        for (var order : List.of(List.of("wind", "tide"), List.of("tide", "wind"))) {
+            var external = new LinkedHashSet<>(order);
+            var input = fixedTarget(graph, "wind", 1, stock, external, Map.of(), false, false,
+                    GraphMode.FULL, true, WORK, MEMORY);
+            var other = fixedTarget(graph, "tide", 1, stock, external, Map.of(), false, false,
+                    GraphMode.FULL, true, WORK, MEMORY);
+            check(input.request().target() == stock.size() + order.indexOf("wind"), "Unstable target ID");
+            var b = budget();
+            var task = new GraphPlanningWork<>(graph, "wind", 1, stock, external, false, false, b);
+            var request = new RequestPlanningWork<>(graph, "wind", 1, stock, external, null,
+                    false, false, "REPORT_MISSING_ITEMS", CatalystPolicy.MINIMAL, false, false, b,
+                    () -> false, ignored -> {});
+            try (var captured = catalog.begin("wind", 1, stock, external, Map.of(), false, false, b)) {
+                external.clear();
+                check(captured.proofTarget(WORK, MEMORY).equals(input), "Captured external order changed");
+                while (!task.step()) {}
+                while (!request.advance(null)) {}
+                for (var snapshot : List.of(task.latest(), request.latest())) {
+                    check(snapshot.receipt() != null, snapshot);
+                    var proof = snapshot.receipt().certificate(WORK, MEMORY);
+                    var replay = verifyAgainst(proof, input, WORK, MEMORY);
+                    check(replay.anchored() && replay.execution() == VERIFIED, replay);
+                    check(!verifyAgainst(proof, other, WORK, MEMORY).anchored(), "Changed emitted target");
+                }
+            } finally { task.close(); request.close(); }
+            check(b.reservedBytes() == 0, "Leaked emitted receipt");
+        }
+    }
+
     private static void test(boolean tool, boolean paid, boolean request) throws Exception {
         var selected = recipe(tool, "machine-A", 4);
         var compiler = new GraphCompiler<>(List.of(selected));
@@ -111,6 +186,9 @@ public final class FixedReceiptTest {
     }
 
     public static void main(String[] args) throws Exception {
+        zeroAmounts(false);
+        zeroAmounts(true);
+        emittedOrder();
         for (boolean tool : List.of(false, true)) for (boolean paid : List.of(false, true))
             for (boolean request : List.of(false, true)) test(tool, paid, request);
     }
