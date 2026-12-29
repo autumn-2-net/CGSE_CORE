@@ -619,20 +619,28 @@ public final class PlanningBudget {
     long serviceTicks() { return measuredWorker().serviceTicks(); }
 
     /**
-     * One scheduler visit on one worker. Switching solve accounts preserves
-     * the FIFO slice, but never transfers search work or resource limits.
-     * Only active worker records are linked. No mark survives a suspension.
+     * One logical FIFO slice, possibly dispatched several times. Switching
+     * accounts keeps service, never search work or resource limits. Only
+     * integer service deltas survive a suspension, never a worker mark.
      */
     static final class Visit implements AutoCloseable {
         private final int limit;
-        private final long deadline;
+        private final long nanos;
+        private long deadline, carried;
         private WorkerWork accounts;
-        private int steps;
+        private int steps, startSteps;
 
-        Visit(PlanningBudget initial, int limit, long nanos) {
+        Visit(int limit, long nanos) {
             this.limit = limit;
+            this.nanos = nanos;
+        }
+
+        Visit begin(PlanningBudget initial) {
+            if (accounts != null) throw new IllegalStateException("Overlapping worker visits");
+            startSteps = steps;
             deadline = System.nanoTime() + nanos;
             link(initial.measuredWorker());
+            return this;
         }
 
         void attach(PlanningBudget budget) {
@@ -652,7 +660,7 @@ public final class PlanningBudget {
 
         private boolean spent() {
             // Sum unrounded deltas before applying the existing ceil rule.
-            long remaining = (limit - 1L) * WORK_SCALE;
+            long remaining = (limit - 1L) * WORK_SCALE - carried;
             for (var w = accounts; w != null; w = w.priorAccount) {
                 long used = w.serviceTicks() - w.visitStart;
                 if (Long.compareUnsigned(used, remaining) > 0) return true;
@@ -664,17 +672,25 @@ public final class PlanningBudget {
         boolean finished() {
             // Wall time gates outer dispatches, not the search trajectory
             // inside a ticket. Even the shortest visit gets a first dispatch.
-            return steps >= limit || spent() || steps != 0 && System.nanoTime() - deadline >= 0;
+            return steps >= limit || spent() || steps != startSteps && System.nanoTime() - deadline >= 0;
         }
         void admitted() { steps++; }
 
         @Override public void close() {
+            // Only service paid by this request crosses a wall-clock preemption.
+            // A fresh credit on each resume changes which peer is selected next.
+            boolean complete = steps >= limit || spent();
             while (accounts != null) {
                 var w = accounts;
+                if (!complete) carried += w.serviceTicks() - w.visitStart;
                 accounts = w.priorAccount;
                 w.visitStart = 0;
                 w.priorAccount = null;
                 w.visit = null;
+            }
+            if (complete) {
+                carried = 0;
+                steps = 0;
             }
         }
     }

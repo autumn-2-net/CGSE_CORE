@@ -351,7 +351,7 @@ public final class PlanningScheduler implements AutoCloseable {
                             try {
                                 R value;
                                 try (var timing = account.work(phase); var costs = account.trace(context);
-                                     var visit = new PlanningBudget.Visit(account, stepsPerSlice, nanosPerSlice)) {
+                                     var visit = new PlanningBudget.Visit(stepsPerSlice, nanosPerSlice).begin(account)) {
                                     checkOwner();
                                     account.checkPartition(phase);
                                     value = partition.get();
@@ -450,6 +450,7 @@ public final class PlanningScheduler implements AutoCloseable {
     private final class Job<T> implements QueuedTask {
 
         private final Work<T> work;
+        private final PlanningBudget.Visit progress = new PlanningBudget.Visit(stepsPerSlice, nanosPerSlice);
         private final PlanningBudget budget;
         // Bound once per independent request. FULL and ACYCLIC share a
         // request identity. Separate accounts remain caller-owned, but no
@@ -553,7 +554,7 @@ public final class PlanningScheduler implements AutoCloseable {
                 if (future.isDone() || budget.explicitlyCancelled())
                     throw new java.util.concurrent.CancellationException();
                 try (var timing = account.work(account.phase());
-                     var visit = new PlanningBudget.Visit(account, stepsPerSlice, nanosPerSlice)) {
+                     var visit = progress.begin(account)) {
                     terminal = work.advance(new Slice(this, account, visit));
                     if (!terminal) {
                         waiting = work.waitingFor();

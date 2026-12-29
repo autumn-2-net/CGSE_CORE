@@ -115,7 +115,46 @@ public final class FractionalServiceTest {
         if (budget.reservedBytes() != 0) throw new AssertionError("memory leak");
     }
 
+    /** Dividing scheduler time more finely must not give a strategy a
+     * fresh work allowance each time it is resumed. Observe only committed
+     * chunks and total debits, independent of the number of dispatches. */
+    private static List<Integer> preemptions(int workers, long nanos, boolean pause) throws Exception {
+        var ledger = new PlanningBudget(0, 10_000, 1L << 20, () -> false, System::nanoTime);
+        var work = new PlanningScheduler.Work<List<Integer>>() {
+            final List<Integer> chunks = new ArrayList<>();
+
+            public boolean advance(PlanningScheduler.Slice slice) {
+                while (slice.nextUncharged()) {
+                    int paid = 0;
+                    do {
+                        ledger.check();
+                        paid++;
+                    } while (paid < 5 && !ledger.yieldRequested());
+                    chunks.add(paid);
+                    if (chunks.size() == 100) return true;
+                    if (pause) return false;
+                }
+                return false;
+            }
+
+            public List<Integer> result() { return List.copyOf(chunks); }
+        };
+        try (var scheduler = new PlanningScheduler(workers, 2, 13, nanos)) {
+            var result = scheduler.submit(work, ledger).get(10, TimeUnit.SECONDS);
+            if (ledger.searchWork() != result.stream().mapToInt(Integer::intValue).sum())
+                throw new AssertionError("service charged on resume");
+            return result;
+        }
+    }
+
     public static void main(String[] args) throws Exception {
+        var uninterrupted = preemptions(1, TimeUnit.SECONDS.toNanos(10), false);
+        if (!uninterrupted.contains(3)) throw new AssertionError("work boundary ignored");
+        for (int width : new int[]{1, 3}) {
+            if (!uninterrupted.equals(preemptions(width, 1, false))
+                    || !uninterrupted.equals(preemptions(width, TimeUnit.SECONDS.toNanos(10), true)))
+                throw new AssertionError("preemption changed the search");
+        }
         var worker = Executors.newSingleThreadExecutor();
         try {
             for (String mode : args.length == 0 ? new String[]{"allocate", "support", "emit", "yield"} : args) {
