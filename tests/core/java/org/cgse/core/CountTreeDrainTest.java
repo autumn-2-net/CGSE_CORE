@@ -104,11 +104,42 @@ public final class CountTreeDrainTest {
         }
     }
 
+    // The parents already split before submission. Their visits do no new
+    // arithmetic, but handing a child to a worker costs the last service unit.
+    private static void exhaustedVisit(int depth) throws Exception {
+        var budget = new PlanningBudget(0, 1_000_000, 64L << 20, () -> false, System::nanoTime);
+        var rules = List.of(make("a", "A", "T"), make("b", "B", "T"), make("c", "C", "T"));
+        try (var search = new IntegerCountSearch<>(new GraphCompiler<>(rules), "T", 1,
+                Map.of("A", 1L, "B", 1L, "C", 1L), Map.of(), Set.of(), Set.of(), false, true, budget, 0);
+             var scheduler = new PlanningScheduler(2, 1, 1, TimeUnit.SECONDS.toNanos(1))) {
+            prepare(search, depth);
+            var pending = queue(search, "pending");
+            var turn = new PlanningScheduler.Work<Integer>() {
+                boolean started;
+
+                public boolean advance(PlanningScheduler.Slice slice) {
+                    if (started) return true;
+                    started = true;
+                    check(!search.step(slice) && search.waitingFor() != null, "split wave was not dispatched");
+                    return false;
+                }
+
+                public CompletableFuture<?> waitingFor() { return search.waitingFor(); }
+                public Integer result() { return pending.size(); }
+                public void close() { search.close(); }
+            };
+            check(scheduler.submit(turn, budget).get(8, TimeUnit.SECONDS) == 1 << depth,
+                    "worker started a child without service after dispatch");
+            check(budget.reservedBytes() == 0, "pending children leaked after a bounded visit");
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         // Two or four initial partitions exercise both forkStealing paths.
         for (int depth : new int[]{2, 3}) {
             run(depth, true);
             run(depth, false);
+            exhaustedVisit(depth);
         }
     }
 }

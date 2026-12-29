@@ -459,7 +459,7 @@ final class IntegerCountSearch<K> implements AutoCloseable {
                             branch.state == IntegerCountBranch.State.OPEN && branch.children.isEmpty()) return true;
                     branch = transfer(branch, start, before);
                     if (branch == null) return true;
-                    grant = Math.max(1, slice.workerQuantum(quantum) - budget.serviceSince(before));
+                    grant = slice.workerQuantum(quantum) - budget.serviceSince(before);
                 }
             } catch (RuntimeException | Error failure) {
                 recordSignal(failure);
@@ -476,8 +476,7 @@ final class IntegerCountSearch<K> implements AutoCloseable {
             live.remove(branch);
             if (changed && !partitionComplete()) guidance = new Guidance();
             if (branch.state == IntegerCountBranch.State.OPEN || pending.isEmpty() ||
-                    partitionComplete() || work >= Math.min(allowance, improvementUntil) ||
-                    !slice.canContinueWorker(start, before, quantum)) return null;
+                    partitionComplete() || work >= Math.min(allowance, improvementUntil)) return null;
 
             // The splitting worker keeps depth-first locality. A thief takes
             // the oldest pending domain. Deferred and already-live visits keep
@@ -485,7 +484,7 @@ final class IntegerCountSearch<K> implements AutoCloseable {
             var next = children ? pending.peekLast() : pending.peekFirst();
             if (!next.ownsPartition || next.initialized) return null;
             if (!canExpand(budget.availableBytes(), CountBranchWorkspace.model(model, next.current.size()))) return null;
-            budget.dispatch();
+            if (!slice.tryDispatchWorker(start, before, quantum)) return null;
             live.add(next);
             if (children) pending.removeLast();
             else pending.removeFirst();

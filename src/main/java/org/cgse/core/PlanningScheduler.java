@@ -289,11 +289,14 @@ public final class PlanningScheduler implements AutoCloseable {
 
         long workerQuantum(long quantum) { return Math.min(stepsPerSlice, quantum); }
 
-        /** A continuation stolen by a forked worker shares its original
-         * visit. Service clocks are local to that worker, never the submitter. */
-        boolean canContinueWorker(long started, long before, long quantum) {
-            return System.nanoTime() - started < nanosPerSlice &&
-                    account.serviceSince(before) < workerQuantum(quantum);
+        /** A stolen continuation shares the worker's original visit. Pay for
+         * the handoff only if at least one service unit remains after it. */
+        boolean tryDispatchWorker(long started, long before, long quantum) {
+            if (System.nanoTime() - started >= nanosPerSlice ||
+                    account.serviceSince(before) >= workerQuantum(quantum) - 1) return false;
+            checkOwner();
+            account.dispatch();
+            return true;
         }
 
         /** Private result buffers, merged in submission order. Never wait inside the pool. */
