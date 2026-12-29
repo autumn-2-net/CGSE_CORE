@@ -87,17 +87,33 @@ public final class CapturedTightFaceTest {
         }
         var recipe = new CapturedRecipe<>(inputs, List.of(new Amount<>(target, 1)), false, false);
         var catalog = new CapturedCatalog<>(List.of(new CapturedCatalog.Entry<>("r", "r", recipe)));
-        if (!common) run(catalog, initial, target, amount, false, maximum, 32768);
-        run(catalog, initial, target, amount, common, maximum, 65536);
+        if (!common) run(catalog, initial, target, amount, false, maximum, 32768, false);
+        run(catalog, initial, target, amount, common, maximum, 65536, false);
+        if (common) {
+            run(catalog, initial, target, amount, true, maximum, 65536, true);
+            // A second request can use exactly the previously missing unit.
+            // The incumbent and its proof must not block a new inventory.
+            initial.merge(paidKey, 1L, Long::sum);
+            run(catalog, initial, target, amount, true, 0, 65536, false);
+        }
     }
 
     private static void run(CapturedCatalog<Integer> catalog, LinkedHashMap<Integer, Long> initial,
-                            int target, int amount, boolean common, int maximum, int limit) {
+                            int target, int amount, boolean common, int maximum, int limit, boolean cut) {
         var budget = new PlanningBudget(0, limit, limit, 8192, 128L << 20, () -> false, System::nanoTime);
         budget.unitCompatibility(common ? (x, y) -> true : Objects::equals);
         try (var work = catalog.begin(target, amount, initial, false, true, budget)
                 .graphMode(GraphMode.FULL).conditionalPreviews(true)) {
-            while (!work.step()) {}
+            while (!work.step()) {
+                if (!cut) continue;
+                var snapshot = work.latest();
+                if (snapshot.originalInfeasible() && snapshot.plan() != null &&
+                        snapshot.plan().refillOptimality() != null &&
+                        snapshot.plan().refillOptimality().quantitiesParetoProven()) {
+                    work.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT));
+                    break;
+                }
+            }
             var plan = work.result().plan();
             if (!PlanRetention.usable(plan)) throw new AssertionError("No usable result");
             var funded = plan.fundedForVerification();
@@ -106,7 +122,7 @@ public final class CapturedTightFaceTest {
             var bill = plan.missingExact();
             if (bill.containsKey(target) || bill.size() > 1 ||
                     bill.values().stream().mapToLong(BigInteger::longValueExact).sum() > maximum ||
-                    !common && (!plan.feasible() || work.latest().originalInfeasible()))
+                    maximum == 0 && (!plan.feasible() || work.latest().originalInfeasible()))
                 throw new AssertionError("Lost whole-copy plan " + bill);
             var replay = CapturedProof.verifyAgainst(work.certificate(5_000_000, 64L << 20),
                     work.proofTarget(5_000_000, 64L << 20), 5_000_000, 64L << 20);
@@ -115,7 +131,7 @@ public final class CapturedTightFaceTest {
                     replay.coverage() != CountProof.Verdict.VERIFIED || status != CountProof.Verdict.VERIFIED ||
                     !bill.isEmpty() && replay.evidence() != CountProof.Verdict.VERIFIED)
                 throw new AssertionError("Unverifiable evidence " + replay);
-            if (common && !replay.checked().containsAll(List.of(CapturedProof.Claim.ORIGINAL_INFEASIBLE,
+            if (maximum > 0 && !replay.checked().containsAll(List.of(CapturedProof.Claim.ORIGINAL_INFEASIBLE,
                     CapturedProof.Claim.REFILL_TYPES, CapturedProof.Claim.REFILL_PARETO)))
                 throw new AssertionError("Unconfirmed paid bound " + replay);
         }

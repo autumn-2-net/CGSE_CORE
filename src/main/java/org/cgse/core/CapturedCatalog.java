@@ -527,9 +527,9 @@ public final class CapturedCatalog<K> {
             if (certification != null) {
                 budget.phase(PlanningBudget.Phase.VERIFY);
                 boolean done = certification.step();
-                publishPaid();
+                publishPaid(certification);
                 if (!done) return false;
-                if (symbolic != null && symbolic.priceBeforeSupport) {
+                if (symbolic != null && symbolic.priceResume != null) {
                     certification.close();
                     certification = null;
                     symbolic.resumePriced(publication.result().plan());
@@ -961,7 +961,7 @@ public final class CapturedCatalog<K> {
             private CapturedFlowWitness<K> witness;
             private CapturedStartupPath<K> startup;
             private CapturedDemandClosure<K> demand;
-            private enum Source { DEMAND, BALANCE, COUNTS, FORWARD, SUPPORT }
+            private enum Source { DEMAND, BALANCE, COUNTS, FORWARD, SUPPORT, PRICE }
             private AnytimeQueue producersQueue;
             private AnytimeQueue.Ticket source, supportTicket;
             private boolean attained, pressure;
@@ -1051,7 +1051,8 @@ public final class CapturedCatalog<K> {
                         if (supportTrial != null) supportTrial.close();
                         supportTrial = null;
                     }
-                    case COUNTS -> { counts.close(); counts = null; }
+                    case COUNTS -> { if (counts != null) counts.close(); counts = null; }
+                    case PRICE -> { pendingPrice.close(); pendingPrice = null; }
                 }
                 source.finish();
                 source = null;
@@ -1070,7 +1071,26 @@ public final class CapturedCatalog<K> {
                 var parked = !from(Source.DEMAND) && demand != null && demand.parkable() ? demand : null;
                 var prior = parked == null ? null : budget.parked(parked);
                 try (var turn = source.begin()) {
+                    if (!supplying && savedPreview != null && certified(CapturedProof.Claim.ORIGINAL_INFEASIBLE) &&
+                            (from(Source.FORWARD) || from(Source.COUNTS))) {
+                        retireSource();
+                        return null;
+                    }
                     switch ((Source) source.key()) {
+                        case PRICE -> {
+                            budget.phase(PlanningBudget.Phase.VERIFY);
+                            boolean done;
+                            try {
+                                done = pendingPrice.step();
+                            } finally {
+                                // Retain completed claims even when a later
+                                // optional projection hits a resource limit.
+                                var previous = publication.result().plan();
+                                publishPaid(pendingPrice);
+                                if (savedPreview == previous) savedPreview = publication.result().plan();
+                            }
+                            if (done) retireSource();
+                        }
                         case FORWARD -> {
                             if (reachable == null) openReachable();
                             return forward();
@@ -1228,13 +1248,7 @@ public final class CapturedCatalog<K> {
                         openAlternatives(false);
                     } else stage = Stage.STOCK;
                 }
-                if (stage == Stage.RESUME_STOCK) {
-                    // The paid trial has its own retained bindings. Only the
-                    // producer may now resume the outstanding stock search.
-                    if (terminal != null) startFlow();
-                    else if (source != null) retireSource();
-                    else endFlow();
-                }
+                if (stage == Stage.RESUME_STOCK) resumeStock();
                 switch (stage) {
                     case TERMINAL -> {
                         if (admitting.hasNext() && terminal.declined() == null) {
@@ -1572,12 +1586,9 @@ public final class CapturedCatalog<K> {
                     if (state.singleton()) supportBinding(state, BigInteger.ZERO);
                     else {
                         allocating = state;
-                        // A paid stock proof leaves no inventory-only rematch to
-                        // find. Reuse actual assigned bindings as the basis.
-                        if (inventoryProof) for (var prior : savedBindings) {
-                            allocated = prior.selected(state.index);
-                            if (!allocated.isEmpty()) return;
-                        }
+                        // A certificate for the order says nothing about the
+                        // stock available to a single upstream recipe. Keep the
+                        // same endpoint base regardless of which ticket won.
                         allocation = new CapturedInputAllocation<>(state.source, state.domain, stock, external, budget);
                     }
                     return;
@@ -1680,13 +1691,24 @@ public final class CapturedCatalog<K> {
                 approved(plan, GraphPlan.Result.INCOMPLETE_MODEL);
             }
 
-            private boolean priceBeforeSupport;
+            private Stage priceResume;
+            private CapturedCertification<K> pendingPrice;
+
+            private void resumeStock() {
+                if (terminal != null) startFlow();
+                else if (source != null) retireSource();
+                else endFlow();
+            }
 
             private void resumePriced(GraphPlan<K> plan) {
-                priceBeforeSupport = false;
+                stage = priceResume;
+                priceResume = null;
                 verified = null;
-                stage = Stage.RESUME_SUPPORT;
                 retain(plan);
+                if (stage == Stage.RESUME_STOCK) {
+                    resumeStock();
+                    producersQueue.add(Source.PRICE);
+                }
             }
 
             private void retain(GraphPlan<K> plan) {
@@ -1704,11 +1726,12 @@ public final class CapturedCatalog<K> {
                 phase = 13;
                 // Do not let a potentially wide optional support take the work
                 // needed to prove the primary on the original closed catalogue.
-                priceBeforeSupport = stage == Stage.RESUME_SUPPORT && !limitedHandoff &&
-                        !plan.feasible() && graphMode == GraphMode.FULL && captureComplete && !stateFamilies &&
-                        (plan.missingExact().size() > 1 || !plan.missingExact().containsKey(target));
+                priceResume = (stage == Stage.RESUME_SUPPORT ||
+                        stage == Stage.RESUME_STOCK && !supplying && savedPreview == null) &&
+                        !limitedHandoff && !plan.feasible() && canProbeStartup() && captureComplete &&
+                        (plan.missingExact().size() > 1 || !plan.missingExact().containsKey(target)) ? stage : null;
                 if ((stage == Stage.RESUME_STOCK || stage == Stage.RESUME_SUPPORT) &&
-                        !limitedHandoff && !plan.feasible() && !priceBeforeSupport) {
+                        !limitedHandoff && !plan.feasible() && priceResume == null) {
                     retain(plan);
                     return;
                 }
@@ -1744,6 +1767,13 @@ public final class CapturedCatalog<K> {
                 coverage = new Coverage(++revision, scopes, false);
                 scopes = null;
                 certify(verified, verdict);
+                if (priceResume == Stage.RESUME_STOCK && certification != null) {
+                    // A paid plan is provisional. Give its proof a fair turn
+                    // beside attempts to recover a real stock-only delivery.
+                    pendingPrice = certification;
+                    certification = null;
+                    resumePriced(publication.result().plan());
+                }
             }
 
             void report() {
@@ -1773,6 +1803,7 @@ public final class CapturedCatalog<K> {
                 if (endpoints != null) endpoints.close();
                 if (supportTrial != null) supportTrial.close();
                 if (stockCheck != null) stockCheck.close();
+                if (pendingPrice != null) pendingPrice.close();
             }
         }
 
@@ -1806,10 +1837,21 @@ public final class CapturedCatalog<K> {
             return !allocationView && (coverage.complete() || conditionalPreviews);
         }
 
+        // freeze() creates this child from freshly bound entries under the
+        // same immutable inventory, exclusions, target and seed requirements.
+        boolean refillingSupport(GraphPlanningWork<K> child) {
+            return !closed && child != null && child == solving && symbolic != null && symbolic.from(Symbolic.Source.SUPPORT) &&
+                    graphMode == GraphMode.FULL && captureComplete && !stateFamilies &&
+                    symbolic.savedPreview != null && certified(CapturedProof.Claim.ORIGINAL_INFEASIBLE);
+        }
+
         private void attachSolver() {
             // Symbolic loans, bindings and full-network startup obligations
             // must be settled locally before the parent can observe anything.
-            if (symbolic != null) return;
+            if (symbolic != null) {
+                solving.refineCapturedReceipt(this);
+                return;
+            }
             boolean full = coverage.complete() && !allocationView;
             if (!full && graphMode == GraphMode.FULL && preserve) return;
             solving.forward(outcomes, full && graphMode == GraphMode.FULL ? PlanChannel.Scope.EXACT :
@@ -1999,8 +2041,8 @@ public final class CapturedCatalog<K> {
             certification.startup(accountedStartup);
         }
 
-        private void publishPaid() {
-            var paid = certification.paid();
+        private void publishPaid(CapturedCertification<K> check) {
+            var paid = check.paid();
             if (paid != publication.facts()) publishBound(publication.result().plan(), paid);
         }
 
@@ -2097,7 +2139,7 @@ public final class CapturedCatalog<K> {
             budget.checkCancellation();
             limitedHandoff = true;
             if (certification != null) {
-                publishPaid();
+                publishPaid(certification);
                 if (!PlanRetention.usable(publication.result().plan()) && !inventoryProof) {
                     if (fault != null) throw fault;
                     var empty = publication.result().plan();

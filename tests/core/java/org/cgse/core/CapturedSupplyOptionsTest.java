@@ -34,6 +34,13 @@ public final class CapturedSupplyOptionsTest {
 
     private static void run(List<CapturedCatalog.Entry<String>> patterns, int amount,
                             Map<String, Long> stock, boolean preserve, int cut, String[] keys, int price) {
+        run(patterns, amount, stock, preserve, cut,
+                Arrays.stream(keys).map(key -> Map.of(key, BigInteger.valueOf(price))).toList());
+    }
+
+    private static void run(List<CapturedCatalog.Entry<String>> patterns, int amount,
+                            Map<String, Long> stock, boolean preserve, int cut,
+                            List<Map<String, BigInteger>> expected) {
         var budget = new PlanningBudget(0, WORK, MEMORY, () -> false, System::nanoTime);
         try (var work = new CapturedCatalog<>(patterns).begin("T", amount, stock, preserve, true, budget)
                 .conditionalPreviews(true)) {
@@ -57,8 +64,7 @@ public final class CapturedSupplyOptionsTest {
             var all = bills(plan);
             if (cut > 0) {
                 check(stopped && original && all.containsAll(paid), "lost a paid receipt at the handoff");
-            } else for (var key : keys)
-                check(all.contains(Map.of(key, BigInteger.valueOf(price))), "missing endpoint " + key + " in " + all);
+            } else check(all.containsAll(expected), "missing endpoint of " + expected + " in " + all);
 
             var words = new ArrayList<GraphPlan<String>>();
             words.add(plan);
@@ -107,6 +113,15 @@ public final class CapturedSupplyOptionsTest {
         }
         // Two B slots overflow one per-key physical input, while every
         // declared option alone and both A-only and C-only words are legal.
+        // Both intermediate recipes can change source. A global inventory
+        // proof must still leave the independent supply choices available.
+        var joint = List.of(entry("joint", "T", List.of(slot("A"), slot("B"))),
+                entry("left", "A", List.of(slot("C", "D"))),
+                entry("right", "B", List.of(slot("E", "F"))));
+        var one = BigInteger.ONE;
+        run(joint, 1, Map.of(), false, 0, List.of(Map.of("C", one, "E", one), Map.of("C", one, "F", one),
+                Map.of("D", one, "E", one), Map.of("D", one, "F", one)));
+
         var row = new Input<>(1, List.of(new Candidate<>(new Amount<>("A", 1), null, false),
                 new Candidate<>(new Amount<>("B", Long.MAX_VALUE), null, false),
                 new Candidate<>(new Amount<>("C", 1), null, false)), InputMode.INDIVISIBLE);

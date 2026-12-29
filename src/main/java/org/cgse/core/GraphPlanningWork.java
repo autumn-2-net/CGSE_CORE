@@ -253,6 +253,18 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         return this;
     }
 
+    // A shortcut to existing pricing work. Never copied into the child's
+    // own proof channel or into a changed request.
+    private boolean capturedShortage;
+
+    /** The immutable owner of this exact child has proved a shortage
+     * on the entire captured catalogue. A binding subset cannot restore stock.
+     * Only route the child into billing. Keep the certificate with its owner. */
+    void refineCapturedReceipt(CapturedCatalog<K>.Work owner) {
+        requireConfigurable();
+        capturedShortage = missingPreview && completeDomain() && owner.refillingSupport(this);
+    }
+
     GraphPlanningWork<K> deferRefillView() {
         deferRefillView = graphMode == GraphMode.FULL;
         return this;
@@ -1706,7 +1718,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         balance = new BalanceTrial<>(compiler, target, amount, stock, external, preserve, missingPreview, budget, started);
         // The zero-credit and positive-credit relaxations own separate cursors.
         // A short direct route can close the request while pricing is still live.
-        if (!supplyTried && !external.contains(target)) {
+        if (!capturedShortage && !supplyTried && !external.contains(target)) {
             supplyTried = true;
             supplySearch = new CountSupplySearch<>(compiler, target, amount, stock, external, preserve, budget, started);
         }
@@ -1847,7 +1859,15 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
             return;
         }
         if (!inventoryBlocked() && balance.preferCounts() && !balance.checking() &&
-                !countAttempted && !quantityDeferred && !external.contains(target)) startCountSearch();
+                !countAttempted && !quantityDeferred && !external.contains(target)) {
+            if (capturedShortage) {
+                balance.close();
+                balance = null;
+                beginMissingPreview();
+                return;
+            }
+            startCountSearch();
+        }
         GraphPlan<K> plan = null;
         try {
             if (!advanceBalance()) {
@@ -2930,6 +2950,10 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
     }
 
     private void afterSolve() {
+        if (capturedShortage && !candidate.feasible()) {
+            beginMissingPreview();
+            return;
+        }
         // A proved original-stock cut survives an inconclusive region.
         // Do not repeat other stock-only branches before trying a bill.
         if (completeDomain() && missingPreview && Boolean.TRUE.equals(quantityBlocked) &&
