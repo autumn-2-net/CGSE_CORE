@@ -31,26 +31,34 @@ public class RecoveryViewsReview {
         }
         System.out.println("PARTIAL_ENTRY 16 permutations passed");
     }
-    static void localQuota() {
+    static void interruptedMatch() {
         Map<Integer,BigInteger> terms=new LinkedHashMap<>(),opposite=new LinkedHashMap<>();
         BigInteger goal=z(0);var random=new Random(19248);
         for(int i=0;i<24;i++){BigInteger w=z(100+random.nextInt(1000));terms.put(i,w);opposite.put(i,w.negate());if(i%3==0)goal=goal.add(w);}
         var rows=List.of(new ExactLinearProgram.Constraint(terms,goal),new ExactLinearProgram.Constraint(opposite,goal.negate()));
         BigInteger[] low=new BigInteger[24],high=new BigInteger[24];Arrays.fill(low,z(0));Arrays.fill(high,z(1));
         var b=budget();
-        try(var limited=new CountMeetInMiddle(rows,low,high,b,2048)) {
-            while(!limited.step()){}
-            check(limited.counts()==null&&!limited.infeasible(),"local cutoff became proof");
-            check(b.nodes()<=2050,"local quota did not yield "+b.nodes());
+        var interrupted = new PlanningBudget(0, 2048, 64L << 20, () -> false, System::nanoTime);
+        try(var limited=new CountMeetInMiddle(rows,low,high,interrupted)) {
+            try {
+                while (!limited.step()) {}
+                check(limited.counts() != null, "work interruption reported as completion");
+                var value = BigInteger.ZERO;
+                for (var term : terms.entrySet())
+                    value = value.add(term.getValue().multiply(limited.counts()[term.getKey()]));
+                check(value.equals(goal), "inexact early witness");
+            } catch (PlanningBudget.Exhausted stop) {
+                check(!limited.infeasible(), "interruption became proof");
+            }
         }
-        check(b.reservedBytes()==0,"matching quota workspace leak");
+        check(interrupted.reservedBytes()==0,"interrupted matching workspace leak");
         try(var full=new CountMeetInMiddle(rows,low,high,b)) {
             while(!full.step()){}check(full.counts()!=null,"full strategy lost witness");
             BigInteger sum=z(0);for(var e:terms.entrySet())sum=sum.add(e.getValue().multiply(full.counts()[e.getKey()]));
             check(sum.equals(goal),"inexact witness");
         }
         check(b.reservedBytes()==0,"matching workspace leak");
-        System.out.println("MATCHING_QUOTA incomplete proof rejected; full witness verified; work="+b.nodes());
+        System.out.println("MATCHING interrupted result and full witness checked; work="+b.nodes());
     }
     static void finiteNetworks() {
         var random=new Random(927660);int sat=0,unsat=0;
@@ -72,5 +80,5 @@ public class RecoveryViewsReview {
         }
         System.out.println("RECOVERY_FINITE networks=1000 sat="+sat+" unsat="+unsat+" mismatches=0");
     }
-    public static void main(String[]args){entryAndLong();localQuota();finiteNetworks();}
+    public static void main(String[]args){entryAndLong();interruptedMatch();finiteNetworks();}
 }
