@@ -248,7 +248,7 @@ final class CountPackingPopulation implements CountContinuation {
         bytes += m * (64L + 8L * bins * words);
         if (s.span == null) bytes += 112L + 8L * (m + words);
         if (s.span != null) bytes += 32L * (BREADTH + 1) + 8L * n * (BREADTH + 2);
-        if (!b.tryReserve(bytes)) return null;
+        if (!b.tryReserveSpare(bytes)) return null;
         try {
             var result = new CountPackingPopulation(s, lp, ranked, b, bytes);
             bytes = 0;

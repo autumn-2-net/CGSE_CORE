@@ -52,7 +52,7 @@ final class CountPackingSchedule {
         };
         if ((1L << free) > limit) return null;
         long bytes = 64L + 8L * (maximum + 1);
-        if (!budget.tryReserve(bytes)) return null;
+        if (!budget.tryReserveSpare(bytes)) return null;
         try {
             // Coefficients of 2^free * product(1 + t^rank). At most
             // 2^32 assignments, even with an all-zero resource matrix.

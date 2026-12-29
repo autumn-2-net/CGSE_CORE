@@ -127,7 +127,40 @@ public final class CountPackingCellsTest {
         }
     }
 
+    private static void pressure() {
+        long[][] rows = new long[9][8];
+        long[] limits = new long[rows.length], prices = new long[rows.length];
+        for (int r = 0; r < rows.length; r++) {
+            for (int i = 0; i < rows[r].length; i++) rows[r][i] = (r % 2 == 0 ? 1L : -1L) << i;
+            limits[r] = rows[r][5];
+            prices[r] = 1;
+        }
+        // Measure a complete page, then refuse its scratch and its optional packed padding.
+        long peak = 0;
+        for (int trial = 0; trial < 4; trial++) {
+            var b = new PlanningBudget(0, 1_000_000, MEMORY, () -> false, System::nanoTime);
+            long free = switch (trial) { case 0 -> MEMORY; case 1 -> 0; case 2 -> peak / 2; default -> peak - 1; };
+            long held = b.availableBytes() - free;
+            b.reserve(held);
+            var previous = b.parked(need -> { throw new AssertionError("Private price index displaced a live search"); });
+            try (var search = new CountPackingNeighborhood(rows, limits, 0, b, 15, prices, 1)) {
+                while (!search.step()) {}
+                check(!search.provedInfeasible(), "Optional cell index claimed a proof");
+                if (trial == 0) peak = b.peakBytes();
+                if (trial == 0 || trial == 3)
+                    check(search.feasible() && search.assignment() == 32, "Lost exact match without packed padding");
+                if (free == 0) check(CountPackingSchedule.ranked(64, 4, b) == null, "Unpaid rank window");
+            } finally {
+                b.parked(previous);
+                b.release(held);
+            }
+            check(b.reservedBytes() == 0 && CountPackingSchedule.ranked(64, 4, b) != null && b.reservedBytes() == 0,
+                    "Transient pressure lost the rank window");
+        }
+    }
+
     public static void main(String[] args) {
+        pressure();
         for (int i = 0; i < 96; i++) signedRows(i);
         for (int i = 0; i < 96; i++) exactFace(i % 3 == 0 ? 64 : 8 + (i % 7) * 2, i % 2 == 0 ? 1L << 30 : 1, i);
         declined(1024, 1);

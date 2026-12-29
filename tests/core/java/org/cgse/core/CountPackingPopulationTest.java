@@ -117,9 +117,17 @@ public final class CountPackingPopulationTest {
                 while (!core.step()) {}
                 long held = b.availableBytes() - 1;
                 b.reserve(held);
+                var previous = b.parked(need -> { throw new AssertionError("Population discarded a retained search"); });
                 try {
                     check(core.continuedPopulation() == null, "Memory refusal ignored");
-                } finally { b.release(held); }
+                } finally {
+                    b.parked(previous);
+                    b.release(held);
+                }
+                try (var retried = core.continuedPopulation()) {
+                    check(retried != null, "Transient memory pressure lost the paid relaxation");
+                    check(!retried.step() && core.continuedPopulation() == null, "Population transferred twice");
+                }
             }
             check(b.reservedBytes() == before, "Declined handoff leaked");
             try (var search = create(descriptor, b)) {

@@ -58,7 +58,7 @@ final class CountPackingCells implements AutoCloseable {
         int page = Math.min(count, PAGE);
         var storage = CountPackingValues.width(a, 0, half, budget);
         long bytes = 8192L + b.length * 1024L + 16L * page;
-        if (!budget.tryReserve(bytes)) return null;
+        if (!budget.tryReserveSpare(bytes)) return null;
         try {
             long[] units = null;
             if (storage != CountPackingValues.Width.SHORT) {
@@ -66,11 +66,11 @@ final class CountPackingCells implements AutoCloseable {
                 if (units != null) storage = CountPackingValues.Width.SHORT;
             }
             long table = (page + 1L) * (16 + storage.bytes * b.length);
-            if (!budget.tryReserve(table)) return null;
+            if (!budget.tryReserveSpare(table)) return null;
             bytes += table;
             long padding = (page + 1L) * 2 * (-b.length & 3);
             boolean pack = storage == CountPackingValues.Width.SHORT && count >= n &&
-                    b.length >= 8 && (padding == 0 || budget.tryReserve(padding));
+                    b.length >= 8 && (padding == 0 || budget.tryReserveSpare(padding));
             if (pack) bytes += padding;
             var result = new CountPackingCells(a, b, seed, flexible, price, radius, budget,
                     count, storage, ranked, units, pack);
