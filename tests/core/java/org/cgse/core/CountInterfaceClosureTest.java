@@ -21,14 +21,12 @@ public final class CountInterfaceClosureTest {
 
     public static void main(String[] args) {
         for (String mode : args.length == 0 ? new String[]{"last", "first", "open", "memory", "single",
-                "closed", "reverse", "retained", "plain", "cut", "closedold", "cutold"} : args) run(mode);
+                "closed", "reverse", "plain", "cut"} : args) run(mode);
     }
 
-    private static void run(String arg) {
-        boolean next = !arg.endsWith("old");
-        String mode = arg.replace("old", "");
+    private static void run(String mode) {
         boolean sat = mode.equals("last") || mode.equals("first") || mode.equals("open") || mode.equals("memory");
-        boolean skipped = mode.equals("single") || mode.equals("memory");
+        boolean skipped = mode.equals("memory");
         boolean stop = mode.equals("open") || mode.equals("cut");
         var rows = new ArrayList<ExactLinearProgram.Constraint>();
         int a = (sat && !mode.equals("first")) || mode.equals("reverse") ? 101 : 100;
@@ -37,13 +35,12 @@ public final class CountInterfaceClosureTest {
         pair(rows, 2, d);
         var low = new BigInteger[]{Z, Z, Z};
         var high = new BigInteger[]{mode.equals("single") ? H : O, H, H};
-        var b = new PlanningBudget(0, 4_000_000, 1_000_000, 0, 64L << 20, () -> false, System::nanoTime, next);
+        var b = new PlanningBudget(0, 4_000_000, 64L << 20, () -> false, System::nanoTime);
         if (!mode.equals("plain")) b.proofJournal(new CountProof.Journal(8L << 20));
         boolean done = false, stopped = false, closed;
         BigInteger[] counts;
         int certificates = 0;
         try (var s = new CountSeparator(rows, low, high, b, 200_000)) {
-            if (mode.equals("retained")) s.retained();
             long held = 0;
             try {
                 for (int step = 1; step <= 10000; step++) {
@@ -53,7 +50,6 @@ public final class CountInterfaceClosureTest {
                         b.reserve(held);
                     }
                     if (b.proofJournal() != null) {
-                        int before = certificates;
                         certificates = 0;
                         for (var proof : b.proofJournal().entries()) {
                             if (proof.closed() && proof.variables() == 1) {
@@ -62,8 +58,6 @@ public final class CountInterfaceClosureTest {
                                 certificates++;
                             }
                         }
-                        if (before < certificates) System.out.println(arg + " local=" + certificates +
-                                " step=" + step + " work=" + b.nodes() + " done=" + done + " closed=" + s.infeasible());
                         if (stop && certificates == (sat ? 1 : 2) && !done && !stopped) {
                             b.charge(b.remainingWork());
                             stopped = true;
@@ -88,8 +82,8 @@ public final class CountInterfaceClosureTest {
                     BigInteger.valueOf(a % 2), BigInteger.valueOf((a + 1) / 2), BigInteger.valueOf((d + 1) / 2)}))
                 throw new AssertionError("wrong feasible tuple");
         } else {
-            if (!mode.equals("plain") && certificates != 2) throw new AssertionError("missing two local proofs");
-            if (!done || !closed || counts != null) throw new AssertionError("lost complete parity proof, mode=" + arg);
+            if (!mode.equals("plain") && certificates != (mode.equals("single") ? 81 : 2)) throw new AssertionError("missing interface tuple proofs");
+            if (!done || !closed || counts != null) throw new AssertionError("lost complete parity proof, mode=" + mode);
         }
     }
 }

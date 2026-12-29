@@ -30,11 +30,8 @@ public final class CountKernelTest {
             // A missed heuristic point must still reach the retained proving
             // backend. Check both directions against the exhaustive oracle.
             budget = budget(64L << 20);
-            try (var search = new CountConditionalSearch(model.rows, model.low, model.high, budget, 16384)) {
-                do {
-                    if (search.paused()) search.resume(16384);
-                    while (!search.step()) {}
-                } while (search.paused());
+            try (var search = new CountConditionalSearch(model.rows, model.low, model.high, budget)) {
+                CountFrontierChecks.finish(budget, 16384, search::step);
                 if (search.infeasible()) check(!feasible, "Kernel restriction became a negative local proof: " + seed);
                 check((search.counts() != null) == feasible, "Conditional backend disagrees with finite oracle: " + seed);
                 if (search.counts() != null) check(valid(model, search.counts()), "Conditional restoration changed coordinates");
@@ -64,11 +61,10 @@ public final class CountKernelTest {
         var rows = List.of(new ExactLinearProgram.Constraint(terms, BigInteger.valueOf(64)),
                 new ExactLinearProgram.Constraint(reverse, BigInteger.valueOf(-64)));
         var budget = budget(64L << 20);
-        try (var search = new CountConditionalSearch(rows, low, high, budget, 1024)) {
-            while (!search.step()) {}
-            check(search.paused(), "No frontier at exhausted-resume boundary");
+        try (var search = new CountConditionalSearch(rows, low, high, budget)) {
+            check(!CountFrontierChecks.visit(budget, 1, search::step), "Missing live conditional frontier");
             budget.charge(budget.remainingWork());
-            try { search.resume(1024); throw new AssertionError("Empty budget created an endless pause/resume loop"); }
+            try { while (!search.step()) {} throw new AssertionError("Empty budget resumed a conditional search"); }
             catch (PlanningBudget.Exhausted expected) { check(expected.limit() == PlanningBudget.Limit.SEARCH_LIMIT, "Wrong exhausted-resume outcome"); }
         }
         check(budget.reservedBytes() == 0, "Exhausted resume leaked");

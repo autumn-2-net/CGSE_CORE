@@ -2168,6 +2168,17 @@ final class CountLcg implements AutoCloseable {
         return paused;
     }
 
+    /** Base bounds before local decisions, for a sibling proposal. */
+    CountModelViews.Domains rootBox() {
+        return new CountModelViews.Domains(levelZeroLow.clone(), levelZeroHigh.clone(), rootVersion);
+    }
+
+    // A repair peer can help after enough decisions to have visited the
+    // variables, or when one propagation cycle is already blocking progress.
+    boolean exploredBox() {
+        return decisions >= low.length || stalledFlow();
+    }
+
     /** A hint to try a different physical witness, never a conflict or a cutoff. */
     boolean stalledFlow() {
         return paused || conflicts > 0 && decisions >= low.length ||
@@ -2419,12 +2430,14 @@ final class CountLcg implements AutoCloseable {
         return true;
     }
 
+    /** Open exclusions from this exact scope, before a peer hands off its witness.
+     * Resource cleanup never has to finish or publish a certificate. */
+    void publishPartial() {
+        if (memory != 0 && !complete && retainProof && !infeasible && !proofSteps.isEmpty()) archive("partial");
+    }
+
     @Override
     public void close() {
-        // Hand off independently checkable exclusions once, e.g. when a
-        // sibling finds a witness while this scope is paused. This is an
-        // open certificate, never a contradiction or a root candidate.
-        if (memory != 0 && paused && retainProof && !proofSteps.isEmpty()) archive("partial");
         equalitySupport = null;
         if (domainMasks != null) budget.note("count_equality_domains", "removed=" + holesRemoved + "; restored=" + holesRestored + "; private_candidate_scope");
         domainMasks = null; domainFull = null; holeReasons = null; holeTrail = null; holePending = null;

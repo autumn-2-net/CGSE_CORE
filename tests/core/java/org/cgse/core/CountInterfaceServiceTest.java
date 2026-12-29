@@ -25,7 +25,7 @@ public final class CountInterfaceServiceTest {
             check(!separator.step(), "Failed to prepare wide search");
             long setup = separator.work();
             direct.charge(setup);
-            try (var local = new CountInterfaceSearch(rows, low, high, direct, cap - setup)) {
+            try (var local = new CountInterfaceSearch(rows, low, high, direct)) {
                 long mark = outer.serviceTicks(), other = direct.serviceTicks();
                 long nested = direct.threadSearchTicks();
                 int visits = 0;

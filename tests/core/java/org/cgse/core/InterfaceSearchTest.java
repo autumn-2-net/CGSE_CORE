@@ -45,11 +45,11 @@ public final class InterfaceSearchTest {
         var budget = budget(4_000_000);
         var journal = new CountProof.Journal(8L << 20);
         budget.proofJournal(journal);
-        try (var search = new CountInterfaceSearch(rows, low, high, budget, 200_000)) {
+        try (var search = new CountInterfaceSearch(rows, low, high, budget)) {
             while (!search.step()) {}
             var result = search.counts();
             check(result != null && valid(rows, low, high, result), "Wide block candidate missing");
-            check(search.cacheHits() > 0, "Independent local interface results were not reused");
+            check(budget.diagnostics().matches(".*count_interface[^|]*; hits=[1-9][0-9]*;.*"), "Independent local interface results were not reused");
         }
         check(budget.reservedBytes() == 0, "Wide decomposition leaked");
         for (var proof : journal.entries()) check(CountProof.verify(proof, 5_000_000) == CountProof.Verdict.VERIFIED,
@@ -57,7 +57,7 @@ public final class InterfaceSearchTest {
         var nextBudget = budget(4_000_000);
         // An equivalent topology with a changed RHS has its own answer table.
         rows.add(new ExactLinearProgram.Constraint(Map.of(9, ONE), ZERO));
-        try (var search = new CountInterfaceSearch(rows, low, high, nextBudget, 200_000)) {
+        try (var search = new CountInterfaceSearch(rows, low, high, nextBudget)) {
             while (!search.step()) {}
             check(search.counts() == null, "Component witness escaped its model/RHS scope");
         }

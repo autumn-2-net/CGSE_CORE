@@ -82,7 +82,6 @@ final class CountSeparator implements CountContinuation.WithProof {
                 try { done = interfaceSearch.step(); }
                 finally { work += charges.addSearch(budget, before); }
                 if (!done) return false;
-                if (interfaceSearch.paused()) return paused = true;
                 counts = interfaceSearch.counts();
                 boolean closed = interfaceSearch.infeasible();
                 // The block proofs use projected coordinates. They do not
@@ -187,9 +186,7 @@ final class CountSeparator implements CountContinuation.WithProof {
                 wide |= upper[i] == null || upper[i].subtract(lower[i]).compareTo(BigInteger.valueOf(31)) > 0;
             }
             if (wide) {
-                interfaceSearch = new CountInterfaceSearch(original, lower, upper, budget,
-                        retaining ? Math.max(4096, allowance - work) : allowance - work);
-                if (retaining) interfaceSearch.retained();
+                interfaceSearch = new CountInterfaceSearch(original, lower, upper, budget);
                 prepared = true;
                 return;
             }
@@ -464,7 +461,6 @@ final class CountSeparator implements CountContinuation.WithProof {
     public void resume(long quantum) {
         if (!paused || complete) throw new IllegalStateException("CountSeparator is not paused");
         allowance = CountContinuation.deadline(work, quantum, budget);
-        if (interfaceSearch != null) interfaceSearch.inheritTurn(allowance - work);
         paused = false;
     }
 

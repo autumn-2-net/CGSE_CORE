@@ -57,21 +57,16 @@ public final class CountNestedTurnTest {
         high[0] = null; // Force the wide path and avoid the finite repair lattice.
         if (args.length == 0 || args[0].equals("interface")) {
             var budget = new PlanningBudget(0, 4_000_000, 64L << 20, () -> false, System::nanoTime);
-            try (var c = new CountConditionalSearch(rows, low, high, budget, 4096)) {
-                long deadline = 4096;
+            try (var c = new CountConditionalSearch(rows, low, high, budget)) {
                 for (int visit = 0; visit < 24; visit++) {
-                    if (visit > 0) {
-                        long q = (visit & 1) == 0 ? 1024 : 4096;
-                        deadline += q;
-                        c.resume(q);
-                    }
-                    while (!c.step()) {}
+                    long before = budget.threadSearchTicks();
+                    boolean done = CountFrontierChecks.visit(budget, (visit & 1) == 0 ? 4096 : 1024, c::step);
                     check(!c.infeasible(), "False contradiction");
-                    if (!c.paused()) {
+                    if (done) {
                         valid(rows, high, c.counts());
                         break;
                     }
-                    check(budget.searchWork() >= deadline, "Returned an unused visit for an expired child");
+                    check(budget.threadSearchTicks() > before, "Conditional continuation made no progress");
                 }
             }
             check(budget.reservedBytes() == 0, "Conditional search retained memory");

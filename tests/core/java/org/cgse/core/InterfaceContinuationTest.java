@@ -29,7 +29,7 @@ public final class InterfaceContinuationTest {
                 Model input = permutation == 0 ? model : shuffle(model, order);
                 var budget = budget(64L << 20, new AtomicBoolean());
                 long started = System.nanoTime();
-                try (var search = new CountInterfaceSearch(input.rows, input.low, input.high, budget, 200_000)) {
+                try (var search = new CountInterfaceSearch(input.rows, input.low, input.high, budget)) {
                     while (!search.step()) {}
                     var result = search.counts();
                     if (result != null) {
@@ -50,7 +50,7 @@ public final class InterfaceContinuationTest {
         sparseStars();
         sharedParallelBudget();
         System.out.println("Interface continuation: 384 planted/order/domain cases, witnesses=" + solved +
-                ", unresolved=" + unresolved + "; scoped proofs, cancellation, eviction, sparse stars and parallel budgets passed");
+                ", unresolved=" + unresolved + "; scoped proofs, cancellation, pressure, sparse stars and parallel budgets passed");
     }
 
     private static void sharedParallelBudget() throws Exception {
@@ -64,7 +64,7 @@ public final class InterfaceContinuationTest {
                 for (int seed : new int[]{13, 38, 39, 49}) tasks.add(workers.submit(() -> {
                     Model model = planted(seed, 8, 3);
                     start.await();
-                    try (var search = new CountInterfaceSearch(model.rows, model.low, model.high, budget, 200_000)) {
+                    try (var search = new CountInterfaceSearch(model.rows, model.low, model.high, budget)) {
                         while (!search.step()) {}
                         check(search.counts() != null && valid(model, search.counts()), "Parallel state or quota escaped its model");
                     }
@@ -105,10 +105,10 @@ public final class InterfaceContinuationTest {
             Model model = new Model(rows, low, high, witness);
             check(valid(model, witness), "Invalid star oracle");
             var budget = budget(64L << 20, new AtomicBoolean());
-            try (var search = new CountInterfaceSearch(rows, low, high, budget, 20_000)) {
+            try (var search = new CountInterfaceSearch(rows, low, high, budget)) {
                 while (!search.step()) {}
                 check(search.counts() != null && valid(model, search.counts()),
-                        "Sparse separator exceeded its fixed work cap: " + blocks + " " + budget.diagnostics());
+                        "Sparse separator failed in the original request budget: " + blocks + " " + budget.diagnostics());
             }
             check(budget.reservedBytes() == 0, "Sparse separator leaked");
         }
@@ -122,10 +122,12 @@ public final class InterfaceContinuationTest {
         Model model = unbounded(planted(38, 8, 3));
         AtomicBoolean cancelled = new AtomicBoolean();
         var budget = budget(64L << 20, cancelled);
-        var search = new CountInterfaceSearch(model.rows, model.low, model.high, budget, 200_000);
+        var search = new CountInterfaceSearch(model.rows, model.low, model.high, budget);
         try {
-            while (search.resumptions() == 0 && !search.step()) {}
-            check(search.resumptions() > 0, "No suspended state reached cancellation check");
+            long table = budget.reservedBytes();
+            while (budget.reservedBytes() == table) check(!search.step(), "No retained tuple");
+            check(!CountFrontierChecks.visit(budget, 1, search::step), "No live conditional solver");
+            check(!search.infeasible(), "A suspended tuple rejected its own feasible model");
             cancelled.set(true);
             try {
                 search.step();
@@ -142,21 +144,25 @@ public final class InterfaceContinuationTest {
 
     private static void memoryPressure() {
         Model model = unbounded(planted(38, 8, 31));
-        long evictions = 0;
+        boolean declined = false, funded = false;
         for (long memory : new long[]{512, 32768, 65536, 131072, 262144, 1048576}) {
             var budget = budget(memory, new AtomicBoolean());
-            try (var search = new CountInterfaceSearch(model.rows, model.low, model.high, budget, 200_000)) {
+            try (var search = new CountInterfaceSearch(model.rows, model.low, model.high, budget)) {
                 try {
                     while (!search.step()) {}
-                    if (search.counts() != null) check(valid(model, search.counts()), "Eviction produced an invalid witness");
-                    evictions += search.evictions();
+                    check(!search.infeasible(), "A memory refusal excluded the planted solution");
+                    if (search.counts() == null) declined = true;
+                    else {
+                        check(valid(model, search.counts()), "Resumed interface violated its original bounds");
+                        funded = true;
+                    }
                 } catch (PlanningBudget.Exhausted limit) {
                     check(limit.limit() == PlanningBudget.Limit.MEMORY_LIMIT, "Unexpected pressure limit");
                 }
             }
             check(budget.reservedBytes() == 0, "Memory pressure leaked conditional state: " + memory);
         }
-        check(evictions > 0, "Memory campaign never exercised paused-state eviction");
+        check(declined && funded, "Expected both refused and admitted interface cases");
     }
 
     private static void proofs() throws Exception {
@@ -165,10 +171,10 @@ public final class InterfaceContinuationTest {
             var budget = budget(64L << 20, new AtomicBoolean());
             var journal = new CountProof.Journal(32L << 20);
             budget.proofJournal(journal);
-            try (var search = new CountInterfaceSearch(model.rows, model.low, model.high, budget, 200_000)) {
-                while (!search.step()) {}
-                if (!finite) check(search.resumptions() > 0, "Proof run did not resume a scoped frontier");
-                if (search.counts() != null) check(valid(model, search.counts()), "Proof mode changed witness scope");
+            try (var search = new CountInterfaceSearch(model.rows, model.low, model.high, budget)) {
+                int stops = CountFrontierChecks.finish(budget, 137, search::step);
+                check(stops > 0 && !search.infeasible(), "Proof run did not resume a scoped frontier");
+                check(search.counts() != null && valid(model, search.counts()), "Proof mode changed witness scope");
             }
             check(!journal.entries().isEmpty(), "Missing conditional proof journal");
             if (finite) check(journal.entries().stream().anyMatch(p -> !p.closed() && !p.forbidden().isEmpty()),
@@ -213,7 +219,7 @@ public final class InterfaceContinuationTest {
     private static Model unbounded(Model model) {
         var high = model.high.clone();
         // Keep a broad local frontier that the finite lattice arm cannot admit.
-        // Faster first witnesses must not silently remove pause/eviction coverage.
+        // Faster first witnesses must not silently remove pause/pressure coverage.
         for (int block = 0; block < 3; block++) high[1 + block * 8] = null;
         return new Model(model.rows, model.low, high, model.witness);
     }
