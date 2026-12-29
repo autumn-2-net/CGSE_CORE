@@ -59,13 +59,28 @@ final class RefillFrontier<K> {
 
     boolean step() {
         if (candidate == null) return true;
-        if (!comparison.step()) return false;
+        if (comparison != null) {
+            if (!comparison.step()) return false;
+            if (discard()) return complete();
+            comparison = null;
+            at++;
+        }
+        if (at < options.size()) {
+            int end = options.skipTrades(at, candidate, budget);
+            if (end == at) comparison = new Comparison<>(candidate, options.get(at), budget);
+            at = end;
+            if (at < options.size()) return false;
+        }
+        return insert();
+    }
+
+    private boolean discard() {
         // Equal vectors are one family. Retain its proof-bearing representative.
         boolean equivalent = comparison.leftDominates() && comparison.rightDominates();
         boolean stronger = comparison.right.conditionalPreview() && !candidate.conditionalPreview();
         boolean equalScope = comparison.right.conditionalPreview() == candidate.conditionalPreview();
         if (comparison.rightDominates() && !(equivalent &&
-                (stronger || equalScope && (at < 0 ? preferTrade || preferSeed : promote)))) return complete();
+                (stronger || equalScope && (at < 0 ? preferTrade || preferSeed : promote)))) return true;
 
         if (at < 0) {
             replace = comparison.leftDominates();
@@ -77,11 +92,10 @@ final class RefillFrontier<K> {
             kept = kept.concat(options.range(start, at));
             start = at + 1;
         }
-        if (++at < options.size()) {
-            comparison = new Comparison<>(candidate, options.get(at), budget);
-            return false;
-        }
+        return false;
+    }
 
+    private boolean insert() {
         options = kept.concat(options.range(start, options.size()));
         if (promote) {
             if (!replace) options = options.append(primary);

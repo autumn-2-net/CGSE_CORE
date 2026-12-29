@@ -16,17 +16,31 @@ final class ReceiptAmounts<K, V extends Number> extends AbstractMap<K, V> {
     private final Map<K, V> view = Collections.unmodifiableMap(entries);
     private boolean sealed;
     private BigInteger total = BigInteger.ZERO;
-    private long checksum;
+    private long checksum, support;
+    private int nonPositive;
 
     private void account(Object key, V value, boolean add) {
         var n = value instanceof BigInteger exact ? exact : BigInteger.valueOf(value.longValue());
         total = add ? total.add(n) : total.subtract(n);
-        long term = (long) Objects.hashCode(key) << 32 | Integer.toUnsignedLong(n.hashCode());
+        if (n.signum() <= 0) nonPositive += add ? 1 : -1;
+        long item = (long) Objects.hashCode(key) << 32;
+        support += add ? mix(item) : -mix(item);
+        long hash = mix(item | Integer.toUnsignedLong(n.hashCode()));
+        checksum += add ? hash : -hash;
+    }
+
+    private static long mix(long term) {
         term ^= term >>> 33;
         term *= 0xff51afd7ed558ccdL;
         term ^= term >>> 33;
-        checksum += add ? term : -term;
+        return term;
     }
+
+    // Monotone summaries for finding incomparable bills. Equal hashes
+    // merely force the ordinary exact comparison.
+    BigInteger positiveTotal() { return nonPositive == 0 ? total : null; }
+    long amountBit() { return 1L << checksum; }
+    long supportBit() { return 1L << support; }
 
     @Override public V put(K key, V value) {
         if (sealed) throw new UnsupportedOperationException();

@@ -47,20 +47,19 @@ final class RefillPublication<K> implements AutoCloseable {
         return join;
     }
 
-    // The owner can run out of work just after replay. Link the paid
-    // witnesses without scanning their keys or copying either prefix. This
-    // provisional union does not claim that dominance checks are complete.
+    // Keep both paid archives reachable even when replay used the last tick.
+    // This provisional union is allowed to contain unresolved duplicates.
     static <K> GraphPlan<K> interrupted(GraphPlan<K> preferred, GraphPlan<K> other, PlanningBudget budget) {
         if (PlanRetention.sameArchive(preferred, other)) return preferred;
         try {
             var original = ReceiptOptions.copy(preferred.alternatives());
             var options = original;
-            if (!matches(preferred, other) && !boundary(options, other))
+            if (!matches(preferred, other, budget) && !boundary(options, other, budget))
                 options = options.append(RefillFrontier.flat(other));
             var incoming = ReceiptOptions.copy(other.alternatives());
             if (!incoming.isEmpty() && original != incoming) {
-                if (matches(preferred, incoming.get(0))) incoming = incoming.range(1, incoming.size());
-                else if (matches(preferred, incoming.get(incoming.size() - 1)))
+                if (matches(preferred, incoming.get(0), budget)) incoming = incoming.range(1, incoming.size());
+                else if (matches(preferred, incoming.get(incoming.size() - 1), budget))
                     incoming = incoming.range(0, incoming.size() - 1);
                 options = options.concat(incoming);
             }
@@ -68,25 +67,41 @@ final class RefillPublication<K> implements AutoCloseable {
             return other.alternativesLimited() ? next.withLimitedAlternatives() : next;
         } catch (RuntimeException fault) {
             PlanRetention.secondaryFailure(budget, "refill_union", fault);
-            return preferred;
+            return preferred.withLimitedAlternatives();
         }
     }
 
-    private static boolean boundary(List<? extends GraphPlan<?>> options, GraphPlan<?> plan) {
-        return !options.isEmpty() && (matches(options.get(options.size() - 1), plan)
-                || matches(options.get(0), plan));
+    private static boolean boundary(List<? extends GraphPlan<?>> options, GraphPlan<?> plan, PlanningBudget budget) {
+        return !options.isEmpty() && (matches(options.get(options.size() - 1), plan, budget)
+                || options.size() > 1 && matches(options.get(0), plan, budget));
     }
 
-    private static boolean matches(GraphPlan<?> a, GraphPlan<?> b) {
-        return PlanRetention.sameWitness(a, b) ||
-                same(a.missingExact(), b.missingExact()) && same(a.initialExact(), b.initialExact())
-                && same(a.seeds(), b.seeds());
+    private static boolean matches(GraphPlan<?> a, GraphPlan<?> b, PlanningBudget budget) {
+        if (PlanRetention.sameWitness(a, b)) return true;
+        if (a.feasible() != b.feasible()) return false;
+        try {
+            if (ReceiptAmounts.distinct(a.missingExact(), b.missingExact()) ||
+                    ReceiptAmounts.distinct(a.initialExact(), b.initialExact()) ||
+                    ReceiptAmounts.distinct(a.seeds(), b.seeds())) return false;
+            // Only identical references and scalar pairs are known equal from
+            // the indexes above. A hash match never certifies a duplicate.
+            long checks = ambiguous(a.missingExact(), b.missingExact()) + ambiguous(a.initialExact(), b.initialExact())
+                    + ambiguous(a.seeds(), b.seeds());
+            if (checks == 0) return true;
+            if (checks > RefillComparison.SLICE || budget.remainingWork() == 0) return false;
+            budget.dispatch(checks);
+            return a.missingExact().equals(b.missingExact()) && a.initialExact().equals(b.initialExact())
+                    && a.seeds().equals(b.seeds());
+        } catch (PlanningBudget.Exhausted stopped) {
+            return false;
+        } catch (RuntimeException fault) {
+            PlanRetention.secondaryFailure(budget, "refill_duplicate", fault);
+            return false;
+        }
     }
 
-    private static boolean same(Map<?, ?> a, Map<?, ?> b) {
-        // Equal hashes cannot prove equal bills. Ambiguous pairs remain
-        // reachable until a metered comparison resolves them.
-        return a == b || a.size() <= 1 && !ReceiptAmounts.distinct(a, b);
+    private static long ambiguous(Map<?, ?> a, Map<?, ?> b) {
+        return a == b || a.size() <= 1 ? 0 : a.size();
     }
 
     /** A tie between incomparable bills can use the caller's terminal-source policy. */

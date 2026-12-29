@@ -21,12 +21,18 @@ final class ReceiptOptions<K> extends AbstractList<GraphPlan<K>> implements Rand
     private final GraphPlan<K> value;
     private final int count, height;
     private final long bytes, largest, sample;
+    private final java.math.BigInteger uniformTotal;
+    private final int uniformKeys;
+    private final long amountBits, supportBits;
     private final boolean restricted;
 
     private ReceiptOptions() {
         left = right = null;
         value = null;
         bytes = largest = sample = count = height = 0;
+        uniformTotal = null;
+        uniformKeys = -1;
+        amountBits = supportBits = 0;
         restricted = false;
     }
 
@@ -37,9 +43,14 @@ final class ReceiptOptions<K> extends AbstractList<GraphPlan<K>> implements Rand
         count = height = 1;
         // A result shell and index nodes, material maps and immutable binding
         // table. Recipes themselves belong to the shared catalogue.
-        bytes = 512L + 192L * option.recipes().size()
+        bytes = 576L + 192L * option.recipes().size()
                 + 160L * ((long) option.missingExact().size() + option.initialExact().size() + option.seeds().size());
         largest = bytes;
+        var indexed = option.missingExact() instanceof ReceiptAmounts<?, ?> a ? a : null;
+        uniformTotal = indexed == null ? null : indexed.positiveTotal();
+        uniformKeys = uniformTotal == null ? -1 : indexed.size();
+        amountBits = indexed == null ? 0 : indexed.amountBit();
+        supportBits = indexed == null ? 0 : indexed.supportBit();
         sample = ReceiptAmounts.sample(option.missingExact()) ^ Long.rotateLeft(ReceiptAmounts.sample(option.initialExact()), 31);
         restricted = false;
     }
@@ -53,6 +64,10 @@ final class ReceiptOptions<K> extends AbstractList<GraphPlan<K>> implements Rand
         bytes = Math.addExact(first.bytes, second.bytes);
         largest = Math.max(first.largest, second.largest);
         sample = first.larger(second) ? first.sample : second.sample;
+        uniformTotal = Objects.equals(first.uniformTotal, second.uniformTotal) ? first.uniformTotal : null;
+        uniformKeys = first.uniformKeys == second.uniformKeys ? first.uniformKeys : -1;
+        amountBits = first.amountBits | second.amountBits;
+        supportBits = first.supportBits | second.supportBits;
         restricted = false;
     }
 
@@ -65,6 +80,10 @@ final class ReceiptOptions<K> extends AbstractList<GraphPlan<K>> implements Rand
         bytes = original.bytes;
         largest = original.largest;
         sample = original.sample;
+        uniformTotal = original.uniformTotal;
+        uniformKeys = original.uniformKeys;
+        amountBits = original.amountBits;
+        supportBits = original.supportBits;
         restricted = true;
     }
 
@@ -89,6 +108,34 @@ final class ReceiptOptions<K> extends AbstractList<GraphPlan<K>> implements Rand
     }
 
     @Override public int size() { return count; }
+
+    /**
+     * Jump over one whole subtree of certified trades. Nonnegative vectors
+     * ordered componentwise can have the same total only if equal. Positive
+     * supports of equal size can nest only if identical. An absent signature
+     * rules out equality, a hit (including a collision) proves nothing.
+     * Inspect at most one root-to-leaf path per turn.
+     */
+    int skipTrades(int from, GraphPlan<K> offer, PlanningBudget budget) {
+        if (!(offer.missingExact() instanceof ReceiptAmounts<?, ?> bill) || bill.positiveTotal() == null)
+            return from;
+        int base = 0;
+        var node = this;
+        while (true) {
+            if (base == from) {
+                budget.wordOperations(0, 1);
+                if (node.uniformKeys == bill.size() && (node.supportBits & bill.supportBit()) == 0 ||
+                        (node.amountBits & bill.amountBit()) == 0 && bill.positiveTotal().equals(node.uniformTotal))
+                    return from + node.count;
+            }
+            if (node.value != null) return from;
+            if (from < base + node.left.count) node = node.left;
+            else {
+                base += node.left.count;
+                node = node.right;
+            }
+        }
+    }
 
     @Override public GraphPlan<K> get(int index) {
         Objects.checkIndex(index, count);
