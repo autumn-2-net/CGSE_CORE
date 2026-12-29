@@ -16,7 +16,8 @@ final class ProgramIndex<K> implements AutoCloseable {
     private final Deque<Frame> stack = new ArrayDeque<>();
     private final Set<PlanStep> seen = Collections.newSetFromMap(new IdentityHashMap<>());
     private final Set<String> producers = new HashSet<>();
-    private final Set<K> consumed = new HashSet<>();
+    private final Set<K> consumed = new HashSet<>(), emitted = new HashSet<>();
+    private boolean first, forward, backward, returns;
     private final PlanningBudget budget;
     private final GraphPlan<K> plan;
     private GraphRecipe<K> recipe;
@@ -38,10 +39,17 @@ final class ProgramIndex<K> implements AutoCloseable {
                 if (ports.hasNext()) {
                     var port = ports.next();
                     var key = port.getKey();
-                    if (debit) consumed.add(key);
-                    else if (port.getValue() > recipe.inputs().getOrDefault(key, 0L)) {
-                        if (consumed.contains(key)) feedback = true;
-                        else fresh = true;
+                    if (debit) {
+                        if (first) {
+                            forward |= emitted.contains(key);
+                            consumed.add(key);
+                        }
+                    } else if (port.getValue() > recipe.inputs().getOrDefault(key, 0L)) {
+                        if (first) emitted.add(key);
+                        if (consumed.contains(key)) {
+                            feedback = true;
+                            backward |= first;
+                        } else fresh = true;
                         internalBill |= plan.missingExact().containsKey(key);
                     }
                 } else if (!debit) {
@@ -61,8 +69,12 @@ final class ProgramIndex<K> implements AutoCloseable {
                 stack.pop();
                 recipe = plan.recipes().get(batch.recipe());
                 if (recipe == null) return true;
-                if (!reserve(96L + 56L * recipe.inputs().size())) return false;
-                split |= !producers.add(batch.recipe());
+                first = !producers.contains(batch.recipe());
+                if (first) {
+                    if (!reserve(128L + 64L * (recipe.inputs().size() + (long) recipe.outputs().size()))) return false;
+                    producers.add(batch.recipe());
+                    returns |= recipe.hasInputReturns() || recipe.outputs().isEmpty();
+                } else split = true;
                 ports = recipe.outputs().entrySet().iterator();
                 debit = fresh = false;
                 size++;
@@ -109,8 +121,13 @@ final class ProgramIndex<K> implements AutoCloseable {
     private boolean aborted;
     boolean stopped() { return aborted; }
     boolean factor() { return split; }
-    boolean trim() { return trim && adjacent; }
-    boolean order() { return feedback && (internalBill || split || repeated); }
+    // If the distinct firings are encountered in either topological
+    // direction, interleaved batches are not themselves feedback. Removing
+    // any counts would lower the net output of the last changed producer
+    // in that order. Trimming requires preserving every signed delta.
+    private boolean possibleCycle() { return returns || forward && backward; }
+    boolean trim() { return trim && adjacent && possibleCycle(); }
+    boolean order() { return feedback && possibleCycle() && (internalBill || split || repeated); }
     long size() { return size; }
 
     @Override public void close() {
