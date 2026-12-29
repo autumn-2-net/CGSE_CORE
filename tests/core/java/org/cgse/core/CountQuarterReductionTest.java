@@ -95,16 +95,8 @@ public final class CountQuarterReductionTest {
         for (long quantum : new long[] {1_000_000, 37}) {
             var budget = budget(1_000_000);
             int pauses = 0;
-            try (var search = new CountMeetInMiddle(rows, low, high, budget, Math.max(1024, quantum)).retained()) {
-                for (;;) {
-                    while (!search.step()) {}
-                    if (!search.paused()) break;
-                    long charged = budget.searchWork(), bytes = budget.reservedBytes();
-                    check(search.step() && budget.searchWork() == charged && budget.reservedBytes() == bytes,
-                            "Polling a quarter continuation repeated paid work");
-                    search.resume(quantum);
-                    check(++pauses < 100_000, "Quarter continuation stopped making progress");
-                }
+            try (var search = new CountMeetInMiddle(rows, low, high, budget)) {
+                pauses = CountFrontierChecks.finish(search, budget, quantum == 37 ? quantum : 0);
                 BigInteger[] answer = search.counts();
                 check(answer != null && !search.infeasible(), "Repeated exact sums exhausted the request");
                 BigInteger actual = BigInteger.ZERO;

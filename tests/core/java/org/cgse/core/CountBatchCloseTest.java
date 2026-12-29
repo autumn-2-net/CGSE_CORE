@@ -10,24 +10,16 @@ public final class CountBatchCloseTest {
     static final long WIDE = 1_000_000;
 
     public static void main(String[] args) {
-        for (String mode : args.length == 0 ? "retained direct shared retainedold directold short last".split(" ") : args) sample(mode);
-        System.out.println("CountBatchCloseTest PASS");
-    }
-
-    private static void sample(String mode) {
-        boolean next = !mode.contains("old");
-        boolean kept = !mode.contains("direct") && !mode.contains("short");
-        if (mode.contains("last")) {
-            run(next, kept, true, WIDE, false, false);
-            return;
+        long paid = run(false, WIDE, false, false);
+        if (paid <= 0 || paid >= WIDE) throw new AssertionError("No exact completion boundary");
+        for (boolean shared : new boolean[] {false, true}) {
+            run(false, paid, shared, false);
+            run(false, paid - 1, shared, true);
         }
-        long paid = run(next, kept, false, WIDE, mode.contains("shared"), false);
-        if (paid < 1025) throw new AssertionError("fixture lost its natural grant");
-        if (mode.contains("short")) run(next, false, false, paid - 1, false, true);
-        else run(next, kept, false, paid, mode.contains("shared"), false);
+        run(true, WIDE, false, false);
     }
 
-    private static long run(boolean next, boolean kept, boolean last, long units, boolean shared, boolean shortByOne) {
+    private static long run(boolean last, long units, boolean shared, boolean shortByOne) {
         // Each mill has a single ore lot. Pair neighboring small and large mills in registry order.
         int n = last ? 8 : 18;
         int need = last ? 5 : 31;
@@ -45,41 +37,31 @@ public final class CountBatchCloseTest {
         // Same amount must cover the plate demand and fit the available ore.
         var rows = List.of(new ExactLinearProgram.Constraint(output, BigInteger.valueOf(need)),
                 new ExactLinearProgram.Constraint(consumption, BigInteger.valueOf(-need)));
-        var budget = new PlanningBudget(0, WIDE, WIDE, 0, 64L << 20, () -> false, System::nanoTime, next);
-        long paid = -1;
-        try (var search = new CountMeetInMiddle(rows, low, high, budget, shared ? WIDE : units)) {
-            if (kept) search.retained();
-            boolean funded = !shared;
-            boolean stopped = false;
+        var budget = new PlanningBudget(0, shared ? WIDE : units, 64L << 20, () -> false, System::nanoTime);
+        try (var search = new CountMeetInMiddle(rows, low, high, budget)) {
+            boolean transferred = false;
             try {
-                while (!stopped) {
-                    stopped = search.step();
-                    if (!funded && search.progress() > 0) {
-                        // Match the selected backend, then let a sibling take
-                        // the remainder before the final slice.
+                while (!search.step()) {
+                    if (shared && !transferred && search.progress() > 0) {
                         budget.charge(WIDE - units);
-                        funded = true;
+                        transferred = true;
                     }
-                    // 5 distinct small-batch totals after complementation and 512 large-batch probes.
-                    if (!last && paid < 0 && search.progress() == 517) paid = shared ? budget.nodes() : search.work();
                 }
             } catch (PlanningBudget.Exhausted e) {
-                if (!shared) throw e;
+                if (!shortByOne || e.limit() != PlanningBudget.Limit.SEARCH_LIMIT) throw e;
+                if (search.counts() != null || search.infeasible())
+                    throw new AssertionError("Unfinished table escaped as a result");
+                return budget.searchWork();
             }
-            System.out.println("next=" + next + " retained=" + kept + " units=" + units + " paid=" + paid +
-                    " work=" + search.work() + " progress=" + search.progress() + " paused=" + search.paused() +
-                    " proof=" + search.infeasible() + " stopped=" + stopped);
             if (last) {
-                // The last lookup has selected a nonempty bucket. Its match still has to be read.
                 var expected = low.clone();
                 expected[n - 1] = BigInteger.ONE;
                 if (search.infeasible() || !Arrays.equals(expected, search.counts()))
-                    throw new AssertionError("last valid mill choice skipped");
-            } else if (search.counts() != null || search.infeasible() == shortByOne || !stopped || search.paused()) {
-                // 2x+11y=31 forces y=1 and x=10, but each family has only 9 lots.
-                throw new AssertionError("completed plate count proof not handed over at the correct boundary");
+                    throw new AssertionError("Last valid mill choice skipped");
+            } else if (shortByOne || search.counts() != null || !search.infeasible() || shared != transferred) {
+                throw new AssertionError("Plate count proof failed at the actual completion boundary");
             }
-            return paid;
+            return budget.searchWork();
         } finally {
             if (budget.reservedBytes() != 0) throw new AssertionError("retained bytes " + budget.reservedBytes());
         }

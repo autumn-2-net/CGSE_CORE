@@ -17,6 +17,7 @@ public final class CountResidueJoinTest {
         continuation();
         limits();
         scope();
+        expandedHalves();
         skewedBuckets();
         parallel();
         System.out.println("Residue join: 240 finite models / 720 orders; signed and duplicate sums; " +
@@ -88,20 +89,19 @@ public final class CountResidueJoinTest {
                 new ExactLinearProgram.Constraint(reverse, target.negate())), low, high);
     }
 
-    private static Result solve(Model model, long first, long quantum) {
+    private static Result solve(Model model, long quantum) {
         var budget = budget(20_000_000, 128L << 20);
         Result result;
         int pauses = 0;
-        try (var match = new CountMeetInMiddle(model.rows, model.low, model.high, budget, first).retained()) {
-            for (;;) {
-                while (!match.step()) {}
-                if (!match.paused()) break;
-                check(match.counts() == null && !match.infeasible(), "Pause escaped as a conclusion");
-                long work = budget.searchWork(), bytes = budget.reservedBytes();
-                check(match.step() && match.step(), "Paused matching moved without a quantum");
-                check(work == budget.searchWork() && bytes == budget.reservedBytes(), "Polling a pause consumed resources");
-                match.resume(quantum);
-                check(++pauses < 100_000, "Lost continuation progress");
+        try (var match = new CountMeetInMiddle(model.rows, model.low, model.high, budget)) {
+            try {
+                pauses = CountFrontierChecks.finish(match, budget, quantum);
+            } catch (PlanningBudget.Exhausted stop) {
+                // An unrepresentable primitive may be attempted by the general
+                // BigInteger enumerator. Scope checks below still reject an
+                // unsound scalar path, and planted joins must still deliver.
+                if (stop.limit() != PlanningBudget.Limit.SEARCH_LIMIT || !budget.workRejected() ||
+                        match.counts() != null || match.infeasible()) throw stop;
             }
             check(!match.infeasible(), "Candidate-only join claimed infeasibility");
             if (match.counts() != null) check(valid(model, match.counts()), "Witness escaped original coordinates");
@@ -114,7 +114,7 @@ public final class CountResidueJoinTest {
     private static void continuation() {
         for (int seed = 0; seed < 12; seed++) {
             Model model = model(41 + seed, seed, seed % 2 == 0 ? 100 : 1100);
-            Result sliced = solve(model, 1024, 53), whole = solve(model, 12_000_000, 12_000_000);
+            Result sliced = solve(model, 53), whole = solve(model, 0);
             check(sliced.counts != null && sliced.trace.contains("count_residue_join"), "Planted four-list boundary was not solved");
             check(sliced.pauses > 50, "Too few retained join handoffs");
             check(Arrays.equals(sliced.counts, whole.counts) && sliced.work == whole.work,
@@ -147,8 +147,26 @@ public final class CountResidueJoinTest {
             check(mode == 1 || interrupted, "Work/cancellation ignored");
             check(budget.reservedBytes() == 0, "Interrupted quarter lists leaked");
         }
-        check(CountResidueJoin.Shape.create(53, span) == null && CountResidueJoin.Shape.create(48, Long.MAX_VALUE) == null,
+        check(CountResidueJoin.Shape.create(61, span) == null && CountResidueJoin.Shape.create(48, Long.MAX_VALUE) == null,
                 "Invalid shape admitted");
+    }
+
+    private static void expandedHalves() {
+        for (int n : new int[]{53, 59, 60}) {
+            Model m = model(n, 71 + n, 100);
+            var b = budget(2_000_000, 8L << 20);
+            try (var match = new CountMeetInMiddle(m.rows, m.low, m.high, b)) {
+                CountFrontierChecks.finish(match, b, 4096);
+                check(!match.infeasible() && match.counts() != null && valid(m, match.counts()),
+                        "Lost original-coordinate mask in expanded address range");
+            }
+            check(b.reservedBytes() == 0 && b.peakBytes() <= 8L << 20, "Expanded join escaped request");
+        }
+        long span = 1L << 48;
+        var full = CountResidueJoin.Shape.create(48, span);
+        var fit = full.fit(1L << 20);
+        check(fit != null && fit.bytes() <= 1L << 20 && fit.residueBits() > full.residueBits() &&
+                fit.fit(1024) == null, "Failed to trade groups for actual memory");
     }
 
     private static void scope() {
@@ -156,7 +174,7 @@ public final class CountResidueJoinTest {
         var rows = new ArrayList<>(base.rows);
         rows.add(new ExactLinearProgram.Constraint(Map.of(0, BigInteger.TWO, 1, BigInteger.valueOf(3)),
                 base.low[0].multiply(BigInteger.TWO).add(base.low[1].multiply(BigInteger.valueOf(3))).add(BigInteger.TWO)));
-        Result result = solve(new Model(rows, base.low, base.high), 12_000_000, 12_000_000);
+        Result result = solve(new Model(rows, base.low, base.high), 0);
         check(!result.trace.contains("count_residue_join") && !result.infeasible, "Extra active constraint dropped from signatures");
         BigInteger scale = BigInteger.ONE.shiftLeft(65);
         var wideRows = new ArrayList<ExactLinearProgram.Constraint>();
@@ -172,7 +190,7 @@ public final class CountResidueJoinTest {
         terms.forEach((id, a) -> opposite.put(id, a.negate()));
         wideRows.add(new ExactLinearProgram.Constraint(terms, target));
         wideRows.add(new ExactLinearProgram.Constraint(opposite, target.negate()));
-        result = solve(new Model(wideRows, base.low, base.high), 12_000_000, 12_000_000);
+        result = solve(new Model(wideRows, base.low, base.high), 0);
         check(!result.trace.contains("count_residue_join") && !result.infeasible, "Uncertified primitive sums admitted");
     }
 
@@ -198,12 +216,8 @@ public final class CountResidueJoinTest {
                 var tasks = new ArrayList<Callable<Boolean>>();
                 for (int i = 0; i < 4; i++) tasks.add(() -> {
                     long mark = budget.threadSearchTicks();
-                    try (var match = new CountMeetInMiddle(model.rows, model.low, model.high, budget, 1024).retained()) {
-                        for (;;) {
-                            while (!match.step()) {}
-                            if (!match.paused()) break;
-                            match.resume(113);
-                        }
+                    try (var match = new CountMeetInMiddle(model.rows, model.low, model.high, budget)) {
+                        CountFrontierChecks.finish(match, budget, 113);
                         check(!match.infeasible(), "Parallel candidate became a negative proof");
                         if (match.counts() != null) check(valid(model, match.counts()), "Parallel reconstruction failed");
                         return match.counts() != null;

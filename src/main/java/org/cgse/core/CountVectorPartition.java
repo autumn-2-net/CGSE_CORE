@@ -46,7 +46,6 @@ final class CountVectorPartition implements CountContinuation {
     private long neighborhoodAt;
     private List<ExactLinearProgram.Constraint> projected;
     private BigInteger[] binLower, binUpper;
-    private long matchingAt, residualPrice;
     private boolean matchingTried, matchingEntered;
     private long memory, work, until, maximumWork, completedProgress;
     private int bin, attempt, verified;
@@ -168,17 +167,10 @@ final class CountVectorPartition implements CountContinuation {
                 }
                 beginBin(); return false;
             }
-            if (neighborhood == null && matching == null && !matchingTried && work >= matchingAt) beginMatching();
+            if (neighborhood == null && matching == null && !matchingTried && deferredActive) beginMatching();
             if (neighborhood == null && matching == null && !matchingEntered && projected != null && affine.boxSearchMissed()) {
-                // The unpruned Cartesian estimate can reject a small reachable
-                // table. After a failed box scout, let exact matching prune the
-                // actual targets once. Its nonretained cap cannot be renewed;
-                // failure leaves the ordinary affine/kernel frontier intact.
-                matchingEntered = true;
-                long grant = Math.min(262144, maximumWork - work);
-                budget.note("count_vector_matching", "after_box_miss; bin=" + bin + "; allowance=" + grant);
-                matching = new CountMeetInMiddle(projected, binLower, binUpper, budget,
-                        grant);
+                budget.note("count_vector_matching", "after_box_miss; bin=" + bin);
+                beginMatching();
             }
             if (neighborhood == null && !neighborhoodTried && matching == null && work >= neighborhoodAt) {
                 // A successful interior allocation leaves a related residual.
@@ -301,33 +293,19 @@ final class CountVectorPartition implements CountContinuation {
         // first bins and stalled residuals may reuse their reduced basis;
         // inexpensive matching and the ordinary kernel keep their frontiers.
         if (bin > 0 || order.length <= FIRST_BIN_ENUMERATION_GROUPS) affine.enumerateBox();
-        long estimate = bin == 0 ? 0 : CountMeetInMiddle.scoutWork(projected, lo, hi, budget);
-        // The same immutable projection is still active at handoff. Its table estimate
-        // can exceed actual target-pruned work by an order of magnitude. The deferred
-        // repair already owns a bounded grant, so allow its affordable prefix to run.
-        residualPrice = estimate;
-        matchingTried = estimate <= 0 || !deferredActive && estimate > maximumWork - work;
+        matchingTried = bin == 0 || !CountMeetInMiddle.supports(projected, lo, hi, budget);
         matchingEntered = false;
-        // Preserve cheap rounding/kernel successes before paying for a table.
-        // Price that scout against the residual matcher, with bounded headroom:
-        // an expensive table gives the lattice longer to avoid building it.
-        // Parent handoffs never renew this one-time opportunity.
-        // The deferred branch is enumerating different first allocations after
-        // ordinary decompositions failed. An affordable exact residual check
-        // avoids repeating the same affine warmup for every rejected candidate.
-        matchingAt = work + (deferredActive ? 0 : Math.min(131072, Math.max(32768, estimate / 8)));
     }
+
     private void beginMatching() {
-        matchingTried = true;
-        if (residualPrice > 0 && (deferredActive || residualPrice <= maximumWork - work)) {
-            matchingEntered = true;
-            matching = new CountMeetInMiddle(projected, binLower, binUpper, budget, 32768).retained();
-        }
+        matchingTried = matchingEntered = true;
+        matching = new CountMeetInMiddle(projected, binLower, binUpper, budget);
     }
-    private boolean childPaused() { return neighborhood != null ? neighborhood.paused() : matching == null ? affine.paused() : matching.paused(); }
+
+    private boolean childPaused() { return neighborhood != null ? neighborhood.paused() : matching == null && affine.paused(); }
     private void resumeChild(long quantum) {
         if (neighborhood != null) neighborhood.resume(quantum);
-        else if (matching == null) affine.resume(quantum); else matching.resume(quantum);
+        else affine.resume(quantum);
     }
     private void retry() {
         if (alternatives != null) {

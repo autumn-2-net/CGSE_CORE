@@ -11,9 +11,10 @@ import java.util.concurrent.CancellationException;
 public final class CountMatchingPrefixTest {
     public static void main(String[] args) {
         exhaustive();
+        compositions();
         wideArithmetic();
         interrupted();
-        System.out.println("Finite matching prefixes: 96 exhaustive models, 1100-bit rows, local/memory cutoffs and cancellation passed");
+        System.out.println("Finite matching prefixes: 96 exhaustive models, 1100-bit rows, work/memory cutoffs and cancellation passed");
     }
 
     private static PlanningBudget budget(long memory) {
@@ -67,6 +68,52 @@ public final class CountMatchingPrefixTest {
 
     private record Model(List<ExactLinearProgram.Constraint> rows, BigInteger[] low, BigInteger[] high) {}
 
+    private static void compositions() {
+        // A base-five equation uniquely determines each four-column vector.
+        // Test the complete range of partial and full capacity groups, including
+        // high shifted stock; encoding is independent of the composition cursor.
+        int n = 4;
+        var low = new BigInteger[n];
+        var high = new BigInteger[n];
+        var unit = new LinkedHashMap<Integer, BigInteger>();
+        var weights = new LinkedHashMap<Integer, BigInteger>();
+        BigInteger offset = BigInteger.ZERO, total = BigInteger.ZERO;
+        for (int i = 0; i < n; i++) {
+            low[i] = BigInteger.ONE.shiftLeft(90 + i).negate();
+            high[i] = low[i].add(BigInteger.valueOf(4));
+            unit.put(i, BigInteger.ONE);
+            weights.put(i, BigInteger.valueOf(5).pow(i));
+            offset = offset.add(low[i].multiply(weights.get(i)));
+            total = total.add(low[i]);
+        }
+        for (int minimum : new int[]{0, 2, 4}) for (int code = 0; code < 625; code++) {
+            int sum = 0;
+            for (int digits = code; digits > 0; digits /= 5) sum += digits % 5;
+            boolean possible = minimum <= sum && sum <= 4;
+            var rows = new ArrayList<ExactLinearProgram.Constraint>();
+            rows.add(new ExactLinearProgram.Constraint(unit, total.add(BigInteger.valueOf(4))));
+            rows.add(new ExactLinearProgram.Constraint(negate(unit), total.add(BigInteger.valueOf(minimum)).negate()));
+            var rhs = offset.add(BigInteger.valueOf(code));
+            rows.add(new ExactLinearProgram.Constraint(weights, rhs));
+            rows.add(new ExactLinearProgram.Constraint(negate(weights), rhs.negate()));
+            Collections.shuffle(rows, new Random(195L * code + minimum));
+            var b = budget(1L << 20);
+            try (var search = new CountMeetInMiddle(rows, low, high, b)) {
+                CountFrontierChecks.finish(search, b, 31);
+                check(search.infeasible() == !possible && (search.counts() != null) == possible,
+                        "Composition status " + code + "/" + minimum);
+                if (possible) check(valid(rows, low, high, search.counts()), "Invalid composition rank");
+            }
+            check(b.reservedBytes() == 0, "Composition workspace retained");
+        }
+    }
+
+    private static Map<Integer, BigInteger> negate(Map<Integer, BigInteger> row) {
+        var result = new LinkedHashMap<Integer, BigInteger>();
+        row.forEach((id, value) -> result.put(id, value.negate()));
+        return result;
+    }
+
     private static Model model(int variables, int bits) {
         var random = new Random(600133);
         var rows = new ArrayList<ExactLinearProgram.Constraint>();
@@ -103,8 +150,9 @@ public final class CountMatchingPrefixTest {
     private static void interrupted() {
         var model = model(32, 0);
         for (int mode = 0; mode < 3; mode++) {
-            var budget = budget(mode == 1 ? 1L << 20 : 64L << 20);
-            try (var match = new CountMeetInMiddle(model.rows, model.low, model.high, budget, mode == 0 ? 2048 : 12_000_000)) {
+            var budget = mode == 0 ? new PlanningBudget(0, 2048, 64L << 20, () -> false, System::nanoTime)
+                    : budget(mode == 1 ? 1L << 20 : 64L << 20);
+            try (var match = new CountMeetInMiddle(model.rows, model.low, model.high, budget)) {
                 if (mode == 2) {
                     while (budget.searchWork() < 20000) check(!match.step(), "Expected a live matching frontier");
                     budget.cancel();
@@ -112,9 +160,14 @@ public final class CountMatchingPrefixTest {
                     try { match.step(); } catch (CancellationException expected) { cancelled = true; }
                     check(cancelled, "Live prefix enumeration ignored cancellation");
                 } else {
-                    while (!match.step()) {}
+                    try {
+                        while (!match.step()) {}
+                        check(mode != 0, "Request budget was ignored");
+                    } catch (PlanningBudget.Exhausted stop) {
+                        if (mode != 0 || stop.limit() != PlanningBudget.Limit.SEARCH_LIMIT) throw stop;
+                    }
                     check(match.counts() == null && !match.infeasible(), "Cutoff became a negative proof");
-                    if (mode == 0) check(budget.searchWork() <= 2050, "Local matching quota was ignored");
+                    if (mode == 0) check(budget.workRejected() && budget.searchWork() == 2049, "Matching exceeded the shared limit");
                     else check(budget.peakBytes() <= 1L << 20, "Prefix snapshots exceeded reservation cap");
                 }
             }

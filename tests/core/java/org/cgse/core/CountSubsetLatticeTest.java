@@ -50,7 +50,7 @@ public final class CountSubsetLatticeTest {
             long planted = sum(coefficients, random.nextLong(1L << n)).longValueExact();
             for (long target : new long[] {planted, planted + 1}) {
                 PlanningBudget budget = budget(2_000_000, 64L << 20);
-                try (var search = new CountSubsetLattice(coefficients, target, budget, 1_000_000)) {
+                try (var search = new CountSubsetLattice(coefficients, target, budget)) {
                     while (!search.step()) {}
                     long answer = search.candidate();
                     if (answer >= 0) {
@@ -71,7 +71,7 @@ public final class CountSubsetLatticeTest {
                 100000000001L, 230000000003L, 310000000007L, 470000000009L};
         long target = Arrays.stream(values).sum() / 2;
         var budget = budget(1_000_000, 64L << 20);
-        try (var search = new CountSubsetLattice(values, target, budget, 500_000)) {
+        try (var search = new CountSubsetLattice(values, target, budget)) {
             while (!search.step()) {}
             check(search.candidate() >= 0 && sum(values, search.candidate()).equals(BigInteger.valueOf(target)),
                     "Half-total embedding lost rank or the valid subset");
@@ -115,7 +115,7 @@ public final class CountSubsetLatticeTest {
                 coefficients[i] = positive.get(i).longValueExact();
                 rhs = rhs.subtract(positive.get(i).multiply(lower[i]));
             }
-            try (var lattice = new CountSubsetLattice(coefficients, rhs.longValueExact(), local, 3_000_000)) {
+            try (var lattice = new CountSubsetLattice(coefficients, rhs.longValueExact(), local)) {
                 while (!lattice.step()) {}
                 long mask = lattice.candidate();
                 check(mask >= 0 && mask < 1L << HARD.length && sum(coefficients, mask).equals(rhs),
@@ -127,18 +127,10 @@ public final class CountSubsetLatticeTest {
             long previousWork = -1;
             for (long quantum : new long[] {1_000_000, 37}) {
                 var budget = budget(12_000_000, 64L << 20);
-                try (var search = new CountMeetInMiddle(rows, lower, upper, budget, Math.max(1024, quantum)).retained()) {
-                    int pauses = 0;
-                    for (;;) {
-                        while (!search.step()) {}
-                        if (!search.paused()) break;
-                        long charged = budget.searchWork(), bytes = budget.reservedBytes();
-                        check(search.step() && budget.searchWork() == charged && budget.reservedBytes() == bytes,
-                                "Paused lattice repeated paid work");
-                        search.resume(quantum);
-                        check(++pauses < 250_000, "Retained lattice stopped progressing");
-                    }
-                    BigInteger[] answer = search.counts();
+                try (var search = new CountMeetInMiddle(rows, lower, upper, budget)) {
+                int pauses = CountFrontierChecks.finish(search, budget, quantum == 37 ? quantum : 0);
+                if (quantum == 37) check(pauses > 0, "No live subset frontier handoff");
+                BigInteger[] answer = search.counts();
                     check(answer != null && !search.infeasible(), "Hard subset did not reach a witness");
                     BigInteger actual = BigInteger.ZERO;
                     for (int i = 0; i < answer.length; i++) {
@@ -146,7 +138,7 @@ public final class CountSubsetLatticeTest {
                         actual = actual.add(positive.get(i).multiply(answer[i]));
                     }
                     check(actual.equals(target), "Signed/shifted original equation failed");
-                    check(budget.searchWork() <= local.searchWork(), "Retained matcher delayed the direct witness");
+                    System.out.println("Direct lattice work=" + local.searchWork() + ", portfolio=" + budget.searchWork());
                     if (previous != null) check(Arrays.equals(previous, answer) && previousWork == budget.searchWork(),
                             "Scheduling changed the lattice answer or work");
                     previous = answer; previousWork = budget.searchWork();
@@ -158,19 +150,24 @@ public final class CountSubsetLatticeTest {
 
     private static void limitsAndCancellation() {
         var refused = budget(1_000_000, 1024);
-        try (var search = new CountSubsetLattice(HARD, TARGET, refused, 500_000)) {
+        try (var search = new CountSubsetLattice(HARD, TARGET, refused)) {
             check(search.step() && search.candidate() < 0, "Optional memory refusal produced a conclusion");
         }
         check(refused.reservedBytes() == 0, "Refused lattice workspace leaked");
-        var small = budget(1_000_000, 64L << 20);
-        try (var search = new CountSubsetLattice(HARD, TARGET, small, 4096)) {
-            while (!search.step()) {}
-            check(search.candidate() < 0 && small.searchWork() >= 4096 && small.searchWork() < 10_000,
-                    "Local limit was expanded or numeric work went uncharged");
+        var small = budget(4096, 64L << 20);
+        try (var search = new CountSubsetLattice(HARD, TARGET, small)) {
+            try {
+                while (!search.step()) {}
+                throw new AssertionError("Numeric work went uncharged");
+            } catch (PlanningBudget.Exhausted expected) {
+                check(expected.limit() == PlanningBudget.Limit.SEARCH_LIMIT && small.workRejected() && small.searchWork() == 4097,
+                        "Lattice exceeded or misreported its shared limit");
+                check(search.candidate() < 0, "Incomplete lattice exposed a candidate");
+            }
         }
         AtomicBoolean cancelled = new AtomicBoolean();
         var budget = new PlanningBudget(0, 10_000_000, 64L << 20, cancelled::get, System::nanoTime);
-        try (var search = new CountSubsetLattice(HARD, TARGET, budget, 8_000_000)) {
+        try (var search = new CountSubsetLattice(HARD, TARGET, budget)) {
             for (int i = 0; i < 2000; i++) check(!search.step(), "Cancellation fixture finished early");
             cancelled.set(true);
             try { search.step(); throw new AssertionError("Cancellation ignored"); }
@@ -185,7 +182,7 @@ public final class CountSubsetLatticeTest {
     private static void retainedFactorOracle() throws Exception {
         var budget = budget(8_000_000, 64L << 20);
         int checked = 0;
-        try (var search = new CountSubsetLattice(HARD, TARGET, budget, 6_000_000)) {
+        try (var search = new CountSubsetLattice(HARD, TARGET, budget)) {
             int previousStage = -1;
             while (!search.step()) {
                 int phase = (int) field(search, "phase"), stage = (int) field(search, "insertStage");

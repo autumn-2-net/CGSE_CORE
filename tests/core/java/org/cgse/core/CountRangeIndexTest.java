@@ -142,15 +142,9 @@ public final class CountRangeIndexTest {
             BigInteger[] first = null;
             for (boolean useIndex : new boolean[]{false, true}) {
                 var budget = budget();
-                try (var search = new CountMeetInMiddle(rows, low, high, budget, 2048).retained()) {
+                try (var search = new CountMeetInMiddle(rows, low, high, budget)) {
                     if (!useIndex) disabled.setBoolean(search, true);
-                    for (;;) {
-                        while (!search.step()) {}
-                        if (!search.paused()) break;
-                        check(search.counts() == null && !search.infeasible(), "pause became a conclusion");
-                        search.resume(2048);
-                        pauses++;
-                    }
+                    pauses += CountFrontierChecks.finish(search, budget, 2048);
                     check(search.infeasible() == !possible && (search.counts() != null) == possible,
                             "matcher disagrees with original-row oracle");
                     if (!useIndex) first = search.counts();

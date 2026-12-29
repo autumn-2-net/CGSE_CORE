@@ -1,0 +1,33 @@
+// Copyright (c) 2026 autumn
+// SPDX-License-Identifier: MPL-2.0
+
+package org.cgse.core;
+
+/** Exercise real owner yields. No test-only deadlines or state mutation in the search. */
+final class CountFrontierChecks {
+    private CountFrontierChecks() {}
+
+    static int finish(CountContinuation.WithProof search, PlanningBudget budget, long initialTicks) {
+        if (initialTicks == 0) {
+            while (!search.step()) {}
+            return 0;
+        }
+        var services = new AnytimeQueue(budget);
+        services.add(search, initialTicks, 0);
+        int pauses = 0;
+        for (;;) {
+            try (var turn = services.select().begin()) {
+                long start = budget.serviceTicks();
+                do {
+                    if (search.step()) return pauses;
+                } while (!turn.yielded() && budget.serviceTicks() - start < initialTicks * PlanningBudget.WORK_SCALE);
+            }
+            long before = budget.threadSearchTicks();
+            if (search.counts() != null || search.infeasible())
+                throw new AssertionError("Unfinished frontier exposed a conclusion");
+            if (budget.threadSearchTicks() != before)
+                throw new AssertionError("Polling an interrupted frontier charged work");
+            pauses++;
+        }
+    }
+}

@@ -50,12 +50,8 @@ public final class CountCoverMatchingTest {
             for (int order = 0; order < 3; order++) {
                 if (order > 0) Collections.shuffle(rows, random);
                 var budget = new PlanningBudget(0, 1_000_000, 32L << 20, () -> false, System::nanoTime);
-                try (var search = new CountMeetInMiddle(rows, low, high, budget, 1024).retained()) {
-                    for (;;) {
-                        while (!search.step()) {}
-                        if (!search.paused()) break;
-                        search.resume(31);
-                    }
+                try (var search = new CountMeetInMiddle(rows, low, high, budget)) {
+                    CountFrontierChecks.finish(search, budget, 31);
                     BigInteger[] point = search.counts();
                     check(feasible == (point != null) && feasible != search.infeasible(),
                             "Permutation oracle mismatch " + seed + "/" + order);

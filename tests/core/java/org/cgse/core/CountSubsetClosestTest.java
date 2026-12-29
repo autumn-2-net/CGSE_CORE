@@ -82,19 +82,9 @@ public final class CountSubsetClosestTest {
         long charged = 0;
         for (long slice : new long[]{1_000_000, 127}) {
             var budget = budget(1_000_000, 1L << 20, new AtomicBoolean());
-            long allowance = CountMeetInMiddle.scoutWork(rows, lower, upper, budget);
-            check(allowance > 0, "No scout for the wide equation");
-            try (var search = new CountMeetInMiddle(rows, lower, upper, budget,
-                    Math.max(1024, Math.min(slice, allowance))).retained()) {
-                int pauses = 0;
-                for (;;) {
-                    while (!search.step()) {}
-                    if (!search.paused()) break;
-                    long spent = budget.searchWork();
-                    check(search.step() && budget.searchWork() == spent, "Pause repeated a basis update");
-                    check(++pauses < 10000, "Continuation made no progress");
-                    search.resume(slice);
-                }
+            check(CountMeetInMiddle.supports(rows, lower, upper, budget), "Missing finite weighted equation");
+            try (var search = new CountMeetInMiddle(rows, lower, upper, budget)) {
+                int pauses = CountFrontierChecks.finish(search, budget, slice == 127 ? slice : 0);
                 var answer = search.counts();
                 check(answer != null && !search.infeasible(), "Missing signed, shifted witness");
                 check(budget.diagnostics().contains("count_subset_closest"), "Did not use the closest vector");
@@ -137,27 +127,30 @@ public final class CountSubsetClosestTest {
             var rows = List.of(new ExactLinearProgram.Constraint(forward, BigInteger.valueOf(target)),
                     new ExactLinearProgram.Constraint(reverse, BigInteger.valueOf(-target)));
             for (long work : feasible ? new long[]{4_000_000, 60_000_000} : new long[]{60_000_000}) {
-                var budget = budget(work, 64L << 20, new AtomicBoolean());
-                long grant = CountMeetInMiddle.scoutWork(rows, low, high, budget);
-                try (var matcher = new CountMeetInMiddle(rows, low, high, budget, grant).retained()) {
-                    while (!matcher.step()) {}
-                    check(!matcher.infeasible(), "Candidate failure became a proof");
-                    var answer = matcher.counts();
-                    if (feasible) {
-                        check(answer != null, "Larger budget displaced an executable candidate");
-                        BigInteger actual = BigInteger.ZERO;
-                        for (int i = 0; i < answer.length; i++) {
-                            check(answer[i].equals(low[i]) || answer[i].equals(high[i]), "Outside binary domain");
-                            actual = actual.add(forward.get(i).multiply(answer[i]));
+                for (int mb : feasible ? new int[]{64} : new int[]{8, 64}) {
+                    var budget = budget(work, (long) mb << 20, new AtomicBoolean());
+                    try (var matcher = new CountMeetInMiddle(rows, low, high, budget)) {
+                        while (!matcher.step()) {}
+                        boolean exact = !feasible && mb == 64;
+                        check(matcher.infeasible() == exact, "Wrong scope for a failed candidate or full table");
+                        if (exact) check(budget.diagnostics().contains("exhaustive_infeasible"), "Missing exact negative");
+                        var answer = matcher.counts();
+                        if (feasible) {
+                            check(answer != null, "Larger budget displaced an executable candidate");
+                            BigInteger actual = BigInteger.ZERO;
+                            for (int i = 0; i < answer.length; i++) {
+                                check(answer[i].equals(low[i]) || answer[i].equals(high[i]), "Outside binary domain");
+                                actual = actual.add(forward.get(i).multiply(answer[i]));
+                            }
+                            check(actual.equals(BigInteger.valueOf(target)), "Invalid wide candidate");
+                        } else {
+                            check(answer == null && budget.diagnostics().contains("count_residue_join"),
+                                    "Empty sphere suppressed residue search");
                         }
-                        check(actual.equals(BigInteger.valueOf(target)), "Invalid wide candidate");
-                    } else {
-                        check(answer == null && budget.diagnostics().contains("count_residue_join"),
-                                "Empty sphere suppressed residue search");
+                        check(budget.diagnostics().contains("count_subset_closest"), "Missing initial sphere search");
                     }
-                    check(budget.diagnostics().contains("count_subset_closest"), "Missing initial sphere search");
+                    check(budget.reservedBytes() == 0, "Competing search workspace leaked");
                 }
-                check(budget.reservedBytes() == 0, "Competing search workspace leaked");
             }
         }
     }

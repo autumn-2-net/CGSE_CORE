@@ -27,7 +27,7 @@ public final class CountScalarMatchingTest {
                 var rows = new ArrayList<>(model.rows);
                 Collections.shuffle(rows, new Random(8209L * seed + order));
                 Model permuted = new Model(rows, model.low, model.high);
-                Result result = solve(permuted, 1024, 37);
+                Result result = solve(permuted, 37);
                 check((result.counts != null) == feasible && result.infeasible == !feasible,
                         "Wrong scalar conclusion: " + seed + "/" + order + "/" + result.trace);
                 if (result.trace.contains("count_match_scalar")) scalar++;
@@ -76,21 +76,12 @@ public final class CountScalarMatchingTest {
         return new Model(rows, low, high);
     }
 
-    private static Result solve(Model model, long first, long quantum) {
+    private static Result solve(Model model, long quantum) {
         var budget = budget(20_000_000, 64L << 20);
         int pauses = 0;
         Result result;
-        try (var matching = new CountMeetInMiddle(model.rows, model.low, model.high, budget, first).retained()) {
-            for (;;) {
-                while (!matching.step()) {}
-                if (!matching.paused()) break;
-                check(matching.counts() == null && !matching.infeasible(), "Pause produced a conclusion");
-                long work = budget.searchWork(), memory = budget.reservedBytes();
-                check(matching.step() && matching.step(), "Paused matcher moved without a quantum");
-                check(work == budget.searchWork() && memory == budget.reservedBytes(), "Paused polling did work");
-                matching.resume(quantum);
-                check(++pauses < 100_000, "Continuation made no progress");
-            }
+        try (var matching = new CountMeetInMiddle(model.rows, model.low, model.high, budget)) {
+            pauses = CountFrontierChecks.finish(matching, budget, quantum);
             if (matching.counts() != null) check(valid(model, matching.counts()), "Invalid original-coordinate witness");
             result = new Result(matching.counts(), matching.infeasible(), budget.searchWork(), pauses, budget.diagnostics());
         }
@@ -117,9 +108,8 @@ public final class CountScalarMatchingTest {
         Model m = new Model(List.of(new ExactLinearProgram.Constraint(a, target),
                 new ExactLinearProgram.Constraint(b, target.negate())), low, high);
         var budget = budget(1_000_000, 16L << 20);
-        long grant = CountMeetInMiddle.scoutWork(m.rows, low, high, budget);
-        check(grant > 0, "Folded 32-bit table not admitted");
-        try (var search = new CountMeetInMiddle(m.rows, low, high, budget, grant)) {
+        check(CountMeetInMiddle.supports(m.rows, low, high, budget), "Folded 32-bit table not admitted");
+        try (var search = new CountMeetInMiddle(m.rows, low, high, budget)) {
             while (!search.step()) {}
             check(valid(m, search.counts()), "Failed to restore a reflected left mask");
         }
@@ -131,7 +121,7 @@ public final class CountScalarMatchingTest {
         target = BigInteger.ONE.shiftLeft(31).subtract(BigInteger.ONE);
         m = new Model(List.of(new ExactLinearProgram.Constraint(a, target),
                 new ExactLinearProgram.Constraint(b, target.negate())), low, high);
-        var result = solve(m, 1024, 211);
+        var result = solve(m, 211);
         check(result.infeasible && result.counts == null && result.trace.contains("count_match_scalar"),
                 "Missed infeasible central target");
     }
@@ -141,7 +131,7 @@ public final class CountScalarMatchingTest {
         // lookups. Their result and charged work must equal uninterrupted work.
         for (int seed : new int[] {17, 18, 29, 30}) {
             Model model = model(26, seed, true);
-            Result sliced = solve(model, 1024, 17), whole = solve(model, 12_000_000, 12_000_000);
+            Result sliced = solve(model, 17), whole = solve(model, 0);
             check(sliced.trace.contains("count_match_scalar"), "Scalar continuation was not exercised");
             check(sliced.pauses > 100, "Too few scalar handoffs");
             check(Arrays.equals(sliced.counts, whole.counts) && sliced.infeasible == whole.infeasible &&
@@ -166,30 +156,24 @@ public final class CountScalarMatchingTest {
         Model model = new Model(List.of(new ExactLinearProgram.Constraint(terms, target),
                 new ExactLinearProgram.Constraint(opposite, target.negate())), low, high);
         for (int mode = 0; mode < 4; mode++) {
-            var budget = budget(mode == 0 ? 30_000 : 20_000_000, mode == 1 ? 2L << 20 : 64L << 20);
+            var budget = budget(mode == 0 ? 30_000 : mode == 3 ? 2048 : 20_000_000, mode == 1 ? 2L << 20 : 64L << 20);
             boolean interrupted = false;
-            try (var matching = new CountMeetInMiddle(model.rows, model.low, model.high, budget,
-                    mode == 3 ? 2048 : 12_000_000)) {
-                if (mode == 0) matching.retained();
+            try (var matching = new CountMeetInMiddle(model.rows, model.low, model.high, budget)) {
                 if (mode == 2) {
                     while (budget.searchWork() < 30000) check(!matching.step(), "Expected live scalar search");
                     budget.cancel();
                 }
-                for (;;) {
-                    while (!matching.step()) {}
-                    if (!matching.paused()) break;
-                    matching.resume(4096);
-                }
-                check(matching.counts() == null && !matching.infeasible(),
-                        "Cutoff became a conclusion in mode " + mode + ": " + budget.diagnostics());
+                CountFrontierChecks.finish(matching, budget, 4096);
+                check(!matching.infeasible() && (matching.counts() == null || valid(model, matching.counts())),
+                        "Cutoff exposed an invalid conclusion");
             } catch (PlanningBudget.Exhausted expected) {
-                check(mode == 0 && expected.limit() == PlanningBudget.Limit.SEARCH_LIMIT, "Unexpected request limit");
+                check((mode == 0 || mode == 3) && expected.limit() == PlanningBudget.Limit.SEARCH_LIMIT, "Unexpected request limit");
                 interrupted = true;
             } catch (CancellationException expected) {
                 check(mode == 2, "Unexpected cancellation");
                 interrupted = true;
             }
-            check(mode != 0 && mode != 2 || interrupted, "Global work cap/cancellation was ignored");
+            check(mode == 1 || interrupted, "Global work cap/cancellation was ignored");
             check(budget.reservedBytes() == 0, "Interrupted scalar workspace leaked");
             if (mode == 1) check(budget.peakBytes() <= 2L << 20, "Scalar table exceeded memory cap");
         }
@@ -198,36 +182,38 @@ public final class CountScalarMatchingTest {
     private static void admission() {
         Model model = model(40, 18, false);
         var budget = budget(20_000_000, 256L << 20);
-        long allowance = CountMeetInMiddle.scoutWork(model.rows, model.low, model.high, budget);
-        check(allowance > 0 && allowance < budget.remainingWork() / 2, "Affordable scalar table was excluded");
+        check(CountMeetInMiddle.supports(model.rows, model.low, model.high, budget), "Finite weighted row excluded");
         check(budget.reservedBytes() == 0, "Admission workspace leaked");
         limitedScout(model, 20_000, 256L << 20);
         limitedScout(model, 20_000_000, 8L << 20);
         var empty = budget(20_000_000, 128);
-        check(CountMeetInMiddle.scoutWork(model.rows, model.low, model.high, empty) == 0 &&
-                empty.reservedBytes() == 0, "Scout admitted without setup memory");
+        try (var search = new CountMeetInMiddle(model.rows, model.low, model.high, empty)) {
+            check(search.step() && !search.infeasible() && search.counts() == null &&
+                    empty.reservedBytes() == 0, "Insufficient setup memory produced a conclusion");
+        }
         Model unsafe = model(40, 19, false);
-        check(CountMeetInMiddle.scoutWork(unsafe.rows, unsafe.low, unsafe.high, budget) == 0,
-                "Unsafe primitive arithmetic received scalar admission");
-        Model narrow = model(40, 20, false);
-        check(CountMeetInMiddle.scoutWork(narrow.rows, narrow.low, narrow.high, budget) == 0,
-                "Small sum ranges should retain their cheaper existing strategies");
+        try (var search = new CountMeetInMiddle(unsafe.rows, unsafe.low, unsafe.high, budget)) {
+            for (int i = 0; i <= unsafe.rows.size(); i++) search.step();
+            check(!budget.diagnostics().contains("count_match_scalar"), "Unsafe primitive scalar conversion");
+        }
+        check(budget.reservedBytes() == 0, "Precision check leaked");
+        limitedScout(model(40, 20, false), 20_000, 64L << 20);
     }
 
-    // A positive offer can now buy a smaller scout. Neither limit can
-    // afford the full scalar table on this input. Check what actually runs.
     private static void limitedScout(Model model, long work, long memory) {
         var budget = budget(work, memory);
-        long grant = CountMeetInMiddle.scoutWork(model.rows, model.low, model.high, budget);
-        check(grant > 0 && grant <= budget.remainingWork() / 3 * 2, "Unbounded scout grant");
-        check(budget.reservedBytes() == 0, "Scout estimate retained memory");
-        try (var matching = new CountMeetInMiddle(model.rows, model.low, model.high, budget, grant).retained()) {
-            while (!matching.step()) {}
+        try (var matching = new CountMeetInMiddle(model.rows, model.low, model.high, budget)) {
+            try { while (!matching.step()) {} }
+            catch (PlanningBudget.Exhausted stop) {
+                if (stop.limit() != PlanningBudget.Limit.SEARCH_LIMIT) throw stop;
+            }
             check(!matching.infeasible(), "Scout rejected a planted witness");
             if (matching.counts() != null) check(valid(model, matching.counts()), "Invalid scout witness");
-            check(!budget.diagnostics().contains("count_match_scalar"), "Unaffordable table admitted");
         }
-        check(budget.searchWork() <= work && budget.peakBytes() <= memory, "Scout exceeded the request");
+        // Work includes the rejected atomic operation. A closest-vector row update
+        // charges at most three coordinates per column before it can mutate state.
+        long attempted = budget.workRejected() ? 3L * model.low.length : 0;
+        check(budget.searchWork() <= work + attempted && budget.peakBytes() <= memory, "Scout exceeded the request");
         check(budget.reservedBytes() == 0, "Scout leaked its workspace");
     }
 
@@ -243,12 +229,8 @@ public final class CountScalarMatchingTest {
             try {
                 var tasks = new ArrayList<Callable<Boolean>>();
                 for (int worker = 0; worker < 4; worker++) tasks.add(() -> {
-                    try (var matching = new CountMeetInMiddle(model.rows, model.low, model.high, budget, 1024).retained()) {
-                        for (;;) {
-                            while (!matching.step()) {}
-                            if (!matching.paused()) break;
-                            matching.resume(257);
-                        }
+                    try (var matching = new CountMeetInMiddle(model.rows, model.low, model.high, budget)) {
+                        CountFrontierChecks.finish(matching, budget, 257);
                         check(!matching.infeasible(), "Concurrent table contradicted a planted witness");
                         if (matching.counts() != null) check(valid(model, matching.counts()), "Invalid concurrent witness");
                         return matching.counts() != null;

@@ -46,7 +46,7 @@ public final class CountContinuationTest {
 
     private static CountContinuation search(Engine engine, Model model, PlanningBudget budget, long quantum) {
         return switch (engine) {
-            case MITM -> new CountMeetInMiddle(model.rows, model.low, model.high, budget, quantum).retained();
+            case MITM -> new CountMeetInMiddle(model.rows, model.low, model.high, budget);
             case SEPARATOR -> new CountSeparator(model.rows, model.low, model.high, budget, quantum).retained();
             case DIAGRAM -> new CountDecisionDiagram(model.rows, model.low, model.high, budget);
             case DOMAIN -> new CountDomainSearch(model.rows, model.low, model.high, budget);

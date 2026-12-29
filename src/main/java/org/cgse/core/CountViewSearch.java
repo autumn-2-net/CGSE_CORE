@@ -167,7 +167,7 @@ final class CountViewSearch implements AutoCloseable {
                 specialist = new CountSeparator(view.rows(), domains.lower(), domains.upper(), budget, quantum).retained();
             } else if (engine == Engine.MITM) {
                 covering = true;
-                specialist = new CountMeetInMiddle(view.rows(), domains.lower(), domains.upper(), budget, quantum).retained();
+                specialist = new CountMeetInMiddle(view.rows(), domains.lower(), domains.upper(), budget);
             } else if (engine == Engine.PB) {
                 if (cdcl == null) {
                     cdcl = new CountCdcl(view.rows(), domains.lower(), domains.upper(), budget, quantum,
@@ -403,9 +403,9 @@ final class CountViewSearch implements AutoCloseable {
             if (shape.unfixed() > tight.cardinality())
                 frontier = CountRouteSupports.open(view.rows(), tight, domains.lower(), domains.upper(), budget, allowance, trial);
             if (frontier == null)
-                frontier = CountTightFace.open(view.rows(), tight, domains.lower(), domains.upper(), budget, allowance, trial);
+                frontier = CountTightFace.open(view.rows(), tight, domains.lower(), domains.upper(), budget);
             if (frontier == null)
-                frontier = CountTightBox.open(view.rows(), tight, domains.lower(), domains.upper(), budget, allowance, trial);
+                frontier = CountTightBox.open(view.rows(), tight, domains.lower(), domains.upper(), budget);
         }
         if (frontier == null) return false;
         var search = new Search(view, policy.add(shape.cost(), engine), engine);
@@ -776,8 +776,8 @@ final class CountViewSearch implements AutoCloseable {
         strideScoutAttempted = true;
         Engine engine = null;
         if (separatorDomains(stride) && !separatorDomains(reduced)) engine = Engine.SEPARATOR;
-        else if (CountMeetInMiddle.scoutWork(stride.rows(), stride.lower(), stride.upper(), budget) > 0 &&
-                CountMeetInMiddle.scoutWork(reduced.rows(), reduced.lower(), reduced.upper(), budget) == 0)
+        else if (CountMeetInMiddle.supports(stride.rows(), stride.lower(), stride.upper(), budget) &&
+                !CountMeetInMiddle.supports(reduced.rows(), reduced.lower(), reduced.upper(), budget))
             engine = Engine.MITM;
         if (engine != null) {
             searches.add(new Search(stride, policy.add(stride.shape().cost(), engine), engine));

@@ -221,28 +221,11 @@ final class IntegerCountBranch<K> implements AutoCloseable {
         else state = State.UNRESOLVED;
     }
 
-    void run(long quantum, List<ExactLinearProgram.Constraint> materials, List<CountGuard> support, List<CountConflict> choices,
-             PlanPreference<K> incumbent, BooleanSupplier stopped) {
-        run(quantum, materials, support, choices, incumbent, incumbent == null ? CountPortfolioPolicy.Mode.FIRST_WITNESS : CountPortfolioPolicy.Mode.IMPROVEMENT, stopped);
-    }
-
     void proveRoot() {
         if (initialized || !current.isEmpty()) throw new IllegalArgumentException("Invalid root proof task");
         proofTask = true;
         auxiliaryMode = 3;
         partitioned = true;
-    }
-
-    void run(long quantum, List<ExactLinearProgram.Constraint> materials, List<CountGuard> support, List<CountConflict> choices,
-             PlanPreference<K> incumbent, CountPortfolioPolicy.Mode goal, BooleanSupplier stopped) {
-        // Explicit single-branch driver. Production workers already have a
-        // turn and call the resumable overload below.
-        var queue = new AnytimeQueue(budget);
-        queue.add(this, Math.min(Long.MAX_VALUE / PlanningBudget.WORK_SCALE, Math.max(1, quantum)) *
-                PlanningBudget.WORK_SCALE, 0);
-        try (var turn = queue.select().begin()) {
-            run(materials, support, choices, incumbent, goal, stopped);
-        }
     }
 
     void run(List<ExactLinearProgram.Constraint> materials, List<CountGuard> support, List<CountConflict> choices,
