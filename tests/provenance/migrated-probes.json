@@ -294,7 +294,7 @@
       "original_path": "probes/java/solver-hardcases-20261003/LazyLcgProbe-94f5afe56819/LazyLcgProbe.java",
       "replacement": "core/java/org/cgse/core/HistoricalLazyLcgTest.java",
       "class": "org.cgse.core.HistoricalLazyLcgTest",
-      "migration": "Preserve both original locked and unlocked branching variants, 4000 bounded plus 250 unbounded systems each, with current compact row-activity accessors and independent brute-force/proof checks.",
+      "migration": "Preserve locked and unlocked branching, 4000 bounded and 250 row-bounded systems each. Check every transferred root interval against independently enumerated feasible values and replay certificates in the original scope.",
       "source_artifact_sha256": "94f5afe56819804b31ab9cf46cf11b336c519a04a12bcbb0aa43efb1bce927e1",
       "original_sha256_lf": "0efa9657542871ece54d2bc2b25e8e682ee293413f098bb31c424b4ab64b613f"
     },
@@ -348,7 +348,7 @@
       "original_path": "probes/java/solver-benchmarks-20261003/LazyLcgProbe-e495e8f0fc7a/LazyLcgProbe.java",
       "replacement": "core/java/org/cgse/core/HistoricalLazyLcgTest.java",
       "class": "org.cgse.core.HistoricalLazyLcgTest",
-      "migration": "Preserve both original locked and unlocked branching variants, 4000 bounded plus 250 unbounded systems each, with current compact row-activity accessors and independent brute-force/proof checks.",
+      "migration": "Preserve locked and unlocked branching, 4000 bounded and 250 row-bounded systems each. Check every transferred root interval against independently enumerated feasible values and replay certificates in the original scope.",
       "source_artifact_sha256": "e495e8f0fc7af5e79b0b102b3f58bfc342a31c90aae9e50b2738beeb58b91f44",
       "original_sha256_lf": "4d55749aeec1b6c8df28acdb319718a329fb4ceb02793150c1d4463d3fd97ac1"
     },

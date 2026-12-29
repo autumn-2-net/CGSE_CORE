@@ -287,11 +287,12 @@ final class CountLcg implements AutoCloseable {
     private Set<ExactLinearProgram.Constraint> relaxationKnown;
     private final List<CountProof.Combination> derivedRows = new ArrayList<>();
     private final Set<ExactLinearProgram.Constraint> cycleRows = new HashSet<>();
-    private int cycleDecisions = -1, cycleConflicts = -1;
-    private static final int PROPAGATION_STALL = 128;
-    private long cycleNext, cycleWork, cycleStallStart;
-    private int propagationDecisions = -1, propagationConflicts = -1;
-    private long propagationStart;
+    private CountCycleElimination cycling;
+    private AnytimeQueue.Ticket cycleTicket;
+    private long cycleWork;
+    private int cycleFirst, cycleNext, cycleStart;
+    private int repeatDecision = -1, repeatConflict = -1, splitVariable = -1;
+    private boolean splitUp;
     private CountLpLearning.Session lpSession;
     private CountIntegerLpLearning integerLpSession;
     private CountLcgReliability reliability;
@@ -561,7 +562,7 @@ final class CountLcg implements AutoCloseable {
                 charge();
                 indexing = row.terms().entrySet().iterator();
                 // The public dual certificate represents at most 16384 coordinates.
-                if (!skipDifferences && row.terms().size() == 2 && low.length <= 16384) {
+                if (!skipDifferences && row.terms().size() == 2) {
                     if (differences == null) differences = new CountDifference(rootLow, rootHigh, budget);
                     long mark = nestedMark();
                     try {
@@ -607,6 +608,16 @@ final class CountLcg implements AutoCloseable {
         var selected = peers.select();
         try (var turn = selected.begin()) {
             if (selected == treeTicket) return advance();
+            if (selected == cycleTicket) {
+                long before = work, mark = nestedMark();
+                try {
+                    advanceCycle();
+                } finally {
+                    finishNested(mark);
+                    cycleWork += work - before;
+                }
+                return false;
+            }
             long mark = nestedMark();
             try {
                 do {
@@ -619,8 +630,8 @@ final class CountLcg implements AutoCloseable {
                         }
                         differences.close();
                         differences = null;
-                        differenceTicket = treeTicket = null;
-                        peers = null;
+                        differenceTicket = null;
+                        if (cycling == null) resetPeers();
                         break;
                     }
                 } while (!turn.yielded());
@@ -671,7 +682,6 @@ final class CountLcg implements AutoCloseable {
                 return false;
             }
             if (!queue.isEmpty()) {
-                if (compileMonotoneCycles() || cutPropagationCycle()) return false;
                 if (splitLongPropagation()) return false;
                 int id = queue.removeFirst();
                 queued.clear(id);
@@ -832,148 +842,72 @@ final class CountLcg implements AutoCloseable {
     }
 
     /**
-     * Bound propagation can walk forever around an unbounded integer cycle.
-     * Combine recently active original rows instead of spending the remaining
-     * budget increasing those bounds one batch at a time. Current domains only
-     * select a useful consequence; every admitted row is an unconditional,
-     * exactly replayable positive combination of original model rows.
+     * A repeated implication on the same bound, at the same level, gives
+     * a concrete interval of the trail to inspect. Until that happens
+     * ordinary propagation has no extra portfolio or model scan to pay for.
      */
-    private boolean cutPropagationCycle() {
-        if (cycleDecisions != decisions || cycleConflicts != conflicts) {
-            cycleDecisions = decisions;
-            cycleConflicts = conflicts;
-            cycleNext = lazyReasons + PROPAGATION_STALL;
-            cycleStallStart = lazyReasons;
+    private void observeCycle(LinearReason reason, List<Integer> history) {
+        if (cycling != null || history.isEmpty() || reason.rowId >= originalRows) return;
+        int previous = history.get(history.size() - 1);
+        var old = trail.get(previous);
+        if (old.level != level || old.linear == null || old.linear.rowId != reason.rowId) return;
+        repeatDecision = decisions;
+        repeatConflict = conflicts;
+        if (!budget.tryReserveSpare(768)) return;
+        cycling = new CountCycleElimination(budget);
+        cycleFirst = previous;
+        cycleNext = cycleStart = trail.size() - 1;
+        if (peers == null) {
+            peers = new AnytimeQueue(budget);
+            treeTicket = peers.add(this);
         }
-        if (lazyReasons < cycleNext || cycleRows.size() >= 64 || cycleWork >= 32768)
-            return false;
-        cycleNext = lazyReasons + 256;
-        // Repeatedly raising an unbounded exchange can make both sides
-        // chase each other. Restart once with the original root domains,
-        // preserving every learned clause and the ordinary conflict path.
-        if (level > 0 && !cycleRestart && !zeroPreferences.isEmpty()) {
-            for (int id : zeroPreferences) {
-                charge();
-                if (high[id] != null || low[id].equals(levelZeroLow[id])) continue;
-                cycleRestart = true;
-                backtrack(0);
-                restarts++;
-                budget.note("count_flow_restart", "rising_conversion=" + id);
-                return true;
-            }
-        }
-        long scratch = 32768;
-        if (scratch > budget.availableBytes() / 8 || !budget.tryReserve(scratch)) return false;
-        long started = work;
-        try {
-            var recent = new ArrayList<Integer>();
-            for (int i = trail.size() - 1, end = Math.max(0, trail.size() - 64); i >= end && recent.size() < 8; i--) {
-                charge();
-                LinearReason reason = trail.get(i).linear;
-                if (reason == null || reason.rowId >= originalRows || recent.contains(reason.rowId)) continue;
-                var row = rows.get(reason.rowId);
-                if (row.terms().size() >= 2 && row.terms().size() <= 16 && row.upper().bitLength() <= 2048 &&
-                        row.terms().values().stream().allMatch(v -> v.bitLength() <= 2048))
-                    recent.add(reason.rowId);
-            }
-            int paired = Math.min(8, recent.size());
-            for (int a = 0; a < paired; a++) for (int b = a + 1; b < paired; b++) {
-                int first = recent.get(a), second = recent.get(b);
-                var left = rows.get(first);
-                var right = rows.get(second);
-                for (var pivot : left.terms().entrySet()) {
-                    charge();
-                    if (work - started >= 4096) return false;
-                    BigInteger other = right.terms().get(pivot.getKey());
-                    if (other == null || pivot.getValue().signum() * other.signum() >= 0) continue;
-                    BigInteger gcd = pivot.getValue().gcd(other);
-                    BigInteger lm = other.abs().divide(gcd), rm = pivot.getValue().abs().divide(gcd);
-                    var terms = new TreeMap<Integer, BigInteger>();
-                    for (var term : left.terms().entrySet()) {
-                        charge();
-                        integerCost(term.getValue(), lm);
-                        terms.put(term.getKey(), term.getValue().multiply(lm));
-                    }
-                    for (var term : right.terms().entrySet()) {
-                        charge();
-                        integerCost(term.getValue(), rm);
-                        terms.merge(term.getKey(), term.getValue().multiply(rm), BigInteger::add);
-                    }
-                    terms.values().removeIf(value -> value.signum() == 0);
-                    if (terms.size() >= Math.max(left.terms().size(), right.terms().size())) continue;
-                    BigInteger upper = left.upper().multiply(lm).add(right.upper().multiply(rm));
-                    BigInteger divisor = BigInteger.ZERO;
-                    boolean admitted = upper.bitLength() <= 2048;
-                    for (var value : terms.values()) {
-                        charge();
-                        admitted &= value.bitLength() <= 2048;
-                        divisor = divisor.gcd(value);
-                    }
-                    if (!admitted) continue;
-                    if (divisor.signum() == 0) divisor = BigInteger.ONE;
-                    BigInteger scale = divisor;
-                    terms.replaceAll((id, value) -> value.divide(scale));
-                    upper = IntegerBounds.floor(upper, divisor);
-                    BigInteger minimum = BigInteger.ZERO;
-                    for (var term : terms.entrySet()) {
-                        charge();
-                        BigInteger bound = term.getValue().signum() > 0 ? low[term.getKey()] : high[term.getKey()];
-                        if (bound == null) {
-                            admitted = false;
-                            break;
-                        }
-                        integerCost(term.getValue(), bound);
-                        minimum = minimum.add(term.getValue().multiply(bound));
-                    }
-                    if (!admitted || minimum.compareTo(upper) <= 0) continue;
-                    var row = new ExactLinearProgram.Constraint(terms, upper);
-                    if (cycleRows.contains(row)) continue;
-                    var cut = new CountLpLearning.Cut(row, Map.of(first, lm, second, rm), divisor);
-                    return admitCycleCut(cut);
-                }
-            }
-            long chainBytes = 524288;
-            if (low.length > 256 || lazyReasons - cycleStallStart < 1024 || recent.size() < 3 || work - started >= 4096 ||
-                    chainBytes > budget.availableBytes() / 8 || !budget.tryReserve(chainBytes))
-                return false;
-            try {
-                var cut = CountCycleElimination.find(rows, recent, low, high, this::charge, () -> work - started >= 4096);
-                return cut != null && !cycleRows.contains(cut.row()) && materialPropagationJump(cut.row()) && admitCycleCut(cut);
-            } finally { budget.release(chainBytes); }
-        } finally {
-            cycleWork += work - started;
-            budget.release(scratch);
-        }
+        cycleTicket = peers.add(cycling);
     }
 
-    private boolean monotoneCyclesTried;
-    private boolean compileMonotoneCycles() {
-        // The bounded compiler complements a medium sparse kernel. Scanning
-        // full catalog-sized portfolios here can displace their existing
-        // retained arms without reducing the remaining execution problem.
-        if (monotoneCyclesTried || low.length <= 256 || low.length > 512 || lazyReasons < 8192) return false;
-        monotoneCyclesTried = true;
-        long terms = 0;
-        for (int i = 0; i < originalRows; i++) { charge(); terms += rows.get(i).terms().size(); }
-        // Includes bounded 2048-bit coefficients and original-row ancestry
-        // for retained cuts as well as the component's elimination scratch.
-        long bytes = (6L << 20) + 512L * (terms + low.length + originalRows);
-        if (bytes > budget.availableBytes() / 4 || !budget.tryReserve(bytes)) return false;
-        long started = work; int accepted = 0;
-        try {
-            var cuts = CountMonotoneCycles.compile(rows.subList(0, originalRows), low.length, this::charge,
-                    () -> work - started >= 65536);
-            for (var cut : cuts) {
-                charge(); if (cycleRows.contains(cut.row()) || cycleRows.size() >= 64) continue;
-                if (materialPropagationJump(cut.row()) && admitCycleCut(cut)) accepted++;
-            }
-        } finally { budget.release(bytes); }
-        budget.note("count_monotone_cycles", "cuts=" + accepted + "; work=" + (work - started));
-        return accepted > 0;
+    private void advanceCycle() {
+        if (cycleNext > cycleFirst) {
+            charge();
+            var change = trail.get(cycleNext--);
+            if (change.linear == null || change.linear.rowId >= originalRows ||
+                    cycling.add(change.literal.variable, change.linear.rowId, change.linear.row)) return;
+            dropCycle();
+            return;
+        }
+        boolean done = cycling.step();
+        var cut = cycling.proposal();
+        if (cut != null && !cycleRows.contains(cut.row()) && materialPropagationJump(cut.row()) && admitCycleCut(cut)) {
+            dropCycle();
+            return;
+        }
+        if (!done) return;
+        // A failed proposal is not evidence of a conflict. Keep every
+        // propagation and offer a normal binary split at the repeating
+        // finite coordinate, with its original decision and conflict rules.
+        if (!cycling.declined() && repeatDecision == decisions && repeatConflict == conflicts) {
+            var changed = trail.get(cycleStart).literal;
+            splitVariable = changed.variable;
+            splitUp = changed.minimum;
+        }
+        dropCycle();
     }
 
-    /** Keep the ordinary trajectory unless a compiled loop closes a conflict
-     * or skips a substantial stretch of repeated bound propagation. */
+    private void resetPeers() {
+        treeTicket = null;
+        peers = null;
+    }
+
+    private void dropCycle() {
+        if (cycling == null) return;
+        cycleTicket.finish();
+        cycleTicket = null;
+        cycling.close();
+        cycling = null;
+        budget.release(768);
+        if (differences == null) resetPeers();
+    }
+
+    // The combination is unconditional. Current endpoints decide only
+    // whether it would give new information to this propagation queue.
     private boolean materialPropagationJump(ExactLinearProgram.Constraint row) {
         BigInteger minimum = BigInteger.ZERO; int infinite = 0;
         for (var term : row.terms().entrySet()) {
@@ -989,50 +923,37 @@ final class CountLcg implements AutoCloseable {
             BigInteger other = endpoint == null ? minimum : minimum.subtract(endpoint.multiply(coefficient));
             if (coefficient.signum() < 0) {
                 BigInteger next = IntegerBounds.floor(row.upper().subtract(other), coefficient.negate()).negate();
-                if (next.compareTo(low[id].add(low[id].abs().max(BigInteger.valueOf(16)))) >= 0) return true;
-            } else if (high[id] != null) {
+                if (next.compareTo(low[id]) > 0) return true;
+            } else {
                 BigInteger next = IntegerBounds.floor(row.upper().subtract(other), coefficient);
-                if (next.compareTo(high[id].subtract(high[id].subtract(low[id]).shiftRight(1).max(BigInteger.valueOf(16)))) <= 0) return true;
+                if (high[id] == null || next.compareTo(high[id]) < 0) return true;
             }
         }
         return false;
     }
 
-    /** A propagation queue need not reach a fixed point before a sound split.
-     * Large feedback systems can otherwise allocate millions of successively
-     * stronger reasons without making another search decision. Keep the queue,
-     * split a recently changing finite domain, and let ordinary conflict
-     * analysis prove or reject that branch. No stalled row becomes a nogood. */
     private boolean splitLongPropagation() {
-        if (low.length <= 256) return false;
-        if (propagationDecisions != decisions || propagationConflicts != conflicts) {
-            propagationDecisions = decisions; propagationConflicts = conflicts;
-            propagationStart = lazyReasons;
+        if (splitVariable < 0) return false;
+        int best = splitVariable;
+        splitVariable = -1;
+        if (repeatDecision != decisions || repeatConflict != conflicts) return false;
+        if (level > 0 && !cycleRestart) {
+            for (int id : zeroPreferences) {
+                charge();
+                if (high[id] != null || low[id].equals(levelZeroLow[id])) continue;
+                cycleRestart = true;
+                backtrack(0);
+                restarts++;
+                budget.note("count_flow_restart", "rising_conversion=" + id);
+                return true;
+            }
         }
-        if (lazyReasons - propagationStart < 8192) return false;
-        propagationStart = lazyReasons;
-        // Keep dense, still-wide frontiers on their existing trajectory. This
-        // complement targets a small active kernel left inside a large model.
-        int live = 0;
-        for (int i = 0; i < low.length; i++) {
-            charge();
-            if (!low[i].equals(high[i]) && ++live > 32) return false;
-        }
-        int best = -1, width = -1;
-        boolean up = false;
-        for (int at = trail.size() - 1, end = Math.max(0, trail.size() - 128); at >= end; at--) {
-            charge();
-            int id = trail.get(at).literal.variable;
-            if (high[id] == null || high[id].equals(low[id])) continue;
-            int bits = high[id].subtract(low[id]).bitLength();
-            if (bits > width) { best = id; width = bits; up = trail.get(at).literal.minimum; }
-        }
-        if (best < 0) return false;
+        if (high[best] == null || high[best].equals(low[best])) return false;
         observeDecision(false);
         BigInteger middle = low[best].add(high[best].subtract(low[best]).shiftRight(1));
         level++; decisions++;
-        tighten(up ? new Literal(best, true, middle.add(BigInteger.ONE)) : new Literal(best, false, middle), null);
-        budget.note("count_propagation_split", "variable=" + best + "; width_bits=" + width + "; pending_rows=" + queue.size());
+        tighten(splitUp ? new Literal(best, true, middle.add(BigInteger.ONE)) : new Literal(best, false, middle), null);
+        budget.note("count_propagation_split", "variable=" + best + "; pending_rows=" + queue.size());
         return true;
     }
 
@@ -1042,6 +963,8 @@ final class CountLcg implements AutoCloseable {
         int capacity = nextRowCapacity();
         long bytes = 2048L + 1024L * row.terms().size() + (copy ? 16L * rows.size() : 0) +
                 8L * (capacity - rowActivity.length);
+        bytes += extraMagnitudeBytes(row.upper()) + extraMagnitudeBytes(cut.divisor());
+        for (var coefficient : row.terms().values()) { charge(); bytes += extraMagnitudeBytes(coefficient); }
         for (var multiplier : cut.parents().values()) { charge(); bytes += 128L + (multiplier.bitLength() + 7L) / 8; }
         if (!budget.tryReserveSpare(bytes)) return false;
         memory += bytes;
@@ -1080,7 +1003,7 @@ final class CountLcg implements AutoCloseable {
     private void finiteHint() {
         if (finiteHintTried || learnedRelaxation || lockBranching || low.length < 2) return;
         finiteHintTried = true;
-        if (low.length <= 128) {
+        if (CountLpLearning.supports(low.length, originalRows)) {
             boolean beyondBoolean = false;
             for (var endpoint : high) {
                 charge();
@@ -1753,11 +1676,13 @@ final class CountLcg implements AutoCloseable {
         reserve(bytes);
         BigInteger old = literal.minimum ? low[literal.variable] : high[literal.variable];
         trail.add(new Change(literal, old, level, reason == null ? null : List.copyOf(reason), linear, bytes));
+        var history = boundTrail.get(boundKey(literal.variable, literal.minimum));
         if (linear != null) {
             lazyReasons++;
+            observeCycle(linear, history);
             if (rowPool != null) rowPool.pin(linear.rowId);
         }
-        boundTrail.get(boundKey(literal.variable, literal.minimum)).add(trail.size() - 1);
+        history.add(trail.size() - 1);
         if (level == 0) {
             rootVersion++;
             BigInteger beforeLow = levelZeroLow[literal.variable], beforeHigh = levelZeroHigh[literal.variable];
@@ -1953,6 +1878,8 @@ final class CountLcg implements AutoCloseable {
     }
 
     private void backtrack(int to) {
+        if (cycling != null && trail.get(cycleStart).level > to) dropCycle();
+        splitVariable = -1;
         while (!trail.isEmpty() && trail.get(trail.size() - 1).level > to) {
             charge();
             Change change = trail.remove(trail.size() - 1);
@@ -2145,7 +2072,7 @@ final class CountLcg implements AutoCloseable {
     /** A hint to try a different physical witness, never a conflict or a cutoff. */
     boolean stalledFlow() {
         return conflicts > 0 && decisions >= low.length ||
-                lazyReasons - cycleStallStart >= PROPAGATION_STALL;
+                repeatDecision == decisions && repeatConflict == conflicts;
     }
 
     /** Only distinct, exactly certified LP consequences count toward continued sampling. */
@@ -2192,7 +2119,11 @@ final class CountLcg implements AutoCloseable {
     }
 
     private void reserve(long bytes) {
-        if (!budget.tryReserve(bytes)) throw new Stop();
+        if (!budget.tryReserve(bytes)) {
+            if (cycling == null) throw new Stop();
+            dropCycle();
+            if (!budget.tryReserve(bytes)) throw new Stop();
+        }
         memory += bytes;
     }
 
@@ -2371,6 +2302,7 @@ final class CountLcg implements AutoCloseable {
 
     @Override
     public void close() {
+        dropCycle();
         equalitySupport = null;
         if (domainMasks != null) budget.note("count_equality_domains", "removed=" + holesRemoved + "; restored=" + holesRestored + "; private_candidate_scope");
         domainMasks = null; domainFull = null; holeReasons = null; holeTrail = null; holePending = null;

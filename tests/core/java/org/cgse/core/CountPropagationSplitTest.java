@@ -13,13 +13,11 @@ public final class CountPropagationSplitTest {
             var a = new TreeMap<Integer, BigInteger>(); var b = new TreeMap<Integer, BigInteger>();
             a.put(0, BigInteger.ONE.negate()); a.put(1, BigInteger.ONE);
             b.put(0, BigInteger.valueOf(damaged ? 1_000_000_000 : 999_999_999)); b.put(1, BigInteger.valueOf(-1_000_000_000));
-            // Fixed resource ports make this an ordinary recipe row, outside
-            // the two-term difference shortcut. The damaged model may still
-            // use its exact sparse-pair contradiction.
+            // Extra fixed ports, including an output and explicit zero
+            // coefficients, leave the same two-variable feedback bounds.
             for (int k = 2; k < 16; k++) { a.put(k, BigInteger.ONE); b.put(k, BigInteger.ONE); }
-            // A fixed zero producer keeps this outside the monotone cycle
-            // compiler, so this test still exercises the split continuation.
             a.put(2, BigInteger.ONE.negate()); b.put(2, BigInteger.ONE.negate());
+            a.put(16, BigInteger.ZERO); b.put(17, BigInteger.ZERO);
             rows.add(new ExactLinearProgram.Constraint(a, BigInteger.ONE.negate()));
             rows.add(new ExactLinearProgram.Constraint(b, BigInteger.ZERO));
             if (reverse) Collections.reverse(rows);
@@ -33,7 +31,9 @@ public final class CountPropagationSplitTest {
                     check(CountProof.verify(search.certificate(), 3_000_000) == CountProof.Verdict.VERIFIED, "Split produced an invalid proof");
                 } else {
                     var counts = search.counts(); check(counts != null, "Intact feedback lost its witness: " + budget.diagnostics());
-                    check(budget.diagnostics().contains("count_propagation_split"), "Slow feedback did not exercise an eager split");
+                    check(counts[0].compareTo(BigInteger.TEN.pow(9)) >= 0, "Missed implied lower bound");
+                    for (int i = 0; i < counts.length; i++)
+                        check(counts[i].signum() >= 0 && counts[i].compareTo(high[i]) <= 0, "Changed a resource bound");
                     for (var row : rows) {
                         BigInteger sum = BigInteger.ZERO;
                         for (var e : row.terms().entrySet()) sum = sum.add(e.getValue().multiply(counts[e.getKey()]));
