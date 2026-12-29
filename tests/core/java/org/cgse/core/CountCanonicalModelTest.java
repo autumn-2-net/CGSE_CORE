@@ -48,6 +48,7 @@ public final class CountCanonicalModelTest {
             if (budget.reservedBytes() != 0) throw new AssertionError("permutation leak");
         }
         sparseRows();
+        wideCoefficients();
         scarceMemory();
         integerBoxes();
         permutations();
@@ -71,6 +72,22 @@ public final class CountCanonicalModelTest {
         ids.sort(Comparator.<Integer, BigInteger>comparing(i -> costs.getOrDefault(i, ZERO)).reversed()
                 .thenComparing(i -> features.get(i).toString()));
         return ids.stream().mapToInt(Integer::intValue).toArray();
+    }
+
+    private static void wideCoefficients() {
+        var value = ONE.shiftLeft(8192).add(ONE);
+        var rows = List.of(
+                new ExactLinearProgram.Constraint(Map.of(0, value.negate(), 2, ONE), value.negate()),
+                new ExactLinearProgram.Constraint(Map.of(1, value, 2, value), value));
+        var lo = filled(3, ZERO);
+        var hi = new BigInteger[]{value, ONE, TWO};
+        var b = budget(1_000_000, 1L << 20);
+        try (var model = CountCanonicalModel.create(rows, lo, hi, b)) {
+            if (model == null) throw new AssertionError("Wide exact permutation declined");
+            compareRows(rows, model, model.order());
+            if (!Arrays.equals(model.restore(model.upper()), hi)) throw new AssertionError("Upper endpoint truncated");
+        }
+        if (b.reservedBytes() != 0) throw new AssertionError("Wide permutation leaked");
     }
 
     private static void sparseRows() {

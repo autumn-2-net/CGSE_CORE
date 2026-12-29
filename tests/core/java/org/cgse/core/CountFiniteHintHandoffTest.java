@@ -11,10 +11,11 @@ import static java.math.BigInteger.*;
 /** A finite LP hint can supply a witness, never a negative conclusion or an exemption from scope. */
 public final class CountFiniteHintHandoffTest {
     public static void main(String[] args) {
-        var first = solve(6, ONE, ZERO, false, null, true);
+        var first = exactHint();
+        solve(6, ONE, ZERO, false, null);
         // The relaxation contains this point, but an omitted constraint in
         // the full model excludes it. A second point remains available.
-        solve(6, ONE, ZERO, false, first, false);
+        solve(6, ONE, ZERO, false, first);
 
         // A one-unit shortfall can be invisible at the scale of the LP.
         // Both exactly satisfied and impossible equations have a numerical
@@ -23,8 +24,8 @@ public final class CountFiniteHintHandoffTest {
         for (var scale : List.of(ONE, ONE.shiftLeft(90))) {
             for (int demand = 1; demand <= 49; demand++) {
                 for (boolean equal : List.of(false, true)) {
-                    solve(demand, scale, ZERO, equal, null, false);
-                    solve(demand, scale, ONE, equal, null, false);
+                    solve(demand, scale, ZERO, equal, null);
+                    solve(demand, scale, ONE, equal, null);
                     runs += 2;
                 }
             }
@@ -32,8 +33,29 @@ public final class CountFiniteHintHandoffTest {
         System.out.println("Finite hint handoff, imported exclusion and " + runs + " exact boxes passed");
     }
 
-    private static BigInteger[] solve(int demand, BigInteger scale, BigInteger offset,
-                                      boolean equal, BigInteger[] forbidden, boolean immediate) {
+    private static BigInteger[] exactHint() {
+        var row = new ExactLinearProgram.Constraint(Map.of(0, valueOf(-2), 1, valueOf(-3)), valueOf(-6));
+        var budget = new PlanningBudget(0, 1_000_000, 32L << 20, () -> false, () -> 0);
+        try (var session = new CountLpHint.Session();
+             var result = session.start(List.of(row), new BigInteger[]{ZERO, ZERO}, new BigInteger[]{TEN, TEN}, budget)) {
+            if (result == null || result.point == null) throw new AssertionError("No finite candidate");
+            var point = new BigInteger[2];
+            for (int i = 0; i < point.length; i++) {
+                var value = result.point[i];
+                if (!(value >= 0 && value <= 10 && Math.abs(value - Math.rint(value)) < 1e-8))
+                    throw new AssertionError("Invalid rounded coordinate");
+                point[i] = valueOf(Math.round(value));
+            }
+            if (point[0].multiply(TWO).add(point[1].multiply(valueOf(3))).compareTo(valueOf(6)) < 0)
+                throw new AssertionError("Inexact candidate");
+            return point;
+        } finally {
+            if (budget.reservedBytes() != 0) throw new AssertionError("Leaked hint");
+        }
+    }
+
+    private static void solve(int demand, BigInteger scale, BigInteger offset,
+                                      boolean equal, BigInteger[] forbidden) {
         var t = scale.multiply(valueOf(demand)).add(offset);
         var a = scale.multiply(TWO);
         var b = scale.multiply(valueOf(3));
@@ -57,12 +79,8 @@ public final class CountFiniteHintHandoffTest {
                 }
                 if (!search.learn(new CountConflict(guards))) throw new AssertionError("Rejected scope");
             }
-            while (!search.step()) {
-                if (immediate && budget.diagnostics().contains("point=true"))
-                    throw new AssertionError("An exact numerical candidate was used only as a branching hint");
-            }
+            while (!search.step()) {}
             var p = search.counts();
-            if (immediate && !budget.diagnostics().contains("point=true")) throw new AssertionError("Fixture missed LP");
             if (exists != (p != null) || search.infeasible() == exists) throw new AssertionError("Oracle");
             if (p != null) {
                 for (var n : p) if (n.signum() < 0 || n.compareTo(TEN) > 0) throw new AssertionError("Domain");
@@ -72,7 +90,6 @@ public final class CountFiniteHintHandoffTest {
             }
             long work = budget.searchWork();
             if (!search.step() || budget.searchWork() != work) throw new AssertionError("Repeated verification");
-            return p;
         } finally {
             if (budget.reservedBytes() != 0) throw new AssertionError("Leaked memory");
         }

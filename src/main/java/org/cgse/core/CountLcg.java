@@ -341,8 +341,7 @@ final class CountLcg implements AutoCloseable {
     }
 
     private CountLcg enableLearnedRelaxation(boolean integers) {
-        if (learnedRelaxation || !importedRows.isEmpty() || !cycleRows.isEmpty() || complete || low.length < 2 ||
-                !integers && !CountLpLearning.supports(low.length, rows.size())) return this;
+        if (learnedRelaxation || !importedRows.isEmpty() || !cycleRows.isEmpty() || complete || low.length < 2) return this;
         for (int i = 0; !integers && i < low.length; i++) {
             charge();
             if (!IntegerBounds.binary(low[i], high[i])) return this;
@@ -1014,17 +1013,16 @@ final class CountLcg implements AutoCloseable {
     private void finiteHint() {
         if (finiteHintTried || learnedRelaxation || lockBranching || low.length < 2) return;
         finiteHintTried = true;
-        if (CountLpLearning.supports(low.length, originalRows)) {
-            boolean beyondBoolean = false;
-            for (var endpoint : high) {
+        if (finiteHintSession == null) {
+            // Keep the extra finite hint for integer splits. Boolean propagation
+            // remains independent of any concurrent learned LP.
+            boolean integer = false;
+            for (int i = 0; i < low.length; i++) {
                 charge();
-                if (endpoint == null || endpoint.compareTo(BigInteger.ONE) > 0) {
-                    beyondBoolean = true;
-                    break;
-                }
+                if (high[i] == null) return;
+                integer |= !IntegerBounds.binary(low[i], high[i]);
             }
-            // The existing Boolean LP arm already covers this domain/size.
-            if (!beyondBoolean) return;
+            if (!integer) return;
         }
         long before = budget.threadSearchTicks(), mark = nestedMark();
         if (finiteHintSession == null) finiteHintSession = new CountLpHint.Session();

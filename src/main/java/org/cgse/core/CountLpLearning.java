@@ -11,14 +11,6 @@ import java.util.*;
 
 /** Exact, globally valid row explanations suggested by a bounded numerical relaxation. */
 final class CountLpLearning {
-    // Capacity of one compact numerical kernel, independent of the
-    // dimensions of the model in which its rows were found.
-    static final int MAX_COLUMNS = 128, MAX_ROWS = 512;
-
-    static boolean supports(int columns, int rows) {
-        return columns >= 2 && columns <= MAX_COLUMNS && rows <= MAX_ROWS;
-    }
-
     record Cut(ExactLinearProgram.Constraint row, Map<Integer, BigInteger> parents, BigInteger divisor) {
         Cut {
             // Parent order affects bounded template reconstruction and its
@@ -32,12 +24,13 @@ final class CountLpLearning {
     static final class Session implements AutoCloseable {
 
         private CountNumericRelaxation.Session numerical;
+        private CountNumericRelaxation.Projection sparse;
         private CountLpStructure structure;
         private PlanningBudget budget;
         private long prepared, structureHits;
         private final boolean integerDomains;
         private Projection projection;
-        private long projectionMemory;
+        private long projectionMemory, liftMemory;
         private CountNumericRelaxation.Result ready;
 
         Session(boolean integerDomains) {
@@ -56,7 +49,7 @@ final class CountLpLearning {
             }
             try {
                 budget.checkpoint();
-                if (!supports(lower.length, rows.size()) || upper.length != lower.length) {
+                if (lower.length < 2 || upper.length != lower.length) {
                     numerical.close();
                     clearProjection();
                     return null;
@@ -92,45 +85,59 @@ final class CountLpLearning {
          * Clients with mutable inputs must use solve() to check for a changed problem. */
         Result resume() {
             if (projection == null || !pending()) throw new IllegalStateException("No suspended LP");
-            long bytes = 4096L + 1024L * projection.low().length + 640L * projection.rows().size();
-            long held = 0;
             try {
-                if (!budget.tryReserveAfterCache(bytes)) {
-                    numerical.close();
-                    clearProjection();
-                    return null;
-                }
-                held = bytes;
-                var helper = new CountLpLearning(budget, integerDomains);
-                var result = helper.solveProjected(projection.rows(), projection.low(), projection.high(),
-                        bytes, numerical, projection, this);
-                if (result != null) held = 0;
-                return result;
+                budget.checkpoint();
+                return new CountLpLearning(budget, integerDomains).solveProjected(projection, this);
             } catch (RuntimeException | Error failure) {
                 numerical.close();
                 clearProjection();
                 clearStructure();
                 throw failure;
             } finally {
-                budget.release(held);
                 if (!pending()) clearProjection();
             }
         }
 
-        boolean pending() { return numerical.pending() || ready != null; }
+        boolean pending() { return numerical.pending() || sparse != null || ready != null; }
+
+        private CountNumericRelaxation.Result advance(CountLpProjection p) {
+            var rows = p.reduced();
+            var cost = p.cost();
+            if (sparse == null && !numerical.pending() &&
+                    CountNumericRelaxation.preferSparse(cost.length, rows.size(), p.entries(), budget)) {
+                numerical.close();
+                sparse = new CountNumericRelaxation.Projection(budget, false);
+            }
+            if (sparse == null) return numerical.solve(cost.length, rows, cost, budget);
+            var result = sparse.solve(rows, cost, p.entries());
+            if (!sparse.pending()) {
+                sparse.close();
+                sparse = null;
+            }
+            return result;
+        }
+
+        private boolean grow(long bytes) {
+            if (bytes <= projectionMemory) return true;
+            if (!budget.tryReserveAfterCache(bytes - projectionMemory)) return false;
+            projectionMemory = bytes;
+            return true;
+        }
 
         private void retainProjection(Projection next, CountNumericRelaxation.Result proposal) {
             if (projection == null) {
-                // The numerical session holds and accounts for the immutable
-                // reduced rows while a pivot sequence is unfinished. The
-                // exact proposal needs only the inverse map and its scope.
-                long bytes = 4096L + 768L * next.low().length + 128L * next.rows().size();
-                if (!budget.tryReserve(bytes)) {
-                    numerical.close();
-                    return;
-                }
-                projectionMemory = bytes;
+                // A dense session prices its immutable rows. A sparse continuation
+                // borrows this owner's matrix, so it keeps the original reservation.
+                // Keep the inverse, references to each source row and both
+                // endpoint arrays. A paused solve never needs to reserve more
+                // space for lifting than an uninterrupted solve.
+                long bytes = 4096L + 192L * next.low().length + 128L * next.rows().size();
+                liftMemory = Math.min(projectionMemory, 4096L + 1024L * next.low().length + 640L * next.rows().size());
                 projection = next.snapshot(proposal == null);
+                if (sparse == null && projectionMemory > bytes) {
+                    budget.release(projectionMemory - bytes);
+                    projectionMemory = bytes;
+                }
             } else if (proposal != null && ready == null) {
                 projection = projection.withoutMatrix();
             }
@@ -138,10 +145,12 @@ final class CountLpLearning {
         }
 
         private void clearProjection() {
+            if (sparse != null) sparse.close();
+            sparse = null;
             projection = null;
             ready = null;
             if (budget != null) budget.release(projectionMemory);
-            projectionMemory = 0;
+            projectionMemory = liftMemory = 0;
         }
 
         private void clearStructure() {
@@ -246,50 +255,41 @@ final class CountLpLearning {
 
     private Result prepare(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower, BigInteger[] upper,
                            CountLpStructure structure, Session owner) {
-        long bytes = 0;
-        try {
-            long requested = CountLpProjection.bytes(rows, lower.length, structure, budget);
-            if (requested == Long.MAX_VALUE) return null;
-            if (!budget.tryReserveAfterCache(requested)) {
-                if (structure == null) return null;
-                // Drop optional metadata before retrying this allocation.
-                // No projection or numerical solve has run yet.
-                owner.clearStructure();
-                structure = null;
-                if (!budget.tryReserveAfterCache(requested)) return null;
-            }
-            bytes = requested;
-            var matrix = CountLpProjection.create(rows, lower, upper, integerDomains, structure, budget);
-            if (matrix == null) return null;
-            var result = solveProjected(rows, lower, upper, bytes, owner.numerical,
-                    new Projection(rows, lower, upper, matrix), owner);
-            if (result != null) bytes = 0;
-            return result;
-        } finally {
-            budget.release(bytes);
+        long requested = CountLpProjection.bytes(rows, lower.length, structure, budget);
+        if (requested == Long.MAX_VALUE) return null;
+        if (!owner.grow(requested)) {
+            if (structure == null) return null;
+            // Evict optional structure before constructing any numerical state.
+            owner.clearStructure();
+            structure = null;
+            if (!owner.grow(requested)) return null;
         }
+        var matrix = CountLpProjection.create(rows, lower, upper, integerDomains, structure, budget);
+        if (matrix == null) return null;
+        return solveProjected(new Projection(rows, lower, upper, matrix), owner);
     }
 
-    private Result solveProjected(List<ExactLinearProgram.Constraint> rows, BigInteger[] low, BigInteger[] high,
-                                  long bytes, CountNumericRelaxation.Session session, Projection projection, Session owner) {
-        var reduced = projection.matrix().reduced();
-        var cost = projection.matrix().cost();
+    /** Projection, suspended tableau and exact lifting are successive uses of
+     * the same paid workspace. A pause never requires a second full admission. */
+    private Result solveProjected(Projection projection, Session owner) {
         var numerical = owner.ready;
         if (numerical == null) {
-            numerical = session.solve(cost.length, reduced, cost, budget);
+            numerical = owner.advance(projection.matrix());
             if (numerical == null) {
-                if (session.pending()) owner.retainProjection(projection, null);
+                if (owner.pending()) owner.retainProjection(projection, null);
                 return null;
             }
-            // A complete proposal can wait for the next turn. Revalidate
-            // every original row identity and bound before lifting it.
             if (budget.yieldRequested()) {
                 owner.retainProjection(projection, numerical);
-                if (owner.ready != null) return null;
+                return null;
             }
         }
         owner.ready = null;
-        return lift(rows, low, high, bytes, projection.matrix(), numerical);
+        if (owner.projection != null && !owner.grow(owner.liftMemory)) return null;
+        var result = lift(projection.rows(), projection.low(), projection.high(), owner.projectionMemory,
+                projection.matrix(), numerical);
+        owner.projectionMemory = 0;
+        return result;
     }
 
     private Result lift(List<ExactLinearProgram.Constraint> rows, BigInteger[] low, BigInteger[] high, long bytes,

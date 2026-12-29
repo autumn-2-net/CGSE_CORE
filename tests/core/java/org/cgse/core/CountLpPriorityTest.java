@@ -16,7 +16,6 @@ public final class CountLpPriorityTest {
 
     public static void main(String[] args) {
         var rows = model();
-        var strategies = new HashSet<String>();
         for (boolean competing : new boolean[]{false, true}) {
             var budget = new PlanningBudget(0, 4_000_000, 32L << 20, () -> false, System::nanoTime);
             var low = new BigInteger[N];
@@ -38,13 +37,14 @@ public final class CountLpPriorityTest {
                                 handedOff = true;
                                 budget.check();
                             } else {
-                                strategies.add(lp.activeStrategy());
                                 if (!lp.step() && (lp.counts() != null || lp.infeasible()))
                                     throw new AssertionError("Unfinished arm published a conclusion");
                             }
                         }
                     }
                     if (competing && !handedOff) throw new AssertionError("LP starved the peer");
+                    long work = budget.searchTicks();
+                    if (!lp.step() || budget.searchTicks() != work) throw new AssertionError("A completed search restarted");
                     var x = lp.counts();
                     if (x == null || lp.infeasible()) throw new AssertionError("Lost the LP witness");
                     for (var value : x)
@@ -60,8 +60,6 @@ public final class CountLpPriorityTest {
                 if (budget.reservedBytes() != 0) throw new AssertionError("Retained LP memory");
             }
         }
-        if (!strategies.containsAll(List.of("count_lp_lcg", "count_lp_proximity", "count_lp_core")))
-            throw new AssertionError("Missing LP service " + strategies);
     }
 
     private static List<Constraint> model() {

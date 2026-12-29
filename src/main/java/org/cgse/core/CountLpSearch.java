@@ -15,8 +15,7 @@ final class CountLpSearch implements AutoCloseable {
     private final int[] column;
     private BigInteger[] counts;
     private final AnytimeQueue queue;
-    private final AnytimeQueue.Ticket primary;
-    private AnytimeQueue.Ticket near, wide, next;
+    private AnytimeQueue.Ticket near, wide;
     private long memory;
     private boolean complete, coreInfeasible;
     private CountModelViews.View sharingView;
@@ -47,15 +46,15 @@ final class CountLpSearch implements AutoCloseable {
         }
         this.memory = memory;
         queue = new AnytimeQueue(budget);
-        primary = queue.add(CountLcg.class);
+        queue.add(CountLcg.class);
     }
 
     static CountLpSearch create(CountReduction reduction, int originalVariables, PlanningBudget budget) {
         int variables = reduction.variables();
         var original = reduction.rows();
-        if (variables < 2 || variables > 128 || original.size() > 512 || originalVariables < variables) return null;
+        if (variables < 2 || originalVariables < variables) return null;
         long bytes = 4096L + 256L * variables + 128L * original.size() + 96L * originalVariables;
-        if (!budget.tryReserve(bytes)) return null;
+        if (!budget.tryReserveAfterCache(bytes)) return null;
         CountCanonicalModel canonical = null;
         CountLcg search = null;
         try {
@@ -68,14 +67,14 @@ final class CountLpSearch implements AutoCloseable {
             int[] degrees = new int[variables];
             boolean weighted = false;
             for (var row : original) {
-                if (row.upper().bitLength() > 1024) return null;
+                if (!CountLpProjection.finite(row.upper())) return null;
                 BigInteger maximum = BigInteger.ZERO;
                 int free = 0;
                 boolean rowWeighted = false;
                 for (var term : row.terms().entrySet()) {
                     budget.check();
                     int id = term.getKey();
-                    if (term.getValue().bitLength() > 1024) return null;
+                    if (!CountLpProjection.finite(term.getValue())) return null;
                     BigInteger endpoint = term.getValue().signum() > 0 ? upper[id] : lower[id];
                     if (endpoint.signum() != 0) maximum = maximum.add(term.getValue());
                     if (!lower[id].equals(upper[id])) {
@@ -88,6 +87,7 @@ final class CountLpSearch implements AutoCloseable {
                 source.add(row);
                 if (free > 1) {
                     weighted |= rowWeighted;
+                    budget.wordOperations(0, row.terms().size());
                     for (int id : row.terms().keySet()) if (!lower[id].equals(upper[id])) degrees[id]++;
                 }
             }
@@ -119,8 +119,7 @@ final class CountLpSearch implements AutoCloseable {
     boolean step() {
         if (complete) return true;
         budget.checkpoint();
-        var choice = select();
-        next = null;
+        var choice = queue.select();
         try (var turn = choice.begin()) {
             if (choice == near) return stepProximity();
             if (choice == wide) return stepCore();
@@ -180,17 +179,6 @@ final class CountLpSearch implements AutoCloseable {
 
     boolean retained() { return !complete; }
 
-    // Trace and execution must name the same ticket.
-    private AnytimeQueue.Ticket select() {
-        if (next == null) next = queue.select();
-        return next;
-    }
-
-    String activeStrategy() {
-        if (complete || select() == primary) return "count_lp_lcg";
-        return next == near ? "count_lp_proximity" : "count_lp_core";
-    }
-
     void shareRows() {
         search.shareRows();
     }
@@ -234,7 +222,6 @@ final class CountLpSearch implements AutoCloseable {
 
     @Override
     public void close() {
-        if (next != null) { next.release(); next = null; }
         if (core != null) core.close();
         core = null;
         if (proximity != null) proximity.close();
