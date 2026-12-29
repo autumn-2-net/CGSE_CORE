@@ -19,13 +19,12 @@ public final class CountCacheOwnershipTest {
     private static final class Fatal extends Error {}
     private static final class Clock implements LongSupplier {
         final String mode;
+        IntegerCountBranch<String> owner;
         boolean fired;
         Clock(String mode) { this.mode = mode; }
         public long getAsLong() {
-            if (mode.isEmpty() || fired) return 1L;
-            for (var frame : Thread.currentThread().getStackTrace()) {
-                if (!frame.getClassName().equals(CountProgramSummaries.class.getName()) ||
-                        !frame.getMethodName().equals("put")) continue;
+            if (!mode.isEmpty() && !fired && owner != null && owner.assembling != null &&
+                    owner.assembling.summary != null && owner.verifying == null) {
                 fired = true;
                 switch (mode) {
                     case "fault" -> throw new Marker();
@@ -97,7 +96,7 @@ public final class CountCacheOwnershipTest {
     }
 
     private record Result(boolean found, Meter meter, long validationTicks, boolean proof) {}
-    private static Result run(String label, long limit, long quota, boolean bypass, boolean warm,
+    private static Result run(String label, long limit, long quota, boolean warm,
                               boolean funded, String fault) {
         var clock = new Clock(fault);
         var b = budget(limit, quota, clock);
@@ -111,7 +110,7 @@ public final class CountCacheOwnershipTest {
                 require(pool.programs.get(WORD) != null, "warm-up failed");
             }
             branch.compiledCandidate(new BigInteger[]{BigInteger.ONE}, WORD);
-            if (bypass) branch.assembling.sharedSummaries = null;
+            clock.owner = branch;
             var start = b.threadSearchTicks();
             Throwable hard = null;
             try { BranchTurns.drive(branch); }
@@ -138,10 +137,10 @@ public final class CountCacheOwnershipTest {
     }
 
     private static void cut(long quota) {
-        var ref = run("bypass", HIGH, 0, true, false, true, "");
+        var ref = run("disabled", HIGH, 0, false, true, "");
         require(ref.found && ref.meter.search > 1, "missing control");
-        var exact = run("exact", ref.meter.search, quota, false, false, true, "");
-        var early = run("early", ref.meter.search - 1, quota, false, false, true, "");
+        var exact = run("exact", ref.meter.search, quota, false, true, "");
+        var early = run("early", ref.meter.search - 1, quota, false, true, "");
         require(exact.found && !early.found && exact.meter.ticks == ref.meter.ticks &&
                 exact.meter.compilation == ref.meter.compilation, "cold write moved the acceptance cut");
     }
@@ -164,16 +163,16 @@ public final class CountCacheOwnershipTest {
                     case "cut" -> { for (long q : new long[]{0, 1, 8192}) cut(q); }
                     case "warm" -> {
                         for (boolean funded : new boolean[]{false, true}) {
-                            var warm = run("warm", HIGH, 8192, false, true, funded, "");
+                            var warm = run("warm", HIGH, 8192, true, funded, "");
                             require(warm.found == funded && warm.validationTicks > 0, "free or unfunded solve");
                             if (funded) {
-                                var early = run("warm-early", warm.meter.search - 1, 8192, false, true, true, "");
+                                var early = run("warm-early", warm.meter.search - 1, 8192, true, true, "");
                                 require(!early.found, "a warm entry bypassed the validation limit");
                             }
                         }
                     }
                     case "fault", "cancel", "fatal", "timeout" -> {
-                        var answer = run(name, HIGH, 8192, false, false, true, name);
+                        var answer = run(name, HIGH, 8192, false, true, name);
                         require(answer.found == name.equals("fault"), "pre-verification fault policy");
                     }
                     default -> throw new IllegalArgumentException(name);

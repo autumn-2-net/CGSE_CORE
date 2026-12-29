@@ -16,16 +16,13 @@ public final class CountMergeCacheFaultTest {
         final String mode;
         IntegerCountSearch<String> search;
         boolean fired;
+        int polls, trigger;
         Clock(String mode) { this.mode=mode; }
         @Override public long getAsLong() {
             if (fired || mode.equals("control")) return 1L;
-            if (!mode.equals("before") && (search==null || search.result()==null && !search.infeasible())) return 1L;
-            // Inject only at a real cache checkpoint. Earlier rounds can
-            // touch the cache while the model is still open.
-            String call=mode.startsWith("finish") || mode.equals("before") ? "snapshot" : "used";
-            if (!StackWalker.getInstance().walk(frames -> frames.anyMatch(f ->
-                    f.getClassName().equals(CountConflictPool.class.getName()) && f.getMethodName().equals(call))))
-                return 1L;
+            if (search == null) return 1L;
+            if (!mode.equals("before") && search.result() == null && !search.infeasible()) return 1L;
+            if (++polls != trigger) return 1L;
             fired=true;
             if (mode.startsWith("timeout")) return 2_000_000L;
             if (mode.equals("cancel")) throw new CompletionException(new CancellationException());
@@ -34,28 +31,37 @@ public final class CountMergeCacheFaultTest {
         }
     }
 
-    public static void main(String[] args) throws Exception {
+    public static void main(String[] args) {
         for (String mode : args.length==0 ? new String[]{"mergeSat","mergeUnsat","timeoutSat","timeoutUnsat","finishSat","finishUnsat","before","cancel","fatal","control"} : args)
-            run(mode);
+            for (boolean recovery : new boolean[] {false, true}) {
+                // The last optional write and the first receipt can share
+                // a turn. Measure that interval on the same cold input.
+                int end = mode.startsWith("finish") ? run(mode, recovery, 0) : 1;
+                if (end == 0) throw new AssertionError("missing checkpoint");
+                run(mode, recovery, end);
+            }
     }
 
-    private static void run(String mode) throws Exception {
+    private static int run(String mode, boolean recovery, int trigger) {
         boolean funded=!mode.endsWith("Unsat");
         var compiler=new GraphCompiler<>(List.of(new GraphRecipe<>("make","make",
                 List.of(new GraphRecipe.Slot<>("raw",1)), Map.of("part",1L))));
         var clock=new Clock(mode);
+        clock.trigger = trigger;
         var b=new PlanningBudget(1,1_000_000,1_000_000,0,64L<<20,()->false,clock);
         b.start();
         Throwable hard=null;
         var stock=funded?Map.of("raw",1L):Map.<String,Long>of();
         try (var search=new IntegerCountSearch<>(compiler,"part",1,stock,Map.of(),Set.of(),Set.of(),
-                false,true,b,1L)) {
+                false,true,b,1L,null,recovery)) {
             clock.search=search;
-            try { while (!search.step()) {} }
+            try {
+                while (!search.step()) {}
+            }
             catch (CompletionException wrapped) { hard=wrapped.getCause(); }
             catch (Marker | CancellationException | Fatal failure) { hard=failure; }
-            System.out.println(mode+" fired="+clock.fired+" state="+search.result()+" hard="+hard+" work="+b.nodes()+" "+b.diagnostics());
-            if (clock.fired==mode.equals("control")) throw new AssertionError("Wrong callback location");
+            System.out.println(mode+" recovery="+recovery+" polls="+clock.polls+" fired="+clock.fired+" state="+search.result()+" hard="+hard+" work="+b.nodes()+" "+b.diagnostics());
+            if (clock.fired != (trigger > 0 && !mode.equals("control"))) throw new AssertionError("Wrong callback location");
             if (hard instanceof Marker != mode.equals("before") ||
                     hard instanceof CancellationException != mode.equals("cancel") ||
                     hard instanceof Fatal != mode.equals("fatal"))
@@ -73,5 +79,6 @@ public final class CountMergeCacheFaultTest {
             }
         }
         if (b.reservedBytes()!=0) throw new AssertionError("Leak "+b.reservedBytes());
+        return clock.polls;
     }
 }

@@ -14,12 +14,11 @@ public final class CountGuardCacheFaultTest {
     private static final class ErrorMarker extends Error {}
     private static final class Clock implements LongSupplier {
         final String mode;
+        IntegerCountBranch<String> owner;
         boolean fired;
         Clock(String mode) { this.mode = mode; }
         @Override public long getAsLong() {
-            if (!fired) for (var e : Thread.currentThread().getStackTrace()) {
-                if (!e.getClassName().equals(IntegerCountBranch.class.getName()) ||
-                        !e.getMethodName().equals("learnMaterialConflict")) continue;
+            if (!fired && owner != null && owner.linear != null && owner.linear.result() == ExactLinearProgram.Result.INFEASIBLE) {
                 fired = true;
                 switch (mode) {
                     case "fault" -> throw new IllegalStateException("clock unavailable for secondary material cache");
@@ -37,37 +36,50 @@ public final class CountGuardCacheFaultTest {
             run(mode);
     }
 
+    private static ExactLinearProgram.Constraint atMostOne(int column) {
+        return new ExactLinearProgram.Constraint(Map.of(column, BigInteger.ONE), BigInteger.ONE);
+    }
+
     private static void run(String mode) {
-        var make = new GraphRecipe<>("make", "make", List.of(new GraphRecipe.Slot<>("raw", 1)), Map.of("part", 1L));
-        var compiler = new GraphCompiler<>(List.of(make));
+        // x_i uses alternating 2 or 3 of v_i and one v_(i+1). Weighting the
+        // five resource inequalities by (29,15,28,17,22) gives
+        // 73 * sum(x_i) <= 9 * 111 < 73 * 14. The guard allows only one
+        // direct production. Without that guard all 15 can be made directly.
+        var direct = new GraphRecipe<>("raw", "raw", List.of(new GraphRecipe.Slot<>("raw", 1)), Map.of("part", 1L));
+        var recipes = new ArrayList<GraphRecipe<String>>();
+        recipes.add(direct);
+        Map<String, Long> stock = new LinkedHashMap<>();
+        stock.put("raw", 15L);
+        for (int i = 0; i < 5; i++) {
+            stock.put("v" + i, 9L);
+            String id = "pair" + i;
+            recipes.add(new GraphRecipe<>(id, id, List.of(new GraphRecipe.Slot<>("v" + i, 2 + i % 2),
+                    new GraphRecipe.Slot<>("v" + ((i + 1) % 5), 1)), Map.of("part", 1L)));
+        }
+        var compiler = new GraphCompiler<>(recipes);
         var clock = new Clock(mode);
         var b = new PlanningBudget(1, 1_000_000, 1_000_000, 0, 64L << 20, () -> false, clock);
         b.start();
-        Map<String, Long> stock=Map.of("raw", 1L);
-        var noRun = new ExactLinearProgram.Constraint(Map.of(0, BigInteger.ONE), BigInteger.ZERO);
-        try (var model = RecipeCountModel.create(compiler, "part", 1, stock, Map.of(), Set.of(), Set.of(), true, b);
+        try (var model = RecipeCountModel.create(compiler, "part", 15, stock, Map.of(), Set.of(), Set.of(), true, b);
              var execution = CountExecution.deferred(model, b);
-             var branch = new IntegerCountBranch<>(model, execution, "part", 1, stock, Map.of(), Set.of(),
-                     false, true, b, 1L, List.of(noRun))) {
-            branch.initialized = true;
-            branch.compiled = true;
-            branch.linearConstraints = new ArrayList<>(model.constraints);
-            branch.globalRows = branch.linearConstraints.size();
-            branch.linearConstraints.addAll(branch.current);
-            var lp = new ExactLinearProgram(model.recipes.size(), branch.linearConstraints, model.objective(true), b);
-            branch.linear = lp;
+             var branch = new IntegerCountBranch<>(model, execution, "part", 15, stock, Map.of(), Set.of(),
+                     false, true, b, 1L, List.of(atMostOne(model.recipes.indexOf(direct))))) {
+            var cap = atMostOne(model.recipes.indexOf(direct));
+            clock.owner = branch;
             Throwable hard = null;
             try { BranchTurns.drive(branch); }
             catch (CompletionException wrapped) { hard = wrapped.getCause(); }
             catch (ErrorMarker | CancellationException termination) { hard = termination; }
             System.out.println(mode + " state=" + branch.state + " fired=" + clock.fired + " hard=" + hard +
                     " work=" + b.nodes() + " " + b.diagnostics());
-            if (!clock.fired || lp.result()!=ExactLinearProgram.Result.INFEASIBLE)
+            if (!clock.fired)
                 throw new AssertionError("Failed to reach original guarded proof");
             if (hard instanceof CancellationException != mode.equals("cancel") ||
                     hard instanceof ErrorMarker != mode.equals("fatal")) throw new AssertionError("Swallowed cancellation or fatal failure");
+            if (mode.equals("control") && branch.learnedMaterials.isEmpty())
+                throw new AssertionError("missing guarded material feedback");
             if (hard == null && (branch.state!=IntegerCountBranch.State.DEAD || branch.proofContradiction ||
-                    !branch.learnedChoices.contains(new CountConflict(List.of(noRun)))))
+                    !branch.learnedChoices.contains(new CountConflict(List.of(cap)))))
                 throw new AssertionError("Lost or over-promoted the guarded negative");
         }
         if (b.reservedBytes()!=0) throw new AssertionError("Leak "+b.reservedBytes());
