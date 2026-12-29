@@ -13,9 +13,26 @@ public final class CountCatalogRemapTest {
         CountCatalog<String> donor;
         try (var model = model(original, Set.of(), Set.of(), "target0", 1, donorBudget)) {
             long incidences = model.recipes.stream().mapToLong(r -> r.inputs().size() + r.outputs().size()).sum();
-            donor = new CountCatalog<>(model, incidences, donorBudget);
+            var disabled = new PlanningBudget(0, 2048, 2048, 0, 64L << 20, () -> false, System::nanoTime);
+            check(CountCatalog.snapshot(model, incidences, disabled) == null && disabled.searchWork() == 0,
+                    "Disabled retention affected search");
+            long before = donorBudget.searchWork();
+            donor = CountCatalog.snapshot(model, incidences, donorBudget);
+            check(donor != null && donorBudget.searchWork() == before && donorBudget.cachePreparationWork() > 0,
+                    "Snapshot must use independent cache work");
         }
         check(donorBudget.reservedBytes() == 0, "Donor retained request memory");
+        var tight = new PlanningBudget(0, 256, 2048, 0, 64L << 20, () -> false, System::nanoTime);
+        var mapped = donor.unchangedRows(donor.recipes, donor.keys, Set.of(), tight);
+        check(mapped.size() == donor.keys.size() && tight.searchWork() > 0 && tight.cachePreparationWork() == 0,
+                "A cheap current-order mapping was denied or charged as retention");
+        var lowMemory = new PlanningBudget(0, 256, 256, 0, 1, () -> false, System::nanoTime);
+        check(donor.unchangedRows(donor.recipes, donor.keys, Set.of(), lowMemory).isEmpty() &&
+                lowMemory.reservedBytes() == 0, "Remapping ignored workspace");
+        var duplicate = new ArrayList<>(donor.recipes);
+        duplicate.add(donor.recipes.get(0));
+        check(donor.unchangedRows(duplicate, donor.keys, Set.of(), tight).isEmpty(),
+                "A duplicated column cannot borrow a single source coefficient");
         long reused = 0;
         for (int sample = 0; sample < 240; sample++) {
             var current = new ArrayList<>(original);

@@ -116,8 +116,8 @@ final class RecipeCountModel<K> extends CountScheduleInput<K> {
             } else if (!terminal && compiler.reuseCountCatalogs() && GraphCompiler.cacheableCountCatalog(
                     closure.weight() + external.size(), seeds.size(), excluded.size(), external.size())) {
                 try {
-                    compiler.rememberCountCatalog(target, seeds.keySet(), excluded, external,
-                            new CountCatalog<>(model, closure.incidences(), budget));
+                    var snapshot = CountCatalog.snapshot(model, closure.incidences(), budget);
+                    if (snapshot != null) compiler.rememberCountCatalog(target, seeds.keySet(), excluded, external, snapshot);
                 } catch (RuntimeException failure) {
                     PlanRetention.secondaryFailure(budget, "count_publish", failure);
                 }
