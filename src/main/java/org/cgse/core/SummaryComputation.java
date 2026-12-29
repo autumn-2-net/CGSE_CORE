@@ -30,6 +30,11 @@ public final class SummaryComputation<K> implements AutoCloseable {
 
     private boolean ordered = true;
 
+    /** Live fold depth for the owning candidate's workspace estimate. */
+    int activeFrames() {
+        return stack.size();
+    }
+
     JitExecutionGraph.Shape executionShape() {
         return flat == null ? null : new JitExecutionGraph.Shape(ports, writes, ordered, ordered && path);
     }

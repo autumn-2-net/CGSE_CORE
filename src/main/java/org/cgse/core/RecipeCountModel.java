@@ -14,6 +14,9 @@ final class RecipeCountModel<K> extends CountScheduleInput<K> {
     Set<String> verificationExcluded = Set.of();
     final Map<K, Integer> ids;
     final Map<K, BigInteger> productionGoals = new LinkedHashMap<>();
+    // Count both sides of a returned input, even when its net row cancels.
+    // The closure already paid for this pass. Branches must not rescan it.
+    final long incidences;
     final List<ExactLinearProgram.Constraint> constraints = new ArrayList<>();
     final List<K> rowKeys = new ArrayList<>();
     CountRecoveryTemplates<K> recoveryTemplates;
@@ -86,8 +89,8 @@ final class RecipeCountModel<K> extends CountScheduleInput<K> {
             }
             workspace += sparseBytes;
             var model = cached != null ? new RecipeCountModel<>(cached, stock, external, budget, goals) :
-                    new RecipeCountModel<>(recipes, keys, stock, external, budget, goals,
-                            compiler.catalogIndex(), compiler.reuseCountCatalogs() ? compiler : null);
+                    new RecipeCountModel<>(recipes, keys, stock, external, budget, goals, closure.incidences(),
+                            compiler.catalogIndex(), compiler.reuseCountCatalogs() ? compiler : null, null);
             model.attach(compiler, excluded);
             if (force) model.requireProduction(target, amount);
             if (cached != null) {
@@ -161,7 +164,7 @@ final class RecipeCountModel<K> extends CountScheduleInput<K> {
                 if (!supplied.contains(key) && active.add(key) && ++constrained > REGION_ROWS) return null;
             }
             var model = new RecipeCountModel<>(recipes, List.copyOf(keys), stock, Set.copyOf(supplied), budget, goals,
-                    null, null, active);
+                    entries, null, null, active);
             model.memory = bytes;
             bytes = 0;
             return model;
@@ -193,7 +196,8 @@ final class RecipeCountModel<K> extends CountScheduleInput<K> {
         for (BigInteger goal : goals.values()) bytes += 64L + (goal.bitLength() + 7L) / 8;
         if (!budget.tryReserve(bytes)) return null;
         try {
-            var result = new RecipeCountModel<>(List.copyOf(recipes), List.copyOf(keys), stock, external, budget, goals);
+            var result = new RecipeCountModel<>(List.copyOf(recipes), List.copyOf(keys), stock, external, budget, goals,
+                    entries, null, null, null);
             result.memory = bytes;
             bytes = 0;
             return result;
@@ -250,20 +254,10 @@ final class RecipeCountModel<K> extends CountScheduleInput<K> {
     }
 
     private RecipeCountModel(List<GraphRecipe<K>> recipes, List<K> keys, Map<K, Long> stock,
-                             Set<K> external, PlanningBudget budget, Map<K, BigInteger> goals) {
-        this(recipes, keys, stock, external, budget, goals, null, null);
-    }
-
-    private RecipeCountModel(List<GraphRecipe<K>> recipes, List<K> keys, Map<K, Long> stock,
-                             Set<K> external, PlanningBudget budget, Map<K, BigInteger> goals,
-                             GraphCatalogIndex<K> index, GraphCompiler<K> rowOwner) {
-        this(recipes, keys, stock, external, budget, goals, index, rowOwner, null);
-    }
-
-    private RecipeCountModel(List<GraphRecipe<K>> recipes, List<K> keys, Map<K, Long> stock,
-                             Set<K> external, PlanningBudget budget, Map<K, BigInteger> goals,
+                             Set<K> external, PlanningBudget budget, Map<K, BigInteger> goals, long incidences,
                              GraphCatalogIndex<K> index, GraphCompiler<K> rowOwner, Set<K> active) {
         super(recipes, keys, stock, external, budget, goals);
+        this.incidences = incidences;
         var indices = new LinkedHashMap<K, Integer>();
         for (K key : keys) indices.put(key, indices.size());
         ids = Collections.unmodifiableMap(indices);
@@ -328,6 +322,7 @@ final class RecipeCountModel<K> extends CountScheduleInput<K> {
     private RecipeCountModel(RecipeCountModel<K> source, Set<K> relaxed) {
         super(source.recipes, source.keys, source.stock, relaxed, source.budget, source.goals);
         ids = source.ids;
+        incidences = source.incidences;
         graphMode = source.graphMode;
         verificationRecipes = source.verificationRecipes;
         verificationExcluded = source.verificationExcluded;
@@ -360,6 +355,7 @@ final class RecipeCountModel<K> extends CountScheduleInput<K> {
                              Set<K> external, PlanningBudget budget, Map<K, BigInteger> goals) {
         super(structure.recipes, structure.keys, stock, external, budget, goals);
         ids = structure.ids;
+        incidences = structure.incidences;
         for (int i = 0; i < keys.size(); i++) {
             K key = keys.get(i);
             if (external.contains(key)) continue;
