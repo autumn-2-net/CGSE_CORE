@@ -4,18 +4,85 @@ package org.cgse.core;
 
 import java.math.BigInteger;
 import java.util.*;
+import java.util.concurrent.CancellationException;
 
 /** Optional refinement must keep original executable candidates and their owners. */
 public final class CountRefinementOwnershipTest {
     private static final long MEMORY = 64L << 20;
     private static int checks;
 
+    private static void guardedSources(int size) {
+        var recipes = new ArrayList<GraphRecipe<String>>();
+        var goals = new LinkedHashMap<String, BigInteger>();
+        var stock = new LinkedHashMap<String, Long>();
+        for (int i = 0; i < size; i++) {
+            String ore = "ore" + i, a = "a" + i, goal = "g" + i;
+            stock.put(ore, 1L); stock.put(a, 1L);
+            recipes.add(r("supply" + i, Map.of(ore, 1L), Map.of(a, 1L)));
+            recipes.add(r("gate" + i, Map.of(a, 2L), Map.of(a, 2L, goal, 1L)));
+            goals.put(goal, BigInteger.ONE);
+        }
+        var budget = budget();
+        try (var model = RecipeCountModel.forShell(recipes, goals, stock, Set.of(), budget)) {
+            var seed = model.recipes.stream().map(r -> r.id().startsWith("gate") ? BigInteger.ONE : BigInteger.ZERO)
+                    .toArray(BigInteger[]::new);
+            var original = List.copyOf(model.constraints);
+            long held = budget.reservedBytes();
+            try (var search = new CountRefinedProjection<>(model, budget, 128, false, seed)) {
+                while (!search.step()) {}
+                check(Arrays.equals(search.result(), seed) && search.reject(), "Missing unseeded original");
+                while (!search.step()) {}
+                // Each gate needs both units on hand. One ore pays for the
+                // missing unit, and only one of each ore is available.
+                check(search.result() != null, "Lost a jointly funded startup");
+                for (var count : search.result()) check(BigInteger.ONE.equals(count), "Unfunded gate or reused ore");
+            }
+            check(held == budget.reservedBytes(), "Sibling cleanup touched parent storage");
+            check(original.equals(model.constraints), "Startup overlay mutated original");
+        }
+        check(budget.reservedBytes() == 0, "Guard prefix storage leaked");
+    }
+
     public static void main(String[] args) {
+        guardedSources(70);
+        cancelBranches(false);
+        cancelBranches(true);
         originalBeforeOptional();
         originalUnderMemoryPressure();
         allocationContinuation();
         startupContinuation();
         System.out.println("CountRefinementOwnershipTest PASS: checks=" + checks);
+    }
+
+    // Interrupt every checkpoint, including the handoff from the blocked
+    // parent to a funded candidate while the omit branch is still queued.
+    private static void cancelBranches(boolean refine) {
+        var recipes = List.of(r("supply", Map.of("raw", 1L), Map.of("a", 1L)),
+                r("gate", Map.of("a", 2L), Map.of("a", 2L, "goal", 1L)));
+        for (int cut = 1; ; cut++) {
+            int[] remaining = {0};
+            var budget = new PlanningBudget(0, 200_000, () -> remaining[0] > 0 && --remaining[0] == 0);
+            boolean cancelled = false;
+            try (var model = RecipeCountModel.forProofs(new GraphCompiler<>(recipes), "goal", 1,
+                    Map.of("raw", 1L, "a", 1L), Map.of(), Set.of(), Set.of(), true, budget)) {
+                long held = budget.reservedBytes();
+                var seed = model.recipes.stream().map(t -> t.id().equals("gate") ? BigInteger.ONE : BigInteger.ZERO)
+                        .toArray(BigInteger[]::new);
+                try (var projection = new CountRefinedProjection<>(model, budget, 128, false, refine ? seed : null)) {
+                    remaining[0] = cut;
+                    while (!projection.step()) {}
+                    if (refine) {
+                        check(projection.reject(), "Missing blocked startup origin");
+                        while (!projection.step()) {}
+                    }
+                    check(projection.result() != null, "Lost uninterrupted source");
+                } catch (CancellationException expected) { cancelled = true; }
+                check((remaining[0] == 0) == cancelled, "Cancellation was swallowed");
+                check(budget.reservedBytes() == held, "Unbalanced branch lease at cut " + cut);
+            }
+            check(budget.reservedBytes() == 0, "Parent model leaked");
+            if (!cancelled) break;
+        }
     }
 
     private static void originalBeforeOptional() {
@@ -58,6 +125,12 @@ public final class CountRefinementOwnershipTest {
                 while (!projection.step()) {}
                 check(projection.result() != null && !projection.reject(),
                         "Optional bookkeeping refusal discarded a completed original candidate");
+            } finally { bareBudget.release(held); }
+            bareBudget.reserve(held);
+            try (var invalid = new CountRefinedProjection<>(model, bareBudget, 128, false,
+                    new BigInteger[]{BigInteger.ZERO})) {
+                while (!invalid.step()) {}
+                check(invalid.result() == null, "Optional storage shortage bypassed the original balance");
             } finally { bareBudget.release(held); }
         }
         check(bareBudget.reservedBytes() == 0, "Bare projection retained optional memory");

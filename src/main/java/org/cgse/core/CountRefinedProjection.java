@@ -10,9 +10,23 @@ import java.util.*;
  * implication. Neither a failed projection nor a rejected execution proves that
  * either alternative is empty. The ordinary owner retains its original domain. */
 final class CountRefinedProjection<K> implements AutoCloseable {
-    private record Path(List<ExactLinearProgram.Constraint> extra, long bytes) {}
+    // Siblings retain the same immutable guard prefix, even while a
+    // different proposal owns the active projection. Only that projection
+    // needs a contiguous row index. Search and disposal are single-owner.
+    private static final class Path {
+        final Path parent;
+        final List<ExactLinearProgram.Constraint> added;
+        final int size;
+        final long bytes;
+        int owners = 1;
 
-    private static final int MAX_BRANCHES = 64;
+        Path(Path parent, List<ExactLinearProgram.Constraint> added, long bytes) {
+            this.parent = parent; this.added = added; this.bytes = bytes;
+            size = (parent == null ? 0 : parent.size) + added.size();
+            if (parent != null) parent.owners++;
+        }
+    }
+
     private final RecipeCountModel<K> model;
     private final PlanningBudget budget;
     private final int expressionLimit;
@@ -37,7 +51,7 @@ final class CountRefinedProjection<K> implements AutoCloseable {
     private CountExecution<K> execution;
     private BigInteger[] checking, result;
     private long memory, rowMemory, pointMemory;
-    private int branches;
+    private long branches;
     private boolean done, rejected, refinePools, refined, validateInitial, evidenceEnabled, bare;
 
     CountRefinedProjection(RecipeCountModel<K> model, PlanningBudget budget,
@@ -57,7 +71,7 @@ final class CountRefinedProjection<K> implements AutoCloseable {
         }
         memory = bytes;
         original = List.copyOf(model.constraints);
-        path = new Path(List.of(), 0);
+        path = new Path(null, List.of(), 0);
         checking = initialCounts == null ? null : initialCounts.clone();
         validateInitial = initialCounts != null;
     }
@@ -142,11 +156,21 @@ final class CountRefinedProjection<K> implements AutoCloseable {
             return nextPath();
         }
         if (path == null && nextPath()) return true;
-        long bytes = 128L + 16L * (original.size() + path.extra().size());
-        if (!budget.tryReserve(bytes)) return finish();
-        rowMemory = bytes;
-        rows = new ArrayList<>(original);
-        rows.addAll(path.extra());
+        if (path.size == 0) rows = original;
+        else {
+            int n = original.size() + path.size;
+            long bytes = 128L + 8L * n;
+            if (!budget.tryReserve(bytes)) return finish();
+            rowMemory = bytes;
+            var index = new ExactLinearProgram.Constraint[n];
+            budget.charge(original.size());
+            original.toArray(index);
+            for (Path p = path; p != null; p = p.parent) {
+                int at = original.size() + p.size - p.added.size();
+                for (var row : p.added) { budget.check(); index[at++] = row; }
+            }
+            rows = Arrays.asList(index);
+        }
         projection = new CountDemandProjection(model.recipes.size(), rows, budget,
                 expressionLimit, wide);
         if (reuseStockChoices) projection.reuseStockChoices();
@@ -155,7 +179,8 @@ final class CountRefinedProjection<K> implements AutoCloseable {
 
     private boolean stepBare() {
         if (checking != null) {
-            result = checking; checking = null;
+            if (valid(checking)) result = checking;
+            checking = null;
             return done = true;
         }
         if (projection == null) {
@@ -193,26 +218,18 @@ final class CountRefinedProjection<K> implements AutoCloseable {
             budget.check();
             if (count == null || count.signum() < 0) return false;
         }
-        for (var row : original) {
-            BigInteger total = BigInteger.ZERO;
-            for (var term : row.terms().entrySet()) {
-                budget.check(); total = total.add(term.getValue().multiply(counts[term.getKey()]));
-            }
-            if (total.compareTo(row.upper()) > 0) return false;
-        }
+        for (var row : original) if (!CountBounds.holds(row, counts, budget)) return false;
         return true;
     }
 
     private void branch(CountGuard guard) {
-        if (branches >= MAX_BRANCHES) { releasePath(); finish(); return; }
         // Preserve the entire disjunction. The active alternative must not be
         // silently turned into an unconditional stock or seed requirement.
         var absent = new ExactLinearProgram.Constraint(Map.of(guard.recipe(), BigInteger.ONE), BigInteger.ZERO);
         var present = new ExactLinearProgram.Constraint(Map.of(guard.recipe(), BigInteger.ONE.negate()), BigInteger.ONE.negate());
-        List<ExactLinearProgram.Constraint> prefix = path.extra();
-        Path without = extend(prefix, List.of(absent));
+        Path without = extend(List.of(absent));
         if (without != null) pending.addFirst(without);
-        Path funded = funded(prefix, present, guard);
+        Path funded = funded(present, guard);
         if (funded != null) pending.addFirst(funded);
         releasePath();
         branches++;
@@ -223,35 +240,29 @@ final class CountRefinedProjection<K> implements AutoCloseable {
 
     // Project new guards as well. A disabled conversion cannot fund a
     // startup deficit. This projection has no bearing on the proof model.
-    private Path funded(List<ExactLinearProgram.Constraint> prefix, ExactLinearProgram.Constraint present, CountGuard guard) {
+    private Path funded(ExactLinearProgram.Constraint present, CountGuard guard) {
         if (guard.recipe() == omittedColumn) return null;
         var required = guard.required();
         if (omittedColumn < 0 || !required.terms().containsKey(omittedColumn))
-            return extend(prefix, List.of(present, required));
+            return extend(List.of(present, required));
         long bytes = projectedBytes(required);
         if (!budget.tryReserveSpare(bytes)) return null;
         try {
-            return extend(prefix, List.of(present, atZero(required, omittedColumn, budget)));
+            return extend(List.of(present, atZero(required, omittedColumn, budget)));
         } finally { budget.release(bytes); }
     }
 
-    private Path extend(List<ExactLinearProgram.Constraint> prefix, List<ExactLinearProgram.Constraint> extra) {
-        long bytes = 192L + 16L * (prefix.size() + extra.size());
-        // Each retained path owns its accounting even when immutable row
-        // objects are shared with a parent that has already been released.
-        for (var part : List.of(prefix, extra)) {
-            for (var row : part) {
-                budget.check(); bytes += 192L + 80L * row.terms().size();
-                bytes += (row.upper().bitLength() + 7L) / 8;
-                for (var coefficient : row.terms().values()) {
-                    budget.check(); bytes += (coefficient.bitLength() + 7L) / 8;
-                }
+    private Path extend(List<ExactLinearProgram.Constraint> extra) {
+        if ((long) original.size() + path.size + extra.size() > Integer.MAX_VALUE - 8) return null;
+        long bytes = 192L + 16L * extra.size();
+        for (var row : extra) {
+            budget.check(); bytes += 192L + 80L * row.terms().size();
+            bytes += (row.upper().bitLength() + 7L) / 8;
+            for (var coefficient : row.terms().values()) {
+                budget.check(); bytes += (coefficient.bitLength() + 7L) / 8;
             }
         }
-        if (!budget.tryReserve(bytes)) return null;
-        var rows = new ArrayList<>(prefix);
-        rows.addAll(extra);
-        return new Path(List.copyOf(rows), bytes);
+        return budget.tryReserve(bytes) ? new Path(path, extra, bytes) : null;
     }
 
     private boolean nextPath() {
@@ -298,15 +309,22 @@ final class CountRefinedProjection<K> implements AutoCloseable {
     }
 
     private void releasePath() {
-        if (path != null) budget.release(path.bytes());
+        release(path);
         path = null;
+    }
+
+    private void release(Path p) {
+        while (p != null && --p.owners == 0) {
+            if (p.bytes != 0) budget.release(p.bytes);
+            p = p.parent;
+        }
     }
 
     @Override public void close() {
         if (projection != null) projection.close(); projection = null;
         if (execution != null) execution.close(); execution = null;
         releasePath();
-        for (var queued : pending) budget.release(queued.bytes());
+        for (var queued : pending) release(queued);
         pending.clear();
         releaseRows();
         budget.release(memory + pointMemory); memory = pointMemory = 0;
