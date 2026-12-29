@@ -123,6 +123,26 @@ public final class SeedSupportProjectionTest {
         throw new AssertionError("no uninterrupted completion");
     }
 
+    private static void manyRows(int last) {
+        var rows = new ArrayList<BitSet>();
+        // One common selector covers the first 136 distinct rows, then a
+        // disjoint singleton makes the exact minimum two in either encoding.
+        for (int i = 0; i < 17; i++) for (int j = i + 1; j < 17; j++) rows.add(cut(i, j, last));
+        rows.add(cut(31));
+        manyRows(rows, last + 1, 2, 65_536);
+    }
+
+    private static void manyRows(List<BitSet> rows, int n, int optimum, long work) {
+        var budget = new PlanningBudget(0, work, MEMORY, () -> false, System::nanoTime);
+        try (var arm = CountHittingSet.unitCosts(rows, n, budget)) {
+            check(arm != null, "representable wide row set");
+            while (!arm.step()) replay(arm, rows, n, optimum);
+            replay(arm, rows, n, optimum);
+            check(arm.optimal(), "failed to close the projected cover");
+        }
+        check(budget.reservedBytes() == 0, "wide row storage");
+    }
+
     public static void main(String[] args) {
         var triangle = List.of(cut(0, 63), cut(63, 64), cut(0, 64));
         check(exact(triangle, 65) == 2, "bad reference");
@@ -149,7 +169,9 @@ public final class SeedSupportProjectionTest {
         distinct.get(0).set(1025);
         distinct.get(6).set(1025);
         decline(distinct, 1026, 65_536, MEMORY);
-        decline(Collections.nCopies(129, cut(0, 64)), 65, 4096, MEMORY);
+        manyRows(Collections.nCopies(129, cut(0, 64)), 65, 1, 4096);
+        manyRows(63);
+        manyRows(64);
         decline(List.of(cut(999_999)), 1_000_000, 4096, MEMORY);
         evaluate(triangle, 65, 255, MEMORY, true);
         for (int bits = 1; bits <= 16; bits++) evaluate(triangle, 65, 4096, 1L << bits, false);

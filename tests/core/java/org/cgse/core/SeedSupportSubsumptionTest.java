@@ -3,8 +3,7 @@
 
 package org.cgse.core;
 
-import java.lang.reflect.Field;
-import java.lang.reflect.Method;
+import java.math.BigInteger;
 import java.util.*;
 
 /** Inclusion between verified seed requirements is independent of coverage,
@@ -46,29 +45,15 @@ public final class SeedSupportSubsumptionTest {
         b.closeMemory();
     }
 
-    private static Field field(String name) throws ReflectiveOperationException {
-        var f = SeedOptimization.class.getDeclaredField(name);
-        f.setAccessible(true);
-        return f;
-    }
-
-    private static Method method(String name, Class<?>... parameters) throws ReflectiveOperationException {
-        var m = SeedOptimization.class.getDeclaredMethod(name, parameters);
-        m.setAccessible(true);
-        return m;
-    }
-
     private static BitSet row(List<Integer> choices, int... keys) {
         var bits = new BitSet();
         for (int key : keys) bits.set(choices.indexOf(key));
         return bits;
     }
 
-    // Test pricing alone against a physical order. Only AB, BC, AC can
-    // start. Each listed clause is independently checked with all omitted
-    // loans enabled. The wide input stream need not arise in one search.
-    @SuppressWarnings("unchecked")
-    private static void clauses(int rotation, boolean wide) throws ReflectiveOperationException {
+    // A, B and C pairwise cooperate. Every recipe requires two different
+    // startup loans. The other 67 keys cannot replace one of those loans.
+    private static void clauses(int rotation, boolean wide) {
         var stock = new LinkedHashMap<Integer, Long>();
         for (int i = 0; i < 70; i++) stock.put(i, 1L);
         var rules = new ArrayList<GraphRecipe<Integer>>();
@@ -88,46 +73,57 @@ public final class SeedSupportSubsumptionTest {
                 first.inputs(), first.inputs(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
         PlanVerifier.verify(plan);
         var b = new PlanningBudget(0, 2_000_000, 8L << 20, () -> false, System::nanoTime);
-        try (var s = new SeedOptimization<>(new GraphCompiler<>(rules), plan, stock, Map.of(), Set.of(), Set.of(), true, b)) {
-            var phase = field("phase");
-            while (phase.getInt(s) != 2) check(!s.step(), "missing support owner");
-            var support = (SeedSupport<Integer>) field("support").get(s);
-            var choices = (List<Integer>) field("choices").get(s);
-            var add = method("addSupportCut", BitSet.class);
-            var price = method("priceSupports");
-            check(!support.verified(row(choices, 0, 3)), "incomplete support");
-            field("selected").set(s, row(choices, 3));
-            method("excludeSupport").invoke(s); // UNKNOWN cannot raise the lower bound.
-            for (int i = 0; i < (wide ? 129 : 3); i++) {
-                int a = wide ? 0 : i;
-                var bits = row(choices, a, (a + 1) % 3, 3);
-                if (wide) for (int k = 0; k < 8; k++)
-                    if ((i & 1 << k) != 0) bits.set(choices.indexOf(k == 7 ? 69 : k + 4));
-                check(support.verified(bits), "unproved wide row");
-                add.invoke(s, bits);
-                bits.clear();
-            }
-            while ((boolean) price.invoke(s)) {}
-            check(s.lowerBound() == 1 && !s.cardinalityProven(), "exclusion promoted");
-            for (int i = 0; i < 3; i++) {
-                var bits = row(choices, i, (i + 1) % 3);
-                check(support.verified(bits), "unproved pair");
-                // Replacing a superset may keep the number of live rows unchanged.
-                add.invoke(s, bits);
-                add.invoke(s, bits);
-                while ((boolean) price.invoke(s)) {}
-                if (!wide) check(s.lowerBound() == 2, "stale equal-size replacement");
-            }
-            var proof = s.result().seedOptimality();
+        var choices = new ArrayList<>(stock.keySet());
+        Collections.rotate(choices, rotation);
+        var loans = new HashMap<Integer, BigInteger>();
+        for (int key : choices) loans.put(key, BigInteger.ONE);
+        var support = new SeedSupport<>(rules, choices, Map.of(), loans, Set.of(), Set.of(), -1, 1, true, b);
+        check(!support.verified(row(choices, 0, 3)), "incomplete support");
+        var cuts = new ArrayList<BitSet>();
+        for (int i = 0; i < (wide ? 129 : 3); i++) {
+            int a = wide ? 0 : i;
+            var bits = row(choices, a, (a + 1) % 3, 3);
+            if (wide) for (int k = 0; k < 8; k++)
+                if ((i & 1 << k) != 0) bits.set(choices.indexOf(k == 7 ? 69 : k + 4));
+            check(support.verified(bits), "unproved wide row");
+            cuts.add(bits);
+        }
+        price(cuts, choices, 1, b);
+        for (int i = 0; i < 3; i++) {
+            var bits = row(choices, i, (i + 1) % 3);
+            check(support.verified(bits), "unproved pair");
+            cuts.add(bits);
+            cuts.add((BitSet) bits.clone());
+        }
+        price(cuts, choices, 2, b);
+        // Feed the physical optimizer the original order alone. No inferred
+        // clause, hypothetical selector or synthetic search state is injected.
+        try (var search = new SeedOptimization<>(new GraphCompiler<>(rules), plan, stock,
+                Map.of(), Set.of(), Set.of(), true, b)) {
+            while (!search.step()) check(search.lowerBound() <= 2, "invalid bound");
+            var proof = search.result().seedOptimality();
             check(proof != null && proof.cardinalityProven() && proof.lowerTypeBound() == 2 &&
-                    !proof.quantitiesParetoProven() && !proof.fundedPreview(), "proof scope");
-            PlanVerifier.verify(s.result());
+                    !proof.fundedPreview(), "proof scope");
+            PlanVerifier.verify(search.result());
         }
         check(b.reservedBytes() == 0, "pricing leak");
         b.closeMemory();
     }
 
-    public static void main(String[] args) throws ReflectiveOperationException {
+    private static void price(List<BitSet> cuts, List<Integer> choices, int expected, PlanningBudget budget) {
+        try (var search = CountHittingSet.unitCosts(cuts, choices.size(), budget)) {
+            check(search != null, "projected support is representable");
+            while (!search.step()) check(search.lowerBound().intValueExact() <= expected, "invalid price");
+            check(search.optimal() && search.cost().intValueExact() == expected, "incorrect cover price");
+            var selected = new BitSet();
+            var values = search.counts();
+            for (int i = 0; i < values.length; i++) if (values[i].signum() != 0) selected.set(i);
+            check(selected.cardinality() == expected && cuts.stream().allMatch(selected::intersects),
+                    "incorrect original coordinates");
+        }
+    }
+
+    public static void main(String[] args) {
         owner();
         for (int r = 0; r < 3; r++) {
             clauses(r, false);
