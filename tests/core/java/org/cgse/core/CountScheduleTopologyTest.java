@@ -168,17 +168,27 @@ public final class CountScheduleTopologyTest {
                 check(budget.reservedBytes() == 0, "ordering leak", 0);
             }
         }
-        var cancelled = new java.util.concurrent.atomic.AtomicBoolean();
-        var budget = new PlanningBudget(0, 10000, 10000, 10000, 1L << 20, cancelled::get, System::nanoTime);
-        try (var input = CountScheduleInput.fixed(recipes, Map.of(), Map.of("x", 3L), Set.of(), budget)) {
-            var topology = new CountScheduleTopology<>(input, new BigInteger[]{BigInteger.ONE, BigInteger.ONE}, budget);
-            cancelled.set(true);
-            try {
-                topology.forOrdering();
-                throw new AssertionError("missed cancellation");
-            } catch (java.util.concurrent.CancellationException expected) { }
+        // Selecting the heuristic may stay lazy. Cancellation must interrupt
+        // its actual construction and release partial debit and SCC storage.
+        for (boolean immediately : List.of(true, false)) {
+            var owner = new PlanningBudget[1];
+            long[] stop = {Long.MAX_VALUE};
+            var budget = new PlanningBudget(0, 10000, 10000, 10000, 1L << 20,
+                    () -> owner[0] != null && owner[0].searchWork() >= stop[0], System::nanoTime);
+            owner[0] = budget;
+            try (var input = CountScheduleInput.fixed(recipes, Map.of(), Map.of("x", 3L), Set.of(), budget);
+                 var topology = new CountScheduleTopology<>(input, new BigInteger[]{BigInteger.ONE, BigInteger.ONE}, budget)) {
+                stop[0] = budget.searchWork() + (immediately ? 0 : 1);
+                try {
+                    topology.forOrdering();
+                    while (!topology.step()) { }
+                    throw new AssertionError("missed cancellation");
+                } catch (java.util.concurrent.CancellationException expected) {
+                    check(topology.result() == null, "partial order escaped cancellation", 0);
+                }
+            }
+            check(budget.reservedBytes() == 0, "cancelled ordering leak", 0);
         }
-        check(budget.reservedBytes() == 0, "cancelled ordering leak", 0);
     }
 
     private static void check(boolean value, String message, int sample) {
