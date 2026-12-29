@@ -13,6 +13,7 @@ public final class AnytimeQueueTest {
         for (int n : new int[]{1, 2, 3, 7, 8, 9, 15, 16, 17, 127, 128, 129, 1023, 1024, 1025, 4096, 16384})
             if (!reference.startsWith(schedule(n))) throw new AssertionError("budget changed prefix " + n);
         exclusivity();
+        nested();
         cancellation();
     }
 
@@ -95,6 +96,29 @@ public final class AnytimeQueueTest {
         }
         fast.finish();
         if (queue.select() != null || budget.searchWork() != 400) throw new AssertionError("retirement");
+    }
+
+    private static void nested() {
+        var budget = new PlanningBudget(0, 80, () -> false);
+        var root = new AnytimeQueue(budget);
+        var outer = root.add("outer", 32, 0);
+        var inner = new AnytimeQueue(budget);
+        var paid = inner.add("previously visited", 1000, 16);
+        var fresh = inner.add("new", 1000, 0);
+        try (var a = root.select().begin()) {
+            if (inner.select() != fresh) throw new AssertionError("lost measured service");
+            try (var b = fresh.begin()) {
+                budget.charge(1);
+                if (budget.yieldRequested()) throw new AssertionError("early preemption");
+                budget.charge(1);
+                if (!b.yielded() || !budget.yieldRequested()) throw new AssertionError("ignored ancestor");
+            }
+            if (!budget.yieldRequested() || !a.yielded()) throw new AssertionError("lost ancestor");
+        }
+        if (budget.yieldRequested() || budget.searchWork() != 2 || inner.select() != paid ||
+                root.select() != outer) throw new AssertionError("dirty worker or double charge");
+        paid.release();
+        outer.release();
     }
 
     private static void cancellation() {

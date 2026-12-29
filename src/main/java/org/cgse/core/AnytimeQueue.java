@@ -25,8 +25,17 @@ final class AnytimeQueue {
         this.budget = Objects.requireNonNull(budget);
     }
 
-    synchronized Ticket add(Object key) {
+    Ticket add(Object key) {
+        return add(key, 1, 0);
+    }
+
+    // An existing cursor may have paid for some of its setup before it
+    // joins a portfolio. Estimates set the first visit only, never eligibility.
+    synchronized Ticket add(Object key, long estimatedVisitTicks, long paidTicks) {
+        if (paidTicks < 0 || estimatedVisitTicks < 0) throw new IllegalArgumentException("Negative service");
         Ticket ticket = new Ticket(Objects.requireNonNull(key));
+        ticket.cost = Math.max(1, estimatedVisitTicks);
+        ticket.service += Math.min(paidTicks, Long.MAX_VALUE - floor);
         tasks.add(ticket);
         return ticket;
     }
@@ -101,12 +110,19 @@ final class AnytimeQueue {
     final class Turn implements AutoCloseable {
         private final Ticket ticket;
         private final long start = budget.serviceTicks();
+        private final Turn outer;
         private boolean progress, closed;
 
-        private Turn(Ticket ticket) { this.ticket = ticket; }
+        private Turn(Ticket ticket) {
+            this.ticket = ticket;
+            outer = budget.enterTurn(this);
+        }
 
         boolean yielded() {
-            return Long.compareUnsigned(budget.serviceTicks() - start, ticket.quantum) >= 0;
+            long now = budget.serviceTicks();
+            for (Turn t = this; t != null; t = t.outer)
+                if (Long.compareUnsigned(now - t.start, t.ticket.quantum) >= 0) return true;
+            return false;
         }
 
         void progress() { progress = true; }
@@ -114,6 +130,7 @@ final class AnytimeQueue {
         @Override
         public void close() {
             if (closed) return;
+            budget.leaveTurn(this, outer);
             closed = true;
             long used = budget.serviceTicks() - start;
             synchronized (AnytimeQueue.this) {

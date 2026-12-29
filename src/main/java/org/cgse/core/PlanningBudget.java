@@ -116,6 +116,7 @@ public final class PlanningBudget {
         }
 
         WorkScope scope;
+        AnytimeQueue.Turn turn;
         Parked parked;
         Retained retained;
         int projections;
@@ -609,6 +610,27 @@ public final class PlanningBudget {
     }
 
     long serviceSince(long mark) { return combinedUnits(serviceTicks() - mark, 0); }
+
+    // A turn lives only on its executing worker. Continuations move between
+    // workers with the ticket's measured service, never with a clock mark.
+    AnytimeQueue.Turn enterTurn(AnytimeQueue.Turn turn) {
+        var worker = measuredWorker();
+        var outer = worker.turn;
+        worker.turn = turn;
+        return outer;
+    }
+
+    void leaveTurn(AnytimeQueue.Turn turn, AnytimeQueue.Turn outer) {
+        var worker = workerWork();
+        if (worker.turn != turn) throw new IllegalStateException("Wrong owner of scheduling turn");
+        worker.turn = outer;
+    }
+
+    /** Cooperative handoff at a safe cursor boundary. Never a stop condition. */
+    boolean yieldRequested() {
+        var turn = workerWork().turn;
+        return turn != null && turn.yielded();
+    }
 
     /** Cumulative display units. Do not subtract two rounded readings. */
     long threadWork() {
