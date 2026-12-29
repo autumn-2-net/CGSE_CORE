@@ -91,8 +91,7 @@ public final class RefillChainRetentionTest {
                 original.inputs(), Map.of("A", 1L), Map.of("R", 2L), GraphPlan.Result.MISSING_INPUT, 0, 0);
         PlanVerifier.verify(start.fundedForVerification());
         var b = budget();
-        try (var work = new RefillRescheduling<>(start, direct.inputs(), Set.of(), true, false,
-                new GraphCompiler<>(List.copyOf(rules.values())), Set.of(), b)) {
+        try (var work = RefillReschedulingTest.reopen(new GraphCompiler<>(List.copyOf(rules.values())), start, direct.inputs(), Set.of(), b)) {
             funded(mode, b, work::step, work::result);
         }
         if (b.reservedBytes() != 0) throw new AssertionError("rescheduling memory");

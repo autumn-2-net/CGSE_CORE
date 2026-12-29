@@ -60,9 +60,13 @@ final class RefillBatchMixture<K> extends RefillCover<K> {
     private boolean scan(int i) {
         var recipe = sources.get(i).recipe;
         var existing = bound.get(recipe.id());
-        if (!RefillBatchCounts.ordinary(recipe, node.key) || !ids.add(recipe.id()) ||
-                existing != null && !existing.equals(recipe)) return false;
-        if (splits != null) return true;
+        if (!ids.add(recipe.id()) || existing != null && !existing.equals(recipe)) return false;
+        // A count split needs a positive lot and distinct bindings. Unlike
+        // one-input price propagation it keeps every input and coproduct in
+        // the physical summary, including reusable stock.
+        if (splits != null) return !recipe.batchSensitiveInputs()
+                && recipe.outputs().getOrDefault(node.key, 0L) > recipe.inputs().getOrDefault(node.key, 0L);
+        if (!RefillBatchCounts.ordinary(recipe, node.key)) return false;
         var port = recipe.inputs().entrySet().iterator().next();
         return cover.add(port.getKey(), BigInteger.valueOf(recipe.outputs().get(node.key)),
                 BigInteger.valueOf(port.getValue())) && (mixed || !cover.multiple());
@@ -72,10 +76,7 @@ final class RefillBatchMixture<K> extends RefillCover<K> {
         budget.checkpoint();
         if (done) return true;
         if (phase == Phase.SUMMARY) return done = computation.step();
-        if (memory == 0 && !reserve(4096L + 1024L * size)) {
-            if (splits != null) throw new PlanningBudget.Exhausted(PlanningBudget.Limit.MEMORY_LIMIT);
-            return done = true;
-        }
+        if (memory == 0 && !reserve(4096L + 1024L * size)) return done = true;
         do {
             if (phase != Phase.SEARCH) budget.check();
             switch (phase) {
@@ -114,7 +115,8 @@ final class RefillBatchMixture<K> extends RefillCover<K> {
 
     private BigInteger nextCount() {
         if (uncovered.signum() <= 0) return BigInteger.ZERO;
-        var output = BigInteger.valueOf(sources.get(at).recipe.outputs().get(node.key));
+        var r = sources.get(at).recipe;
+        var output = BigInteger.valueOf(r.outputs().get(node.key) - r.inputs().getOrDefault(node.key, 0L));
         var capacity = CheckedAmounts.ceilDiv(uncovered, output);
         var count = at + 1 == size ? capacity : splits.choose(capacity);
         uncovered = uncovered.subtract(output.multiply(count));
@@ -122,7 +124,8 @@ final class RefillBatchMixture<K> extends RefillCover<K> {
     }
 
     private boolean reserve(long bytes) {
-        if (!budget.tryReserveSpare(bytes)) return false;
+        if (splits != null) budget.reserve(bytes);
+        else if (!budget.tryReserveSpare(bytes)) return false;
         memory += bytes;
         return true;
     }

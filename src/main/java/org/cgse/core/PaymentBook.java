@@ -80,6 +80,9 @@ final class PaymentBook<K> implements AutoCloseable, PlanningBudget.Reclaimable 
 
     boolean busy() { return bundle != null; }
     void borrow(RefillProducerOrder<K> order) { check.borrow(order); }
+    void borrow(CountReordering<K> order) {
+        if (candidate != null && candidate == order.offered()) order.share(check);
+    }
     GraphPlan<K> receipt() { return receipt; }
     boolean complete() { return current != null && current.feasible(); }
     GraphPlan<K> result() { return accepted != null ? accepted : current; }

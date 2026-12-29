@@ -493,7 +493,7 @@ final class CountPrefix<K> implements AutoCloseable {
                     if (choice != null && !node.cycle && jointChoice == null &&
                             !usedSourcePreferences.contains(expanding) && order.binding(choice) != null) {
                         sources = Collections.singleton(order.binding(choice)).iterator();
-                    } else if (splits != null && node.sources.size() > 1 && !node.cycle) {
+                } else if (splits != null && node.sources.size() > 1 && !crossedCycle.contains(expanding)) {
                         pair = new RefillBatchMixture<>(node, recipes,
                                 deficit(expanding, required.getOrDefault(expanding, BigInteger.ZERO), targetDelta),
                                 splits, budget);
@@ -566,7 +566,7 @@ final class CountPrefix<K> implements AutoCloseable {
                         fundedRuns = count.subtract(BigInteger.ONE);
                         keys = source.inputs().keySet().iterator(); phase = Phase.FUNDING;
                     } else {
-                        mayMix |= count.compareTo(BigInteger.ONE) > 0 && !stock.isEmpty() && order.get(expanding).sources.size() > 1;
+                        mayMix |= count.compareTo(BigInteger.ONE) > 0 && order.get(expanding).sources.size() > 1;
                         BigInteger plateau = plateau(source, expanding, count);
                         plateauRuns = plateau.equals(count) ? null : plateau;
                         beginProposal(count);
@@ -748,7 +748,7 @@ final class CountPrefix<K> implements AutoCloseable {
                     // producer, stopping at a genuine feedback boundary rather
                     // than buying its downstream output. Reopening an already
                     // crossed material is forbidden; no budget cutoff defines it.
-                    if (!goalConstruction || from == null || to == null || !from.cycle ||
+                    if ((!goalConstruction && splits == null) || from == null || to == null || !from.cycle ||
                             from.componentId != to.componentId || input.equals(expanding) ||
                             crossedCycle.contains(expanding) || crossedCycle.contains(input)) {
                         finishComparison(false); return;
@@ -907,7 +907,7 @@ final class CountPrefix<K> implements AutoCloseable {
         }
         long ports() {
             if (pair == null) return (long) recipe.inputs().size() + recipe.outputs().size();
-            if (pair.completeBatchCover()) return 2L * pair.bindings().size();
+            if (pair.completeBatchCover()) return pair.summary().delta().size();
             long size = 0;
             for (var binding : pair.bindings()) size += binding.inputs().size() + binding.outputs().size();
             return size;

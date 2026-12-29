@@ -23,8 +23,9 @@ final class CountPayments<K> implements AutoCloseable {
     private final boolean force, ignoreTarget;
     private final PlanningBudget budget;
     private final AnytimeQueue queue;
-    private final List<Trial> trials = new ArrayList<>();
+    private final Set<Trial> trials = new LinkedHashSet<>();
     private Trial awaiting;
+    private Iterator<K> orderGaps;
     private boolean cyclic, terminal;
     private GraphPlan<K> priced;
     private Iterator<K> outstanding;
@@ -150,10 +151,14 @@ final class CountPayments<K> implements AutoCloseable {
             if (initial && !priceBoundary()) return false;
             if (awaiting != null) {
                 var origin = awaiting;
-                awaiting = null;
                 var checked = book.receipt();
-                if (checked != null && !PlanRetention.sameWitness(checked, origin.base))
-                    adjust(checked, origin.kind);
+                if (checked != null && !PlanRetention.sameWitness(checked, origin.base)) {
+                    if (origin.kind == Task.SOURCES) {
+                        if (!sourceSchedule(checked)) return false;
+                    } else adjust(checked, origin.kind);
+                }
+                awaiting = null;
+                orderGaps = null;
                 return false;
             }
             if (!imported) {
@@ -187,7 +192,15 @@ final class CountPayments<K> implements AutoCloseable {
                 try (var turn = task.begin()) {
                     @SuppressWarnings("unchecked") var trial = (Trial) task.key();
                     var before = book.result();
-                    if (trial.satisfied() || trial.advance()) task.finish();
+                    if (trial.satisfied() || trial.advance()) {
+                        task.finish();
+                        if (trial.kind == Task.ORDER) {
+                            trials.remove(trial);
+                            trial.close();
+                            budget.release(256);
+                            memory -= 256;
+                        }
+                    }
                     if (book.result() != before) turn.progress();
                 }
                 return false;
@@ -265,6 +278,7 @@ final class CountPayments<K> implements AutoCloseable {
         if (prefix.pendingLoan()) add(Task.LOAN, initialResult);
         if (prefix.mixtureOpportunity()) add(Task.MIX, initialResult);
         if (replace) add(Task.SOURCES, paid);
+        if (unchanged && !PlanRetention.sameWitness(request, paid)) reorder(request);
         adjust(paid, null);
         if (replace && order != null) add(Task.OPENINGS, paid);
     }
@@ -273,17 +287,44 @@ final class CountPayments<K> implements AutoCloseable {
     // events. Start consumers from the verified word that generated the
     // event, even if it trades one input for another and isn't the leader.
     // An ordering never starts another source search or orders itself.
+    private boolean sourceSchedule(GraphPlan<K> paid) {
+        // A new allocation can leave extra working stock after shipment.
+        // Only this surplus can be saved by permuting that count vector.
+        // This does not constrain the amount search or reject the receipt.
+        if (!feedback || paid.feasible() || paid.recipes().size() < 2) return true;
+        var summary = sources.offeredSummary();
+        if (summary == null) return true;
+        if (orderGaps == null) orderGaps = paid.missingExact().keySet().iterator();
+        do {
+            if (!orderGaps.hasNext()) return true;
+            budget.check();
+            var key = orderGaps.next();
+            var floor = java.math.BigInteger.valueOf(mandatory.getOrDefault(key, 0L));
+            if (key.equals(paid.target())) floor = floor.add(java.math.BigInteger.valueOf(paid.amount()));
+            if (summary.delta(key).add(paid.initialExact().get(key)).compareTo(floor) > 0) {
+                add(Task.ORDER, paid);
+                return true;
+            }
+        } while (budget.continueTurn());
+        return false;
+    }
+
     private void adjust(GraphPlan<K> paid, Task origin) {
         if (minimum || paid.feasible()) return;
         if (origin == null || origin == Task.FRESH || origin == Task.MIX) {
             add(Task.PRUNE, paid);
         } else if (origin != Task.PRUNE && origin != Task.TRANSFER) return;
+        reorder(paid);
         if (!cyclic || !feedback || terminal) return;
         if (origin != Task.TRANSFER) add(Task.TRANSFER, paid);
-        if (paid.recipes().size() > 1) {
-            add(Task.PERIOD, paid);
-            add(Task.ORDER, paid);
-        }
+        if (paid.recipes().size() > 1) add(Task.PERIOD, paid);
+    }
+
+    private void reorder(GraphPlan<K> plan) {
+        // A producer outside the chosen support can give every material a
+        // finite rank. The selected word may still borrow before it returns.
+        if (feedback && !plan.feasible() && plan.recipes().size() > 1 &&
+                CountPrefix.hasProducibleMissing(compiler, plan)) add(Task.ORDER, plan);
     }
 
     private void add(Task key, GraphPlan<K> plan) {
@@ -301,7 +342,7 @@ final class CountPayments<K> implements AutoCloseable {
         private RefillWordPruning<K> prune;
         private RefillSupplySearch<K> transfers;
         private RefillPeriods<K> period;
-        private RefillRescheduling<K> schedule;
+        private CountReordering<K> schedule;
 
         Trial(Task kind, GraphPlan<K> base) {
             this.kind = kind;
@@ -313,7 +354,7 @@ final class CountPayments<K> implements AutoCloseable {
         // Retain independent count reductions of the surviving word.
         boolean satisfied() {
             return terminal && switch (kind) {
-                case OPENINGS, ENTRY, MASKS, TRANSFER, PERIOD, ORDER -> true;
+                case OPENINGS, ENTRY, MASKS, TRANSFER, PERIOD -> true;
                 case PRUNE -> !PlanRetention.sameWitness(priced, base);
                 default -> false;
             };
@@ -393,10 +434,14 @@ final class CountPayments<K> implements AutoCloseable {
                     return offer(transfers.result(), done);
                 }
                 case ORDER -> {
-                    if (schedule == null) schedule = new RefillRescheduling<>(base, stock, external, force, ignoreTarget,
-                            compiler, excluded, budget);
+                    if (schedule == null) {
+                        schedule = new CountReordering<>(compiler, base, held, external, mandatory, excluded, force, budget);
+                        if (PlanRetention.sameWitness(base, prefix.result())) schedule.summary(prefix.summary());
+                    }
                     done = schedule.step();
-                    return offer(schedule.result(), done);
+                    offer(schedule.offered(), done);
+                    if (schedule.offered() != null) book.borrow(schedule);
+                    return done;
                 }
                 case OPENINGS -> {
                     if (openings == null) openings = new CountOpenings<>(order, base, external, budget);

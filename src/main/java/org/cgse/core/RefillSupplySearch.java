@@ -37,9 +37,7 @@ final class RefillSupplySearch<K> implements AutoCloseable {
     private BackwardCoverability<K> searching;
     private AnytimeQueue race;
     private AnytimeQueue.Ticket boundLane;
-    private RecipeCountModel.Region<K> building;
-    private RecipeCountModel<K> model;
-    private CountSupplyBounds bounds;
+    private CountOpeningBounds<K> bounds;
     private CountTransferCycles<K> cycling;
     private List<BackwardCoverability.Action<K>> macros;
     private SummaryComputation<K> summarizing;
@@ -114,13 +112,7 @@ final class RefillSupplySearch<K> implements AutoCloseable {
                 try (var turn = lane.begin()) {
                     budget.dispatch();
                     if (lane == boundLane) {
-                        if (building != null) {
-                            if (!building.step()) return false;
-                            model = building.take();
-                            building.close(); building = null;
-                            if (model == null) lane.finish();
-                            else bounds = new CountSupplyBounds(model, budget);
-                        } else if (bounds.step() || bounds.blocked()) {
+                        if (bounds.step()) {
                             boolean blocked = bounds.blocked();
                             lane.finish();
                             closeBounds();
@@ -408,16 +400,13 @@ final class RefillSupplySearch<K> implements AutoCloseable {
     private void startBound() {
         if (boundLane != null) boundLane.finish();
         closeBounds();
-        building = new RecipeCountModel.Region<>(List.copyOf(recipes.values()), goals,
-                PlanningInventory.exactSnapshot(supplied), trialExternal, budget).retainInputBounds();
-        boundLane = race.add(building);
+        bounds = new CountOpeningBounds<>(recipes.values(), goals, supplied, trialExternal, budget);
+        boundLane = race.add(bounds);
         phase = Phase.SEARCH;
     }
 
     private void closeBounds() {
-        if (building != null) { building.close(); building = null; }
         if (bounds != null) { bounds.close(); bounds = null; }
-        if (model != null) { model.close(); model = null; }
     }
 
     private void endTrial() {

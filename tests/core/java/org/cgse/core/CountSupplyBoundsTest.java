@@ -359,6 +359,7 @@ public final class CountSupplyBoundsTest {
 
     private static void exhaustSmall() {
         var rng = new Random(0x354d16a9L);
+        int tight = 0;
         int yes = 0, no = 0, contradictions = 0;
         for (int t = 0; t < 320; t++) {
             var rows = new ArrayList<>(List.of(row(4, 1, 0, 0), row(4, 0, 1, 0), row(4, 0, 0, 1)));
@@ -381,6 +382,21 @@ public final class CountSupplyBoundsTest {
             } else {
                 yes++;
                 check(!propagated && !separated, "An enumerated witness was excluded at " + t);
+                var b = budget(MEMORY, new AtomicBoolean());
+                try (var bounds = new CountSupplyBounds(3, rows, b)) {
+                    boolean complete;
+                    do {
+                        complete = bounds.step();
+                        for (int i = 0; i < rows.size(); i++) if (bounds.usedUp(i)) {
+                            tight++;
+                            var row = rows.get(i);
+                            var cheaper = List.of(new Constraint(row.terms(), row.upper().subtract(ONE)));
+                            for (var x : points) check(!valid(cheaper, x),
+                                    "Tightened opening still has a witness at " + t + "/" + i);
+                        }
+                    } while (!complete);
+                }
+                check(b.reservedBytes() == 0, "Coordinate bound leaked");
                 var point = points.get(points.size() - 1);
                 var result = trim(rows, point, 4096, MEMORY);
                 for (int v = 0; v < 3; v++) if (result[v].signum() > 0) {
@@ -390,6 +406,7 @@ public final class CountSupplyBoundsTest {
             }
         }
         check(yes > 50 && no > 50 && contradictions > 50, "Expected both witness and conflict coverage");
+        check(tight > 0, "No opening was certified tight");
     }
 
     private static void wideFeedback() {

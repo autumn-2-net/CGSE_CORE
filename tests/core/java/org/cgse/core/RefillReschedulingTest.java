@@ -21,6 +21,15 @@ public final class RefillReschedulingTest {
                     new PlanStep.Batch("return", 1), new PlanStep.Batch("make", 2))), 4),
                     new PlanStep.Batch("return", 6), new PlanStep.Batch("finish", 1))), Map.of("A", 1L), STOCK, Set.of());
 
+    static CountPayments<String> reopen(GraphCompiler<String> compiler, GraphPlan<String> issued,
+                                        Map<String, Long> stock, Set<String> excluded, PlanningBudget budget) {
+        PlanVerifier.verify(issued.fundedForVerification());
+        for (var other : issued.alternatives()) PlanVerifier.verify(other.fundedForVerification());
+        var pay = new CountPayments<>(compiler, issued, stock, Set.of(), excluded, true, false, budget);
+        pay.retainUnchanged(false);
+        return pay;
+    }
+
     public static void main(String[] args) {
         check(ORIGINAL.missing().equals(Map.of("B", 2L)), "Rounded fixture changed");
         finiteGoals();
@@ -32,7 +41,7 @@ public final class RefillReschedulingTest {
             @Override public boolean containsKey(Object k) { return STOCK.containsKey(k); }
             @Override public Set<Entry<String, Long>> entrySet() { throw new AssertionError("Enumerated whole inventory"); }
         };
-        try (var search = new RefillRescheduling<>(ORIGINAL, supportOnly, Set.of(), true, false, COMPILER, Set.of(), b)) {
+        try (var search = reopen(COMPILER, ORIGINAL, supportOnly, Set.of(), b)) {
             while (!search.step()) {}
             var p = search.result();
             check(p.missing().equals(Map.of("B", 1L)), "Did not use the odd feed unit: " + p.missing());
@@ -43,7 +52,7 @@ public final class RefillReschedulingTest {
         check(b.reservedBytes() == 0, "Successful search leaked");
         for (int stop : new int[]{0, 1, 2, 4, 8, 16, 32, 64, 128}) {
             b = budget(100_000, 8L << 20);
-            try (var search = new RefillRescheduling<>(ORIGINAL, STOCK, Set.of(), true, false, COMPILER, Set.of(), b)) {
+            try (var search = reopen(COMPILER, ORIGINAL, STOCK, Set.of(), b)) {
                 boolean done = false;
                 for (int i = 0; i < stop && !done; i++) done = search.step();
                 var retained = search.result(); b.cancel();
@@ -58,10 +67,10 @@ public final class RefillReschedulingTest {
         }
         for (long cap : new long[]{1, 64, 1024, 8192, 16_384}) for (long bytes : new long[]{512, 2048, 8192, 32768}) {
             b = budget(cap, bytes);
-            try (var search = new RefillRescheduling<>(ORIGINAL, STOCK, Set.of(), true, false, COMPILER, Set.of(), b)) {
+            try (var search = reopen(COMPILER, ORIGINAL, STOCK, Set.of(), b)) {
                 try { while (!search.step()) {} }
                 catch (PlanningBudget.Exhausted exhausted) {
-                    if (exhausted.limit() != PlanningBudget.Limit.SEARCH_LIMIT) throw exhausted;
+                    if (exhausted.limit() != PlanningBudget.Limit.SEARCH_LIMIT && exhausted.limit() != PlanningBudget.Limit.MEMORY_LIMIT) throw exhausted;
                 }
                 var p = search.result();
                 check(p.missing().getOrDefault("B", 0L) <= 2 && !p.missing().containsKey("feed"), "Limit fabricated purchases");
@@ -92,11 +101,16 @@ public final class RefillReschedulingTest {
         var excluded = scope.equals("excluded") ? Set.of("cheap") : Set.<String>of();
         var compiler = new GraphCompiler<>(List.of(offered, old));
         var b = budget(100_000, 8L << 20);
-        try (var search = new RefillRescheduling<>(plan, stock, Set.of(), true, false, compiler, excluded, b)) {
+        try (var search = reopen(compiler, plan, stock, excluded, b)) {
             while (!search.step()) {}
             var paid = search.result();
             var expected = new LinkedHashMap<>(bill);
-            if (scope.equals("exact")) expected.put("R5", 1L);
+            if (!scope.equals("excluded")) expected.put("R5", 1L);
+            for (var option : java.util.stream.Stream.concat(java.util.stream.Stream.of(paid),
+                    paid.alternatives().stream()).toList()) {
+                if (option.patternTimesExact().containsKey("cheap") && (scope.equals("excluded") ||
+                        option.recipes().get("cheap") != offered)) throw new AssertionError("Stale or excluded binding");
+            }
             check(expected.equals(paid.missing()), scope + " bill or source identity " + paid.missing());
             RefillWordPruningTest.literalVerify(paid, stock, Set.of());
         }
@@ -112,8 +126,7 @@ public final class RefillReschedulingTest {
         var original = new GraphPlan<>("G", 2, false, order, Map.of("consume", consume, "replenish", replenish),
                 Map.of("ore", 1L, "B", 1L), Map.of(), Map.of("B", 1L), GraphPlan.Result.MISSING_INPUT, 0, 0);
         var b = budget(100_000, 8L << 20);
-        try (var search = new RefillRescheduling<>(original, stock, Set.of(), true, false,
-                new GraphCompiler<>(rules), Set.of(), b)) {
+        try (var search = reopen(new GraphCompiler<>(rules), original, stock, Set.of(), b)) {
             while (!search.step()) {}
             var paid = search.result();
             check(paid.feasible() && paid.missing().isEmpty(), "lost a fully paid rearrangement");

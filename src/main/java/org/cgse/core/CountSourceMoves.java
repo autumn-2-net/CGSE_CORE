@@ -86,6 +86,7 @@ final class CountSourceMoves<K> implements AutoCloseable {
     // comparison. All pricing and retention belongs to PaymentBook.
     private GraphPlan<K> offered;
     GraphPlan<K> offered() { return offered; }
+    SequenceSummary<K> offeredSummary() { return attempt == null ? null : attempt.summary(); }
     private Iterator<Map.Entry<K, Long>> seeds;
     private Iterator<Map.Entry<K, BigInteger>> needs;
     private boolean ranked, outputs, stockChoice, coupled, normalize = true;

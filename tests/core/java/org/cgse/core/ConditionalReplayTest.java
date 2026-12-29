@@ -53,8 +53,7 @@ public final class ConditionalReplayTest {
             held = new GraphPlan<>("T",1,true,new PlanStep.Batch("costly",1),bindings,
                     costly.inputs(),Map.of("A",1L),Map.of("R",2L),GraphPlan.Result.MISSING_INPUT,0,0);
             PlanVerifier.verify(held.fundedForVerification());
-            try (var work = new RefillRescheduling<>(held,stock,Set.of(),true,false,
-                    new GraphCompiler<>(List.copyOf(bindings.values())),Set.of(),b)) {
+            try (var work = RefillReschedulingTest.reopen(new GraphCompiler<>(List.copyOf(bindings.values())), held, stock, Set.of(), b)) {
                 steps = complete(b, stop, work::step);
                 answer = work.result();
             }

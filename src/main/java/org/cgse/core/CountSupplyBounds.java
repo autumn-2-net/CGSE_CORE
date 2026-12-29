@@ -1353,6 +1353,13 @@ final class CountSupplyBounds implements AutoCloseable {
 
     boolean blocked() { return blocked; }
 
+    // With no positive net supplier, reducing the right hand side of
+    // this row cannot weaken the propagated count floors. Even an
+    // interrupted pass may establish that every supplied unit is needed.
+    boolean usedUp(int row) {
+        return indexed && producer[row] == -1 && demand[row].signum() >= 0;
+    }
+
     /** Independent of any other producer-free row's stock. */
     BigInteger shortage(int r) {
         if (!indexed || producer[r] != -1) return ZERO;

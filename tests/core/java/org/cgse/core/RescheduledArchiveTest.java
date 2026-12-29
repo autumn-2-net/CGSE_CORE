@@ -52,34 +52,60 @@ public final class RescheduledArchiveTest {
         verify(other, catalog);
         var b = budget(work);
         var before = solo ? first : first.withAlternatives(List.of(other));
-        GraphPlan<String> retained;
-        try (var search = new RefillRescheduling<>(before, STOCK, Set.of(), true, false,
-                new GraphCompiler<>(catalog), Set.of(), b)) {
-            try {
-                while (!search.step()) {
-                    if (search.result() != before) throw new AssertionError("Pending replacement escaped");
+        // Check the exact handoff in isolation. Rediscovery of the Y recipe
+        // elsewhere is a separate receipt and can prove stronger facts.
+        var replacement = new PlanStep.Sequence(List.of(new PlanStep.Repeat(new PlanStep.Sequence(List.of(
+                new PlanStep.Batch("return", 1), new PlanStep.Batch("make", 1))), 9),
+                new PlanStep.Batch("return", 1), new PlanStep.Batch("finish", 1)));
+        Map<String, Long> improved = two ? Map.of("B", 1L, "D", 1L) : Map.of("B", 1L);
+        var after = new GraphPlan<>("G", 1, true, replacement, bindings,
+                PlanVerifier.initialExact(replacement, bindings, "G", 1, SEEDS), SEEDS, improved,
+                GraphPlan.Result.MISSING_INPUT, 0, 0);
+        verify(after, catalog);
+        var compiler = new GraphCompiler<>(catalog);
+        if (complete && !solo) {
+            var whole = budget(100_000);
+            try (var workbench = RefillReschedulingTest.reopen(compiler, before, STOCK, Set.of(), whole)) {
+                while (!workbench.step()) {}
+                GraphPlan<String> answer = workbench.result();
+                boolean found = answer.missing().equals(improved);
+                verify(answer, catalog);
+                for (var item : answer.alternatives()) {
+                    verify(item, catalog);
+                    found |= item.missing().equals(improved);
                 }
-                if (!complete) throw new AssertionError("Last replay charge was not required");
-                b.cancel();
-                if (!search.step()) throw new AssertionError("Closed work reopened on cancellation");
-            } catch (PlanningBudget.Exhausted exhausted) {
-                if (complete || exhausted.limit() != PlanningBudget.Limit.SEARCH_LIMIT) throw exhausted;
+                if (!found) throw new AssertionError("A competing endpoint suppressed the physical reordering");
             }
-            retained = search.result();
+            if (whole.reservedBytes() != 0) throw new AssertionError("Reordering leaked");
+        }
+        long firstIssued = 0;
+        try (var book = new PaymentBook<>(compiler, before, STOCK, Set.of(), SEEDS, Set.of(),
+                true, key -> !compiler.producers(key).isEmpty(), b)) {
+            book.restore();
+            try {
+                book.offer(after, false, false);
+                while (book.busy()) {
+                    book.step();
+                    if (book.result().missing().equals(improved) && firstIssued == 0) firstIssued = b.searchWork();
+                }
+            } catch (PlanningBudget.Exhausted exhausted) {
+                if (exhausted.limit() != PlanningBudget.Limit.SEARCH_LIMIT) throw exhausted;
+            }
+            var issued = book.result();
+            if (issued.missing().equals(improved) != complete || !complete && issued != before)
+                throw new AssertionError("Lost or prematurely promoted: " + issued.missing());
+            verify(issued, catalog);
+            boolean kept = solo;
+            for (var p : issued.alternatives()) {
+                verify(p, catalog);
+                if (p.missing().equals(other.missing()) && p.result() == other.result()) kept = true;
+            }
+            if (!kept) throw new AssertionError("Lost or upgraded an independent Y1 preview after B2 -> B1");
+            b.cancel();
+            if (book.result() != issued) throw new AssertionError("A cancelled comparison discarded a paid invoice");
         }
         if (b.reservedBytes() != 0) throw new AssertionError("Search leaked");
-        verify(retained, catalog);
-        if (!complete) {
-            if (retained != before) throw new AssertionError("Unverified bill replaced the incumbent");
-            return b.nodes();
-        }
-        if (!retained.missing().equals(two ? Map.of("B", 1L, "D", 1L) : Map.of("B", 1L))) throw new AssertionError("New verified bill lost");
-        if (solo) return b.nodes();
-        for (var p : retained.alternatives()) {
-            verify(p, catalog);
-            if (p.missing().equals(other.missing()) && p.result() == other.result()) return b.nodes();
-        }
-        throw new AssertionError("Lost or upgraded an independent Y1 preview after B2 -> B1");
+        return firstIssued;
     }
 
     public static void main(String[] args) {

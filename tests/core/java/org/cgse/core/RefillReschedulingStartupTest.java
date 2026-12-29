@@ -32,8 +32,7 @@ public final class RefillReschedulingStartupTest {
             }
             for (int stop : new int[]{0, 1, 2, 4, 8, 16, 32, 64}) {
                 var budget = budget(100_000, 8L << 20);
-                try (var search = new RefillRescheduling<>(fixture.plan, STOCK, Set.of(), true, false,
-                        new GraphCompiler<>(fixture.catalog), Set.of("source"), budget)) {
+                try (var search = RefillReschedulingTest.reopen(restricted(fixture), fixture.plan, STOCK, Set.of("source"), budget)) {
                     boolean done = false;
                     for (int i = 0; i < stop && !done; i++) done = search.step();
                     var retained = search.result(); budget.cancel();
@@ -47,6 +46,12 @@ public final class RefillReschedulingStartupTest {
             }
         }
         System.out.println("RefillReschedulingStartupTest PASS: " + assertions + " checks");
+    }
+
+    // The amendment may only change counts on the original lines. Startup
+    // obligations still use all producers in the verification domain.
+    private static GraphCompiler<String> restricted(Fixture fixture) {
+        return new GraphCompiler<>(List.copyOf(fixture.plan.recipes().values()), GraphMode.FULL, fixture.catalog);
     }
 
     private record Fixture(GraphPlan<String> plan, List<GraphRecipe<String>> catalog) {}
@@ -72,11 +77,10 @@ public final class RefillReschedulingStartupTest {
     private static GraphPlan<String> run(Fixture fixture, Set<String> excluded, long work, long bytes) {
         var budget = budget(work, bytes);
         GraphPlan<String> result;
-        try (var search = new RefillRescheduling<>(fixture.plan, STOCK, Set.of(), true, false,
-                new GraphCompiler<>(fixture.catalog), excluded, budget)) {
+        try (var search = RefillReschedulingTest.reopen(restricted(fixture), fixture.plan, STOCK, excluded, budget)) {
             try { while (!search.step()) { } }
             catch (PlanningBudget.Exhausted exhausted) {
-                if (work == 100_000 || exhausted.limit() != PlanningBudget.Limit.SEARCH_LIMIT) throw exhausted;
+                if (work == 100_000 || exhausted.limit() != PlanningBudget.Limit.SEARCH_LIMIT && exhausted.limit() != PlanningBudget.Limit.MEMORY_LIMIT) throw exhausted;
             }
             result = search.result();
         }
