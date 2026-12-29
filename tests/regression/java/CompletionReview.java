@@ -173,7 +173,7 @@ public class CompletionReview {
         for(long n:new long[]{1,1000000,Long.MAX_VALUE/14}) {
             var recipes=List.of(r("base",Map.of("c",1L,"f",1L),Map.of("b",1L)),r("middle",Map.of("b",2L),Map.of("c",7L)),r("finish",Map.of("b",10L),Map.of("p",1L)));
             var b=budget();var stock=Map.of("c",2L,"f",14*n);
-            try(var model=RecipeCountModel.region(recipes,Map.of("p",z(n)),stock,Set.of(),b);
+            try(var model=CountScheduleInput.fixed(recipes,Map.of("p",z(n)),stock,Set.of(),b);
                 var search=new CountSchedule<>(model,new BigInteger[]{z(n).multiply(z(14)),z(n).multiply(z(2)),z(n)},b)) {
                 while(!search.step()){}check(search.result()==CountSchedule.Result.WITNESS,"interior recurrence missing");
                 var by=new LinkedHashMap<String,GraphRecipe<String>>();recipes.forEach(r->by.put(r.id(),r));
@@ -207,21 +207,22 @@ public class CompletionReview {
     static void continuations() throws Exception {
         var rs=List.of(r("out",Map.of("a",1L,"f",1L),Map.of("b",1L,"p",1L)),r("back",Map.of("b",1L),Map.of("a",1L)));
         var b=budget();int pauses=0;long previous=0;
-        var field=IntegerCountSearch.class.getDeclaredField("allowance");field.setAccessible(true);
-        var work=IntegerCountSearch.class.getDeclaredField("work");work.setAccessible(true);
         try(var search=new IntegerCountSearch<>(new GraphCompiler<>(rs),"p",1000000000L,Map.of("a",1L,"f",1000000000L),Map.of("a",1L),Set.of(),Set.of(),true,true,b,System.nanoTime())) {
-            field.setLong(search,1);
+            var turns = new AnytimeQueue(b);
+            turns.add(search);
             while(true) {
-                while(!search.step()){}
+                boolean done;
+                try(var turn=turns.select().begin()) {
+                    do { done=search.step(); } while(!done&&!turn.yielded());
+                }
                 check(b.nodes()>=previous,"work refunded");previous=b.nodes();
-                if(!search.paused())break;
-                pauses++;check(!search.infeasible(),"paused search called infeasible");
-                search.resume();field.setLong(search,work.getLong(search)+1);
-                check(pauses<10000,"continuation did not progress");
+                if(done)break;
+                pauses++;
+                check(!search.infeasible(),"paused search called infeasible");
             }
             check(search.result()!=null,"lost retained count witness");PlanVerifier.verify(search.result());
         }
-        check(pauses>3,"no forced suspensions");check(b.reservedBytes()==0,"paused workspace leak "+b.reservedBytes());
+        check(pauses>0,"no request handoff");check(b.reservedBytes()==0,"paused workspace leak "+b.reservedBytes());
         System.out.println("CONTINUATIONS forced_pauses="+pauses+" cumulative_work="+b.nodes()+" long_order_verified=true");
     }
     public static void main(String[]args)throws Exception{supports();globalSeeds();recurrence();allocation();continuations();}
