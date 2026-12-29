@@ -11,11 +11,8 @@ final class ForwardCoverability<K> implements AutoCloseable {
     private final PlanningBudget.Charges charges = new PlanningBudget.Charges();
 
     private static final class Stop extends RuntimeException {
-        final boolean workLimit;
-
-        Stop(boolean workLimit) {
+        Stop() {
             super(null, null, false, false);
-            this.workLimit = workLimit;
         }
     }
 
@@ -57,10 +54,7 @@ final class ForwardCoverability<K> implements AutoCloseable {
     private int initialCoordinate;
     private boolean indexed;
     private long dominated;
-    private Long allowance;
     private long work, memory, omitted, cycleExpansions;
-    private long sliceStarted;
-    private boolean retained, paused, closed;
     private ExecutionProof.Certificate certificate;
     private ExecutionProof.Replay checking;
     private BackwardCoverability.Result result;
@@ -68,21 +62,19 @@ final class ForwardCoverability<K> implements AutoCloseable {
 
     ForwardCoverability(List<GraphRecipe<K>> recipes, List<K> keys, List<BigInteger> initial, List<BigInteger> goal,
                         List<BackwardCoverability.Action<K>> actions, PlanningBudget budget) {
-        this(recipes, keys, initial, goal, actions, budget, null, true);
+        this(recipes, keys, initial, goal, actions, budget, true);
     }
 
     ForwardCoverability(List<GraphRecipe<K>> recipes, List<K> keys, List<BigInteger> initial, List<BigInteger> goal,
-                        List<BackwardCoverability.Action<K>> actions, PlanningBudget budget, Long maximumWork,
-                        boolean reduce) {
+                        List<BackwardCoverability.Action<K>> actions, PlanningBudget budget, boolean reduce) {
         this.recipes = recipes;
         this.keys = keys;
         this.initial = initial;
         this.goal = goal;
         this.actions = List.copyOf(actions);
         this.budget = budget;
-        allowance = maximumWork;
         order = reduce ? new PartialOrder<>(actions.stream().map(BackwardCoverability.Action::summary).toList(), budget) : null;
-        if (keys.size() > 32 || actions.size() > 64 || allowance != null && allowance <= 0 || recipes.stream().anyMatch(GraphRecipe::batchSensitiveInputs)) {
+        if (keys.size() > 32 || actions.size() > 64 || recipes.stream().anyMatch(GraphRecipe::batchSensitiveInputs)) {
             result = BackwardCoverability.Result.UNKNOWN;
             return;
         }
@@ -90,7 +82,7 @@ final class ForwardCoverability<K> implements AutoCloseable {
             // The bounded search has at most 32 coordinates. Index requirements
             // once; zero requirements cannot disable a nonnegative state.
             long bytes = 64L + actions.size() * 8L + recipes.size() * 64L;
-            if (!budget.tryReserve(bytes)) throw new Stop(false);
+            if (!budget.tryReserve(bytes)) throw new Stop();
             memory += bytes;
             requiredCoordinates = new long[actions.size()];
             nonIncreasing = (1L << keys.size()) - 1;
@@ -107,8 +99,8 @@ final class ForwardCoverability<K> implements AutoCloseable {
     boolean step() {
         if (result != null) return true;
         long before = budget.threadTicks();
-        sliceStarted = before;
         try {
+            if (checking != null) return closeReachability();
             charge();
             indexRequirements();
             indexInitial();
@@ -161,14 +153,12 @@ final class ForwardCoverability<K> implements AutoCloseable {
                 }
             }
             // Do not consume an edge until its successor has been retained.
-            // A local stop midway through construction must not omit a firing.
             frame.todo.clear(id);
             frame.next = null;
             frame.nextGroup = null;
             frame.groupCoordinate = 0;
             return false;
         } catch (Stop stopped) {
-            paused = retained && stopped.workLimit;
             return finish(BackwardCoverability.Result.UNKNOWN);
         } finally {
             work += charges.add(budget, before);
@@ -280,9 +270,8 @@ final class ForwardCoverability<K> implements AutoCloseable {
     }
 
     private void push(List<BigInteger> stock, PlanStep edge) {
-        if (visited.size() >= 4096) throw new Stop(false);
         long bytes = 384L + keys.size() * 128L + (order == null ? 256L + keys.size() * 32L : 0);
-        if (!budget.tryReserve(bytes)) throw new Stop(false);
+        if (!budget.tryReserve(bytes)) throw new Stop();
         memory += bytes;
         visited.add(stock);
         active.add(stock);
@@ -309,9 +298,8 @@ final class ForwardCoverability<K> implements AutoCloseable {
         }
         // A reduced traversal alone is never an absence certificate. Require
         // explicit closure under all original transitions before exporting DEAD.
-        long remaining = allowance == null ? budget.requireSearchRoom() : allowance - work - charges.pending(budget, sliceStarted);
-        if (remaining <= 0) throw new Stop(true);
-        if (!checking.stepWithin(remaining, budget::charge)) return false;
+        checking.replay(budget);
+        if (checking.result() == null) return false;
         if (checking.result() != CountProof.Verdict.VERIFIED)
             return finish(BackwardCoverability.Result.UNKNOWN);
         budget.exportProof(sink -> sink.add(certificate));
@@ -319,13 +307,12 @@ final class ForwardCoverability<K> implements AutoCloseable {
     }
 
     private void charge() {
-        if (allowance != null && work + charges.pending(budget, sliceStarted) >= allowance) throw new Stop(true);
         budget.check();
     }
 
     private boolean finish(BackwardCoverability.Result value) {
         result = value;
-        budget.note(order == null ? "forward_original" : "forward_por", "result=" + value + "; states=" + visited.size() + "; dominated=" + dominated + "; omitted=" + omitted + "; cycle_expansions=" + cycleExpansions + "; work=" + work + "; retained=" + paused + "; checking=" + (checking != null));
+        budget.note(order == null ? "forward_original" : "forward_por", "result=" + value + "; states=" + visited.size() + "; dominated=" + dominated + "; omitted=" + omitted + "; cycle_expansions=" + cycleExpansions + "; work=" + work + "; checking=" + (checking != null));
         return true;
     }
 
@@ -337,34 +324,8 @@ final class ForwardCoverability<K> implements AutoCloseable {
         return witness;
     }
 
-    ForwardCoverability<K> retained() {
-        if (order != null) throw new IllegalStateException("Only full original-state traversal retains its frontier");
-        retained = true;
-        return this;
-    }
-
-    boolean paused() { return paused && !closed; }
-
-    /** Only the independently checked, already finite boundary can earn a final grant. */
-    long proofCompletionWork() {
-        if (closed || checking == null || !stack.isEmpty()) return 0;
-        // Conservative checker cost, bounded by the search's admitted dimensions
-        // and state cap. This is a scheduling estimate, never proof evidence.
-        return 16L + (2L + 2L * recipes.size()) * keys.size() +
-                (long) visited.size() * (3L * keys.size() + 8L + recipes.size() * (3L * keys.size() + 5L));
-    }
-
-    void resume(long additionalWork) {
-        if (!paused() || additionalWork <= 0) throw new IllegalStateException("No retained forward frontier");
-        allowance = work + Math.min(additionalWork, Long.MAX_VALUE - work);
-        paused = false;
-        result = null;
-        budget.note("forward_resume", "states=" + visited.size() + "; work=" + work + "; allowance=" + allowance + "; checking=" + (checking != null));
-    }
-
     @Override
     public void close() {
-        closed = true;
         certificate = null;
         checking = null;
         requiredCoordinates = null;

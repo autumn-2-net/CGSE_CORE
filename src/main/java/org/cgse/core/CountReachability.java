@@ -62,15 +62,6 @@ final class CountReachability<K> implements AutoCloseable {
     }
 
     static <K> CountReachability<K> create(RecipeCountModel<K> model) {
-        return create(model, null);
-    }
-
-    static <K> CountReachability<K> create(RecipeCountModel<K> model, long maximumWork) {
-        if (maximumWork <= 0) return null;
-        return create(model, Long.valueOf(maximumWork));
-    }
-
-    private static <K> CountReachability<K> create(RecipeCountModel<K> model, Long maximumWork) {
         if (model.recipes.size() > 64 || model.recipes.stream().anyMatch(GraphRecipe::batchSensitiveInputs))
             return null;
         // Covers summaries, dense proof vectors, counts and construction scratch;
@@ -121,7 +112,7 @@ final class CountReachability<K> implements AutoCloseable {
                 model.budget.charge(1L + recipe.inputs().size() + recipe.outputs().size());
                 actions.add(new BackwardCoverability.Action<>(new PlanStep.Batch(recipe.id(), 1), SequenceSummary.recipe(recipe)));
             }
-            var search = new ForwardCoverability<>(model.recipes, keys, initial, goal, actions, model.budget, maximumWork, false);
+            var search = new ForwardCoverability<>(model.recipes, keys, initial, goal, actions, model.budget, false);
             return new CountReachability<>(model, search, bytes);
         } catch (RuntimeException | Error failure) {
             model.budget.release(bytes);
@@ -158,17 +149,6 @@ final class CountReachability<K> implements AutoCloseable {
     PlanStep witness() { return search.witness(); }
 
     BigInteger[] counts() { return counts; }
-
-    CountReachability<K> retained() { search.retained(); return this; }
-
-    boolean paused() { return complete && search.paused(); }
-
-    long proofCompletionWork() { return search.proofCompletionWork(); }
-
-    void resume(long additionalWork) {
-        search.resume(additionalWork);
-        complete = false;
-    }
 
     @Override
     public void close() {

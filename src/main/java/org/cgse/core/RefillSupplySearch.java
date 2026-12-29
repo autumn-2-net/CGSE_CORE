@@ -363,7 +363,7 @@ final class RefillSupplySearch<K> implements AutoCloseable {
                 } else {
                     ports = null;
                     searching = new BackwardCoverability<>(List.copyOf(recipes.values()), supplied, goals, trialExternal,
-                            macros, budget, Math.min(2048, Math.max(0, allowance - (service.work() - passStarted))), true);
+                            macros, budget, true);
                     phase = Phase.SEARCH;
                 }
             }

@@ -49,13 +49,13 @@ public class GeneralSearchReview {
    var rs=new ArrayList<GraphRecipe<String>>();var stock=new HashMap<String,Long>();for(int i=0,n=2+random.nextInt(5);i<n;i++)stock.merge("k"+random.nextInt(4),1L,Long::sum);
    for(int i=0,n=3+random.nextInt(6);i<n;i++){var in=new HashMap<String,Long>();var out=new HashMap<String,Long>();for(int j=0,m=1+random.nextInt(3);j<m;j++){in.merge("k"+random.nextInt(4),1L,Long::sum);out.merge("k"+random.nextInt(4),1L,Long::sum);}rs.add(r("r"+i,in,out));}
    var goal=Map.of("k3",z(1+random.nextInt(4)));boolean ref=bfs(rs,exact(stock),goal);var b=budget();
-   try(var search=new BackwardCoverability<>(rs,exact(stock),goal,Set.of(),List.of(),b,1_000_000)){
+   try(var search=new BackwardCoverability<>(rs,exact(stock),goal,Set.of(),List.of(),b)){
     while(!search.step()){}if(search.result()==BackwardCoverability.Result.WITNESS){found++;check(ref,"false reachable");var by=new HashMap<String,GraphRecipe<String>>();rs.forEach(r->by.put(r.id(),r));var held=exact(stock);replay(search.witness(),by,held);check(covers(held,goal),"witness goal");}
     else if(search.result()==BackwardCoverability.Result.CLOSED){closed++;check(!ref,"false CLOSED case="+test);}else unknown++;
    }check(b.reservedBytes()==0,"backward memory");
   }
   var b=budget();var rs=List.of(r("grow",Map.of("a",1L),Map.of("a",2L)));
-  try(var s=new BackwardCoverability<>(rs,Map.of("a",z(1)),Map.of("a",z(Long.MAX_VALUE).multiply(z(5))),Set.of(),List.of(),b,10000)){while(!s.step()){}check(s.result()==BackwardCoverability.Result.WITNESS,"long acceleration");var summary=SequenceSummary.of(s.witness(),Map.of("grow",rs.get(0)));check(summary.required("a").equals(z(1)),"long seed");check(summary.delta("a").add(z(1)).compareTo(z(Long.MAX_VALUE).multiply(z(5)))>=0,"long goal");}
+  try(var s=new BackwardCoverability<>(rs,Map.of("a",z(1)),Map.of("a",z(Long.MAX_VALUE).multiply(z(5))),Set.of(),List.of(),b)){while(!s.step()){}check(s.result()==BackwardCoverability.Result.WITNESS,"long acceleration");var summary=SequenceSummary.of(s.witness(),Map.of("grow",rs.get(0)));check(summary.required("a").equals(z(1)),"long seed");check(summary.delta("a").add(z(1)).compareTo(z(Long.MAX_VALUE).multiply(z(5)))>=0,"long goal");}
   System.out.println("COVERABILITY cases=1000 witness="+found+" closed="+closed+" unknown="+unknown+" unsound=0; long*5 acceleration passed");
  }
  static GraphPlan<String> plan(List<GraphRecipe<String>>rs,List<String>path,Map<String,Long>seeds,Map<String,Long>stock,long amount){

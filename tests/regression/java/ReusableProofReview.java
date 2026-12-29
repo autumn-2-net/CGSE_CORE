@@ -31,7 +31,7 @@ public final class ReusableProofReview {
             counts=Arrays.copyOf(counts,recipes.size());
             var initial=exact(stock);var goal=Map.of("k2",z(1+random.nextInt(3)));
             boolean ref=bfs(recipes,initial,goal);var budget=budget();
-            try(var back=new BackwardCoverability<>(recipes,initial,goal,Set.of(),List.of(),budget,500_000)) {
+            try(var back=new BackwardCoverability<>(recipes,initial,goal,Set.of(),List.of(),budget)) {
                 while(!back.step()) {}
                 if(back.result()==BackwardCoverability.Result.WITNESS) {
                     reached++;check(ref,"false read-arc witness");
@@ -68,12 +68,12 @@ public final class ReusableProofReview {
         checkChoice(returned,Map.of("a",1L,"b",1L,"c",1L,"f",2L,"tool",1L),Map.of("c",1L));
         var budget=budget();
         var once=read(r("long",Map.of("f",1L),Map.of("p",1L)),"token",1);
-        try(var search=new BackwardCoverability<>(List.of(once),Map.of("f",z(Long.MAX_VALUE),"token",z(1)),Map.of("p",z(Long.MAX_VALUE)),Set.of(),List.of(),budget,10000)) {
+        try(var search=new BackwardCoverability<>(List.of(once),Map.of("f",z(Long.MAX_VALUE),"token",z(1)),Map.of("p",z(Long.MAX_VALUE)),Set.of(),List.of(),budget)) {
             while(!search.step()){}check(search.result()==BackwardCoverability.Result.WITNESS,"long read token");
             var sum=SequenceSummary.of(search.witness(),Map.of("long",once));check(sum.required("token").equals(z(1)),"long token scaled");check(sum.delta("token").signum()==0,"long token consumed");
         }
         var config=new GraphRecipe<>("config","config",List.of(new GraphRecipe.Slot<>("card",1,-1,true),new GraphRecipe.Slot<>("f",1)),Map.of("p",1L));
-        budget=budget();try(var s=new BackwardCoverability<>(List.of(config),Map.of("card",z(1),"f",z(8)),Map.of("p",z(8)),Set.of(),List.of(),budget,10000)) {
+        budget=budget();try(var s=new BackwardCoverability<>(List.of(config),Map.of("card",z(1),"f",z(8)),Map.of("p",z(8)),Set.of(),List.of(),budget)) {
             while(!s.step()){}check(s.result()==BackwardCoverability.Result.UNKNOWN,"per-push input incorrectly proved impossible");
         }
         System.out.println("READ_SEEDS 2->0 and RETURNED_SEEDS 2->1 certified; LONG token=1; consumed configuration remains UNKNOWN");

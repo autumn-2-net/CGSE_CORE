@@ -156,10 +156,8 @@ final class PdrCoverability<K> implements AutoCloseable {
     }
 
     private boolean verifyInvariant() {
-        if (!checking.stepWithin(budget.requireSearchRoom(), units -> {
-            budget.charge(units);
-            work += units;
-        })) return false;
+        work += checking.replay(budget);
+        if (checking.result() == null) return false;
         if (checking.result() == CountProof.Verdict.VERIFIED) {
             budget.exportProof(sink -> sink.add(invariant));
             return finish(BackwardCoverability.Result.CLOSED);

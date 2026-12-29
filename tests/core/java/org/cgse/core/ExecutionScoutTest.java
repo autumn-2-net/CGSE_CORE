@@ -76,7 +76,7 @@ public final class ExecutionScoutTest {
             var b = budget();
             try (var model = RecipeCountModel.forShell(recipes, Map.of("goal", BigInteger.ONE), stock, Set.of(), b)) {
                 check(CountReachability.smallClosedPopulation(model), "Unit token ring not recognized");
-                try (var search = CountReachability.create(model, 32768)) {
+                try (var search = CountReachability.create(model)) {
                     while (!search.step()) {}
                     check(search.result() == (expected ? BackwardCoverability.Result.WITNESS : BackwardCoverability.Result.CLOSED), "Shape replaced the independent execution oracle");
                 }

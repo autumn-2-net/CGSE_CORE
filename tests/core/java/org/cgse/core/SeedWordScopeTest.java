@@ -156,7 +156,7 @@ public final class SeedWordScopeTest {
         var a = row("a", Map.of("A", 1L), Map.of("T", 1L));
         var b = budget();
         try (var search = new BackwardCoverability<>(List.of(a), Map.of("A", BigInteger.TWO),
-                     Map.of("T", BigInteger.TWO), Set.of(), List.of(), b, 20000)) {
+                     Map.of("T", BigInteger.TWO), Set.of(), List.of(), b)) {
             search.retainFrontier();
             while (!search.step()) {
             }
@@ -176,7 +176,7 @@ public final class SeedWordScopeTest {
         var q = row("second", Map.of("B", 1L), Map.of("T", 1L));
         var pool = Executors.newSingleThreadExecutor();
         try (var search = new BackwardCoverability<>(List.of(p, q), Map.of("A", BigInteger.ONE, "B", BigInteger.ONE),
-                     Map.of("T", BigInteger.ONE), Set.of(), List.of(), b, 20000)) {
+                     Map.of("T", BigInteger.ONE), Set.of(), List.of(), b)) {
             search.retainFrontier();
             for (var r : List.of(p, q)) {
                 while (!search.step()) {

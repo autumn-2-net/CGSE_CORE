@@ -142,7 +142,7 @@ public final class RefillLinearPrefixTest {
                 // A required leftover intermediate cannot be supplied by a
                 // fully contracted zero-delta transfer; original edges remain.
                 try (var search = new BackwardCoverability<>(List.copyOf(recipes.values()), Map.of("B", BigInteger.ONE),
-                        Map.of("middle", BigInteger.ONE), Set.of(), cycling.actions(), b, 2048, true)) {
+                        Map.of("middle", BigInteger.ONE), Set.of(), cycling.actions(), b, true)) {
                     while (!search.step()) {} check(search.result() == BackwardCoverability.Result.WITNESS, "Lost primitive alternative");
                     var witness = new BackwardCoverability.Action<>(search.witness(), SequenceSummary.of(search.witness(), recipes));
                     literalSummary(witness, recipes);

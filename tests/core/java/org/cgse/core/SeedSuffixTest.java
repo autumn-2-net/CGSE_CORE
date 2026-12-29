@@ -74,7 +74,7 @@ public final class SeedSuffixTest {
                 SequenceSummary.of(word, Map.of("old", OLD, "source", SOURCE)));
         var start = Map.of("A", BigInteger.ONE, "B", BigInteger.ONE, "S", supplied ? BigInteger.ONE : BigInteger.ZERO);
         try (var search = new BackwardCoverability<>(List.of(OLD, tool(true), SOURCE), start,
-                     Map.of("T", BigInteger.ONE), Set.of(), List.of(macro), b, 32768)) {
+                     Map.of("T", BigInteger.ONE), Set.of(), List.of(macro), b)) {
             search.retainFrontier();
             while (!search.step()) {}
             if (!search.resumeAfterRejection()) throw new AssertionError("Missing macro");

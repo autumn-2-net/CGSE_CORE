@@ -254,7 +254,7 @@ public final class RefillSupplySearchTest {
             var b = MissingMaterialExpansionTest.budget(cap);
             BackwardCoverability<String> search = null;
             try {
-                search = new BackwardCoverability<>(recipes, stock, Map.of("B", BigInteger.TEN), Set.of(), List.of(), b, 2048, witnessOnly);
+                search = new BackwardCoverability<>(recipes, stock, Map.of("B", BigInteger.TEN), Set.of(), List.of(), b, witnessOnly);
                 while (!search.step()) {}
                 check(!witnessOnly || search.result() != BackwardCoverability.Result.CLOSED, "Restricted search exported absence proof");
             } catch (PlanningBudget.Exhausted expected) { if (search == null) constructorsInterrupted++; }

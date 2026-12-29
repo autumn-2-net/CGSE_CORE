@@ -29,7 +29,7 @@ final class BackwardCoverability<K> implements AutoCloseable {
 
     private record Node(List<BigInteger> required, Node next, PlanStep edge, int depth, int risk) {}
 
-    private static final class LocalLimit extends RuntimeException {
+    private static final class NoMemory extends RuntimeException {
 
         @Override
         public synchronized Throwable fillInStackTrace() {
@@ -46,7 +46,6 @@ final class BackwardCoverability<K> implements AutoCloseable {
     private final List<BigInteger> initial, goal;
     private final Map<K, Integer> positions = new HashMap<>();
     private final BitSet unbounded = new BitSet();
-    private final Long allowance;
     private final boolean witnessOnly;
     private long work, stepStarted;
     private Node active;
@@ -74,25 +73,8 @@ final class BackwardCoverability<K> implements AutoCloseable {
 
     BackwardCoverability(List<GraphRecipe<K>> recipes, Map<K, BigInteger> stock, Map<K, BigInteger> goals,
                          Set<K> external, Collection<Action<K>> macros, PlanningBudget budget, boolean witnessOnly) {
-        this(recipes, stock, goals, external, macros, budget, witnessOnly, null);
-    }
-
-    BackwardCoverability(List<GraphRecipe<K>> recipes, Map<K, BigInteger> stock, Map<K, BigInteger> goals,
-                         Set<K> external, Collection<Action<K>> macros, PlanningBudget budget, long allowance) {
-        this(recipes, stock, goals, external, macros, budget, allowance, false);
-    }
-
-    /** A caller-specified limit covers all active turns of this search. */
-    BackwardCoverability(List<GraphRecipe<K>> recipes, Map<K, BigInteger> stock, Map<K, BigInteger> goals,
-                         Set<K> external, Collection<Action<K>> macros, PlanningBudget budget, long allowance, boolean witnessOnly) {
-        this(recipes, stock, goals, external, macros, budget, witnessOnly, allowance);
-    }
-
-    private BackwardCoverability(List<GraphRecipe<K>> recipes, Map<K, BigInteger> stock, Map<K, BigInteger> goals,
-                                 Set<K> external, Collection<Action<K>> macros, PlanningBudget budget, boolean witnessOnly, Long allowance) {
         this.recipes = List.copyOf(recipes);
         this.budget = budget;
-        this.allowance = allowance;
         this.witnessOnly = witnessOnly;
         stepStarted = budget.threadTicks();
         Set<K> all = new LinkedHashSet<>(stock.keySet());
@@ -114,7 +96,7 @@ final class BackwardCoverability<K> implements AutoCloseable {
         for (var recipe : recipes) actions.add(new Action<>(new PlanStep.Batch(recipe.id(), 1), SequenceSummary.recipe(recipe)));
         try {
             remember(new Node(goal, null, null, 0, 0));
-        } catch (LocalLimit limit) {
+        } catch (NoMemory limit) {
             finish(Result.UNKNOWN);
         } catch (PlanningBudget.Exhausted | java.util.concurrent.CancellationException failure) {
             // Admission can fail after the first antichain node was reserved.
@@ -153,7 +135,6 @@ final class BackwardCoverability<K> implements AutoCloseable {
         var other = scanInputs ? produced : consumed;
         for (var key : (scanInputs ? consumed : produced).keySet()) {
             budget.wordOperations(1, 2);
-            if (allowance != null && usedWork() >= allowance) throw new LocalLimit();
             if (!other.containsKey(key)) continue;
             budget.wordOperations(3, 2);
             var pos = positions.get(key);
@@ -193,7 +174,6 @@ final class BackwardCoverability<K> implements AutoCloseable {
         stepStarted = budget.threadTicks();
         try {
             if (result != null) return true;
-            if (allowance != null && work >= allowance) return finish(Result.UNKNOWN);
             // First perform the startup check and the immediate predecessors.
             // A rejected marking or a witness-only model never opens proof arms.
             if (portfolio == null && !witnessOnly && !rejected && active == null &&
@@ -316,7 +296,7 @@ final class BackwardCoverability<K> implements AutoCloseable {
                 }
             }
             return single(action);
-        } catch (LocalLimit limit) {
+        } catch (NoMemory limit) {
             return finish(Result.UNKNOWN);
         }
     }
@@ -416,7 +396,7 @@ final class BackwardCoverability<K> implements AutoCloseable {
 
     private void reserveNode() {
         long bytes = 192L + keys.size() * 96L;
-        if (!budget.tryReserve(bytes)) throw new LocalLimit();
+        if (!budget.tryReserve(bytes)) throw new NoMemory();
         memory += bytes;
     }
 
@@ -450,9 +430,6 @@ final class BackwardCoverability<K> implements AutoCloseable {
 
     private void charge() {
         budget.check();
-        // Accumulate only active calls; parked time and other workers belong
-        // to the request's global budget, not this algorithm's local quota.
-        if (allowance != null && usedWork() >= allowance) throw new LocalLimit();
     }
 
     private boolean finish(Result value) {

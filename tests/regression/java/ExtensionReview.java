@@ -182,12 +182,12 @@ public final class ExtensionReview {
         var journal = new CountProof.Journal(8L << 20);
         b.proofJournal(journal);
         var cycle = List.of(recipe("ab", Map.of("a", 1L), Map.of("b", 1L)), recipe("ba", Map.of("b", 1L), Map.of("a", 1L)));
-        try (var search = new BackwardCoverability<>(cycle, Map.of("a", BigInteger.ONE), Map.of("a", BigInteger.TWO), Set.of(), List.of(), b, 200000)) {
+        try (var search = new BackwardCoverability<>(cycle, Map.of("a", BigInteger.ONE), Map.of("a", BigInteger.TWO), Set.of(), List.of(), b)) {
             while (!search.step()) {}
             check(search.result() == BackwardCoverability.Result.CLOSED, "conserved cycle proof");
         }
         var growth = List.of(recipe("growth", Map.of("a", 1L, "raw", 1L), Map.of("a", 2L)));
-        try (var search = new BackwardCoverability<>(growth, Map.of("raw", BigInteger.TEN), Map.of("a", BigInteger.ONE), Set.of(), List.of(), b, 200000)) {
+        try (var search = new BackwardCoverability<>(growth, Map.of("raw", BigInteger.TEN), Map.of("a", BigInteger.ONE), Set.of(), List.of(), b)) {
             while (!search.step()) {}
             check(search.result() == BackwardCoverability.Result.CLOSED, "startup box proof");
         }

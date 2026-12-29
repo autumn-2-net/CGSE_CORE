@@ -7,18 +7,15 @@ import java.math.BigInteger;
 import java.util.*;
 import java.util.concurrent.CancellationException;
 
-/** Finite primitive-state oracle, retained work grants and independent closure replay. */
+/** Finite primitive-state oracle, measured handoffs and independent closure replay. */
 public final class ForwardContinuationTest {
     public static void main(String[] args) {
-        long coldWork = replay(500_000, false);
-        for (int grant : new int[]{1024, 4096, 8192}) {
-            long retainedWork = replay(grant, true);
-            check(retainedWork <= coldWork + 4096, "grants restarted already completed traversal/checking");
-        }
+        long coldWork = replay(false);
+        check(replay(true) == coldWork, "turns restarted already completed traversal or checking");
         limits();
         checker();
         sparseCertificates();
-        System.out.println("Forward continuation: exact primitive closure, partial successor/proof replay, bounded grants, memory and cancellation passed");
+        System.out.println("Forward continuation: exact primitive closure, partial successor/proof replay, measured handoffs, memory and cancellation passed");
     }
 
     private static List<GraphRecipe<String>> recipes() {
@@ -29,7 +26,7 @@ public final class ForwardContinuationTest {
         return recipes;
     }
 
-    private static long replay(int grant, boolean retained) {
+    private static long replay(boolean sliced) {
         var budget = budget();
         var journal = new CountProof.Journal(16L << 20);
         budget.proofJournal(journal);
@@ -38,29 +35,29 @@ public final class ForwardContinuationTest {
         var goal = Map.of("G", BigInteger.ONE);
         long spent;
         try (var model = RecipeCountModel.forShell(recipes, goal, stock, Set.of(), budget);
-             var search = CountReachability.create(model, grant)) {
+             var search = CountReachability.create(model)) {
             check(search != null, "ordinary small net refused");
-            if (retained) search.retained();
-            int pauses = 0;
+            var queue = new AnytimeQueue(budget);
+            queue.add(search);
             long before = budget.nodes();
+            int handoffs = 0;
             while (true) {
-                while (!search.step()) {}
-                if (!search.paused()) break;
-                check(search.result() == BackwardCoverability.Result.UNKNOWN && journal.executions().isEmpty(),
-                        "unfinished traversal/checker published a proof");
-                check(++pauses < 1000, "retained traversal stopped making progress");
-                search.resume(grant);
+                boolean done;
+                if (sliced) {
+                    try (var turn = queue.select().begin()) { done = search.step(); }
+                } else done = search.step();
+                if (done) break;
+                handoffs++;
+                check(search.result() == null && journal.executions().isEmpty(), "partial traversal published a proof");
             }
+            check(handoffs > 1, "fixture did not exercise continuation");
             spent = budget.nodes() - before;
             check(search.result() == BackwardCoverability.Result.CLOSED, "finite closure was not completed");
-            check(retained == (pauses > 0), "test failed to exercise local stops");
             check(journal.executions().size() == 1, "expected one completed root certificate");
             var proof = journal.executions().get(0);
             check(proof.states().size() <= 117, "expanded finite state space: " + proof.states().size());
             check(rawClosure(proof), "independent raw-transition closure rejected the proof");
             check(ExecutionProof.verify(proof, 1_000_000) == CountProof.Verdict.VERIFIED, "serialized checker contract changed");
-            search.close();
-            check(!search.paused(), "closed frontier can be resumed");
         }
         check(budget.reservedBytes() == 0, "retained frontier/checker leaked budget memory");
         return spent;
@@ -71,36 +68,37 @@ public final class ForwardContinuationTest {
             var budget = budget();
             try (var model = RecipeCountModel.forShell(recipes(), Map.of("G", BigInteger.ONE),
                     Map.of("F", 16L, "A0", 1L, "B0", 1L), Set.of(), budget);
-                 var search = CountReachability.create(model, 1024).retained()) {
-                while (!search.step()) {}
-                check(search.paused(), "local cutoff did not retain the frontier");
+                 var search = CountReachability.create(model)) {
+                check(!search.step() && search.result() == null, "fixture lacks a live frontier");
                 if (cancel) {
-                    search.resume(4096);
                     budget.cancel();
                     try { search.step(); throw new AssertionError("cancelled continuation ran"); }
                     catch (CancellationException expected) { /* shared order remains cancelled */ }
                 } else {
                     long held = budget.availableBytes();
                     budget.reserve(held);
-                    search.resume(32768);
                     while (!search.step()) {}
-                    check(search.result() == BackwardCoverability.Result.UNKNOWN && !search.paused(),
+                    check(search.result() == BackwardCoverability.Result.UNKNOWN,
                             "failed frontier insertion became a proof or resumable edge");
                     budget.release(held);
                 }
             }
             check(budget.reservedBytes() == 0, "abandoned retained search leaked");
         }
-        // An unbounded original state space may hit the state cap. A capped set
-        // is neither a complete closure nor a continuation with omitted edges.
+        // The only witness lies beyond the old 4096-state cutoff.
         var budget = budget();
         var grow = List.of(recipe("grow", Map.of("A", 1L), Map.of("A", 2L)));
-        try (var model = RecipeCountModel.forShell(grow, Map.of("G", BigInteger.ONE), Map.of("A", 1L), Set.of(), budget);
-             var search = CountReachability.create(model, 500_000).retained()) {
+        try (var model = RecipeCountModel.forShell(grow, Map.of("A", BigInteger.valueOf(4200L)),
+                     Map.of("A", 1L), Set.of(), budget);
+             var search = CountReachability.create(model)) {
             while (!search.step()) {}
-            check(search.result() == BackwardCoverability.Result.UNKNOWN && !search.paused(), "state cap exported a closed boundary");
+            check(search.result() == BackwardCoverability.Result.WITNESS &&
+                    search.counts()[0].equals(BigInteger.valueOf(4199)), "funded frontier was discarded");
+            var word = SequenceSummary.of(search.witness(), Map.of("grow", grow.get(0)));
+            check(word.required("A").equals(BigInteger.ONE) && word.delta("A").equals(BigInteger.valueOf(4199)),
+                    "long witness violates the original marking");
         }
-        check(budget.reservedBytes() == 0, "state cap leaked");
+        check(budget.reservedBytes() == 0, "long frontier leaked");
     }
 
     private static void checker() {

@@ -45,13 +45,9 @@ public final class ForwardDominanceTest {
                 var budget = new PlanningBudget(0, 8_000_000, 64L << 20, () -> false, System::nanoTime);
                 var journal = new CountProof.Journal(8L << 20); budget.proofJournal(journal);
                 try (var model = RecipeCountModel.forShell(recipes, goal, stock, Set.of(), budget);
-                     var search = CountReachability.create(model, 1024).retained()) {
-                    do {
-                        while (!search.step()) {}
-                        if (!search.paused()) break;
-                        check(journal.executions().isEmpty(), "partial boundary published");
-                        search.resume(1024);
-                    } while (true);
+                     var search = CountReachability.create(model)) {
+                    while (!search.step())
+                        check(search.result() == null && journal.executions().isEmpty(), "partial boundary published");
                     check(search.result() == (possible ? BackwardCoverability.Result.WITNESS : BackwardCoverability.Result.CLOSED),
                             "dense BFS mismatch at " + test + "/" + order + ": " + search.result());
                     if (possible) {
