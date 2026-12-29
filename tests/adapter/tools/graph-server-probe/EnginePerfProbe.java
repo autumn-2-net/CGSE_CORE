@@ -219,7 +219,8 @@ public final class EnginePerfProbe implements ICraftingProvider {
                     long began = System.nanoTime();
                     // Preserve the historical short control for comparing old performance traces.
                     // Production ACYCLIC retries use a fresh copy of the primary limits.
-                    var quick = new PlanningBudget(250, 131_072, 131_072, 8192, 16L << 20, () -> false, System::nanoTime, true);
+                    var quick = new PlanningBudget(250, 131_072, 131_072, 8192, 16L << 20, () -> false, System::nanoTime);
+                    quick.enableMetrics();
                     var target = key(fixture.target);
                     CompletableFuture<GraphPlan<AEKey>> answer;
                     if (prepared.candidates() != null) {

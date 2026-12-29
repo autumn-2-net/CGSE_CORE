@@ -72,7 +72,7 @@ public final class ToolPreviewProbe {
         var captured = capture(pattern, stock, level);
         var catalog = new CapturedPatternCatalog(List.of(new CapturedPatternCatalog.Entry(pattern,
                 PatternFingerprint.capture(pattern), 0, captured)), captured.size());
-        var budget = new PlanningBudget(0, 40_000_000, 40_000_000, 8192, 256L << 20, () -> false, System::nanoTime, true);
+        var budget = new PlanningBudget(0, 40_000_000, 40_000_000, 8192, 256L << 20, () -> false, System::nanoTime);
         CapturedPatternCatalog.Prepared prepared;
         GraphPlan<AEKey> plan;
         try (var scheduler = new PlanningScheduler(1, 4, 4096, 2_000_000)) {
