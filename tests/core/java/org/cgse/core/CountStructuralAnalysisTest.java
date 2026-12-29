@@ -9,6 +9,7 @@ import java.util.concurrent.*;
 /** Structural analysis remains independent of request RHS and map hash collisions. */
 public final class CountStructuralAnalysisTest {
     public static void main(String[] args) throws Exception {
+        endpointScaling();
         var random = new Random(2026101401L);
         var rows = new ArrayList<ExactLinearProgram.Constraint>();
         for (int sample = 0; sample < 2048; sample++) {
@@ -60,6 +61,55 @@ public final class CountStructuralAnalysisTest {
             check(budget.reservedBytes() == 0, "Analysis leaked request workspace");
         }
         System.out.println("Structural analysis: 2048 exact normalizations, concurrent RHS overlays and 32768 integer points passed");
+    }
+
+    private static void endpointScaling() {
+        var g = BigInteger.ONE.shiftLeft(180);
+        var span = BigInteger.ONE.shiftLeft(127);
+        for (int n : new int[] {2, 65, 260}) for (int sign : new int[] {-1, 1}) {
+            var low = new BigInteger[n]; var high = new BigInteger[n];
+            Arrays.fill(low, BigInteger.ZERO);
+            low[1] = span.negate().subtract(BigInteger.ONE);
+            low[0] = BigInteger.valueOf(-7); high[0] = low[0].add(span);
+            var a = g.multiply(BigInteger.valueOf(sign)).add(BigInteger.ONE);
+            var terms = new LinkedHashMap<Integer, BigInteger>();
+            terms.put(0, a);
+            for (int i = 1; i < n; i++) terms.put(i, g);
+            var rhs = a.multiply(low[0]).add(span).subtract(g);
+            var row = new ExactLinearProgram.Constraint(terms, rhs);
+            var budget = budget();
+            var result = CountIntegerCoefficients.simplify(row, low, high, budget);
+            check(result.terms().get(0).equals(BigInteger.valueOf(sign)), "Missed exact signed affine scaling");
+            check(result.terms().get(n - 1).equals(BigInteger.ONE), "Ordinary terms not divided");
+            for (var t : List.of(BigInteger.ZERO, BigInteger.ONE, span.shiftRight(1), span)) {
+                var point = low.clone();
+                point[0] = low[0].add(t);
+                point[1] = BigInteger.ONE.negate().subtract(t.multiply(BigInteger.valueOf(sign)));
+                check(satisfied(row, point) && satisfied(result, point), "Lost feasible scaled endpoint");
+                point[1] = point[1].add(BigInteger.ONE);
+                check(!satisfied(row, point) && !satisfied(result, point), "Over-relaxed scaled endpoint");
+            }
+            // Only the final increment now differs. A short prefix is insufficient.
+            var bent = new ExactLinearProgram.Constraint(terms, rhs.subtract(BigInteger.ONE));
+            check(CountIntegerCoefficients.simplify(bent, low, high, budget).equals(bent), "Missed last increment");
+            check(budget.reservedBytes() == 0, "Scaling retained memory");
+        }
+        // Omitting column i leaves gcd primes[i]. Each of the first eight
+        // spans covers a complete nonintegral period. Only the last is affine.
+        int[] primes = {2, 3, 5, 7, 11, 13, 17, 19, 23};
+        var product = BigInteger.ONE;
+        for (int p : primes) product = product.multiply(BigInteger.valueOf(p));
+        var low = new BigInteger[primes.length]; var high = new BigInteger[primes.length];
+        Arrays.fill(low, BigInteger.ZERO);
+        var terms = new LinkedHashMap<Integer, BigInteger>();
+        for (int i = 0; i < primes.length; i++) {
+            high[i] = BigInteger.valueOf(primes[i]);
+            terms.put(i, product.divide(high[i]));
+        }
+        high[primes.length - 1] = BigInteger.ONE;
+        var row = new ExactLinearProgram.Constraint(terms, BigInteger.ZERO);
+        var result = CountIntegerCoefficients.simplify(row, low, high, budget());
+        check(result.terms().get(0).equals(terms.get(0).divide(BigInteger.valueOf(23))), "Skipped last coefficient");
     }
 
     private static void verify(ExactLinearProgram.Constraint row, Map<Integer, BigInteger> reference) {
