@@ -12,6 +12,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.function.Consumer;
 
 /** Restore a verified refill through the original physical state model. */
 final class CapturedRefillRecovery<K> implements AutoCloseable {
@@ -52,9 +53,9 @@ final class CapturedRefillRecovery<K> implements AutoCloseable {
     private CapturedStatePlanning<K> restoring;
     private GraphPlan<K> result;
     private CapturedRefillSources<K> sources;
-    private PlanChannel<K> recipient;
+    private Consumer<GraphPlan<K>> recipient;
 
-    void publishTo(PlanChannel<K> owner) { recipient = owner; }
+    void publishTo(Consumer<GraphPlan<K>> owner) { recipient = owner; }
 
     CapturedRefillRecovery(CapturedCatalog<K> catalog, List<CapturedCatalog.Entry<K>> entries,
             GraphPlan<K> preview, Map<K, Long> stock, Set<K> external, Map<K, Long> seeds,
@@ -338,8 +339,8 @@ final class CapturedRefillRecovery<K> implements AutoCloseable {
                         GraphPlan.Result.INCOMPLETE_MODEL, budget.nodes());
         // The outer FULL owner verifies startup against all original
         // producers before publishing either kind of physical retry.
-        if (recipient != null) recipient.selectArchive(deficits.isEmpty() ? result :
-                RefillPublication.interrupted(result, preview, budget), false);
+        if (recipient != null) recipient.accept(deficits.isEmpty() ? result :
+                RefillPublication.interrupted(result, preview, budget));
         if (deficits.isEmpty()) done = true;
         else sources = new CapturedRefillSources<>(preview, result, budget);
         budget.note("candidate_refill", "state_refill_verified; missing_keys=" + deficits.size() + "; verified_physical_execution=true");

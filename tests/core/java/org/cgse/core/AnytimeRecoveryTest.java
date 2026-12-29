@@ -81,7 +81,7 @@ public final class AnytimeRecoveryTest {
         boolean injected = false;
         try (var retry = new CapturedRefillRecovery<>(scope, rows, old, stock, Set.of(), Map.of(),
                 true, CatalystPolicy.MINIMAL, b)) {
-            retry.publishTo(channel);
+            retry.publishTo(plan -> channel.selectArchive(plan, false));
             boolean done = false;
             for (int visit = 0; !done && visit < GUARD; visit++) {
                 if (control != null && visit == control.visit()) {

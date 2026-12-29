@@ -9,20 +9,14 @@ import static org.cgse.core.CapturedRecipe.*;
 
 /** Compare the paid state bill with the live capture before spending optional source visits. */
 public final class RecoveredRelayTest {
-    enum At { RETRY, PAID, LABELS, STARTUP, COMPLETE }
+    enum At { RETRY, PAID, LABELS, STARTUP, SECOND, COMPLETE }
+    enum Slot { FIXED, STOCKED, EMPTY }
 
     private record Wear() implements StateFamily<String> {
         public String id() { return "finite-tool"; }
         public boolean accepts(String k) { return k.startsWith("tool:"); }
         public long capacity(String k) { return accepts(k) ? Long.parseLong(k.substring(5)) : 0; }
         public String nominalAfterOne(String k) { return capacity(k) <= 1 ? null : "tool:" + (capacity(k) - 1); }
-    }
-
-    static Object field(Object o, String key) throws Exception {
-        if (o == null) return null;
-        var f = o.getClass().getDeclaredField(key);
-        f.setAccessible(true);
-        return f.get(o);
     }
 
     static Input<String> item(String key, long amount) {
@@ -36,6 +30,7 @@ public final class RecoveredRelayTest {
     static void require(boolean b, String text) { if (!b) throw new AssertionError(text); }
     static void replay(GraphPlan<String> p, Map<String,Long> stock) {
         require(p != null && !p.feasible() && p.target().equals("book") && p.amount() == 1, "invalid order");
+        PlanVerifier.verify(p.fundedForVerification());
         PlanVerifier.verifyRuntimeInventory(p.fundedForVerification());
         var summary = SequenceSummary.of(p.steps(), p.recipes());
         require(summary.delta("book").equals(BigInteger.ONE), "not a manufactured book");
@@ -50,9 +45,15 @@ public final class RecoveredRelayTest {
         return p == null ? "none" : p.result() + " keys=" + p.missingExact().size() + " tool=" + p.missing().get("tool:3");
     }
 
-    @SuppressWarnings("unchecked")
-    static void run(At at, boolean split, boolean request) throws Exception {
-        boolean preserve = at == At.STARTUP;
+    private static boolean covers(GraphPlan<String> plan, Set<Map<String, Long>> bills) {
+        if (plan == null) return false;
+        var seen = new HashSet<Map<String, Long>>();
+        seen.add(plan.missing());
+        for (var option : plan.alternatives()) seen.add(option.missing());
+        return seen.containsAll(bills);
+    }
+
+    static int run(At at, Slot slot, boolean request, boolean preserve, boolean memory, int cut) {
         var tool = new Input<>(1, List.of(new Candidate<>(new Amount<>("tool:3", 1), "tool:2",
                 false, false, new Wear())), InputMode.INDIVISIBLE);
         var ring = entry("ring", List.of(item("raw", 2), tool), "ring");
@@ -67,8 +68,16 @@ public final class RecoveredRelayTest {
         }
         var stock = new LinkedHashMap<String,Long>();
         stock.put("raw", 4L); stock.put("other", 3L); stock.put("tool:3", 1L);
-        if (split) {
-            stock.put("spare", 1L);
+        var bills = new HashSet<Map<String, Long>>();
+        if (slot == Slot.EMPTY) {
+            for (var key : List.of("spare", "unused")) {
+                var bill = new HashMap<>(expected);
+                bill.put(key, 1L);
+                bills.add(bill);
+            }
+        } else bills.add(expected);
+        if (slot != Slot.FIXED) {
+            if (slot == Slot.STOCKED) stock.put("spare", 1L);
             ports.add(new Input<>(1, List.of(new Candidate<>(new Amount<>("spare", 1), null, false),
                     new Candidate<>(new Amount<>("unused", 1), null, false)), InputMode.INDIVISIBLE));
         }
@@ -79,76 +88,83 @@ public final class RecoveredRelayTest {
                 Set.of(), null, preserve, false, "DEFAULT", CatalystPolicy.STOCK, false, false, b, () -> false,
                 ignored -> { throw new AssertionError("unexpected fallback"); }) : null;
         CapturedCatalog<String>.Work w = request ? null : catalog.begin("book", 1, stock, preserve, true, b).conditionalPreviews(true);
-        String label = at + " split=" + split + " request=" + request;
+        String label = at + " slot=" + slot + " request=" + request;
         try {
-            for (int i = 0; i < 200_000; i++) {
+            int first = -1;
+            long rev = -1, paidAt = -1;
+            for (int i = 1; ; i++) {
                 boolean done = request ? q.advance(null) : w.step();
-                if (request && w == null) {
-                    var adapter = field(q, "current");
-                    if (adapter != null) for (var f : adapter.getClass().getDeclaredFields()) {
-                        if (!CapturedCatalog.Work.class.isAssignableFrom(f.getType())) continue;
-                        f.setAccessible(true);
-                        w = (CapturedCatalog<String>.Work) f.get(adapter);
+                var snap = request ? q.latest() : w.latest();
+                var live = snap.plan();
+                require(!snap.originalInfeasible(), "restricted stock proof");
+                if (live != null && rev != snap.revision()) {
+                    rev = snap.revision();
+                    if (first < 0) first = i;
+                    replay(live, stock);
+                    for (var option : live.alternatives()) replay(option, stock);
+                    if (bills.contains(live.missing())) {
+                        if (paidAt < 0) paidAt = b.refillDiagnosticWork();
+                    } else {
+                        require(paidAt < 0, "retry displaced the paid tool chain " + label + " " + desc(live));
                     }
                 }
                 if (done) {
-                    require(at == At.COMPLETE, "edge not reached " + label);
+                    require(at == At.COMPLETE, "unreached interruption " + label);
                     var p = request ? q.result() : w.result().plan();
                     replay(p, stock);
-                    require(p.conditionalPreview() && p.missing().equals(expected), "unexpected control " + desc(p));
-                    System.out.println(label + " complete " + desc(p));
-                    return;
+                    require(p.conditionalPreview() && bills.contains(p.missing()) && covers(p, bills) && first > 1,
+                            "unexpected control " + desc(p));
+                    return first;
                 }
-                var retry = (CapturedRefillRecovery<String>) field(w, "refillRecovery");
-                if (retry == null || at == At.COMPLETE) continue;
-                var old = (GraphPlan<String>) field(w, "refillCandidate");
-                var paid = retry.result();
-                if (at == At.RETRY && paid != null) continue;
-                if (at != At.RETRY && paid == null) continue;
-                if (at == At.LABELS && ((Map<?,?>) field(field(retry, "sources"), "labels")).isEmpty()) continue;
-                if (split) require(field(w, "symbolic") != null, "not symbolic");
-                replay(old, stock);
-                if (paid != null) {
-                    replay(paid, stock);
-                    require(paid.missing().equals(expected), "unexpected normalized bill " + desc(paid));
-                }
-                var snap = request ? q.latest() : w.latest();
-                var live = snap.plan();
-                if (live != null) replay(live, stock);
+                boolean stop = switch (at) {
+                    case RETRY -> live != null && live.missing().getOrDefault("tool:3", 0L) == 2;
+                    case PAID -> paidAt >= 0;
+                    case LABELS -> paidAt >= 0 && b.refillDiagnosticWork() > paidAt;
+                    case SECOND -> covers(live, bills);
+                    case STARTUP -> i == cut;
+                    case COMPLETE -> false;
+                };
+                if (!stop) continue;
+                var limit = TerminalBillHandoffTest.exhaust(b, memory);
                 long before = b.nodes(), visits = b.refillDiagnosticWork();
-                var stop = new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT);
                 GraphPlan<String> terminal = null;
-                try { terminal = request ? q.limited(stop) : w.limited(stop).plan(); }
-                catch (PlanningBudget.Exhausted ex) { if (!preserve || ex.limit() != stop.limit()) throw ex; }
-                System.out.println(label + " old=" + desc(old) + " paid=" + desc(paid) +
-                        " live=" + desc(live) + " terminal=" + desc(terminal) + " revision=" + snap.revision());
+                try { terminal = request ? q.limited(limit) : w.limited(limit).plan(); }
+                catch (PlanningBudget.Exhausted ex) { if (!preserve || ex.limit() != limit.limit()) throw ex; }
                 require(b.nodes() == before && visits == b.refillDiagnosticWork(), "late validation or labeling");
-                require(!snap.originalInfeasible(), "restricted proof");
-                if (preserve) {
+                if (at == At.STARTUP) {
                     require(live == null && !PlanRetention.usable(terminal), "unpaid startup guard");
-                    return;
+                } else {
+                    replay(terminal, stock);
+                    for (var option : terminal.alternatives()) replay(option, stock);
+                    if (at == At.SECOND) require(covers(terminal, bills), "Lost an incomparable paid retry");
+                    require(live.conditionalPreview() && terminal.conditionalPreview() &&
+                            PlanRetention.sameWitness(live, terminal), "terminal differs from live receipt " + label);
+                    if (at == At.LABELS) {
+                        var archive = terminal;
+                        long marked = archive.missing().keySet().stream().filter(key ->
+                                archive.missingBoundary(key).source() != GraphPlan.MissingSource.UNASSESSED).count();
+                        require(marked > 0 && marked < expected.size(), "lost the partial annotations " + marked);
+                    }
                 }
-                replay(terminal, stock);
-                var due = paid == null ? old : paid;
-                require(terminal.conditionalPreview() && PlanRetention.sameWitness(terminal, due), "terminal differs from paid word");
-                require(live != null && live.conditionalPreview() && PlanRetention.sameWitness(live, due),
-                        "latest lagged a payable word already available to limited()");
-                return;
+                return first;
             }
-            throw new AssertionError("nontermination " + label);
         } finally {
             if (request) q.close(); else w.close();
             require(b.reservedBytes() == 0, "retained bytes " + b.reservedBytes());
         }
     }
 
-    public static void main(String[] args) throws Exception {
-        run(At.PAID, false, false);
-        run(At.LABELS, false, true);
-        run(At.STARTUP, false, false);
-        run(At.COMPLETE, false, false);
-        run(At.RETRY, true, false);
-        run(At.PAID, true, false);
-        run(At.COMPLETE, true, false);
+    public static void main(String[] args) {
+        int guarded = run(At.COMPLETE, Slot.FIXED, false, true, false, 0);
+        for (boolean memory : List.of(false, true)) {
+            // Repeat exactly the prefix before the first approved startup receipt.
+            run(At.STARTUP, Slot.FIXED, false, true, memory, guarded - 1);
+            run(At.RETRY, Slot.STOCKED, false, false, memory, 0);
+            run(At.LABELS, Slot.FIXED, true, false, memory, 0);
+            for (var slot : Slot.values()) run(At.PAID, slot, false, false, memory, 0);
+            run(At.SECOND, Slot.EMPTY, true, false, memory, 0);
+        }
+        for (var slot : Slot.values()) for (boolean request : List.of(false, true))
+            run(At.COMPLETE, slot, request, false, false, 0);
     }
 }

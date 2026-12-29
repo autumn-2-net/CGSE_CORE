@@ -695,11 +695,19 @@ public final class CapturedCatalog<K> {
             // The loan must be repriced against this inventory. A restricted
             // startup check (if needed) also gates the pre-recovery word.
             refillCandidate = plan;
-            if (!preserve) outcomes.selectArchive(plan, false);
+            if (!preserve) publishRecovery(plan);
             refillRecovery = new CapturedRefillRecovery<>(CapturedCatalog.this, entries, plan, stock, external,
                     requiredSeeds, forceCraft, catalystPolicy, budget);
-            if (!preserve) refillRecovery.publishTo(outcomes);
+            if (!preserve) refillRecovery.publishTo(this::publishRecovery);
             phase = 11;
+        }
+
+        private void publishRecovery(GraphPlan<K> checked) {
+            // Repricing a second binding is not a comparison with the first.
+            // Match the owner's interrupted merge until dominance is known.
+            var prior = symbolic == null ? null : symbolic.savedPreview;
+            outcomes.selectArchive(prior != null && !checked.feasible()
+                    ? RefillPublication.interrupted(prior, checked, budget) : checked, false);
         }
 
         private void finishRecovery(GraphPlan<K> recovered) {
