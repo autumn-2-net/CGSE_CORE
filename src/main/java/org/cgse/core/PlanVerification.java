@@ -120,6 +120,8 @@ public final class PlanVerification<K> implements AutoCloseable {
         }
     }
 
+    boolean expanded() { return phase == 0 && computation.expanded(); }
+
     private boolean stepMeasured() {
         // Summary, key and count iterators own their charges. Only the
         // per-output reconstruction below runs directly in this frame.

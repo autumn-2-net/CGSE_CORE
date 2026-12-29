@@ -132,7 +132,8 @@ final class PlanAssembly<K> implements AutoCloseable {
                         var deficit = required.subtract(PlanningInventory.exactAmount(stock, key));
                         if (deficit.signum() > 0) {
                             missing.put(key, deficit);
-                            if (forcedInputs && (!(startupRecipes instanceof GraphRecipeCatalog<?> index) || index.hasProducer(key)))
+                            if (forcedInputs && (!(startupRecipes instanceof GraphRecipeCatalog<?> index) ||
+                            !index.producerIndexAvailable() || index.hasProducer(key)))
                                 forcedInputs = false;
                         }
                     }

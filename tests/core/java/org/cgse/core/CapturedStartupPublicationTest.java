@@ -287,11 +287,17 @@ public final class CapturedStartupPublicationTest {
             }
             eq(0L, budget.reservedBytes(), "interrupted startup guard leaked at " + steps);
         }
+        // Use the shared ledger. The cutoff interrupts production of startup
+        // evidence and cannot be interpreted as a rejection proof.
         var budget = new PlanningBudget(0, 128, 64L << 20, () -> false, System::nanoTime);
         try (var check = new CapturedStartupVerification<>(entries, producers(entries), proposal(true, 0), Map.of("A", 1L), Set.of(), budget, false)) {
-            while (!check.step()) {}
-            eq(false, check.accepted(), "local limit published an unverified word");
-            eq(true, budget.remainingWork() > 0, "optional guard consumed the main search budget");
+            try {
+                while (!check.step()) {}
+            } catch (PlanningBudget.Exhausted stop) {
+                eq(PlanningBudget.Limit.SEARCH_LIMIT, stop.limit(), "wrong stop");
+                eq(true, budget.workRejected(), "unaccounted stop");
+            }
+            eq(false, check.accepted(), "interrupted guard published an unverified word");
         }
         eq(0L, budget.reservedBytes(), "limited startup guard leaked");
     }

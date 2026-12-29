@@ -177,6 +177,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
     private CatalystPolicy catalystPolicy = CatalystPolicy.STOCK;
     private boolean requestTrial, independentSupply;
     private PlanReuseVerification<K> reuseVerification;
+    private PlanReuseVerification.Race replayRace;
     private boolean startedWork;
 
     private void requireConfigurable() {
@@ -186,7 +187,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
     private final java.util.concurrent.atomic.AtomicBoolean registeredSearch = new java.util.concurrent.atomic.AtomicBoolean();
 
     /**
-     * Recheck one prior complete execution witness before searching. The caller
+     * Recheck one prior complete execution witness. The caller
      * must retain the actual program, not just counts; failed proposals never
      * become cached conclusions. Recipe bindings and current request obligations
      * are checked again, and an accepted plan carries no old optimality claim.
@@ -194,7 +195,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
     public GraphPlanningWork<K> reuseCandidate(GraphPlan<K> previous) {
         requireConfigurable();
         if (graphMode == GraphMode.ACYCLIC) return this;
-        if (reuseVerification != null) reuseVerification.close();
+        dropReplay();
         reuseVerification = previous == null ? null : new PlanReuseVerification<>(previous, compiler, target, amount,
                 stock, external, requiredSeeds, preserve, forceCraft, budget, started, excluded);
         return this;
@@ -418,7 +419,10 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
     }
 
     private boolean step(PlanningScheduler.Slice slice, PlanningCostTrace.Scope costs) {
-        if (programs != null && !programs.primary(slice, !searchDone)) return false;
+        if (programs != null) {
+            budget.checkCancellation();
+            if (!programs.primary(slice, !searchDone)) return false;
+        }
         if (!searchDone) {
             long dispatch = programs == null ? 0 : budget.serviceTicks();
             searchDone = drive(slice, costs);
@@ -442,6 +446,19 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
 
     private boolean drive(PlanningScheduler.Slice slice, PlanningCostTrace.Scope costs) {
         startedWork = true;
+        if (reuseVerification != null && domainPrepared && result == null && waitingFor() == null) {
+            if (replayRace == null && !reuseVerification.expanded()) return stepReuseVerification();
+            var current = latest().plan();
+            if (originalProofComplete() || current != null && current.feasible()) dropReplay();
+            else {
+                if (replayRace == null) replayRace = new PlanReuseVerification.Race(budget, this::dropReplay);
+                return replayRace.step(this::stepReuseVerification, () -> driveSearch(slice, costs));
+            }
+        }
+        return driveSearch(slice, costs);
+    }
+
+    private boolean driveSearch(PlanningScheduler.Slice slice, PlanningCostTrace.Scope costs) {
         var observation = phase == 4 ? candidateObservation : null;
         long validationWork = observation == null ? 0 : budget.threadTicks();
         long validationNanos = observation == null ? 0 : System.nanoTime();
@@ -459,10 +476,6 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
                 return false;
             }
             if (result != null) return finishResult();
-            if (reuseVerification != null) {
-                if (!stepReuseVerification()) return false;
-                if (result != null) return true;
-            }
             return dispatch(slice, costs);
         } catch (PlanningBudget.Exhausted limit) {
             if (limit.limit() == PlanningBudget.Limit.MEMORY_LIMIT && stockTrial != null) {
@@ -1581,16 +1594,21 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         return result != null && finishResult();
     }
 
-    private boolean stepReuseVerification() {
-        if (!reuseVerification.step()) return false;
-        GraphPlan<K> reused = reuseVerification.result();
-        reuseVerification.close();
+    private void dropReplay() {
+        if (reuseVerification != null) reuseVerification.close();
         reuseVerification = null;
-        if (reused != null) {
-            result = approve(reused);
-            budget.phase(PlanningBudget.Phase.COMPLETE);
-            phase = 8;
-        }
+        replayRace = null;
+    }
+
+    private boolean stepReuseVerification() {
+        budget.dispatch();
+        if (!reuseVerification.step()) return false;
+        var reused = reuseVerification.result();
+        dropReplay();
+        if (reused == null) return false;
+        result = approve(reused);
+        budget.phase(PlanningBudget.Phase.COMPLETE);
+        phase = 8;
         return true;
     }
 
@@ -3503,8 +3521,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         previewSelection = null;
         finishSharedCounts();
         abandonFinalProduction();
-        if (reuseVerification != null) reuseVerification.close();
-        reuseVerification = null;
+        dropReplay();
         if (domainCompilation != null) domainCompilation.close();
         domainCompilation = null;
         if (registeredSearch.compareAndSet(true, false)) searchOwner.searchClosed();

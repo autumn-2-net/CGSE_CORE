@@ -267,21 +267,25 @@ public final class GraphCompiler<K> {
 
     /** Derived search catalogs keep their parent's scope and physical verification model. */
     GraphCompiler(List<GraphRecipe<K>> catalog, GraphMode mode, List<GraphRecipe<K>> verificationCatalog) {
-        this.catalog = new GraphRecipeCatalog<>(catalog);
-        this.mode = java.util.Objects.requireNonNull(mode);
-        this.verificationCatalog = verificationCatalog == null ? this.catalog : verificationCatalog;
-        this.producers = new LinkedHashMap<>();
-        Set<String> ids = new HashSet<>();
-        for (GraphRecipe<K> recipe : this.catalog) {
-            if (!ids.add(recipe.id())) throw new IllegalArgumentException("Duplicate recipe ID: " + recipe.id());
-            for (K output : recipe.executionOutputs().keySet()) producers.computeIfAbsent(output, key -> new ArrayList<>()).add(recipe);
-        }
-        producers.replaceAll((key, values) -> List.copyOf(values));
-        this.catalog.producerIndex(producers);
+        this(indexed(catalog), null, mode, verificationCatalog);
     }
 
+    private static <K> GraphRecipeCatalog<K> indexed(List<GraphRecipe<K>> input) {
+        var recipes = List.copyOf(input);
+        Map<K, List<GraphRecipe<K>>> physical = new LinkedHashMap<>();
+        Set<String> ids = new HashSet<>();
+        for (var recipe : recipes) {
+            if (!ids.add(recipe.id())) throw new IllegalArgumentException("Duplicate recipe ID: " + recipe.id());
+            for (K output : recipe.executionOutputs().keySet())
+                physical.computeIfAbsent(output, key -> new ArrayList<>()).add(recipe);
+        }
+        physical.replaceAll((key, values) -> List.copyOf(values));
+        return new GraphRecipeCatalog<>(recipes, physical);
+    }
+
+    /** Source preferences need not cover all of the physical catalog. */
     GraphCompiler(List<GraphRecipe<K>> catalog, Map<K, List<GraphRecipe<K>>> producers) {
-        this(catalog, producers, GraphMode.FULL, null);
+        this(indexed(catalog), producers, GraphMode.FULL, null);
     }
 
     GraphCompiler(List<GraphRecipe<K>> catalog, Map<K, List<GraphRecipe<K>>> producers,
@@ -289,14 +293,14 @@ public final class GraphCompiler<K> {
         this(catalog, producers, GraphMode.ACYCLIC, verificationCatalog);
     }
 
-    /** Borrow an already frozen producer index without rebuilding it. */
+    /** Borrow a source ordering. Only a pre-indexed immutable catalog
+     * can also vouch for physical provider membership. */
     GraphCompiler(List<GraphRecipe<K>> catalog, Map<K, List<GraphRecipe<K>>> producers,
                   GraphMode mode, List<GraphRecipe<K>> verificationCatalog) {
-        this.catalog = new GraphRecipeCatalog<>(catalog);
-        this.producers = producers;
+        this.catalog = catalog instanceof GraphRecipeCatalog<K> indexed ? indexed : new GraphRecipeCatalog<>(catalog, null);
+        this.producers = producers != null ? producers : java.util.Objects.requireNonNull(this.catalog.producerIndex());
         this.mode = java.util.Objects.requireNonNull(mode);
         this.verificationCatalog = verificationCatalog == null ? this.catalog : verificationCatalog;
-        this.catalog.producerIndex(producers);
     }
 
     public GraphMode mode() { return mode; }

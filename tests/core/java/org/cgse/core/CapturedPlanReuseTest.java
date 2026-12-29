@@ -225,13 +225,20 @@ public final class CapturedPlanReuseTest {
         var catalog = new CapturedCatalog<>(List.of(entry));
         var stock = Map.of("ore", 1L);
         var proposal = word(bind(entry, 0), stock, false);
-        var tiny = new PlanningBudget(0, 150, MEMORY, () -> false, System::nanoTime);
-        try (var work = catalog.begin("out", 1, stock, false, true, tiny).reuseCandidate(proposal)) {
-            while (!tiny.diagnostics().contains("plan_reuse")) check(!work.step(), "premature tiny answer");
-            check(tiny.diagnostics().contains("local_work_limit") && tiny.searchWork() == 0 && work.latest().plan() == null,
-                    "tiny ledger charged");
+        for (long limit : List.of(1L, 150L)) {
+            var tiny = new PlanningBudget(0, limit, MEMORY, () -> false, System::nanoTime);
+            var task = catalog.begin("out", 1, stock, false, true, tiny).reuseCandidate(proposal);
+            var answer = PlanRetention.solve(task, tiny).plan();
+            if (limit == 1) {
+                check(tiny.workRejected() && !answer.feasible() && task.latest().plan() == null &&
+                        !task.latest().originalInfeasible(), "unverified reuse verdict " + answer.result());
+            } else {
+                check(answer.feasible() && answer.initialExact().equals(proposal.initialExact()) &&
+                        tiny.searchWork() > 0 && !tiny.workRejected(), "unfunded reuse " + answer.result());
+                PlanVerifier.verifyRuntimeInventory(answer);
+            }
+            check(tiny.reservedBytes() == 0, "tiny ownership");
         }
-        check(tiny.reservedBytes() == 0, "tiny ownership");
         var cancelled = new AtomicBoolean();
         var budget = new PlanningBudget(0, WORK, MEMORY, cancelled::get, System::nanoTime);
         try (var work = catalog.begin("out", 1, stock, false, true, budget).reuseCandidate(proposal)) {
@@ -277,7 +284,7 @@ public final class CapturedPlanReuseTest {
         var trial = catalog.begin("out", 1, Map.of("ore", 1000L), false, true, shortBudget).reuseCandidate(repeated);
         var solved = PlanRetention.solve(trial, shortBudget).plan();
         check(!accepted(shortBudget) && solved.feasible() && solved.initialExact().equals(Map.of("ore", BigInteger.ONE)) &&
-                shortBudget.diagnostics().contains("local_work_limit") && shortBudget.reservedBytes() == 0,
+                shortBudget.reservedBytes() == 0,
                 "optional replay consumed normal solve " + shortBudget.diagnostics());
     }
 

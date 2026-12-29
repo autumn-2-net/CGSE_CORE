@@ -7,12 +7,7 @@ import java.util.*;
 
 /** Count and output statistics are not a production prerequisite if net delivery covers the order. */
 public final class ReplayBoundaryTest {
-    private static Object field(Object obj, String name) throws Exception {
-        var f = obj.getClass().getDeclaredField(name);
-        f.setAccessible(true);
-        return f.get(obj);
-    }
-    private static long run(int length, boolean next, boolean force, boolean preserve, long limit,
+    private static long run(int length, boolean force, boolean preserve, long limit,
                             boolean success) throws Exception {
         var recipes = new LinkedHashMap<String, GraphRecipe<String>>();
         List<PlanStep> steps = new ArrayList<>();
@@ -28,20 +23,23 @@ public final class ReplayBoundaryTest {
         var plan = new GraphPlan<>("G", 1, preserve, new PlanStep.Sequence(steps), recipes, stock, Map.of(), Map.of(),
                 GraphPlan.Result.FEASIBLE, 0, 0);
         RefillWordPruningTest.literalVerify(plan, stock, Set.of());
-        var b = new PlanningBudget(0, limit, 4_000_000, 8192, 64L << 20,() -> false, System::nanoTime, next);
+        var b = new PlanningBudget(0, limit, 4_000_000, 8192, 64L << 20, () -> false, System::nanoTime);
         var c = new GraphCompiler<>(List.copyOf(recipes.values()));
         var owner = new GraphPlanningWork<>(c, "G", 1, stock, preserve, force, b).reuseCandidate(plan);
         try {
             long paid = -1;
-            while (!owner.step()) {
-                Object replay = field(owner, "reuseVerification");
-                if (replay == null) continue;
-                Object checking = field(replay, "verification");
-                if (!preserve && checking != null && paid  == -1 && (int)field(checking, "phase") >= 2)
+            do {
+                boolean done = owner.step();
+                var issued = owner.latest().plan();
+                if (paid < 0 && issued != null) {
+                    if (!issued.feasible() || issued.steps() != plan.steps())
+                        throw new AssertionError("wrong first proposal " + issued.result());
                     paid = b.searchWork();
-            }
+                }
+                if (done) break;
+            } while (true);
             var answer = owner.result();
-            if (paid < 0) paid = b.searchWork();
+            if (success != (paid >= 0)) throw new AssertionError("incorrect publication boundary " + paid);
             if (answer.feasible() != success || !success && answer.result() != GraphPlan.Result.SEARCH_LIMIT)
                 throw new AssertionError("replay handoff " + answer.result());
             if (success) {
@@ -56,17 +54,17 @@ public final class ReplayBoundaryTest {
                 throw new AssertionError("leaked replay");
         }
     }
+
     public static void main(String[] args) throws Exception {
-        for (boolean next : new boolean[]{true, false}) {
-            for (boolean force : new boolean[]{true, false}) {
-                for (boolean preserve : new boolean[]{true, false}) {
-                    for (int count : new int[]{1, 51, 173}) {
-                        long paid = run(count, next, force, preserve, 4_000_000, true);
-                        if (paid <= 1) throw new AssertionError("missing paid boundary");
-                        run(count, next, force, preserve, paid - 1, false);
-                        run(count, next, force, preserve, paid, true);
-                    }
-                }
+        for (int count : List.of(1, 51, 173)) for (boolean preserve : List.of(true, false)) {
+            long ordinary = 0;
+            for (boolean force : List.of(false, true)) {
+                long paid = run(count, force, preserve, 4_000_000, true);
+                if (paid <= 1) throw new AssertionError("missing paid boundary");
+                if (!force) ordinary = paid;
+                else if (paid != ordinary) throw new AssertionError("charged gross recount for net delivery");
+                run(count, force, preserve, paid - 1, false);
+                run(count, force, preserve, paid, true);
             }
         }
     }

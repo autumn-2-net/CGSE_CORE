@@ -15,7 +15,6 @@ public final class ReusePhysicalReceiptTest {
 
     private static void run(String test) {
         boolean returned = test.startsWith("gross"), changed = test.startsWith("binding");
-        boolean next = test.endsWith("Next");
         var old = recipe(returned, "old");
         var stock = returned ? Map.of("R",1L,"T",1L) : Map.of("R",1L);
         var input = new GraphPlan<>("T",2,false,new PlanStep.Batch("P",1),Map.of("P",old),
@@ -29,7 +28,7 @@ public final class ReusePhysicalReceiptTest {
         var lanes = previous.executionDependencies();
         var counts = previous.patternTimesExact();
         var compiler = new GraphCompiler<>(List.of(changed ? recipe(false, "new") : old));
-        var budget = new PlanningBudget(0,1_000_000,1_000_000,8192,64L << 20, () -> false,System::nanoTime,next);
+        var budget = new PlanningBudget(0,1_000_000,1_000_000,8192,64L << 20, () -> false,System::nanoTime);
         var work = new GraphPlanningWork<>(compiler, "T", 2, stock, false, true, budget).reuseCandidate(previous);
         try {
             while (!work.step()) {}
@@ -63,7 +62,7 @@ public final class ReusePhysicalReceiptTest {
     }
 
     public static void main(String[] args) {
-        if (args.length==0) args = new String[]{"net", "gross", "binding", "netNext", "grossNext", "bindingNext"};
+        if (args.length==0) args = new String[]{"net", "gross", "binding"};
         for (String test : args) run(test);
     }
 }

@@ -321,6 +321,7 @@ public final class CapturedCatalog<K> {
         private GraphPlan<K> reuseCandidate;
         private boolean allowRebind;
         private CapturedPlanReuse<K> replay;
+        private PlanReuseVerification.Race replayRace;
         private boolean inventoryProof;
         private CapturedCertification<K> certification;
         // One release publishes the exact word, its bindings, and the bounds
@@ -568,19 +569,42 @@ public final class CapturedCatalog<K> {
                 else finishUnchecked(empty(GraphPlan.Result.UNKNOWN), GraphPlan.Result.UNKNOWN);
                 return result != null;
             }
-            if (replay != null) {
-                if (!replay.step()) return false;
-                var checked = replay.result();
-                if (checked != null) coverage = new Coverage(++revision, replay.domains(), false);
-                replay.close();
-                replay = null;
-                // A failed proposal leaves discovery and all domain cursors untouched.
-                if (checked == null) return false;
-                allocationView = true;
-                finishUnchecked(checked, GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL);
-                budget.exportProof(sink -> sink.markIncomplete());
-                return true;
+            if (replay != null && waitingFor() == null) {
+                if (replayRace == null && !replay.expanded()) return replayOne();
+                var current = latest().plan();
+                if (inventoryProof || current != null && current.feasible()) dropReplay();
+                else {
+                    if (replayRace == null) replayRace = new PlanReuseVerification.Race(budget, this::dropReplay);
+                    return replayRace.step(this::replayOne, () -> searchOne(slice));
+                }
             }
+            return searchOne(slice);
+        }
+
+        private void dropReplay() {
+            if (replay != null) replay.close();
+            replay = null;
+            replayRace = null;
+        }
+
+        private boolean replayOne() {
+            if (!replay.step()) return false;
+            var checked = replay.result();
+            if (checked != null) {
+                coverage = new Coverage(++revision, replay.domains(), false);
+                // Prior bounds concern the other physical word.
+                publication = null;
+            }
+            dropReplay();
+            // A rejected proposal has no bearing on discovery or proof scope.
+            if (checked == null) return false;
+            allocationView = true;
+            finishUnchecked(checked, GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL);
+            budget.exportProof(sink -> sink.markIncomplete());
+            return true;
+        }
+
+        private boolean searchOne(PlanningScheduler.Slice slice) {
             if (phase != 3) budget.phase(PlanningBudget.Phase.BUILD);
             if (phase == 13) {
                 if (symbolic.supportChecks != null) symbolic.checkSupport();
@@ -2296,8 +2320,7 @@ public final class CapturedCatalog<K> {
             if (closed) return;
             closed = true;
             reuseCandidate = null;
-            if (replay != null) replay.close();
-            replay = null;
+            dropReplay();
             if (certification != null) certification.close();
             certification = null;
             if (solving != null) solving.close();

@@ -30,6 +30,13 @@ public final class SummaryComputation<K> implements AutoCloseable {
 
     private boolean ordered = true;
 
+    /** A scheduling signal only. Inline batches fit a single pass over
+     * the bindings. A nested fold or repeated visits may be larger. */
+    boolean expanded() {
+        return stack.size() > 1 || !stack.isEmpty() && stack.peek().step instanceof PlanStep.Sequence sequence &&
+                sequence.children().size() > recipes.size();
+    }
+
     /** Live fold depth for the owning candidate's workspace estimate. */
     int activeFrames() {
         return stack.size();

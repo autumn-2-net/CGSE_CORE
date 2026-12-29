@@ -25,6 +25,8 @@ public final class PlanReuseTest {
         executionOrder();
         scopedRequest();
         cancellationAndMemory();
+        competingReplay();
+        physicalIndex();
         concurrentRefreshes();
         System.out.println("PlanReuseTest: PASS");
     }
@@ -162,11 +164,31 @@ public final class PlanReuseTest {
         for (int at = 0; at < 180; at++) {
             var checks = new AtomicInteger();
             int cutoff = at;
-            var b = new PlanningBudget(0, 100_000, 1L << 20, () -> checks.incrementAndGet() > cutoff, System::nanoTime);
+            var b = new PlanningBudget(0, 100_000, 1L << 20,
+                    () -> checks.incrementAndGet() > cutoff, System::nanoTime);
+            var work = new GraphPlanningWork<>(COMPILER, "product", 8, STOCK, true, true, b)
+                    .catalysts(CatalystPolicy.MINIMAL).reuseCandidate(PLAN);
+            GraphPlan<String> issued = null;
             try {
-                run(COMPILER, PLAN, "product", 8, STOCK, Set.of(), Map.of(), true, true, b);
+                while (!work.step()) issued = work.latest().plan();
+                check(work.result().feasible(), "lost verified replay");
             } catch (CancellationException expected) {
-                check(!accepted(b), "cancelled verification must not publish candidate");
+                // Cancellation can also arrive during optional work *after*
+                // publication. A paid plan remains readable, no new one can appear.
+                var retained = work.latest().plan();
+                if (retained != null) {
+                    check(accepted(b) && retained.steps() == PLAN.steps(), "published an unverified proposal");
+                    PlanVerifier.verify(retained);
+                }
+                check(issued == null || PlanRetention.sameWitness(issued, retained), "lost paid answer");
+                try {
+                    work.step();
+                    throw new AssertionError("resumed after cancellation");
+                } catch (CancellationException stopped) {
+                    check(work.latest().plan() == retained, "cancelled continuation published a new answer");
+                }
+            } finally {
+                work.close();
             }
             check(b.reservedBytes() == 0 && COMPILER.cacheMetrics().activeSearches() == 0, "cancellation releases all state");
         }
@@ -178,6 +200,66 @@ public final class PlanReuseTest {
                 check(expected.limit() == PlanningBudget.Limit.MEMORY_LIMIT, "expected memory exit");
             }
             check(b.reservedBytes() == 0, "low-memory validation must not leak");
+        }
+    }
+
+    private static void competingReplay() throws Exception {
+        // The immutable catalog has many unrelated physical providers.
+        // Only the selected bindings need checking for a positive replay.
+        var all = new ArrayList<GraphRecipe<String>>();
+        for (int i = 0; i < 4096; i++) all.add(recipe("noise-" + i, Map.of("fuel", 1L), Map.of("other", 1L)));
+        all.add(MAKE);
+        all.add(GROW);
+        var built = new CatalogIndex<>(all);
+        var startup = budget();
+        while (!built.step(startup)) {}
+        long paid = startup.compilationWork();
+        var indexed = built.result();
+        check(built.step(startup) && built.result() == indexed && paid == startup.compilationWork(),
+                "rebuilt a frozen producer index");
+        for (var large : List.of(new GraphCompiler<>(all), indexed)) {
+            var warm = new PlanningBudget(0, 512, 64L << 20, () -> false, System::nanoTime);
+            var same = run(large, PLAN, "product", 8, STOCK, Set.of(), Map.of(), true, true, warm);
+            check(same.feasible() && same.steps() == PLAN.steps() && accepted(warm) && warm.compilationWork() == 0,
+                    "replayed unrelated providers " + warm.diagnostics());
+        }
+
+        var single = new GraphCompiler<>(List.of(MAKE));
+        PlanStep batch = new PlanStep.Batch(MAKE.id(), 1);
+        var repeated = new PlanStep.Sequence(java.util.Collections.nCopies(1000, batch));
+        for (var steps : List.of(repeated, new PlanStep.Sequence(List.of(new PlanStep.Repeat(repeated, 1))))) {
+            var stock = Map.of("seed", 1000L);
+            var prior = new GraphPlan<>("product", 1, false, steps, Map.of("make", MAKE), stock, Map.of(), Map.of(),
+                    GraphPlan.Result.FEASIBLE, 0, 0);
+            PlanVerifier.verify(prior);
+            for (int workers : List.of(1, 2)) {
+                var b = new PlanningBudget(0, 512, 64L << 20, () -> false, System::nanoTime);
+                var work = new GraphPlanningWork<>(single, "product", 1, stock, false, true, b).reuseCandidate(prior);
+                try (var scheduler = new PlanningScheduler(workers, 2, 1, 1_000_000_000L)) {
+                    var plan = scheduler.submit(work, b).get(10, TimeUnit.SECONDS);
+                    check(plan.feasible() && plan.initialExact().equals(Map.of("seed", BigInteger.ONE))
+                            && !accepted(b) && !b.workRejected(), "expanded replay monopolized order " + b.diagnostics());
+                    PlanVerifier.verifyRuntimeInventory(plan);
+                }
+                check(b.reservedBytes() == 0 && single.cacheMetrics().activeSearches() == 0, "parked replay leaked");
+            }
+        }
+    }
+
+    private static void physicalIndex() {
+        var changed = new GraphRecipe<>("make", "different", MAKE.slots(), MAKE.outputs());
+        var actual = List.of(GROW, changed);
+        var stale = Map.of("seed", List.of(GROW), "product", List.of(MAKE));
+        var control = new GraphCompiler<>(List.of(GROW, MAKE), Map.of());
+        for (var c : List.of(control, new GraphCompiler<>(actual, stale),
+                new GraphCompiler<>(actual, stale, GraphMode.FULL, actual))) {
+            var b = budget();
+            try (var replay = new PlanReuseVerification<>(PLAN, c, "product", 8, STOCK, Set.of(), Map.of(),
+                    true, true, b, 0)) {
+                while (!replay.step()) {}
+                check((replay.result() != null) == (c == control), "source priorities supplied physical membership");
+            }
+            check(b.reservedBytes() == 0, "producer probe leaked");
         }
     }
 
