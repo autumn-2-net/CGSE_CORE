@@ -1220,8 +1220,7 @@ final class CountMeetInMiddle implements CountContinuation.WithProof {
         // Leave cheap first witnesses on the original path. Pay for an index
         // only after repeated scans cover the linear tree and correlation sample.
         // Spatial refinement has its own admission based on actual query work.
-        int dimensions = goalHigh.length;
-        return ranged.length * (2L * dimensions + 12) + 16L * dimensions * dimensions + 64L * dimensions;
+        return CountRangeIndex.buildCost(ranged.length, goalHigh.length);
     }
 
     private void beginRange() {

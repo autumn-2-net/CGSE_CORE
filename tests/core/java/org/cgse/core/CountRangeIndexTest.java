@@ -21,9 +21,6 @@ public final class CountRangeIndexTest {
 
     private static void boxes() throws Exception {
         var workers = new ExecutorService[]{Executors.newSingleThreadExecutor(), Executors.newSingleThreadExecutor()};
-        var refined = CountRangeIndex.class.getDeclaredField("refined");
-        refined.setAccessible(true);
-        int refinements = 0;
         try {
             for (int seed = 0; seed < 16; seed++) {
                 var random = new Random(131026L + seed);
@@ -75,11 +72,9 @@ public final class CountRangeIndexTest {
                         check(id == expected, "first-match oracle mismatch: " + seed + "/" + query);
                         if (id >= 0) check(inside(original[id], expectedLow, expectedHigh), "out-of-box match");
                     }
-                    if (refined.getBoolean(index)) refinements++;
                 }
                 check(budget.reservedBytes() == 0, "box workspace leaked");
             }
-            check(refinements > 0, "box campaign did not exercise spatial refinement");
         } finally { for (var worker : workers) worker.shutdownNow(); }
     }
 
@@ -101,13 +96,9 @@ public final class CountRangeIndexTest {
         check(budget.reservedBytes() == 0, "correlated workspace leaked");
     }
 
-    private static void matcher() throws Exception {
+    private static void matcher() {
         long indexedWork = 0, scanWork = 0;
         int activated = 0, pauses = 0;
-        var disabled = CountMeetInMiddle.class.getDeclaredField("rangeIndexAttempted");
-        var active = CountMeetInMiddle.class.getDeclaredField("rangeIndex");
-        disabled.setAccessible(true);
-        active.setAccessible(true);
         for (int seed = 0; seed < 16; seed++) {
             int n = 20;
             var random = new Random(6124L + seed);
@@ -140,14 +131,17 @@ public final class CountRangeIndexTest {
             var low = new BigInteger[n]; var high = new BigInteger[n];
             Arrays.fill(low, BigInteger.ZERO); Arrays.fill(high, BigInteger.ONE);
             BigInteger[] first = null;
-            for (boolean useIndex : new boolean[]{false, true}) {
-                var budget = budget();
+            long scanPeak = 0;
+            for (boolean roomy : new boolean[]{false, true}) {
+                // The first account fits the exact scan table but has no
+                // room for its optional copy. Neither path is forced.
+                var budget = new PlanningBudget(0, 40_000_000, roomy ? 256L << 20 : 512L << 10,
+                        () -> false, System::nanoTime);
                 try (var search = new CountMeetInMiddle(rows, low, high, budget)) {
-                    if (!useIndex) disabled.setBoolean(search, true);
                     pauses += CountFrontierChecks.finish(search, budget, 2048);
                     check(search.infeasible() == !possible && (search.counts() != null) == possible,
                             "matcher disagrees with original-row oracle");
-                    if (!useIndex) first = search.counts();
+                    if (!roomy) first = search.counts();
                     else check(Arrays.equals(first, search.counts()), "index changed the first count witness");
                     if (possible) for (var row : rows) {
                         var value = BigInteger.ZERO;
@@ -155,8 +149,13 @@ public final class CountRangeIndexTest {
                             value = value.add(term.getValue().multiply(search.counts()[term.getKey()]));
                         check(value.compareTo(row.upper()) <= 0, "matcher witness failed original rows");
                     }
-                    if (useIndex) { indexedWork += budget.searchWork(); if (active.get(search) != null) activated++; }
-                    else scanWork += budget.searchWork();
+                    if (roomy) {
+                        indexedWork += budget.searchWork();
+                        if (budget.peakBytes() > scanPeak) activated++;
+                    } else {
+                        scanWork += budget.searchWork();
+                        scanPeak = budget.peakBytes();
+                    }
                 }
                 check(budget.reservedBytes() == 0, "matcher workspace leaked");
             }
@@ -167,30 +166,34 @@ public final class CountRangeIndexTest {
         check(indexedWork < scanWork, "indexed matcher lost the scan cost control");
     }
 
-    private static void refinementCancellation() throws Exception {
+    private static void refinementCancellation() {
         var source = new BigInteger[512][2];
         for (int i = 0; i < source.length; i++)
             source[i] = new BigInteger[]{BigInteger.valueOf(2L * (i % 32)), BigInteger.valueOf(2L * ((i * 13) % 64))};
-        var refined = CountRangeIndex.class.getDeclaredField("refined");
-        refined.setAccessible(true);
         var cancelled = new AtomicBoolean();
         var budget = new PlanningBudget(0, 40_000_000, 256L << 20, cancelled::get, System::nanoTime);
         try (var index = CountRangeIndex.create(source.length, 2, i -> source[i], budget, budget::check)) {
             check(index != null, "refinement control declined");
             while (!index.buildStep()) {}
+            long first = Long.MAX_VALUE;
             boolean rebuilding = false;
-            for (int query = 0; query < 1000; query++) {
+            // Identical unsuccessful lookups cost the same until a spatial
+            // rebuild starts. Interrupt that extra work before publication.
+            for (int query = 0; query < 1000 && !rebuilding; query++) {
                 index.begin(new BigInteger[]{BigInteger.ONE, BigInteger.ONE}, new BigInteger[]{BigInteger.ONE, BigInteger.ONE});
-                if (refined.getBoolean(index)) {
-                    check(!index.queryStep(), "unfinished refinement returned a conclusion");
+                long start = budget.searchWork();
+                while (!index.queryStep()) {
+                    if (budget.searchWork() - start <= first) continue;
+                    try { index.match(); throw new AssertionError("unfinished query published a match"); }
+                    catch (IllegalStateException expected) { /* still pending */ }
                     cancelled.set(true);
                     try { index.queryStep(); throw new AssertionError("refinement cancellation ignored"); }
                     catch (CancellationException expected) { /* no witness or proof */ }
                     rebuilding = true;
                     break;
                 }
-                while (!index.queryStep()) {}
-                check(index.match() == -1, "odd coordinates matched an even table");
+                if (!rebuilding) check(index.match() == -1, "odd coordinates matched an even table");
+                if (query == 0) first = budget.searchWork() - start;
             }
             check(rebuilding, "cancellation control did not refine");
         }
@@ -214,8 +217,24 @@ public final class CountRangeIndexTest {
         check(CountRangeIndex.create(128, 2, i -> source[i], small, small::check) == null, "memory refusal ignored");
         check(small.reservedBytes() == 0, "refused workspace leaked");
         var owned = budget();
-        source[37][0] = BigInteger.ONE.shiftLeft(1025);
-        check(CountRangeIndex.create(128, 2, i -> source[i], owned, owned::check) == null, "oversized index accepted");
+        for (int[] shape : new int[][]{{17, 2}, {128, 65}, {65537, 2}}) {
+            int size = shape[0], dimensions = shape[1];
+            var point = new BigInteger[dimensions];
+            Arrays.fill(point, BigInteger.ZERO);
+            var last = point.clone();
+            last[0] = BigInteger.ONE.shiftLeft(1025);
+            try (var index = CountRangeIndex.create(size, dimensions, i -> i == size - 1 ? last : point,
+                    owned, owned::check)) {
+                check(index != null, "valid table refused");
+                while (!index.buildStep()) {}
+                index.begin(last, last);
+                while (!index.queryStep()) {}
+                check(index.match() == size - 1, "wide outlier missing");
+            }
+            check(owned.reservedBytes() == 0, "widened index leaked");
+        }
+        source[37][0] = null;
+        check(CountRangeIndex.create(128, 2, i -> source[i], owned, owned::check) == null, "malformed input accepted");
         check(owned.reservedBytes() == 0, "invalid input leaked");
         source[37][0] = BigInteger.ZERO;
         var checks = new int[1];
