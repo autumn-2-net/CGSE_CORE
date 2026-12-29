@@ -1083,6 +1083,33 @@
       "migration": "Use measured journal capacity, original coefficient sizes, all ten proof families, file locks and mixed replay. Keep the 500 randomized derivations from seed 610037 while avoiding reflection on counters and the retired induction encoder.",
       "source_artifact_sha256": "acabc5c483212b776cbc96f1990c392a0f17eca86e669aa58c86679b3259a6df",
       "original_sha256_lf": "af66cd0cbbfcf832778b9689c2e7cc9bb5b462e4f292eff80d1d583033a51d75"
+    },
+    {
+      "id": "GomoryOracle-f68ec895a4ce",
+      "original_path": "probes/java/algorithm-review-20260928/GomoryOracle-f68ec895a4ce/GomoryOracle.java",
+      "replacement": "core/java/org/cgse/core/HistoricalGomoryTest.java",
+      "class": "org.cgse.core.HistoricalGomoryTest",
+      "migration": "Keep the 2000 seeded signed tableaux and exhaustive 5-valued integer points, with original-scope replay of each delivered cut.",
+      "source_artifact_sha256": "f68ec895a4ce2e6d760f7962e2b16c17c09bd8790768d417ec3718ecabadeeb6",
+      "original_sha256_lf": "7b6db44a68bc07734ba880fba1fdd94cf1fa169b3541c5219e0df81975471fa2"
+    },
+    {
+      "id": "GomorySafetyProbe-8e0827def0c8",
+      "original_path": "probes/java/solver-hardcases-20261003/GomorySafetyProbe-8e0827def0c8/GomorySafetyProbe.java",
+      "replacement": "core/java/org/cgse/core/HistoricalGomoryTest.java",
+      "class": "org.cgse.core.HistoricalGomoryTest",
+      "migration": "Keep 1200 seeded 64-column programs, all 64 assignments to the unfixed binary columns and the cancellation sweep. Exercise retained sparse substitution and independently replay every delivered cut.",
+      "source_artifact_sha256": "8e0827def0c8b8f05087baece14bd9ad42f1ea21d082bae773c57e0bb1b2dab0",
+      "original_sha256_lf": "e39731ab796cbcee1220dad36ea7d42883ab57061444c7f55397c95048ca5ca9"
+    },
+    {
+      "id": "GomoryScaledProbe-68629cb6e2fe",
+      "original_path": "probes/java/solver-hardcases-20261003/GomoryScaledProbe-68629cb6e2fe/GomoryScaledProbe.java",
+      "replacement": "core/java/org/cgse/core/HistoricalGomoryTest.java",
+      "class": "org.cgse.core.HistoricalGomoryTest",
+      "migration": "Retain 100 seed pairs with scaling by 1 and 10^35. Exercise direct and revised bases, independently check the integer points and replay the certificates.",
+      "source_artifact_sha256": "68629cb6e2fe4dd03a5126d44c63ce94bdfe5189fd4294501917f8de11bf5abd",
+      "original_sha256_lf": "26cba238a7335d87d4f4a54c27dbc0b0b7e8dd2dd5c56884f441104fb9edc83a"
     }
   ]
 }

@@ -111,7 +111,8 @@ final class IntegerCountBranch<K> implements AutoCloseable {
     boolean deferredVisit;
     CountDecisionDiagram diagram;
     CountObbt obbt;
-    boolean gomoryTried;
+    private CountGomory gomory;
+    private boolean gomoryTried, gomoryAfterRepair;
     Boolean feedbackRegion;
     boolean obbtTried;
     ExactRational[] obbtPoint;
@@ -591,6 +592,19 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             else dispatchCompiledStrategies();
             return;
         }
+        if (gomory != null) {
+            if (!gomory.step()) return;
+            var cut = gomory.cut();
+            gomory.close();
+            gomory = null;
+            if (cut != null) acceptCuts(List.of(cut));
+            else if (gomoryAfterRepair) {
+                var point = coverPoint;
+                coverPoint = null;
+                branchPoint(point);
+            } else acceptCuts(List.of());
+            return;
+        }
         if (covering != null) {
             if (!covering.step()) return;
             var cuts = covering.cuts();
@@ -980,6 +994,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
         }
         if (sharedBasis != null) sharedBasis.close();
         sharedBasis = linear.takeBasis();
+        gomoryTried = false;
         if (sharedHint != null) sharedHint.close();
         sharedHint = linear.takeHint();
         sharedBasisOriginal = !reducedLinear;
@@ -1021,7 +1036,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
         if (viewStage != AfterView.NONE) return "count_views";
         if (congruence != null) return "count_congruence";
         if (rowBalance != null) return "count_row_balance";
-        if (covering != null || cliques != null || rounding != null || zeroHalf != null) return "count_cuts";
+        if (covering != null || cliques != null || rounding != null || zeroHalf != null || gomory != null) return "count_cuts";
         if (neighborhood != null) return "count_heuristics";
         if (branchProbe != null) return "count_probing";
         if (probing != null) return "count_probing";
@@ -1066,14 +1081,24 @@ final class IntegerCountBranch<K> implements AutoCloseable {
         branchPoint(point);
     }
 
+    private void beginGomory(ExactRational[] point, boolean afterRepair) {
+        // A failed separation has visited this basis as completely as a
+        // successful one. Only a new optimum can supply a fresh tableau.
+        gomoryTried = true;
+        gomoryAfterRepair = afterRepair;
+        coverPoint = point;
+        var local = reducedLinear ? Arrays.stream(reduction.representatives())
+                .mapToObj(i -> point[i]).toArray(ExactRational[]::new) : point;
+        gomory = new CountGomory(sharedBasis, local, budget);
+    }
+
     private void acceptCuts(List<ExactLinearProgram.Constraint> cuts) {
-        // Separate finite allocations early and defer open domains until after repair.
-        // Keep the original LP point as a separate, resumable repair view.
-        if (cuts.isEmpty() && !gomoryTried && sharedBasis != null && current.isEmpty() && !repairExhausted &&
-                finiteLinear) {
-            ExactRational[] local = reducedLinear ? Arrays.stream(reduction.representatives()).mapToObj(i -> coverPoint[i]).toArray(ExactRational[]::new) : coverPoint;
-            cuts = CountGomory.separate(sharedBasis, local, budget);
-            if (!cuts.isEmpty()) gomoryTried = true;
+        // Let the first uncut point reach repair before trying another
+        // tableau. An unresolved basis keeps its cursor on the primary arm.
+        if (cuts.isEmpty() && !gomoryTried && sharedBasis != null && current.isEmpty() &&
+                finiteLinear && !repairExhausted && uncutRepairPoint == null) {
+            beginGomory(coverPoint, false);
+            return;
         }
         long bytes = cuts.stream().mapToLong(row -> 192L + 128L * row.terms().size()).sum();
         if (cuts.isEmpty() || !budget.tryReserve(bytes)) {
@@ -1384,14 +1409,8 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             // neighborhoods first. An equally valid, stronger relaxation can
             // put those heuristics on a much harder face of the polytope.
             if (current.isEmpty() && !gomoryTried && sharedBasis != null) {
-                gomoryTried = true;
-                ExactRational[] local = reducedLinear ? Arrays.stream(reduction.representatives()).mapToObj(i -> point[i]).toArray(ExactRational[]::new) : point;
-                var cuts = CountGomory.separate(sharedBasis, local, budget);
-                if (!cuts.isEmpty()) {
-                    coverPoint = point;
-                    acceptCuts(cuts);
-                    return;
-                }
+                beginGomory(point, true);
+                return;
             }
             if (feedbackRegion == null) feedbackRegion = CountBranchProbe.feedback(model, budget);
             // In small recycle regions inference exposes seed competition;
@@ -2171,6 +2190,8 @@ final class IntegerCountBranch<K> implements AutoCloseable {
         if (recovery != null) recovery.close();
         if (probing != null) probing.close();
         probing = null;
+        if (gomory != null) gomory.close();
+        gomory = null;
         if (covering != null) covering.close();
         if (cliques != null) cliques.close();
         covering = null;
