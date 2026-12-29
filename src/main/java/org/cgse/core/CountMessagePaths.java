@@ -11,13 +11,15 @@ import java.util.Arrays;
  * The two numerical passes read the same paths, including holes in the domains.
  */
 final class CountMessagePaths {
-    private static final int VALUES = CountMessageSearch.MAX_WIDTH + 1;
+    static final int CACHED_SUM = (1 << Short.SIZE) - 1;
+    private final int stride;
     private final int[] ids, coefficients, widths, domain;
     private final long[][] live;
     private final int[] first, end;
     private final int minimum, target, words;
     private boolean valid;
-    private int edges, used;
+    private int used;
+    private long edges;
     private short[] sources;
     private int[] start, finish;
     private long retained;
@@ -28,6 +30,9 @@ final class CountMessagePaths {
         this.coefficients = coefficients;
         this.widths = widths;
         int terms = ids.length;
+        int largest = 0;
+        for (int id : ids) largest = Math.max(largest, widths[id]);
+        stride = largest + 1;
         this.minimum = minimum;
         this.target = target;
         words = (target >>> 6) + 1;
@@ -50,13 +55,14 @@ final class CountMessagePaths {
     // just its source sum, since the shift fixes its destination. Store
     // them lazily on the first numerical pass, in ascending sum order.
     void cache(PlanningBudget budget) {
-        if (!valid || edges == 0 || sources != null) return;
-        int slots = ids.length * VALUES;
+        if (!valid || edges == 0 || sources != null || target > CACHED_SUM ||
+                edges > Integer.MAX_VALUE - 8 || ids.length > (Integer.MAX_VALUE - 8) / stride) return;
+        int slots = ids.length * stride;
         long bytes = 96L + 8L * slots + 2L * edges;
-        budget.charge(2L * slots);
-        if (!budget.tryReserve(bytes)) return;
+        if (!budget.tryReserveSpare(bytes)) return;
         retained = bytes;
-        sources = new short[edges];
+        budget.charge(2L * slots);
+        sources = new short[(int) edges];
         start = new int[slots];
         finish = new int[slots];
     }
@@ -253,7 +259,7 @@ final class CountMessagePaths {
                 double[] prefix, double[] next, double[] adjoint, double[] message, PlanningBudget budget) {
         int span = Math.min(end[k] - first[k], end[k + 1] - first[k + 1]);
         int stop = Math.min(widths[ids[k]] + 1, value + prefix.length / span);
-        int cost = 0;
+        long cost = 0;
         while (value < stop) {
             int v = value++;
             cost++;
@@ -268,7 +274,7 @@ final class CountMessagePaths {
 
     private int cached(int k, int v, int d, double probability, double[] prefix, double[] next,
                        double[] adjoint, double[] message) {
-        int slot = k * VALUES + v;
+        int slot = k * stride + v;
         int cost = 2;
         if (finish[slot] == 0) {
             long[] from = live[k], to = live[k + 1];
@@ -284,13 +290,13 @@ final class CountMessagePaths {
         int a = start[slot], b = finish[slot];
         if (adjoint == null) {
             for (int n = a; n < b; n++) {
-                int s = sources[n];
+                int s = Short.toUnsignedInt(sources[n]);
                 next[s + d] += prefix[s] * probability;
             }
         } else {
             double sum = 0;
             for (int n = a; n < b; n++) {
-                int s = sources[n];
+                int s = Short.toUnsignedInt(sources[n]);
                 sum += prefix[s] * adjoint[s + d];
                 next[s] += probability * adjoint[s + d];
             }
@@ -299,12 +305,12 @@ final class CountMessagePaths {
         return cost + (adjoint == null ? 1 : 2) * (b - a);
     }
 
-    private int accumulate(int k, int v, int d, double probability, double[] prefix, double[] next,
+    private long accumulate(int k, int v, int d, double probability, double[] prefix, double[] next,
                            double[] adjoint, double[] message) {
         long[] from = live[k], to = live[k + 1];
         int start = Math.max(first[k], first[k + 1] - d) >>> 6;
         int last = (Math.min(end[k], end[k + 1] - d) - 1) >> 6;
-        int count = 0;
+        long count = 0;
         double sum = 0;
         for (int w = start; w <= last; w++) {
             int base = w << 6;

@@ -803,16 +803,14 @@ final class CountViewSearch implements AutoCloseable {
             if (other.engine() == engine && other.view() == view) return false;
         // Only the allocator can distinguish a memory refusal from a bad
         // shape. It may recover a parked workspace during the attempt.
-        Runnable blocked = () -> {
-            int n = view.shape().variables(), rows = view.rows().size();
-            long terms = view.shape().terms();
-            long bytes = engine == Engine.EQUALITY_MESSAGE ? CountMessageSearch.workspaceBytes(n, rows, terms) :
-                    CountSupportedSearch.workspaceBytes(n, rows, terms, engine == Engine.EQUALITY_DOMAINS);
+        java.util.function.LongConsumer blocked = bytes -> {
             if (waiting == null) waiting = new ArrayList<>();
             waiting.add(new WaitingEquality(view, engine, bytes));
         };
         boolean added = engine == Engine.EQUALITY_MESSAGE ? launchMessage(view, blocked) :
-                launchSupport(view, engine == Engine.EQUALITY_DOMAINS, blocked);
+                launchSupport(view, engine == Engine.EQUALITY_DOMAINS, () -> blocked.accept(
+                        CountSupportedSearch.workspaceBytes(view.shape().variables(), view.rows().size(),
+                                view.shape().terms(), engine == Engine.EQUALITY_DOMAINS)));
         if (added && waiting != null) {
             waiting.removeIf(offer -> offer.engine() == engine);
             if (waiting.isEmpty()) waiting = null;
@@ -837,9 +835,9 @@ final class CountViewSearch implements AutoCloseable {
         return true;
     }
 
-    private boolean launchMessage(CountModelViews.View view, Runnable blocked) {
-        var candidate = CountMessageSearch.create(view.rows(), view.lower(), view.upper(), budget,
-                CountPortfolioPolicy.MIN_QUANTUM, blocked);
+    private boolean launchMessage(CountModelViews.View view, java.util.function.LongConsumer blocked) {
+        var domains = models.domains(view);
+        var candidate = CountMessageSearch.create(view.rows(), domains.lower(), domains.upper(), budget, blocked);
         if (candidate == null) return false;
         equalityMessageAttempted = true;
         Search arm = new Search(view, Engine.EQUALITY_MESSAGE);

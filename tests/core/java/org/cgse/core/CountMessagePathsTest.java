@@ -42,22 +42,23 @@ public final class CountMessagePathsTest {
             actual += Math.min(0, a[k] * widths[k]);
         }
         var paths = new CountMessagePaths(ids, a, widths, minimum, rhs);
-        var budget = new PlanningBudget(0, 60_000_000, 60_000_000, 8192, 64L << 20, () -> false, System::nanoTime, true);
-        var scratch = new long[33];
-        var trialLayers = new long[13][33];
-        var prefix = new double[n + 1][2049];
-        var backward = new double[n + 1][2049];
-        var probabilities = new double[16];
+        var budget = new PlanningBudget(0, 60_000_000, 60_000_000, 8192, 64L << 20, () -> false, System::nanoTime);
+        int words = (rhs >>> 6) + 1;
+        var scratch = new long[words];
+        var trialLayers = new long[n + 1][words + 1];
+        var prefix = new double[n + 1][rhs + 1];
+        var backward = new double[n + 1][rhs + 1];
+        var probabilities = new double[Integer.SIZE];
         Arrays.fill(probabilities, 1);
         for (int pass = 0; pass < 6; pass++) {
             rows++;
             int[] masks = new int[n];
-            int[][] hits = new int[n][16];
+            int[][] hits = new int[n][Integer.SIZE];
             // Visit the full box again after restrictions, including after
             // empty branches. Poison all cells outside the clearing windows.
             for (int k = 0; k < n; k++) {
-                int all = (1 << (widths[k] + 1)) - 1;
-                masks[k] = pass % 3 == 0 ? all : RANDOM.nextInt(all) + 1;
+                int all = -1 >>> (Integer.SIZE - 1 - widths[k]);
+                masks[k] = pass % 3 == 0 ? all : all > 0 ? RANDOM.nextInt(all) + 1 : RANDOM.nextInt() | 1;
             }
             enumerate(0, 0, a, widths, masks, new int[n], hits, actual - rhs + minimum, actual);
             int total = Arrays.stream(hits[0]).sum();
@@ -91,7 +92,7 @@ public final class CountMessagePathsTest {
             check(Arrays.stream(prefix[n], minimum, rhs + 1).sum() == total);
             Arrays.fill(backward[n], minimum, rhs + 1, 1);
             for (int k = n - 1; k >= 0; k--) {
-                var message = new double[16];
+                var message = new double[Integer.SIZE];
                 paths.clear(k, backward[k], budget);
                 for (int v = 0; v <= widths[k]; )
                     v = paths.advance(k, v, probabilities, prefix[k], backward[k], backward[k + 1], message, budget);
@@ -108,7 +109,7 @@ public final class CountMessagePathsTest {
 
     private static void cacheLifetime() {
         var paths = new CountMessagePaths(new int[]{0, 1}, new int[]{1, 1}, new int[]{3, 3}, 3, 3);
-        var budget = new PlanningBudget(0, 60_000_000, 60_000_000, 8192, 4096, () -> false, System::nanoTime, true);
+        var budget = new PlanningBudget(0, 60_000_000, 60_000_000, 8192, 4096, () -> false, System::nanoTime);
         long[] scratch = new long[33];
         check(paths.filter(new int[]{15, 15}, scratch, budget) >= 0);
         budget.reserve(4096);
@@ -128,6 +129,9 @@ public final class CountMessagePathsTest {
 
     public static void main(String[] args) {
         cacheLifetime();
+        test(new int[]{1, 1}, new int[]{31, 31}, 31);
+        test(new int[]{40_000, -40_000}, new int[]{1, 1}, 40_000);
+        test(new int[]{70_000, -70_000}, new int[]{1, 1}, 70_000);
         test(new int[]{1024, -1024}, new int[]{1, 1}, 2048);
         test(new int[]{64, -64}, new int[]{15, 15}, 960);
         test(new int[]{-63, 65, 127, -128}, new int[]{2, 3, 2, 3}, 0);

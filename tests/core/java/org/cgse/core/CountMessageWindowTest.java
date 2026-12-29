@@ -101,18 +101,15 @@ public final class CountMessageWindowTest {
             var reverse = new LinkedHashMap<Integer, BigInteger>(); coefficients.forEach((i, a) -> reverse.put(i, a.negate()));
             rows.add(new ExactLinearProgram.Constraint(reverse, rhs.negate()));
         }
-        // Each row has n terms. Round table storage up to whole KiB so
-        // the small run fits the factors but cannot also fund joint rounding.
-        long tables = (1024L + 4L * n + (n + 1L) * rows.size() + 1) << 10;
+        long tables = logarithmic ? 0 : CountMessageSearchTest.firstFit(rows, low, high);
         var budget = new PlanningBudget(0, 60_000_000, logarithmic ? 64L << 20 : tables, () -> false, System::nanoTime);
-        try (var search = CountMessageSearch.create(rows, low, high, budget, 1)) {
+        try (var search = CountMessageSearch.create(rows, low, high, budget)) {
             check(search != null, "Missing finite equality candidate");
             check((field(search, "rounding") != null) == logarithmic, "Wrong message representation for the memory cap");
             check(!(boolean) field(search, "sequential"), "Expected synchronous sweeps for a small equality");
             String channel = logarithmic ? "logMessages" : "messages";
             while ((int) field(search, "phase") != 2) {
-                if (search.paused()) search.resume(1);
-                check(!search.step() || search.paused(), "Lost constructive input before first factor");
+                check(!search.step(), "Lost constructive input before first factor");
             }
             sweeps: for (int sweep = 0; sweep < 3; sweep++) {
                 int[] widths = ((int[]) field(search, "widths")).clone(), masks = ((int[]) field(search, "masks")).clone();
@@ -143,9 +140,8 @@ public final class CountMessageWindowTest {
                             if (part != 4 || value < size) row = -1;
                         }
                     }
-                    if (search.paused()) search.resume(seed % 2 == 0 ? 1 : 32768);
-                    check(!search.step() || search.paused(), "Lost requested message sweep");
-                    if (row >= 0 && !search.paused())
+                    check(!search.step(), "Lost requested message sweep");
+                    if (row >= 0)
                         normalized.get(row)[term] = Arrays.copyOf((double[]) field(search, "message"), size);
                 }
                 if (sweep > 0) laterSweeps++;
@@ -187,8 +183,7 @@ public final class CountMessageWindowTest {
                 // produce a candidate before another sweep begins.
                 while ((int) field(search, "phase") != 2) {
                     if ((int) field(search, "phase") == 5) break sweeps;
-                    if (search.paused()) search.resume(1);
-                    check(!search.step() || search.paused(), "Lost continuation before next factor");
+                    check(!search.step(), "Lost continuation before next factor");
                 }
             }
         }

@@ -65,13 +65,10 @@ public final class CountEqualityAdmissionTest {
             var budget = new PlanningBudget(0, 40_000_000, 64L << 20, () -> false, System::nanoTime);
             try (var models = CountModelViews.create(rows, low, high, budget)) {
                 models.compileLight();
-                try (CountContinuation arm = messages ? CountMessageSearch.create(rows, low, high, budget, 37)
+                try (CountContinuation arm = messages ? CountMessageSearch.create(rows, low, high, budget)
                         : CountSupportedSearch.create(rows, low, high, budget, true, null)) {
                     check(arm != null, "Lost candidate engine");
-                    while (true) {
-                        if (arm.paused()) arm.resume(37);
-                        if (arm.step() && !arm.paused()) break;
-                    }
+                    CountFrontierChecks.finish(budget, 37, arm::step);
                     check(arm.counts() != null, "Lost equality witness");
                     HistoricalCountAssertions.verify(rows, low, high, arm.counts());
                     var domains = models.domains(models.original());
@@ -80,7 +77,7 @@ public final class CountEqualityAdmissionTest {
                 }
                 budget.proofJournal(new CountProof.Journal(1L << 20));
                 check(CountSupportedSearch.create(rows, low, high, budget, true, null) == null &&
-                        CountMessageSearch.create(rows, low, high, budget, 37) == null, "Unexplained domains in proof");
+                        CountMessageSearch.create(rows, low, high, budget) == null, "Unexplained domains in proof");
             }
             check(budget.reservedBytes() == 0, "Portfolio ownership leaked");
         }

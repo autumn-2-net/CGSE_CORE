@@ -50,8 +50,8 @@ public final class CountMessageSearchTest {
         var budget = new PlanningBudget(0, 60_000_000, 60_000_000, 8192, memory, () -> false, System::nanoTime);
         ExecutorService worker = handoff ? Executors.newSingleThreadExecutor() : null;
         BigInteger[] counts;
-        try (var search = CountMessageSearch.create(model.rows, model.low, model.high, budget, quantum)) {
-            check(search != null && search.paused(), "Missing retained private candidate");
+        try (var search = CountMessageSearch.create(model.rows, model.low, model.high, budget)) {
+            check(search != null, "Missing private candidate");
             check(search.matches(model.rows, model.low, model.high), "Original model did not match");
             var changed = model.low.clone(); changed[0] = changed[0].subtract(BigInteger.ONE);
             check(!search.matches(model.rows, changed, model.high), "Different box reused a frontier");
@@ -60,20 +60,18 @@ public final class CountMessageSearchTest {
             long previous = search.work(); int turns = 0;
             while (true) {
                 boolean done;
-                if (handoff && turns++ % 7 == 0) done = worker.submit(() -> {
-                    if (search.paused()) search.resume(quantum); return search.step();
-                }).get(30, TimeUnit.SECONDS);
-                else { if (search.paused()) search.resume(quantum); done = search.step(); }
-                check(search.work() >= previous, "Worker handoff lost work"); previous = search.work();
-                if (done && !search.paused()) break;
+                if (handoff && turns++ % 7 == 0)
+                    done = worker.submit(() -> CountFrontierChecks.visit(budget, quantum, search::step)).get(30, TimeUnit.SECONDS);
+                else done = CountFrontierChecks.visit(budget, quantum, search::step);
+                check(search.work() >= previous && search.work() == budget.searchWork() - 1234,
+                        "Worker handoff lost work");
+                previous = search.work();
+                if (done) break;
             }
             counts = search.counts(); check(counts != null, "Small constructive equations were lost"); verify(model, counts);
             BigInteger original = counts[0]; counts[0] = counts[0].subtract(BigInteger.ONE);
             check(search.counts()[0].equals(original), "Witness aliased caller array"); counts = search.counts();
             long paid = budget.nodes(); check(search.step() && budget.nodes() == paid, "Completed search restarted");
-            check(search.remainingAllowance() == 0, "Completed frontier advertised more work");
-            try { search.resume(quantum); throw new AssertionError("Resumed completed frontier"); }
-            catch (IllegalStateException expected) { checks++; }
         } finally { if (worker != null) worker.shutdownNow(); }
         check(budget.reservedBytes() == 0, "Normal completion leaked memory"); return counts;
     }
@@ -89,13 +87,13 @@ public final class CountMessageSearchTest {
 
     private static void refused(Model m) {
         var budget = new PlanningBudget(0, 60_000_000, 64L << 20, () -> false, System::nanoTime);
-        try (var result = CountMessageSearch.create(m.rows, m.low, m.high, budget, 4096)) { check(result == null, "Unsupported model admitted"); }
+        try (var result = CountMessageSearch.create(m.rows, m.low, m.high, budget)) { check(result == null, "Unsupported model admitted"); }
         check(budget.reservedBytes() == 0, "Admission refusal leaked");
     }
 
     private static void limits() throws Exception {
         Model m = model(0, false);
-        var hi = m.high.clone(); hi[0] = m.low[0].add(BigInteger.valueOf(16)); refused(new Model(m.rows, m.low, hi));
+        var hi = m.high.clone(); hi[0] = m.low[0].add(BigInteger.valueOf(32)); refused(new Model(m.rows, m.low, hi));
         hi[0] = null; refused(new Model(m.rows, m.low, hi));
         // One unpaired face still leaves eleven exact equalities.
         var unpaired = new ArrayList<>(m.rows);
@@ -114,24 +112,25 @@ public final class CountMessageSearchTest {
         check(point[0].signum() == 0 && point[1].signum() == 0, "Incorrect wide equality split");
         var oversized = new ArrayList<ExactLinearProgram.Constraint>();
         pair(oversized, Map.of(0, BigInteger.ONE.shiftLeft(1024), 1, BigInteger.valueOf(3)), BigInteger.ZERO);
-        refused(new Model(oversized, m.low, m.high));
+        var big = solve(new Model(oversized, m.low, m.high), 1, true);
+        check(big[0].signum() == 0 && big[1].signum() == 0, "BigInteger normalization lost precision");
         var budget = new PlanningBudget(0, 60_000_000, 1, () -> false, System::nanoTime);
-        check(CountMessageSearch.create(m.rows, m.low, m.high, budget, 4096) == null && budget.reservedBytes() == 0, "Low-memory admission leaked");
+        check(CountMessageSearch.create(m.rows, m.low, m.high, budget) == null && budget.reservedBytes() == 0, "Low-memory admission leaked");
         budget = new PlanningBudget(0, 60_000_000, 64L << 20, () -> false, System::nanoTime);
         budget.proofJournal(new CountProof.Journal(1L << 20));
-        check(CountMessageSearch.create(m.rows, m.low, m.high, budget, 4096) == null && budget.reservedBytes() == 0, "Private messages entered proof export");
+        check(CountMessageSearch.create(m.rows, m.low, m.high, budget) == null && budget.reservedBytes() == 0, "Private messages entered proof export");
         var cancelled = new AtomicBoolean();
         budget = new PlanningBudget(0, 60_000_000, 64L << 20, cancelled::get, System::nanoTime);
-        try (var search = CountMessageSearch.create(m.rows, m.low, m.high, budget, 4096)) {
-            search.resume(4096); search.step(); cancelled.set(true);
+        try (var search = CountMessageSearch.create(m.rows, m.low, m.high, budget)) {
+            search.step(); cancelled.set(true);
             try { search.step(); throw new AssertionError("Ignored cancellation"); }
             catch (CancellationException expected) { checks++; }
         }
         check(budget.reservedBytes() == 0, "Cancellation leaked");
         for (long work : new long[]{1, 128, 8192}) {
             budget = new PlanningBudget(0, work, 64L << 20, () -> false, System::nanoTime);
-            try (var search = CountMessageSearch.create(m.rows, m.low, m.high, budget, 1)) {
-                if (search != null) while (true) { if (search.paused()) search.resume(1); if (search.step() && !search.paused()) break; }
+            try (var search = CountMessageSearch.create(m.rows, m.low, m.high, budget)) {
+                if (search != null) while (!search.step()) {}
             } catch (PlanningBudget.Exhausted expected) { checks++; }
             check(budget.reservedBytes() == 0, "Work cutoff leaked");
         }
@@ -142,9 +141,9 @@ public final class CountMessageSearchTest {
         pair(rows, Map.of(0, BigInteger.TWO, 1, BigInteger.valueOf(3)), BigInteger.ONE);
         BigInteger[] lo = {BigInteger.ZERO, BigInteger.ZERO}, hi = {BigInteger.valueOf(3), BigInteger.valueOf(3)};
         var budget = new PlanningBudget(0, 1_000_000, 64L << 20, () -> false, System::nanoTime);
-        try (var search = CountMessageSearch.create(rows, lo, hi, budget, 1)) {
+        try (var search = CountMessageSearch.create(rows, lo, hi, budget)) {
             check(search != null, "Unreachable finite sum was not exercised");
-            while (true) { if (search.paused()) search.resume(1); if (search.step() && !search.paused()) break; }
+            CountFrontierChecks.finish(budget, 1, search::step);
             check(search.counts() == null, "Fabricated solution for impossible finite sum");
         }
         check(budget.reservedBytes() == 0, "Empty finite search leaked");
@@ -165,17 +164,25 @@ public final class CountMessageSearchTest {
             BigInteger[] lo = {BigInteger.ZERO, BigInteger.ZERO, BigInteger.ZERO};
             BigInteger[] hi = {BigInteger.ONE, BigInteger.ONE, BigInteger.ONE};
             var budget = new PlanningBudget(0, 1_000_000, 1_000_000, 8192, memory, () -> false, System::nanoTime);
-            try (var search = CountMessageSearch.create(rows, lo, hi, budget, quantum)) {
+            try (var search = CountMessageSearch.create(rows, lo, hi, budget)) {
                 check(search != null, "Triangle did not enter private search");
-                while (true) { if (search.paused()) search.resume(quantum); if (search.step() && !search.paused()) break; }
+                CountFrontierChecks.finish(budget, quantum, search::step);
                 check(search.counts() == null, "Fabricated triangle witness");
-                check(search.work() < CountMessageSearch.LIMIT, "Triangle stopped at a local cutoff");
-                var branches = java.util.regex.Pattern.compile("branches=(\\d+); failures=(\\d+)").matcher(budget.diagnostics());
-                check(branches.find() && Long.parseLong(branches.group(1)) >= 2 && Long.parseLong(branches.group(2)) >= 2,
-                        "Both sides of the inconsistent search were not exercised");
+                check(budget.remainingWork() > 0, "Triangle did not finish");
                 long paid = budget.nodes(); check(search.step() && budget.nodes() == paid, "Exhausted triangle search restarted");
             }
             check(budget.reservedBytes() == 0, "Backtracking to an empty stack leaked");
+            // Both assignments must remain contradictory even when their
+            // incidental search order changes. Exercise each subdomain directly.
+            for (var value : List.of(BigInteger.ZERO, BigInteger.ONE)) {
+                hi[0] = lo[0] = value;
+                try (var fixed = CountMessageSearch.create(rows, lo, hi, budget)) {
+                    check(fixed != null, "Missing fixed triangle");
+                    CountFrontierChecks.finish(budget, quantum, fixed::step);
+                    check(fixed.counts() == null && budget.remainingWork() > 0, "Wrong child feasibility");
+                }
+                check(budget.reservedBytes() == 0, "Triangle child leaked");
+            }
         }
     }
 
@@ -199,13 +206,118 @@ public final class CountMessageSearchTest {
         check(Arrays.equals(expected, solve(m, 32768, false)), "Reversed mixed faces");
         rows.add(new ExactLinearProgram.Constraint(Map.of(0, BigInteger.ONE.negate()), BigInteger.ZERO));
         var budget = new PlanningBudget(0, 1_000_000, 1_000_000, 8192, 64L << 20, () -> false, System::nanoTime);
-        try (var search = CountMessageSearch.create(rows, low, high, budget, 1)) {
+        try (var search = CountMessageSearch.create(rows, low, high, budget)) {
             check(search == null, "Empty intersection admitted");
         }
         check(budget.reservedBytes() == 0, "Empty band leaked");
     }
 
+    static long firstFit(List<ExactLinearProgram.Constraint> rows, BigInteger[] low, BigInteger[] high) {
+        long[] next = {1};
+        while (true) {
+            long bytes = next[0];
+            var budget = new PlanningBudget(0, 60_000_000, bytes, () -> false, System::nanoTime);
+            try (var search = CountMessageSearch.create(rows, low, high, budget, amount -> next[0] = amount)) {
+                if (search != null) return bytes;
+                check(next[0] > bytes && next[0] <= 64L << 20, "Non-progressing workspace receipt");
+            } finally {
+                check(budget.reservedBytes() == 0, "Failed message table leaked");
+            }
+        }
+    }
+
+    private static void wide() throws Exception {
+        var lo = new BigInteger[1025];
+        Arrays.fill(lo, BigInteger.ZERO);
+        var hi = lo.clone();
+        var row = new LinkedHashMap<Integer, BigInteger>();
+        for (int i = 0; i < 24; i++) {
+            hi[i] = BigInteger.ONE;
+            row.put(i, BigInteger.valueOf(2));
+        }
+        // The sign bit is a legal value and a large target still fits
+        // the unsigned sparse path representation.
+        int last = hi.length - 1;
+        hi[last] = BigInteger.valueOf(31);
+        row.put(last, BigInteger.valueOf(1801));
+        var rows = new ArrayList<ExactLinearProgram.Constraint>();
+        pair(rows, row, BigInteger.valueOf(31L * 1801 + 48));
+        var result = solve(new Model(rows, lo, hi), 128, true, 32L << 20);
+        check(Arrays.equals(result, hi), "Packed paths dropped a high value");
+
+        var mixed = new ArrayList<ExactLinearProgram.Constraint>();
+        var coefficients = Map.of(0, BigInteger.valueOf(4151), 1, BigInteger.valueOf(4093),
+                2, BigInteger.valueOf(2399));
+        var target = BigInteger.valueOf(4151L * 12 + 4093L * 13 + 2399L * 17);
+        pair(mixed, coefficients, target);
+        check(solve(new Model(mixed, new BigInteger[]{BigInteger.ZERO, BigInteger.ZERO, BigInteger.ZERO},
+                new BigInteger[]{BigInteger.valueOf(31), BigInteger.valueOf(31), BigInteger.valueOf(31)}),
+                128, true, 32L << 20) != null, "Uncached sum paths were not used");
+    }
+
+    private static void sparseCapacity() throws Exception {
+        var low = new BigInteger[]{BigInteger.ZERO, BigInteger.ZERO};
+        var high = new BigInteger[]{BigInteger.ONE, BigInteger.ONE};
+        long price = 1_000_000;
+        for (int sign : new int[]{-1, 1}) {
+            for (int first = 0; first < 2; first++) {
+                var rows = new ArrayList<ExactLinearProgram.Constraint>();
+                pair(rows, Map.of(0, BigInteger.TWO, 1, BigInteger.TWO), BigInteger.TWO);
+                // The coarse capacity cannot tell these prices apart. Only one
+                // child is valid in the original coordinates.
+                rows.add(new ExactLinearProgram.Constraint(Map.of(
+                        first, BigInteger.valueOf(price * sign),
+                        1 - first, BigInteger.valueOf(price * sign + 1)), BigInteger.valueOf(price * sign)));
+                var model = new Model(rows, low, high);
+                var point = solve(model, 1, true, 128L << 10);
+                check(point[first].equals(BigInteger.ONE), "Returned rounded capacity instead of original");
+            }
+        }
+        var rows = new ArrayList<ExactLinearProgram.Constraint>();
+        pair(rows, Map.of(0, BigInteger.TWO, 1, BigInteger.TWO), BigInteger.TWO);
+        rows.add(new ExactLinearProgram.Constraint(Map.of(0, BigInteger.valueOf(price + 1),
+                1, BigInteger.valueOf(price + 3)), BigInteger.valueOf(price)));
+        var budget = new PlanningBudget(0, 30_000, 30_000, 0, 128L << 10, () -> false, System::nanoTime);
+        try (var search = CountMessageSearch.create(rows, low, high, budget)) {
+            check(search != null, "Sparse proposal refused");
+            CountFrontierChecks.finish(budget, 1, search::step);
+            check(search.counts() == null && budget.remainingWork() > 0, "False sparse candidate");
+        }
+        check(budget.reservedBytes() == 0, "Negative proposal leaked");
+    }
+
+    private static void receipt() {
+        var low = new BigInteger[]{BigInteger.ZERO, BigInteger.ZERO, BigInteger.ZERO};
+        var high = new BigInteger[]{BigInteger.valueOf(3), BigInteger.ONE, BigInteger.ONE};
+        var rows = new ArrayList<ExactLinearProgram.Constraint>();
+        pair(rows, Map.of(0, BigInteger.ONE, 1, BigInteger.TWO, 2, BigInteger.valueOf(3)), BigInteger.valueOf(3));
+        long exact = 1_000_000;
+        for (int trial = 0; trial < 3; trial++) {
+            var budget = new PlanningBudget(0, trial == 2 ? exact - 1 : exact, 1_000_000, 0,
+                    64L << 20, () -> false, System::nanoTime);
+            try (var arm = CountMessageSearch.create(rows, low, high, budget)) {
+                check(arm != null, "Missing order");
+                try {
+                    while (!CountFrontierChecks.visit(budget, 1, arm::step))
+                        check(arm.counts() == null, "Partial row verification published");
+                    if (trial == 0) exact = budget.searchWork();
+                    check(trial != 2 && arm.counts() != null && budget.searchWork() == exact,
+                            "Final paid row lost");
+                    verify(new Model(rows, low, high), arm.counts());
+                } catch (PlanningBudget.Exhausted exhausted) {
+                    check(trial == 2 && exhausted.limit() == PlanningBudget.Limit.SEARCH_LIMIT &&
+                            arm.counts() == null, "Unverified order at the boundary");
+                }
+            } finally {
+                check(budget.reservedBytes() == 0, "Receipt leaked");
+            }
+        }
+    }
+
     public static void main(String[] args) throws Exception {
+        receipt();
+        sparseCapacity();
+        wide();
         for (int seed = 0; seed < 4; seed++) {
             Model model = model(seed, seed >= 2);
             BigInteger[] small = solve(model, 1, seed == 0), large = solve(model, 32768, false);
@@ -217,9 +329,8 @@ public final class CountMessageSearchTest {
         pair(symmetric, Map.of(0, BigInteger.TWO, 1, BigInteger.TWO), BigInteger.TWO);
         var m = new Model(symmetric, new BigInteger[]{BigInteger.ZERO, BigInteger.ZERO},
                 new BigInteger[]{BigInteger.ONE, BigInteger.ONE});
-        // The smaller caps fit the factor tables but leave less than the
-        // extra 8 KiB needed for optional joint rounding.
-        long small = (1L << 20) + (16L << 10);
+        // Leave space for the DFS stack, but not for optional joint rounding.
+        long small = firstFit(m.rows, m.low, m.high) + 256;
         check(Arrays.equals(solve(m, 1, true, small), solve(m, 32768, false, small)), "Decimation changed with handoff/slices");
         check(Arrays.equals(solve(m, 1, true), solve(m, 32768, false)), "Joint rounding changed with handoff/slices");
         limits();

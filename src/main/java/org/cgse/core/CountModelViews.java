@@ -751,7 +751,7 @@ final class CountModelViews implements AutoCloseable {
         int bits = 1, unfixed = 0, possibleGroups = 0;
         int index = 0, resourceRow = -1, widest = 0, unitRows = 0, weightedRows = 0;
         int weightedSizes = 0, violations = 0;
-        boolean uniformRows = true, weightedPair = false, messageRows = true, binary = true;
+        boolean uniformRows = true, weightedPair = false, coupledRow = false, weighted = false, binary = true;
         for (var row : rows) {
             int signs = 0, freeTerms = 0;
             BigInteger first = null;
@@ -779,7 +779,8 @@ final class CountModelViews implements AutoCloseable {
                 weightedSizes |= bit;
             }
             // The message compiler checks all rows, including singletons.
-            messageRows &= size > 0 && size <= CountMessageSearch.MAX_TERMS;
+            coupledRow |= size >= 2;
+            weighted |= !unit || freeTerms != size;
             uniformRows &= signs != 3;
             if (freeTerms >= 2) {
                 if (signs == 1) supply += freeTerms;
@@ -819,7 +820,7 @@ final class CountModelViews implements AutoCloseable {
         // cover of the unfixed coordinates.
         boolean priced = demand != 0 && supply != 0 && demand + supply >= unfixed && weightedRows > 0;
         return new Shape(low.length, terms, bits, unfixed, uniformRows && possibleGroups >= 2 && unfixed >= 4,
-                price ? resourceRow : -1, price && weightedRows == 1, weightedPair, messageRows, violations,
+                price ? resourceRow : -1, price && weightedRows == 1, weightedPair, weighted && coupledRow, violations,
                 priced, unfixed > 0 && unitSupply >= unfixed && unitDemand >= unfixed, binary);
     }
 
