@@ -127,6 +127,29 @@ public final class CountPackingCellsTest {
         }
     }
 
+    // Unit-price slack can cover the entire nonnegative long range. The
+    // right-hand item pays the demand, leaving the first two rows' entire budget.
+    private static void maximumGap(long seed) {
+        long price = 1L << 16;
+        long[][] rows = new long[3][64];
+        rows[0][0] = (Long.MAX_VALUE / price + 1) / 2;
+        rows[0][2] = rows[0][0] + 1;
+        rows[1][0] = price;
+        rows[1][1] = price + 1;
+        rows[2][32] = -1;
+        long[] bounds = {Long.MAX_VALUE / price, Long.MAX_VALUE % price, -1};
+        var budget = new PlanningBudget(0, 1_000_000, MEMORY, () -> false, System::nanoTime);
+        var ranked = CountPackingSchedule.ranked(64, 2, budget, CountPackingSchedule.Radius.SINGLE);
+        try (var search = new CountPackingNeighborhood(rows, bounds, seed, budget,
+                1L | (1L << 32), new long[] {price, 1, price}, 1, ranked)) {
+            while (!search.step()) {}
+            check(search.feasible() && !search.provedInfeasible(), "Unit-price cell wrapped");
+            for (int r = 0; r < rows.length; r++)
+                check(sum(rows[r], search.assignment()) <= bounds[r], "Invalid boundary witness");
+        }
+        check(budget.reservedBytes() == 0, "Boundary index leaked");
+    }
+
     private static void pressure() {
         long[][] rows = new long[9][8];
         long[] limits = new long[rows.length], prices = new long[rows.length];
@@ -161,6 +184,8 @@ public final class CountPackingCellsTest {
 
     public static void main(String[] args) {
         pressure();
+        maximumGap(0);
+        maximumGap(1);
         for (int i = 0; i < 96; i++) signedRows(i);
         for (int i = 0; i < 96; i++) exactFace(i % 3 == 0 ? 64 : 8 + (i % 7) * 2, i % 2 == 0 ? 1L << 30 : 1, i);
         declined(1024, 1);

@@ -176,7 +176,11 @@ final class CountPackingCells implements AutoCloseable {
             // Adjacent cells are in the new row units. Retain the raw
             // slack allowance, which also includes b mod u >= 0.
             if (units != null) this.price[axis] = Math.multiplyExact(units[axis], price[axis]);
-            width[j] = gap / this.price[axis] / splits + 1;
+            // The unique overflow would mean a width of 2^63. Every row
+            // activity lies strictly within +/- 2^60, so a width of Long.MAX_VALUE
+            // induces the very same two cells, indexed -1 and 0.
+            long reach = gap / this.price[axis] / splits;
+            width[j] = reach == Long.MAX_VALUE ? reach : reach + 1;
         }
         // Additive hash: all subsets of adjacent cells use the same precomputed shifts.
         delta = new int[1 << size];
