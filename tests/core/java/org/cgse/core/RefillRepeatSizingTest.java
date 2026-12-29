@@ -44,7 +44,7 @@ public final class RefillRepeatSizingTest {
                     // Each original B contributes2 final A; each feed adds1.
                     // An empty cycle cannot start. Literal replay establishes
                     // attainability as well as this independent lower bound.
-                    check(plan.missing().equals(m("B", Math.max(1, demand - feed / 2))), "Quantity gap " + demand + "/" + feed + ": " + plan.missing());
+                    OpeningLifecycle.checkCarrier(plan, Math.max(1, demand - feed / 2), stock);
                     RefillWordPruningTest.literalVerify(plan, stock, Set.of());
                 } finally { work.close(); }
                 check(b.reservedBytes() == 0, "Quantity workspace");
@@ -121,7 +121,7 @@ public final class RefillRepeatSizingTest {
     private static void limits() {
         var recipes = chain(2, 10);
         var stock = m("feed", 10);
-        OpeningLifecycle.sweep(recipes, original(recipes, stock), stock, false, false, true);
+        OpeningLifecycle.sweep(recipes, original(recipes, stock), stock, false, true);
     }
     private static void parentRetention() {
         OpeningLifecycle.retainPublished(chain(2, 10), m("feed", 10), Map.of(), 5);
@@ -129,29 +129,26 @@ public final class RefillRepeatSizingTest {
     private static void scheduler(boolean cancel) throws Exception {
         var recipes = chain(2, 10); var stock = m("feed", 10); var plan = original(recipes, stock); var cancelled = new AtomicBoolean();
         var b = new PlanningBudget(0, 100_000, 4L << 20, cancelled::get, System::nanoTime);
-        try (var order = new RefillProducerOrder<>(new GraphCompiler<>(recipes), plan.missingExact().keySet(), Set.of(), Set.of(), b)) {
-            while (!order.step()) {}
-            try (var search = new RefillSupplySearch<>(plan, order, stock, Set.of(), true, false, b); var scheduler = new PlanningScheduler(1, 8, 64, 1_000_000_000)) {
-                long before = b.nodes(); var entered = new CountDownLatch(1); var release = new CountDownLatch(1);
-                var future = scheduler.submit(new PlanningScheduler.Work<GraphPlan<String>>() {
-                    boolean started;
-                    public boolean advance(PlanningScheduler.Slice slice) {
-                        if (!started) { started = true; entered.countDown(); try { if (!release.await(5, TimeUnit.SECONDS)) throw new AssertionError("Worker gate"); } catch (InterruptedException e) { throw new AssertionError(e); } }
-                        while (slice.nextUncharged()) if (search.step()) return true; return false;
-                    }
-                    public GraphPlan<String> result() { return search.result(); } public void close() { search.close(); }
-                }, b);
-                check(entered.await(5, TimeUnit.SECONDS), "Worker not started");
-                var marker = scheduler.submit(new PlanningScheduler.Work<Long>() {
-                    long seen;
-                    public boolean advance(PlanningScheduler.Slice slice) { seen = b.nodes() - before; if (cancel) cancelled.set(true); return true; }
-                    public Long result() { return seen; }
-                }, MissingMaterialExpansionTest.budget(1000));
-                release.countDown(); check(marker.get(10, TimeUnit.SECONDS) <= 256, "Sizing monopolized worker");
-                try { var result = future.get(10, TimeUnit.SECONDS); check(!cancel, "Cancellation ignored"); RefillWordPruningTest.literalVerify(result, stock, Set.of()); }
-                catch (CancellationException e) { check(cancel, "Unexpected cancel"); }
-                catch (ExecutionException e) { check(cancel && e.getCause() instanceof CancellationException, "Worker failure"); }
-            }
+        try (var search = new CountPayments<>(new GraphCompiler<>(recipes), plan, stock, Set.of(), Set.of(), true, false, b); var scheduler = new PlanningScheduler(1, 8, 64, 1_000_000_000)) {
+            long before = b.nodes(); var entered = new CountDownLatch(1); var release = new CountDownLatch(1);
+            var future = scheduler.submit(new PlanningScheduler.Work<GraphPlan<String>>() {
+                boolean started;
+                public boolean advance(PlanningScheduler.Slice slice) {
+                    if (!started) { started = true; entered.countDown(); try { if (!release.await(5, TimeUnit.SECONDS)) throw new AssertionError("Worker gate"); } catch (InterruptedException e) { throw new AssertionError(e); } }
+                    while (slice.nextUncharged()) if (search.step()) return true; return false;
+                }
+                public GraphPlan<String> result() { return search.result(); } public void close() { search.close(); }
+            }, b);
+            check(entered.await(5, TimeUnit.SECONDS), "Worker not started");
+            var marker = scheduler.submit(new PlanningScheduler.Work<Long>() {
+                long seen;
+                public boolean advance(PlanningScheduler.Slice slice) { seen = b.nodes() - before; if (cancel) cancelled.set(true); return true; }
+                public Long result() { return seen; }
+            }, MissingMaterialExpansionTest.budget(1000));
+            release.countDown(); check(marker.get(10, TimeUnit.SECONDS) <= 256, "Sizing monopolized worker");
+            try { var result = future.get(10, TimeUnit.SECONDS); check(!cancel, "Cancellation ignored"); RefillWordPruningTest.literalVerify(result, stock, Set.of()); }
+            catch (CancellationException e) { check(cancel, "Unexpected cancel"); }
+            catch (ExecutionException e) { check(cancel && e.getCause() instanceof CancellationException, "Worker failure"); }
         }
         check(b.reservedBytes() == 0, "Scheduled sizing workspace");
     }

@@ -378,7 +378,7 @@ public final class RefillWordPruningTest {
         return new GraphPlan<>(plan.target(), plan.amount(), preserve, plan.steps(), plan.recipes(),
                 plan.initialExact(), plan.seeds(), plan.missingExact(), plan.result(), 0, 0);
     }
-    private static List<String> literalWord(PlanStep word) {
+    static List<String> literalWord(PlanStep word) {
         var result = new ArrayList<String>(); var todo = new ArrayDeque<PlanStep>(); todo.push(word);
         while (!todo.isEmpty()) {
             var step = todo.pop();
@@ -395,6 +395,33 @@ public final class RefillWordPruningTest {
         }
         return result;
     }
+    // The exact fixed-word oracle may be one of several incomparable
+    // openings. It must be found within the original search limit, and
+    // survive all further improvements up to that same limit.
+    static void verifyExpansion(CountPayments<String> work, Map<String, Long> stock,
+                                Map<String, BigInteger> expected) {
+        try {
+            while (!work.step()) {}
+        } catch (PlanningBudget.Exhausted stop) {
+            if (stop.limit() != PlanningBudget.Limit.SEARCH_LIMIT) throw stop;
+        }
+        var primary = work.result();
+        if (!primary.missingExact().equals(expected) && expected.entrySet().stream().noneMatch(e ->
+                primary.missingExact().getOrDefault(e.getKey(), ZERO).compareTo(e.getValue()) < 0))
+            throw new AssertionError("Worse displayed payment " + primary.missingExact() + " vs " + expected);
+        var all = new ArrayList<>(primary.alternatives());
+        all.add(primary);
+        boolean found = false;
+        for (var plan : all) {
+            literalVerify(plan, stock, Set.of());
+            if (plan.missingExact().equals(expected)) found = true;
+            if (plan != primary && SeedPortfolio.dominates(plan, primary))
+                throw new AssertionError("Dominated primary " + primary.missingExact());
+        }
+        if (!found) throw new AssertionError("Missing terminal bill " + expected + " among " +
+                all.stream().map(GraphPlan::missingExact).toList());
+    }
+
     static void literalVerify(GraphPlan<String> p, Map<String, Long> stock, Set<String> external) {
         var inventory = new HashMap<>(p.initialExact());
         p.initialExact().forEach((k, n) -> check(external.contains(k) || n.compareTo(BigInteger.valueOf(stock.getOrDefault(k, 0L)).add(p.missingExact().getOrDefault(k, ZERO))) <= 0, "Unfunded material " + k));

@@ -15,7 +15,7 @@ final class RefillPreviewSelection<K> extends RefillComparison<K> {
     private final Map<K, Long> stock;
     private final GraphCompiler<K> compiler;
     private boolean growing;
-    private int oldIntermediate, newIntermediate, oldCarry, newCarry;
+    private int oldCarry, newCarry;
     private int oldProduced, newProduced, oldAbsent, newAbsent;
     private boolean largerOpening, smallerOpening;
     private boolean higherDraw, lowerDraw;
@@ -66,10 +66,6 @@ final class RefillPreviewSelection<K> extends RefillComparison<K> {
                 if (r.outputs().size() > 1) {
                     if (reverse) oldCarry++; else newCarry++;
                 }
-                if (r.inputs().size() == 1 && r.outputs().size() == 1 &&
-                        r.outputs().get(key).equals(r.inputs().values().iterator().next())) {
-                    if (reverse) oldIntermediate++; else newIntermediate++;
-                }
             }
             if (reverse) oldProduced++;
             else newProduced++;
@@ -103,9 +99,8 @@ final class RefillPreviewSelection<K> extends RefillComparison<K> {
         // retain the existing terminal and catalyst policy priorities.
         if (less != more) result = less ? proposed : retained;
         // A price recommendation never eliminates a witness. Prefer raw
-        // inputs and existing inventory. Between equivalent openings,
-        // avoid buying an internal one-for-one conversion in preference
-        // to a carrier supplied with the output. A self-replenishing
+        // inputs, stocked forms and carriers supplied with the output.
+        // The units of different commodities need not agree. A self-replenishing
         // ingredient can replace multiple purchases.
         else if (oldProduced != newProduced)
             result = oldProduced < newProduced ? retained : proposed;
@@ -113,8 +108,6 @@ final class RefillPreviewSelection<K> extends RefillComparison<K> {
             result = oldAbsent < newAbsent ? retained : proposed;
         else if (oldCarry != newCarry)
             result = oldCarry > newCarry ? retained : proposed;
-        else if (oldIntermediate != newIntermediate)
-            result = oldIntermediate < newIntermediate ? retained : proposed;
         else if (!growing && oldProduced > 0 && retained.missingExact().size() != proposed.missingExact().size())
             result = retained.missingExact().size() < proposed.missingExact().size() ? retained : proposed;
         else if (oldProduced > 0 && higherDraw != lowerDraw)

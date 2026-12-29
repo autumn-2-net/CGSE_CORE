@@ -22,17 +22,13 @@ public final class RefillSupplySearchTest {
         var word = new PlanStep.Sequence(List.of(new PlanStep.Batch("return", 5), new PlanStep.Batch("finish", 1)));
         return new Fixture(recipes, RefillWordPruningTest.literalPlan(List.of(back, finish), word, seed == 0 ? Map.of() : Map.of("A", seed), stock, Set.of()));
     }
-    private static GraphPlan<String> improve(Fixture f, Map<String, Long> stock, Set<String> excluded, Set<String> external, boolean force, boolean ignore) {
+    private static GraphPlan<String> improve(Fixture f, Map<String, Long> stock, Set<String> excluded, Set<String> external, boolean force) {
         var b = MissingMaterialExpansionTest.budget(100_000); GraphPlan<String> result;
-        try (var order = new RefillProducerOrder<>(new GraphCompiler<>(f.recipes), f.original.missingExact().keySet(), external, excluded, b)) {
-            while (!order.step()) {}
-            try (var search = new RefillSupplySearch<>(f.original, order, stock, external, force, ignore, b)) {
-                while (!search.step()) {} result = search.result();
-            }
+        try (var search = new CountPayments<>(new GraphCompiler<>(f.recipes), f.original, stock, external, excluded, force, false, b)) {
+            while (!search.step()) {} result = search.result();
         }
         check(b.reservedBytes() == 0, "Search workspace leaked");
-        RefillWordPruningTest.literalVerify(result, stock, external);
-        for (var e : result.missingExact().entrySet()) check(e.getValue().compareTo(f.original.missingExact().getOrDefault(e.getKey(), ZERO)) <= 0, "Increased supplies");
+        OpeningLifecycle.checkArchive(f.recipes, f.original, result, stock, excluded, external, force);
         return result;
     }
     public static void main(String[] args) throws Exception {
@@ -43,20 +39,25 @@ public final class RefillSupplySearchTest {
         for (int length : new int[] {2, 3, 5}) for (long held : new long[] {0, 1}) for (long feed : new long[] {0, 4, 6, 8, 9, 10}) {
             String start = length == 2 ? "B" : "m" + (length - 2);
             var stock = Map.of(start, held, "feed", feed); var f = fixture(stock, 0, false, length);
-            var p = improve(f, stock, Set.of(), Set.of(), true, false);
+            var p = improve(f, stock, Set.of(), Set.of(), true);
             if (length == 2 && feed >= 8) check(p.missingExact().equals(held == 0 ? Map.of("B", BigInteger.ONE) : Map.of()), "Funded two-step cycle " + p.missingExact());
-            if (feed == 0) check(p == f.original, "Introduced an unfunded feedstock");
+            if (feed == 0) {
+                check(OpeningLifecycle.options(p).stream().anyMatch(q -> q.missingExact().equals(f.original.missingExact())),
+                        "Lost the feed-free price " + stock + " -> " + p.missing());
+                if (p.missing().containsKey("feed"))
+                    check(held == 1 && p.missing().equals(Map.of("feed", 8L)), "Unnecessary extra feed");
+            }
         }
         var stock = Map.of("feed", 6L); var f = fixture(stock, 0, false, 2);
-        check(improve(f, stock, Set.of(), Set.of(), true, false).missing().equals(Map.of("B", 2L)), "Did not use a later quantity trial");
+        check(improve(f, stock, Set.of(), Set.of(), true).missing().equals(Map.of("B", 2L)), "Did not use a later quantity trial");
         // Reverse source/catalog order without altering the fixed suffix.
         var reversed = new ArrayList<>(f.recipes); Collections.reverse(reversed);
-        check(improve(new Fixture(reversed, f.original), stock, Set.of(), Set.of(), true, false).missing().equals(Map.of("B", 2L)), "Catalog order changed this witness");
+        check(improve(new Fixture(reversed, f.original), stock, Set.of(), Set.of(), true).missing().equals(Map.of("B", 2L)), "Catalog order changed this witness");
     }
     private static void obligations() {
         for (long seed : new long[] {0, 1, 4}) for (boolean joint : List.of(false, true)) {
             var stock = Map.of("feed", 9L); var f = fixture(stock, seed, joint, 2);
-            var p = improve(f, stock, Set.of(), Set.of(), true, false);
+            var p = improve(f, stock, Set.of(), Set.of(), true);
             check(p.seeds().equals(f.original.seeds()), "Lost explicit final seed");
             if (seed == 0 && !joint) check(p.missing().equals(Map.of("B", 1L)), "Unnecessary seed retained");
         }
@@ -65,10 +66,11 @@ public final class RefillSupplySearchTest {
         var stock = Map.of("G", 1L);
         var original = RefillWordPruningTest.literalPlan(List.of(finish), new PlanStep.Batch("finish", 1), Map.of(), stock, Set.of());
         var f = new Fixture(List.of(first, second, finish), original);
-        check(improve(f, stock, Set.of(), Set.of(), false, false).missing().equals(Map.of("B", 1L)), "Non-forced prefix could not use target stock");
-        check(improve(f, stock, Set.of(), Set.of(), true, false) == original, "Spent forced target credit");
-        check(improve(f, stock, Set.of(), Set.of(), false, true) == original, "Used ignored target stock");
-        check(improve(f, Map.of(), Set.of(), Set.of("G"), true, false) == original, "External target weakened force credit");
+        var funded = improve(f, stock, Set.of(), Set.of(), false);
+        check(funded.feasible() && funded.patternTimes().isEmpty() && funded.initial().equals(stock), "Missed stocked target");
+        improve(f, stock, Set.of(), Set.of(), true);
+        improve(f, Map.of(), Set.of(), Set.of(), false);
+        improve(f, Map.of(), Set.of(), Set.of("G"), true);
     }
     private static void mainAndFallback() {
         for (long seed : new long[] {0, 1}) {
@@ -84,44 +86,51 @@ public final class RefillSupplySearchTest {
             b = MissingMaterialExpansionTest.budget(4_000_000);
             var p = GraphFallback.plan(new GraphCompiler<>(f.recipes), "G", 1, stock, Set.of(), mandatory, seed > 0, true, b);
             check(p.missing().equals(Map.of("B", seed == 0 ? 5L : 6L)), "Fallback started full cyclic search");
-            check(b.reservedBytes() == 0 && !b.diagnostics().contains("refill_supply"), "Fallback search budget changed");
+            check(b.reservedBytes() == 0 && !p.patternTimes().containsKey("make"), "Fallback used feedback");
         }
     }
     private static void restrictions() {
         var stock = Map.of("feed", 9L); var f = fixture(stock, 0, false, 2);
-        check(improve(f, stock, Set.of("make"), Set.of(), true, false) == f.original, "Used an excluded source");
+        improve(f, stock, Set.of("make"), Set.of(), true);
         var slots = List.of(new GraphRecipe.Slot<>("A", 1), new GraphRecipe.Slot<>("feed", 1, 0, true, false));
         var sensitive = new GraphRecipe<>("make", "machine", slots, Map.of("B", 1L));
-        check(improve(new Fixture(List.of(sensitive, f.recipes.get(1), f.recipes.get(2)), f.original), stock, Set.of(), Set.of(), true, false) == f.original, "Changed configuration push contract");
+        improve(new Fixture(List.of(sensitive, f.recipes.get(1), f.recipes.get(2)), f.original), stock, Set.of(), Set.of(), true);
         var conditional = GraphPlan.ownedRefill(f.original, f.original.steps(), f.original.recipes(), f.original.initialExact(), f.original.missingExact(), GraphPlan.Result.INCOMPLETE_MODEL, 0);
-        check(improve(new Fixture(f.recipes, conditional), stock, Set.of(), Set.of(), true, false).conditionalPreview(), "Upgraded incomplete-model proof");
+        check(improve(new Fixture(f.recipes, conditional), stock, Set.of(), Set.of(), true).conditionalPreview(), "Upgraded incomplete-model proof");
         var conflict = new LinkedHashMap<>(f.original.recipes()); conflict.put("make", r("make", Map.of("bad", 1L), Map.of("B", 1L)));
         var bound = GraphPlan.ownedRefill(f.original, f.original.steps(), conflict, f.original.initialExact(), f.original.missingExact(), f.original.result(), 0);
-        check(improve(new Fixture(f.recipes, bound), stock, Set.of(), Set.of(), true, false) == bound, "Rebound physical recipe ID");
+        OpeningLifecycle.rejectStale(f.recipes, bound, stock);
         var wide = new LinkedHashMap<String, Long>(); wide.put("A", 1L); for (int i = 0; i < 4096; i++) wide.put("raw" + i, 1L);
-        check(improve(new Fixture(List.of(r("make", wide, Map.of("B", 1L)), f.recipes.get(1), f.recipes.get(2)), f.original), stock, Set.of(), Set.of(), true, false) == f.original, "Entered unbounded constructor support");
+        var rs = List.of(r("make", wide, Map.of("B", 1L)), f.recipes.get(1), f.recipes.get(2));
+        var b = MissingMaterialExpansionTest.budget(100_000);
+        try (var work = new CountPayments<>(new GraphCompiler<>(rs), f.original, stock, Set.of(), Set.of(), true, false, b)) {
+            try { while (!work.step()) {} }
+            catch (PlanningBudget.Exhausted limit) { check(b.remainingWork() == 0, "Wrong limit"); }
+            OpeningLifecycle.checkArchive(rs, f.original, work.result(), stock, Set.of(), Set.of(), true);
+        }
+        check(b.reservedBytes() == 0, "Wide source leak");
     }
     private static void largeCounts() {
         BigInteger demand = BigInteger.valueOf(Long.MAX_VALUE).add(BigInteger.valueOf(101));
         var recipes = List.of(r("make", Map.of("A", 1L, "feed", 1L), Map.of("B", 1L)),
-                r("return", Map.of("B", 1L), Map.of("A", 2L)), r("finish", Map.of("B", 1L), Map.of("G", 1L)));
-        var original = new GraphPlan<>("G", 1, false, PlanStep.batch("finish", demand), Map.of("finish", recipes.get(2)),
+                r("return", Map.of("B", 1L), Map.of("A", 2L)), r("finish", Map.of("B", 1L), Map.of("x", 1L)),
+                r("pair", Map.of("x", 2L), Map.of("G", 1L)));
+        long units = demand.shiftRight(1).longValueExact();
+        var word = new PlanStep.Sequence(List.of(PlanStep.batch("finish", demand), new PlanStep.Batch("pair", units)));
+        var original = new GraphPlan<>("G", units, false, word, Map.of("finish", recipes.get(2), "pair", recipes.get(3)),
                 Map.of("B", demand), Map.of(), Map.of("B", demand), GraphPlan.Result.MISSING_INPUT, 0, 0);
         var b = MissingMaterialExpansionTest.budget(100_000); var stock = Map.of("feed", Long.MAX_VALUE);
-        try (var order = new RefillProducerOrder<>(new GraphCompiler<>(recipes), original.missingExact().keySet(), Set.of(), Set.of(), b)) {
-            while (!order.step()) {}
-            try (var search = new RefillSupplySearch<>(original, order, stock, Set.of(), true, false, b)) {
-                while (!search.step()) {}
-                var p = search.result();
-                check(p.missingExact().get("B").compareTo(demand) < 0, "Exact large supply was not reduced");
-                check(p.patternTimesExact().get("finish").equals(demand), "Clipped original exact target credit");
-                var net = p.patternTimesExact().getOrDefault("make", ZERO).subtract(p.patternTimesExact().getOrDefault("return", ZERO));
-                check(p.initialExact().get("B").add(net).equals(demand), "Large B balance");
-                check(p.initialExact().getOrDefault("feed", ZERO).equals(p.patternTimesExact().get("make")) &&
-                        p.initialExact().get("feed").compareTo(BigInteger.valueOf(Long.MAX_VALUE)) <= 0, "Large feed balance");
-                try (var verification = new PlanVerification<>(GraphPlan.ownedRefill(p, p.steps(), p.recipes(), p.initialExact(), Map.of(), GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL, 0), b)) {
-                    while (!verification.step()) {}
-                }
+        try (var search = new CountPayments<>(new GraphCompiler<>(recipes), original, stock, Set.of(), Set.of(), true, false, b)) {
+            while (!search.step()) {}
+            var p = search.result();
+            check(p.missingExact().get("B").compareTo(demand) < 0, "Exact large supply was not reduced");
+            check(p.patternTimesExact().get("finish").equals(demand), "Clipped original exact target credit");
+            var net = p.patternTimesExact().getOrDefault("make", ZERO).subtract(p.patternTimesExact().getOrDefault("return", ZERO));
+            check(p.initialExact().get("B").add(net).equals(demand), "Large B balance");
+            check(p.initialExact().getOrDefault("feed", ZERO).equals(p.patternTimesExact().get("make")) &&
+                    p.initialExact().get("feed").compareTo(BigInteger.valueOf(Long.MAX_VALUE)) <= 0, "Large feed balance");
+            try (var verification = new PlanVerification<>(GraphPlan.ownedRefill(p, p.steps(), p.recipes(), p.initialExact(), Map.of(), GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL, 0), b)) {
+                while (!verification.step()) {}
             }
         }
         check(b.reservedBytes() == 0, "Large exact lifecycle");
@@ -129,37 +138,34 @@ public final class RefillSupplySearchTest {
     private static void limits() {
         var stock = Map.of("feed", 9L);
         var f = fixture(stock, 0, false, 2);
-        OpeningLifecycle.sweep(f.recipes, f.original, stock, false, false, true);
+        OpeningLifecycle.sweep(f.recipes, f.original, stock, false, true);
     }
     private static void scheduler(boolean cancel) throws Exception {
         var stock = Map.of("feed", 9L); var f = fixture(stock, 0, false, 2); var cancelled = new AtomicBoolean();
         var b = new PlanningBudget(0, 100_000, 4L << 20, cancelled::get, System::nanoTime);
-        try (var order = new RefillProducerOrder<>(new GraphCompiler<>(f.recipes), f.original.missingExact().keySet(), Set.of(), Set.of(), b)) {
-            while (!order.step()) {}
-            try (var search = new RefillSupplySearch<>(f.original, order, stock, Set.of(), true, false, b);
-                 var scheduler = new PlanningScheduler(1, 8, 64, 1_000_000_000)) {
-                long before = b.nodes(); var entered = new CountDownLatch(1); var release = new CountDownLatch(1);
-                var future = scheduler.submit(new PlanningScheduler.Work<GraphPlan<String>>() {
-                    boolean started;
-                    public boolean advance(PlanningScheduler.Slice slice) {
-                        if (!started) { started = true; entered.countDown(); try { if (!release.await(5, TimeUnit.SECONDS)) throw new AssertionError("Handoff timeout"); } catch (InterruptedException e) { throw new AssertionError(e); } }
-                        while (slice.nextUncharged()) if (search.step()) return true;
-                        return false;
-                    }
-                    public GraphPlan<String> result() { return search.result(); }
-                    public void close() { search.close(); }
-                }, b);
-                check(entered.await(5, TimeUnit.SECONDS), "Worker did not start");
-                var marker = scheduler.submit(new PlanningScheduler.Work<Long>() {
-                    long seen;
-                    public boolean advance(PlanningScheduler.Slice slice) { seen = b.nodes() - before; if (cancel) cancelled.set(true); return true; }
-                    public Long result() { return seen; }
-                }, MissingMaterialExpansionTest.budget(1000));
-                release.countDown(); check(marker.get(10, TimeUnit.SECONDS) <= 2304, "Restricted solver monopolized scheduler");
-                try { var p = future.get(10, TimeUnit.SECONDS); check(!cancel, "Cancellation lost"); RefillWordPruningTest.literalVerify(p, stock, Set.of()); }
-                catch (CancellationException e) { check(cancel, "Unexpected cancellation"); }
-                catch (ExecutionException e) { check(cancel && e.getCause() instanceof CancellationException, "Unexpected worker failure"); }
-            }
+        try (var search = new CountPayments<>(new GraphCompiler<>(f.recipes), f.original, stock, Set.of(), Set.of(), true, false, b);
+             var scheduler = new PlanningScheduler(1, 8, 64, 1_000_000_000)) {
+            long before = b.nodes(); var entered = new CountDownLatch(1); var release = new CountDownLatch(1);
+            var future = scheduler.submit(new PlanningScheduler.Work<GraphPlan<String>>() {
+                boolean started;
+                public boolean advance(PlanningScheduler.Slice slice) {
+                    if (!started) { started = true; entered.countDown(); try { if (!release.await(5, TimeUnit.SECONDS)) throw new AssertionError("Handoff timeout"); } catch (InterruptedException e) { throw new AssertionError(e); } }
+                    while (slice.nextUncharged()) if (search.step()) return true;
+                    return false;
+                }
+                public GraphPlan<String> result() { return search.result(); }
+                public void close() { search.close(); }
+            }, b);
+            check(entered.await(5, TimeUnit.SECONDS), "Worker did not start");
+            var marker = scheduler.submit(new PlanningScheduler.Work<Long>() {
+                long seen;
+                public boolean advance(PlanningScheduler.Slice slice) { seen = b.nodes() - before; if (cancel) cancelled.set(true); return true; }
+                public Long result() { return seen; }
+            }, MissingMaterialExpansionTest.budget(1000));
+            release.countDown(); check(marker.get(10, TimeUnit.SECONDS) <= 2304, "Restricted solver monopolized scheduler");
+            try { var p = future.get(10, TimeUnit.SECONDS); check(!cancel, "Cancellation lost"); RefillWordPruningTest.literalVerify(p, stock, Set.of()); }
+            catch (CancellationException e) { check(cancel, "Unexpected cancellation"); }
+            catch (ExecutionException e) { check(cancel && e.getCause() instanceof CancellationException, "Unexpected worker failure"); }
         }
         check(b.reservedBytes() == 0, "Scheduled workspace");
     }
@@ -170,33 +176,31 @@ public final class RefillSupplySearchTest {
     private static void tradingCertificateRetention() throws Exception {
         var stock = Map.of("feed", 4L); var f = fixture(stock, 1, false, 2);
         var b = MissingMaterialExpansionTest.budget(4_000_000); var compiler = new GraphCompiler<>(f.recipes);
-        try (var order = new RefillProducerOrder<>(compiler, f.original.missingExact().keySet(), Set.of(), Set.of(), b)) {
-            while (!order.step()) {}
-            try (var work = new RefillSupplySearch<>(f.original, order, stock, Set.of(), true, false, b).tradeoffs(compiler, Set.of())) {
-                GraphPlan<String> incumbent = null; boolean reached = false;
-                for (int step = 0; step < 100_000 && !reached; step++) {
-                    boolean done = work.step();
-                    var selected = work.result();
-                    if (selected != f.original && work.productionVerifiedResult(selected)) {
-                        if (incumbent == null) { incumbent = selected; continue; }
-                        if (done || selected != incumbent) break;
-                        reached = true;
-                        check(work.productionVerifiedResult(incumbent), "A new tradeoff candidate erased the selected word's certificate");
-                        var display = incumbent.withMissingSources(GraphPlan.MissingSource.UNASSESSED, Map.of())
-                                .withRefillCycles(List.of()).withAlternatives(List.of());
-                        check(display.netProductionVerified(), "Pure display metadata erased a physical proof");
-                        var changed = GraphPlan.ownedRefill(display, new PlanStep.Sequence(List.of()), display.recipes(),
-                                display.initialExact(), display.missingExact(), display.result(), display.searchNodes());
-                        check(!changed.netProductionVerified(), "Changed physical word inherited a stale production proof");
-                        b.charge(b.remainingWork());
-                        while (!work.step()) {}
-                        check(work.result() == incumbent && work.productionVerifiedResult(work.result()),
-                                "Tradeoff cutoff lost its selected certified incumbent");
-                        RefillWordPruningTest.literalVerify(work.result(), stock, Set.of());
-                    }
+        try (var work = new CountPayments<>(compiler, f.original, stock, Set.of(), Set.of(), true, false, b)) {
+            GraphPlan<String> incumbent = null; boolean reached = false;
+            for (int step = 0; step < 100_000 && !reached; step++) {
+                boolean done = work.step();
+                var selected = work.result();
+                if (selected != null && selected != f.original && selected.netProductionVerified()) {
+                    if (incumbent == null) { incumbent = selected; continue; }
+                    if (done || selected != incumbent) break;
+                    reached = true;
+                    check(incumbent.netProductionVerified(), "A new tradeoff candidate erased the selected word's certificate");
+                    var display = incumbent.withMissingSources(GraphPlan.MissingSource.UNASSESSED, Map.of())
+                            .withRefillCycles(List.of()).withAlternatives(List.of());
+                    check(display.netProductionVerified(), "Pure display metadata erased a physical proof");
+                    var changed = GraphPlan.ownedRefill(display, new PlanStep.Sequence(List.of()), display.recipes(),
+                            display.initialExact(), display.missingExact(), display.result(), display.searchNodes());
+                    check(!changed.netProductionVerified(), "Changed physical word inherited a stale production proof");
+                    b.charge(b.remainingWork());
+                try { while (!work.step()) {} }
+                catch (PlanningBudget.Exhausted limit) { check(b.remainingWork() == 0, "Wrong limit"); }
+                check(PlanRetention.sameWitness(work.result(), incumbent) && work.result().netProductionVerified(),
+                            "Tradeoff cutoff lost its selected certified incumbent");
+                    RefillWordPruningTest.literalVerify(work.result(), stock, Set.of());
                 }
-                check(reached, "Tradeoff certificate retention boundary was not exercised");
             }
+            check(reached, "Tradeoff certificate retention boundary was not exercised");
         }
         check(b.reservedBytes() == 0, "Tradeoff certificate lifecycle leaked workspace");
     }

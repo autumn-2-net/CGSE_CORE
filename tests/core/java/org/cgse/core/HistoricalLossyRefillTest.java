@@ -39,12 +39,27 @@ public final class HistoricalLossyRefillTest {
         for(long order:new long[]{6,Long.MAX_VALUE}) {
             var b=new PlanningBudget(0,4_000_000,128L<<20,()->false,System::nanoTime);
             var w=new GraphPlanningWork<>(new GraphCompiler<>(reportedRecipes),"gem",order,Map.of("gem",1L),true,true,b).catalysts(policy);
-            while(!w.step()){}
-            var p=w.result();
+            GraphPlan<String> p;
+            try {
+                while (!w.step()) {}
+                p = w.result();
+            } finally { w.close(); }
+            check(b.reservedBytes() == 0, "Reported case leaked workspace");
             BigInteger expectedRuns=BigInteger.valueOf(order).add(BigInteger.TWO).divide(BigInteger.valueOf(3));
-            check(p.patternTimesExact().equals(Map.of("compress",expectedRuns)),"Reported case still executes a round trip");
-            check(p.missingExact().equals(Map.of("dust",expectedRuns.multiply(BigInteger.valueOf(4)))),"Reported case has inflated or truncated deficit");
-            check(!p.initialExact().containsKey("gem"),"Unnecessarily borrowed stored gem");
+            // Forced delivery means 3*c - g >= order. For any c above
+            // ceil(order/3), even grinding the whole surplus costs at
+            // least one more dust. At the minimum c, at most one held
+            // gem is available to grind before the first compression.
+            var surplus = expectedRuns.multiply(BigInteger.valueOf(3)).subtract(BigInteger.valueOf(order));
+            var ground = surplus.min(BigInteger.ONE);
+            var dust = expectedRuns.multiply(BigInteger.valueOf(4)).subtract(ground);
+            check(expectedRuns.equals(p.patternTimesExact().get("compress")), "Unnecessary compression");
+            check(ground.equals(p.patternTimesExact().getOrDefault("grind", BigInteger.ZERO)), "Wrong use of surplus");
+            check(p.missingExact().equals(Map.of("dust", dust)), "Not the minimum dust payment");
+            check(p.initialExact().getOrDefault("gem", BigInteger.ZERO).signum() == 0,
+                    "A prior batch covers the surplus conversion without borrowing");
+            check(p.initialExact().get("dust").equals(dust), "Wrong dust reservation");
+            check(p.netProductionVerified(), "Force credit not checked");
             PlanVerifier.verify(new GraphPlan<>(p.target(),p.amount(),p.preserveSeeds(),p.steps(),p.recipes(),p.initialExact(),p.seeds(),Map.of(),GraphPlan.Result.FEASIBLE,0,0));
             System.out.println("REPORTED n="+order+" times="+p.patternTimesExact()+" missing="+p.missingExact());
         }

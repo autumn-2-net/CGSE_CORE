@@ -51,13 +51,9 @@ public final class RefillSupplyCatalogTest {
                 Map.of("X", 11L), Map.of("X", 1L), Map.of("X", 10L), GraphPlan.Result.MISSING_INPUT, 0, 0);
         var budget = new PlanningBudget(0, 100_000, 16L << 20, () -> false, System::nanoTime);
         GraphPlan<String> result;
-        try (var ordering = new RefillProducerOrder<>(compiler, original.missingExact().keySet(), Set.of(), excluded, budget)) {
-            while (!ordering.step()) { }
-            try (var search = new RefillSupplySearch<>(original, ordering, stock, Set.of(), true, false, budget)
-                    .tradeoffs(compiler, excluded)) {
-                while (!search.step()) { }
-                result = search.result();
-            }
+        try (var search = new CountPayments<>(compiler, original, stock, Set.of(), excluded, true, false, budget)) {
+            while (!search.step()) { }
+            result = search.result();
         }
         check(budget.reservedBytes() == 0, "Disjoint producer guard leaked");
         var alternatives = new ArrayList<GraphPlan<String>>(); alternatives.add(result); alternatives.addAll(result.alternatives());

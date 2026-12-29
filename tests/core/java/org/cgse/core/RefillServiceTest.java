@@ -74,7 +74,7 @@ public final class RefillServiceTest {
         return List.of(plan.feasible(), plan.missingExact(), plan.patternTimesExact());
     }
 
-    private static Trace refill(String kind, PlanningBudget b, ExecutorService worker, boolean stop) throws Exception {
+    private static Trace refill(PlanningBudget b, ExecutorService worker, boolean stop) throws Exception {
         // B + 8 feed can pay (return, make)^8, return, finish.
         var inputs = new LinkedHashMap<String, Long>();
         inputs.put("A", 1L);
@@ -87,16 +87,8 @@ public final class RefillServiceTest {
                 new PlanStep.Sequence(List.of(new PlanStep.Batch("return", 5), new PlanStep.Batch("finish", 1))),
                 Map.of(), stock, Set.of());
         var compiler = new GraphCompiler<>(List.of(loop, back, finish));
-        try (var order = new RefillProducerOrder<>(compiler, original.missingExact().keySet(), Set.of(), Set.of(), b)) {
-            while (!order.step()) {}
-            if (kind.equals("supply")) {
-                try (var x = new RefillSupplySearch<>(original, order, stock, Set.of(), true, false, b)) {
-                    return run(b, worker, x::step, () -> checked(x.result(), stock), stop);
-                }
-            }
-            try (var x = new CountPayments<>(compiler, original, stock, Set.of(), Set.of(), true, false, b)) {
-                return run(b, worker, x::step, () -> checked(x.result(), stock), stop);
-            }
+        try (var work = new CountPayments<>(compiler, original, stock, Set.of(), Set.of(), true, false, b)) {
+            return run(b, worker, work::step, () -> checked(work.result(), stock), stop);
         }
     }
 
@@ -138,7 +130,7 @@ public final class RefillServiceTest {
         var b = new PlanningBudget(0, 4_000_000, 4_000_000, 8192, 64L << 20, () -> false, System::nanoTime);
         Trace answer = switch (kind) {
             case "source", "cover", "batch" -> paths(kind, b, worker, preempt);
-            case "supply", "planning" -> refill(kind, b, worker, preempt);
+            case "planning" -> refill(b, worker, preempt);
             default -> words(kind, b, worker, preempt);
         };
         if (b.reservedBytes() != 0) throw new AssertionError("leaked " + b.reservedBytes());
@@ -148,7 +140,7 @@ public final class RefillServiceTest {
     public static void main(String[] args) throws Exception {
         var worker = Executors.newSingleThreadExecutor();
         try {
-            for (String kind : "spans periods forms blocks supply planning source cover batch".split(" ")) {
+            for (String kind : "spans periods forms blocks planning source cover batch".split(" ")) {
                 var a = sample(kind, worker, false);
                 var b = sample(kind, worker, true);
                 if (a.result == null || !a.equals(b))
@@ -157,7 +149,7 @@ public final class RefillServiceTest {
                         var exact = BigInteger.valueOf(31);
                         if (!List.of(exact, exact).equals(b.result)) throw new AssertionError("wrong batch cost");
                     } else if (kind.equals("source") || kind.equals("cover") ||
-                        kind.equals("supply") || kind.equals("planning")) {
+                        kind.equals("planning")) {
                         if (!Boolean.TRUE.equals(((List<?>) b.result).get(0)))
                             throw new AssertionError("lost funded result " + kind);
                     }

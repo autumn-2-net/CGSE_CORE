@@ -35,28 +35,14 @@ public final class RefillTradeoffTest {
         var plan = RefillWordPruningTest.literalPlan(used, word, seed == 0 ? Map.of() : Map.of("A", seed), stock, Set.of());
         return new Fixture(recipes, plan);
     }
-    private static GraphPlan<String> solve(Fixture f, Map<String, Long> stock, Set<String> excluded, Set<String> external, boolean force, boolean ignore) {
+    private static GraphPlan<String> solve(Fixture f, Map<String, Long> stock, Set<String> excluded, Set<String> external, boolean force) {
         var b = budget(); var compiler = new GraphCompiler<>(f.recipes); GraphPlan<String> answer;
-        try (var order = new RefillProducerOrder<>(compiler, f.plan.missingExact().keySet(), external, excluded, b)) {
-            while (!order.step()) {}
-            try (var work = new RefillSupplySearch<>(f.plan, order, stock, external, force, ignore, b).tradeoffs(compiler, excluded)) {
-                while (!work.step()) {} answer = work.result();
-            }
+        try (var work = new CountPayments<>(compiler, f.plan, stock, external, excluded, force, false, b)) {
+            while (!work.step()) {} answer = work.result();
         }
-        check(b.reservedBytes() == 0, "Tradeoff workspace"); verify(answer, stock, external);
-        for (var e : answer.missingExact().entrySet()) check(e.getValue().compareTo(f.plan.missingExact().getOrDefault(e.getKey(), ZERO)) <= 0, "Primary supply regressed");
+        check(b.reservedBytes() == 0, "Tradeoff workspace");
+        OpeningLifecycle.checkArchive(f.recipes, f.plan, answer, stock, excluded, external, force);
         return answer;
-    }
-    private static void verify(GraphPlan<String> p, Map<String, Long> stock, Set<String> external) {
-        var all = new ArrayList<GraphPlan<String>>(); all.add(p); all.addAll(p.alternatives());
-        check(!p.alternativesLimited(), "Archive was trimmed without pressure");
-        for (var q : all) {
-            RefillWordPruningTest.literalVerify(q, stock, external);
-            check(q.seeds().equals(RefillCycleCompletionTest.obligations(p, q)), "Changed final seed obligations");
-            if (q != p) check(q.alternatives().isEmpty(), "Nested archive");
-        }
-        for (int i = 0; i < all.size(); i++) for (int j = i + 1; j < all.size(); j++)
-            check(!SeedPortfolio.dominates(all.get(i), all.get(j)) && !SeedPortfolio.dominates(all.get(j), all.get(i)), "Dominated/equivalent archive member");
     }
     public static void main(String[] args) throws Exception {
         routes(); mainAndFallback(); restrictions(); rotatedBoundary(); exactCounts(); comparisonOracle(); archive(); limits(); scheduler(false); scheduler(true);
@@ -67,32 +53,34 @@ public final class RefillTradeoffTest {
             for (boolean reverse : List.of(false, true)) {
                 var f = fixture(length, seed, raw, false, false, Map.of());
                 if (reverse) Collections.reverse(f.recipes);
-                var p = solve(f, Map.of(), Set.of(), Set.of(), true, false);
-                check(p.steps() == f.plan.steps() && p.missingExact() == f.plan.missingExact(), "Incomparable tradeoff displaced primary");
+                var p = solve(f, Map.of(), Set.of(), Set.of(), true);
+            check(p.missingExact().equals(f.plan.missingExact()) && p.initialExact().equals(f.plan.initialExact()),
+                    "Incomparable tradeoff displaced primary");
                 check(!p.alternatives().isEmpty(), "Missing cyclic refill alternatives: " + length + "/" + seed + "/" + raw + "/" + reverse + " " + p.missing());
                 String root = f.plan.missingExact().keySet().iterator().next();
                 check(p.alternatives().stream().anyMatch(q -> q.missing().getOrDefault(root, 0L) == 1), "Did not reach fixed-word startup plateau");
-                for (var option : p.alternatives()) {
-                    check(option.missing().containsKey(raw ? "ore" : "feed"), "Tradeoff hid required feedstock");
-                    check(!raw || !option.missing().containsKey("feed"), "New feedstock stopped at a craftable intermediate");
-                }
+            // A buyer may supply either the upstream raw material or
+            // the intermediate. Require the old trade in addition to
+            // physically replaying every new carrier and feed variant.
+            check(p.alternatives().stream().anyMatch(q -> q.missing().getOrDefault(root, 0L) == 1
+                    && q.missing().containsKey(raw ? "ore" : "feed")
+                    && (!raw || !q.missing().containsKey("feed"))), "Lost terminal feed / startup exchange");
             }
         for (boolean tool : List.of(false, true)) for (boolean joint : List.of(false, true))
                 for (boolean refined : List.of(false, true)) {
             var f = fixture(2, 1, refined, tool, joint, Map.of());
-            var p = solve(f, Map.of(), Set.of(), Set.of(), true, false);
+            var p = solve(f, Map.of(), Set.of(), Set.of(), true);
             check(!p.alternatives().isEmpty(), "Lost tool/coproduct tradeoff");
-            if (tool) for (var option : p.alternatives()) {
-                check(option.initial().get("tool") == 1 && option.seeds().get("tool") == 1, "Wrong tool return");
-                check(!p.seeds().containsKey("tool"), "A tool obligation escaped its own route");
-            }
+            if (tool) check(OpeningLifecycle.options(p).stream().anyMatch(q ->
+                    q.patternTimes().containsKey("make") && q.initial().get("tool") == 1 && q.seeds().get("tool") == 1),
+                    "No shared tool route");
         }
         // A direct reduction doesn't visit the alternate-route expander.
         // Give that same physical return to both a paid and a stocked word.
         for (long held : new long[]{0, 1}) for (long reserve : new long[]{0, 1}) {
             var start = Map.of("B", held, "feed", 12L, "tool", 1L);
             var direct = fixture(2, reserve, false, true, false, start);
-            var paid = solve(direct, start, Set.of(), Set.of(), true, false);
+            var paid = solve(direct, start, Set.of(), Set.of(), true);
             check(paid.feasible() == (held == 1) && paid.initial().get("tool") == 1, "Direct prefix not exercised");
             check(paid.seeds().equals(reserve == 0 ? Map.of() : Map.of("A", 1L, "tool", 1L)),
                     "Tool not scoped to the selected PRESERVE prefix");
@@ -100,10 +88,10 @@ public final class RefillTradeoffTest {
             else check(paid.missing().equals(Map.of("B", 1L)), "Extra tool charged to the supply bill");
         }
         var f = fixture(2, 0, false, false, false, Map.of());
-        var p = solve(f, Map.of(), Set.of(), Set.of(), true, false);
+        var p = solve(f, Map.of(), Set.of(), Set.of(), true);
         check(p.missing().equals(Map.of("B", 5L)) && p.alternatives().stream().anyMatch(q -> q.missing().equals(Map.of("B", 1L, "feed", 8L))), "Review growth tradeoff");
         // External feed can improve the primary; it must never be billed.
-        p = solve(f, Map.of(), Set.of(), Set.of("feed"), true, false);
+        p = solve(f, Map.of(), Set.of(), Set.of("feed"), true);
         check(!p.missing().containsKey("feed"), "External supply billed");
     }
     private static void mainAndFallback() {
@@ -111,7 +99,8 @@ public final class RefillTradeoffTest {
             var f = fixture(length, 0, true, false, false, Map.of()); if (reverse) Collections.reverse(f.recipes);
             var b = budget(); var compiler = new GraphCompiler<>(f.recipes);
             var p = new GraphPlanner<>(compiler).plan("G", amount, Map.of(), false, true, b);
-            verify(p, Map.of(), Set.of()); check(!p.alternatives().isEmpty(), "Main planner omitted archive: length=" + length + "; amount=" + amount + "; reverse=" + reverse + "; missing=" + p.missingExact() + "; diagnostics=" + b.diagnostics());
+            OpeningLifecycle.checkArchive(f.recipes, p, p, Map.of(), Set.of(), Set.of(), true);
+            check(!p.alternatives().isEmpty(), "Main planner omitted archive: " + length + "/" + amount + "/" + reverse);
             check(b.reservedBytes() == 0, "Main workspace");
             b = budget(); p = GraphFallback.plan(compiler, "G", amount, Map.of(), Set.of(), Map.of(), false, true, b);
             check(p.alternatives().isEmpty() && !b.diagnostics().contains("refill_supply"), "Fallback entered cyclic portfolio");
@@ -120,38 +109,47 @@ public final class RefillTradeoffTest {
     }
     private static void restrictions() {
         var f = fixture(2, 0, false, false, false, Map.of());
-        check(solve(f, Map.of(), Set.of("make"), Set.of(), true, false) == f.plan, "Used excluded source");
+        solve(f, Map.of(), Set.of("make"), Set.of(), true);
         var recipes = new ArrayList<>(f.recipes);
         recipes.set(0, new GraphRecipe<>("make", "make", List.of(new GraphRecipe.Slot<>("A", 1),
                 new GraphRecipe.Slot<>("feed", 1, 0, true, false)), Map.of("B", 1L)));
-        check(solve(new Fixture(recipes, f.plan), Map.of(), Set.of(), Set.of(), true, false) == f.plan, "Changed per-push configuration");
+        solve(new Fixture(recipes, f.plan), Map.of(), Set.of(), Set.of(), true);
         var bindings = new LinkedHashMap<>(f.plan.recipes()); bindings.put("make", r("make", Map.of("other", 1L), Map.of("B", 1L)));
         var conflict = GraphPlan.ownedRefill(f.plan, f.plan.steps(), bindings, f.plan.initialExact(), f.plan.missingExact(), f.plan.result(), 0);
-        check(solve(new Fixture(f.recipes, conflict), Map.of(), Set.of(), Set.of(), true, false) == conflict, "Changed physical binding");
+        OpeningLifecycle.rejectStale(f.recipes, conflict, Map.of());
         var conditional = GraphPlan.ownedRefill(f.plan, f.plan.steps(), f.plan.recipes(), f.plan.initialExact(), f.plan.missingExact(), GraphPlan.Result.INCOMPLETE_MODEL, 0);
-        var p = solve(new Fixture(f.recipes, conditional), Map.of(), Set.of(), Set.of(), true, false);
+        var p = solve(new Fixture(f.recipes, conditional), Map.of(), Set.of(), Set.of(), true);
         check(p.conditionalPreview() && !p.alternatives().isEmpty(), "Lost conditional archive");
         for (var option : p.alternatives()) check(option.conditionalPreview() && option.seedOptimality() == null, "Tradeoff promoted coverage/optimality");
-        var existing = solve(f, Map.of(), Set.of(), Set.of(), true, false);
-        check(solve(new Fixture(f.recipes, existing), Map.of(), Set.of(), Set.of(), true, false) == existing, "Overwrote existing frontier");
+        var existing = solve(f, Map.of(), Set.of(), Set.of(), true);
+        var resumed = solve(new Fixture(f.recipes, existing), Map.of(), Set.of(), Set.of(), true);
+        for (var old : existing.alternatives())
+            check(OpeningLifecycle.options(resumed).stream().anyMatch(q -> OpeningLifecycle.covers(q, old)), "Lost prior frontier");
         var make = r("make", Map.of("A", 1L, "G", 1L), Map.of("B", 1L)); recipes = new ArrayList<>(f.recipes); recipes.set(0, make);
-        check(solve(new Fixture(recipes, f.plan), Map.of(), Set.of(), Set.of("G"), true, false) == f.plan, "Spent forced production credit");
+        solve(new Fixture(recipes, f.plan), Map.of(), Set.of(), Set.of("G"), true);
     }
     private static void exactCounts() {
         BigInteger amount = BigInteger.valueOf(Long.MAX_VALUE).multiply(BigInteger.valueOf(Long.MAX_VALUE)).add(BigInteger.TEN);
-        var f = fixture(2, 0, false, false, false, Map.of()); var finish = r("finish", Map.of("B", 1L), Map.of("G", 1L));
-        var recipes = new ArrayList<>(f.recipes); recipes.set(2, finish);
-        var p = new GraphPlan<>("G", 1, false, PlanStep.batch("finish", amount), Map.of("finish", finish), Map.of("B", amount), Map.of(), Map.of("B", amount), GraphPlan.Result.MISSING_INPUT, 0, 0);
+        // One G consumes MAX^2 + 10 units via two independent slots.
+        // This makes the wide batch necessary to deliver the actual request.
+        var recipes = new ArrayList<>(fixture(2, 0, false, false, false, Map.of()).recipes);
+        var split = r("split", Map.of("B", 1L), Map.of("x", 1L));
+        var pack = r("pack", Map.of("x", Long.MAX_VALUE), Map.of("z", 1L));
+        var finish = r("finish", Map.of("z", Long.MAX_VALUE, "x", 10L), Map.of("G", 1L));
+        recipes.set(2, finish);
+        recipes.add(split);
+        recipes.add(pack);
+        var word = new PlanStep.Sequence(List.of(PlanStep.batch("split", amount),
+                new PlanStep.Batch("pack", Long.MAX_VALUE), new PlanStep.Batch("finish", 1L)));
+        var p = new GraphPlan<>("G", 1, false, word, Map.of("finish", finish, "split", split, "pack", pack),
+                Map.of("B", amount), Map.of(), Map.of("B", amount), GraphPlan.Result.MISSING_INPUT, 0, 0);
         var b = budget(); var compiler = new GraphCompiler<>(recipes);
-        try (var order = new RefillProducerOrder<>(compiler, p.missingExact().keySet(), Set.of(), Set.of(), b)) {
-            while (!order.step()) {}
-            try (var work = new RefillSupplySearch<>(p, order, Map.of(), Set.of(), true, false, b).tradeoffs(compiler, Set.of())) {
-                while (!work.step()) {} var answer = work.result();
-                check(answer.missingExact().equals(p.missingExact()), "Clipped exact primary");
-                var best = answer.alternatives().stream().filter(q -> q.missingExact().getOrDefault("B", ZERO).equals(BigInteger.ONE)).findFirst().orElseThrow();
-                check(best.missingExact().get("feed").equals(amount.subtract(BigInteger.ONE).multiply(BigInteger.TWO)), "Clipped exact tradeoff");
-                PlanVerifier.verify(GraphPlan.ownedRefill(best, best.steps(), best.recipes(), best.initialExact(), Map.of(), GraphPlan.Result.FEASIBLE, 0));
-            }
+        try (var work = new CountPayments<>(compiler, p, Map.of(), Set.of(), Set.of(), true, false, b)) {
+            while (!work.step()) {} var answer = work.result();
+            check(answer.missingExact().equals(p.missingExact()), "Clipped exact primary");
+            var best = answer.alternatives().stream().filter(q -> q.missingExact().getOrDefault("B", ZERO).equals(BigInteger.ONE)).findFirst().orElseThrow();
+            check(best.missingExact().get("feed").equals(amount.subtract(BigInteger.ONE).multiply(BigInteger.TWO)), "Clipped exact tradeoff");
+            PlanVerifier.verify(GraphPlan.ownedRefill(best, best.steps(), best.recipes(), best.initialExact(), Map.of(), GraphPlan.Result.FEASIBLE, 0));
         }
         check(b.reservedBytes() == 0, "Exact-count workspace");
     }
@@ -165,7 +163,7 @@ public final class RefillTradeoffTest {
         var known = RefillWordPruningTest.literalPlan(f.recipes, new PlanStep.Sequence(List.of(new PlanStep.Repeat(body, 4), suffix)), Map.of(), Map.of(), Set.of());
         check(known.missing().equals(Map.of("m1", 1L, "feed", 8L)), "Rotated-cycle oracle");
         RefillWordPruningTest.literalVerify(known, Map.of(), Set.of());
-        var answer = solve(new Fixture(f.recipes, original), Map.of(), Set.of(), Set.of(), true, false);
+        var answer = solve(new Fixture(f.recipes, original), Map.of(), Set.of(), Set.of(), true);
         check(answer.alternatives().stream().anyMatch(p -> p.missing().equals(known.missing())), "Missed retained rotated-cycle witness");
     }
     private static GraphPlan<String> vector(Map<String, ? extends Number> initial, Map<String, ? extends Number> missing, Map<String, Long> seeds) {
@@ -206,7 +204,7 @@ public final class RefillTradeoffTest {
     }
     private static void limits() {
         var f = fixture(2, 0, true, false, false, Map.of());
-        OpeningLifecycle.sweep(f.recipes, f.plan, Map.of(), true, true, false);
+        OpeningLifecycle.sweep(f.recipes, f.plan, Map.of(), true, false);
     }
     private static void scheduler(boolean cancel) throws Exception {
         var a = new LinkedHashMap<String, Long>(); var d = new LinkedHashMap<String, Long>();

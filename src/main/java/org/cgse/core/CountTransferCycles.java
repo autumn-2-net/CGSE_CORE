@@ -112,6 +112,7 @@ final class CountTransferCycles<K> implements AutoCloseable {
         return false;
     }
 
+    List<BackwardCoverability.Action<K>> primitives() { return components; }
     List<BackwardCoverability.Action<K>> actions() { return actions; }
 
     private void reserve(long bytes) { budget.reserve(bytes); memory += bytes; }

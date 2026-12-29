@@ -11,11 +11,9 @@ public final class RefillSupplyStartupTest {
 
     public static void main(String[] args) {
         for (int order = 0; order < 8; order++) {
-            for (boolean tradeoffs : List.of(false, true)) {
-                verify(order, 4, true, tradeoffs);
-                verify(order, 4, false, tradeoffs);
-                verify(order, 5, true, tradeoffs);
-            }
+            verify(order, 4, true);
+            verify(order, 4, false);
+            verify(order, 5, true);
         }
         limits();
         System.out.println("RefillSupplyStartupTest PASS: " + checks + " checks");
@@ -43,18 +41,14 @@ public final class RefillSupplyStartupTest {
                 Map.of("A", 3L, "X", 1L), Map.of(), Map.of("X", 1L), GraphPlan.Result.MISSING_INPUT, 0, 0);
     }
 
-    private static void verify(int order, long held, boolean preserve, boolean tradeoffs) {
+    private static void verify(int order, long held, boolean preserve) {
         var catalog = catalog(order); var compiler = new GraphCompiler<>(catalog);
         var stock = Map.of("A", held, "ore", 30L); var original = original(catalog, preserve);
         var budget = new PlanningBudget(0, 100_000, 16L << 20, () -> false, System::nanoTime);
         GraphPlan<String> result;
-        try (var ordering = new RefillProducerOrder<>(compiler, original.missingExact().keySet(), Set.of(), Set.of(), budget)) {
-            while (!ordering.step()) {}
-            try (var search = new RefillSupplySearch<>(original, ordering, stock, Set.of(), true, false, budget)) {
-                if (tradeoffs) search.tradeoffs(compiler, Set.of());
-                while (!search.step()) {}
-                result = search.result();
-            }
+        try (var search = new CountPayments<>(compiler, original, stock, Set.of(), Set.of(), true, false, budget)) {
+            while (!search.step()) {}
+            result = search.result();
         }
         check(budget.reservedBytes() == 0, "startup workspace leaked");
         var alternatives = new ArrayList<GraphPlan<String>>(); alternatives.add(result); alternatives.addAll(result.alternatives());
@@ -97,14 +91,11 @@ public final class RefillSupplyStartupTest {
             var catalog = catalog(0); var original = original(catalog,true);
             var stock = Map.of("A",4L,"ore",30L);
             var budget = new PlanningBudget(0,limit,16L<<20,()->false,System::nanoTime);
-            try (var order = new RefillProducerOrder<>(new GraphCompiler<>(catalog), original.missingExact().keySet(),Set.of(),Set.of(),budget)) {
-                while (!order.step()) {}
-                try (var search = new RefillSupplySearch<>(original,order,stock,Set.of(),true,false,budget)) {
-                    while (!search.step()) {}
-                    var held=replay(search.result(),stock);
-                    check(held.getOrDefault("A",BigInteger.ZERO).add(held.getOrDefault("X",BigInteger.ZERO)).signum()>0,
-                            "limit published unchecked prefix");
-                }
+            try (var search = new CountPayments<>(new GraphCompiler<>(catalog), original, stock, Set.of(), Set.of(), true, false, budget)) {
+                while (!search.step()) {}
+                var held=replay(search.result(),stock);
+                check(held.getOrDefault("A",BigInteger.ZERO).add(held.getOrDefault("X",BigInteger.ZERO)).signum()>0,
+                        "limit published unchecked prefix");
             } catch (PlanningBudget.Exhausted expected) { }
             check(budget.reservedBytes()==0,"limited prefix leaked workspace");
         }

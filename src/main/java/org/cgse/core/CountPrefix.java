@@ -313,10 +313,11 @@ final class CountPrefix<K> implements AutoCloseable {
                 for (var entry : returned.entrySet()) {
                     budget.check();
                     if (!needsReturnCheck(entry.getKey())) continue;
-                    if (entry.getValue().bitLength() > 63 && goalConstruction) {
+                    if (entry.getValue().bitLength() > 63) {
                         // Discard only this optional word. An interleaving
                         // may have a much smaller startup than grouped runs.
                         budget.note("missing_expansion", "declined_seed_capacity");
+                        if (!goalConstruction) result = original;
                         circulation.close();
                         circulation = null;
                         phase = Phase.DONE;

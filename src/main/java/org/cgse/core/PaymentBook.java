@@ -85,6 +85,9 @@ final class PaymentBook<K> implements AutoCloseable, PlanningBudget.Reclaimable 
     void borrow(CountReordering<K> order) {
         if (candidate != null && candidate == order.offered()) order.share(check);
     }
+    void borrow(AllocationSearch.Candidate<K> assembly) {
+        if (candidate != null && candidate == assembly.plan) check.fromAssembly(assembly);
+    }
     GraphPlan<K> receipt() { return receipt; }
     boolean complete() { return current != null && current.feasible(); }
     GraphPlan<K> result() { return accepted != null ? accepted : current; }
@@ -97,6 +100,12 @@ final class PaymentBook<K> implements AutoCloseable, PlanningBudget.Reclaimable 
     }
 
     private void commit(RefillFrontier.Relation relation) {
+        // A successful replay proves a conditional payment only.
+        // New assemblies do not get to enlarge the request proof domain.
+        if (request.conditionalPreview() && !candidate.feasible() &&
+                (!candidate.conditionalPreview() || candidate.seedOptimality() != null))
+            candidate = candidate.reported(GraphPlan.Result.INCOMPLETE_MODEL,
+                    candidate.searchNodes(), candidate.planningNanos());
         if (option < 0) receipt = candidate;
         if (current == null || candidate.feasible()) {
             current = candidate;

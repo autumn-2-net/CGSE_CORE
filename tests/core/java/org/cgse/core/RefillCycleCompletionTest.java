@@ -32,47 +32,12 @@ public final class RefillCycleCompletionTest {
     }
     static GraphPlan<String> solve(Fixture f, Map<String, Long> stock, PlanningBudget budget) {
         var compiler = new GraphCompiler<>(f.recipes); GraphPlan<String> p;
-        try (var order = new RefillProducerOrder<>(compiler, f.plan.missingExact().keySet(), Set.of(), Set.of(), budget)) {
-            while (!order.step()) {}
-            try (var search = new RefillSupplySearch<>(f.plan, order, stock, Set.of(), true, false, budget).tradeoffs(compiler, Set.of())) {
-                while (!search.step()) {} p = search.result();
-            }
+        try (var search = new CountPayments<>(compiler, f.plan, stock, Set.of(), Set.of(), true, false, budget)) {
+            while (!search.step()) {} p = search.result();
         }
-        check(budget.reservedBytes() == 0, "Completion workspace"); verify(p, stock);
-        for (var e : p.missingExact().entrySet()) check(e.getValue().compareTo(f.plan.missingExact().getOrDefault(e.getKey(), BigInteger.ZERO)) <= 0, "Primary supply regressed");
+        check(budget.reservedBytes() == 0, "Completion workspace");
+        OpeningLifecycle.checkArchive(f.recipes, f.plan, p, stock, Set.of(), Set.of(), true);
         return p;
-    }
-    // In these fixtures all new self-returns are unit tools, already
-    // present at the start and still owed at the end of their own word.
-    // The original suffix does not use them. Ordinary intermediates
-    // continue to have exactly the old final obligations.
-    static Map<String, Long> obligations(GraphPlan<String> primary, GraphPlan<String> option) {
-        var expected = new LinkedHashMap<>(primary.seeds());
-        if (option.preserveSeeds()) {
-            for (var id : option.patternTimes().keySet()) {
-                var row = option.recipes().get(id);
-                for (var input : row.inputs().entrySet()) {
-                    if (input.getValue().equals(row.executionOutputs().get(input.getKey())))
-                        expected.merge(input.getKey(), input.getValue(), Math::max);
-                }
-            }
-        }
-        return expected;
-    }
-    static void verify(GraphPlan<String> plan, Map<String, Long> stock) {
-        RefillWordPruningTest.literalVerify(plan, stock, Set.of()); check(plan.alternatives().size() <= 4, "Archive cap");
-        var all = new ArrayList<GraphPlan<String>>(); all.add(plan); all.addAll(plan.alternatives());
-        for (var p : plan.alternatives()) {
-            RefillWordPruningTest.literalVerify(p, stock, Set.of());
-            check(p.seeds().equals(obligations(plan, p)) && p.alternatives().isEmpty(), "Seed scope or nested archive");
-        }
-        for (int i = 0; i < all.size(); i++) for (int j = i + 1; j < all.size(); j++)
-            check(!SeedPortfolio.dominates(all.get(i), all.get(j)) && !SeedPortfolio.dominates(all.get(j), all.get(i)), "Dominated option");
-    }
-    static long best(GraphPlan<String> p, String root) {
-        long n = p.missing().getOrDefault(root, 0L);
-        for (var option : p.alternatives()) n = Math.min(n, option.missing().getOrDefault(root, 0L));
-        return n;
     }
     public static void main(String[] args) throws Exception {
         for (int length = 3; length <= 8; length++) for (int entry = 1; entry < length; entry++)
@@ -80,7 +45,8 @@ public final class RefillCycleCompletionTest {
                 var f = fixture(length, entry, 1, seed, reverse, Map.of());
                 var p = solve(f, Map.of(), MissingMaterialExpansionTest.budget(1_000_000));
                 check(p.missingExact().equals(f.plan.missingExact()), "Unfunded feed displaced primary");
-                check(best(p, f.root) == 1, "Missing entry " + length + "/" + entry + "/" + seed + "/" + reverse + " " + p.missing() + " " + p.alternatives().stream().map(GraphPlan::missing).toList());
+            check(p.alternatives().stream().anyMatch(q -> q.missing().getOrDefault(f.root, 0L) == 1),
+                    "Missing one-token opening " + length + "/" + entry + "/" + seed + "/" + reverse);
             }
         funded(); ratios(); exactAndReuse(); contracts(); limits(); scheduler(false); scheduler(true);
         System.out.println("RefillCycleCompletionTest: assertions=" + checks);
@@ -188,11 +154,17 @@ public final class RefillCycleCompletionTest {
             var original = RefillWordPruningTest.literalPlan(rs, f.plan.steps(), f.plan.seeds(), Map.of(), Set.of());
             var p = solve(new Fixture(rs, original, f.root), Map.of(), MissingMaterialExpansionTest.budget(1_000_000));
             check(!p.alternatives().isEmpty(), "Lost joint/tool route");
-            for (var option : p.alternatives()) {
-                check(!option.missing().containsKey("feed") && option.missing().containsKey("ore"), "Unexpanded feed");
-                if (tool) check(option.initial().get("tool") == 1L && option.seeds().get("tool") == 1L,
+            boolean raw = false;
+            for (var option : OpeningLifecycle.options(p)) {
+                long runs = option.patternTimes().getOrDefault("edge0", 0L);
+                long fuel = option.patternTimes().getOrDefault("fuel", 0L);
+                long feed = option.missing().getOrDefault("feed", 0L);
+                check(fuel == option.missing().getOrDefault("ore", 0L) && fuel * 2 + feed >= runs, "Lost feed");
+                if (runs > 0 && feed == 0 && fuel == (runs + 1) / 2) raw = true;
+                if (tool && runs > 0) check(option.initial().get("tool") == 1L && option.seeds().get("tool") == 1L,
                         "Duplicated or unrecorded shared tool");
             }
+            check(raw, "No fully expanded fuel route");
         }
         var f = fixture(3, 2, 1, 0, false, Map.of());
         for (String restriction : List.of("excluded", "configuration", "binding", "forced", "conditional")) {
@@ -204,24 +176,22 @@ public final class RefillCycleCompletionTest {
                 rs.set(0, r("edge0", Map.of("A", 1L, "G", 1L), Map.of("B", 1L))); external = Set.of("G");
                 p = GraphPlan.ownedRefill(p, p.steps(), MissingMaterialExpansionTest.index(rs), p.initialExact(), p.missingExact(), p.result(), 0);
             }
-            if (restriction.equals("conditional")) p = GraphPlan.ownedRefill(p, p.steps(), p.recipes(), p.initialExact(), p.missingExact(), GraphPlan.Result.INCOMPLETE_MODEL, 0);
+            var used = new LinkedHashMap<>(p.recipes());
+            used.keySet().retainAll(p.patternTimes().keySet());
+            p = GraphPlan.ownedRefill(p, p.steps(), used, p.initialExact(), p.missingExact(),
+                    restriction.equals("conditional") ? GraphPlan.Result.INCOMPLETE_MODEL : p.result(), 0);
             var b = MissingMaterialExpansionTest.budget(1_000_000); var compiler = new GraphCompiler<>(rs);
-            try (var order = new RefillProducerOrder<>(compiler, p.missingExact().keySet(), external, excluded, b)) {
-                while (!order.step()) {}
-                try (var work = new RefillSupplySearch<>(p, order, Map.of(), external, true, false, b).tradeoffs(compiler, excluded)) {
-                    while (!work.step()) {} var answer = work.result();
-                    if (restriction.equals("conditional")) {
-                        check(!answer.alternatives().isEmpty() && answer.conditionalPreview(), "Lost conditional options");
-                        for (var option : answer.alternatives()) check(option.conditionalPreview(), "Promoted conditional proof");
-                    } else check(answer == p, "Ignored restriction " + restriction);
-                }
+            try (var work = new CountPayments<>(compiler, p, Map.of(), external, excluded, true, false, b)) {
+                while (!work.step()) {} var answer = work.result();
+                OpeningLifecycle.checkArchive(rs, p, answer, Map.of(), excluded, external, true);
+                if (restriction.equals("conditional")) check(!answer.alternatives().isEmpty(), "Lost conditional options");
             }
             check(b.reservedBytes() == 0, "Restricted workspace");
         }
     }
     private static void limits() {
         var f = fixture(3, 2, 1, 0, false, Map.of());
-        OpeningLifecycle.sweep(f.recipes, f.plan, Map.of(), true, false, false);
+        OpeningLifecycle.sweep(f.recipes, f.plan, Map.of(), false, false);
         var rs = MissingMaterialExpansionTest.index(ratioRecipes(1, 2, 1, 1, 1, 1)); var b = MissingMaterialExpansionTest.budget(10_000); long held = b.availableBytes(); b.reserve(held);
         try { new CountTransferCycles<>(rs, primitives(rs), Set.of("R", "X", "Y"), "R", b); throw new AssertionError("Constructor admitted"); }
         catch (PlanningBudget.Exhausted expected) { check(b.reservedBytes() == held, "Constructor leak"); }

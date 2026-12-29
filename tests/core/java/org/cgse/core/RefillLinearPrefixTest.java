@@ -41,12 +41,11 @@ public final class RefillLinearPrefixTest {
                     while (!work.step()) {}
                     var p = work.result(); RefillWordPruningTest.literalVerify(p, stock, Set.of());
                     check(p.seeds().equals(seed == 0 ? Map.of() : m("A", seed)), "Lost final seed");
-                    if (feed == 9) check(p.missing().equals(m("B", 1)), "Missed funded chain " + length + "/" + seed + ": " + p.missing());
-                    if (feed == 6 && seed == 0) check(p.missing().equals(m("B", 2)), "Did not use partial stock");
-                    // A shortcut-only portfolio chose A1/B2 here, regressing
-                    // the existing A0/B4 bill. Retain every old coordinate.
-                    if (length == 3 && feed == 6 && seed == 1)
-                        check(p.missing().keySet().equals(Set.of("B")) && p.missing().get("B") <= 4, "Reintroduced an eliminated deficit");
+                    if (feed == 9) OpeningLifecycle.checkCarrier(p, 1, stock);
+                    if (feed == 6 && seed == 0) OpeningLifecycle.checkCarrier(p, 2, stock);
+                    // At most 4 B and no new missing A. A total of 11 A is
+                    // owed, 6 of which can come from feed, thus 3 B suffice.
+                    if (length == 3 && feed == 6 && seed == 1) OpeningLifecycle.checkCarrier(p, 3, stock);
                     if (feed == 0) check(!p.missing().containsKey("feed"), "Traded startup for missing feed: length=" + length +
                             "; seed=" + seed + "; reverse=" + reverse + "; missing=" + p.missing() + "; alternatives=" +
                             p.alternatives().stream().map(GraphPlan::missingExact).toList() + "; trace=" + b.diagnostics());
@@ -162,7 +161,7 @@ public final class RefillLinearPrefixTest {
     private static void limits() {
         var stock = m("feed", 9);
         var recipes = chain(3);
-        OpeningLifecycle.sweep(recipes, original(recipes, stock), stock, false, false, true);
+        OpeningLifecycle.sweep(recipes, original(recipes, stock), stock, false, true);
     }
     private static void actionLimits() throws Exception {
         var recipes = new LinkedHashMap<String, GraphRecipe<String>>();
@@ -190,31 +189,28 @@ public final class RefillLinearPrefixTest {
     private static void scheduler(boolean cancel) throws Exception {
         var recipes = chain(3); var stock = m("feed", 9); var plan = original(recipes, stock); var cancelled = new AtomicBoolean();
         var b = new PlanningBudget(0, 100_000, 4L << 20, cancelled::get, System::nanoTime);
-        try (var order = new RefillProducerOrder<>(new GraphCompiler<>(recipes), plan.missingExact().keySet(), Set.of(), Set.of(), b)) {
-            while (!order.step()) {}
-            try (var search = new RefillSupplySearch<>(plan, order, stock, Set.of(), true, false, b);
-                 var scheduler = new PlanningScheduler(1, 8, 64, 1_000_000_000)) {
-                long before = b.nodes(); var entered = new CountDownLatch(1); var release = new CountDownLatch(1);
-                var future = scheduler.submit(new PlanningScheduler.Work<GraphPlan<String>>() {
-                    boolean started;
-                    public boolean advance(PlanningScheduler.Slice slice) {
-                        if (!started) { started = true; entered.countDown(); try { if (!release.await(5, TimeUnit.SECONDS)) throw new AssertionError("Worker gate"); } catch (InterruptedException e) { throw new AssertionError(e); } }
-                        while (slice.nextUncharged()) if (search.step()) return true; return false;
-                    }
-                    public GraphPlan<String> result() { return search.result(); }
-                    public void close() { search.close(); }
-                }, b);
-                check(entered.await(5, TimeUnit.SECONDS), "Worker not started");
-                var marker = scheduler.submit(new PlanningScheduler.Work<Long>() {
-                    long seen;
-                    public boolean advance(PlanningScheduler.Slice slice) { seen = b.nodes() - before; if (cancel) cancelled.set(true); return true; }
-                    public Long result() { return seen; }
-                }, MissingMaterialExpansionTest.budget(1000));
-                release.countDown(); check(marker.get(10, TimeUnit.SECONDS) <= 256, "Shortcut compiler monopolized worker");
-                try { var result = future.get(10, TimeUnit.SECONDS); check(!cancel, "Cancellation ignored"); RefillWordPruningTest.literalVerify(result, stock, Set.of()); }
-                catch (CancellationException e) { check(cancel, "Unexpected cancel"); }
-                catch (ExecutionException e) { check(cancel && e.getCause() instanceof CancellationException, "Worker failure"); }
-            }
+        try (var search = new CountPayments<>(new GraphCompiler<>(recipes), plan, stock, Set.of(), Set.of(), true, false, b);
+             var scheduler = new PlanningScheduler(1, 8, 64, 1_000_000_000)) {
+            long before = b.nodes(); var entered = new CountDownLatch(1); var release = new CountDownLatch(1);
+            var future = scheduler.submit(new PlanningScheduler.Work<GraphPlan<String>>() {
+                boolean started;
+                public boolean advance(PlanningScheduler.Slice slice) {
+                    if (!started) { started = true; entered.countDown(); try { if (!release.await(5, TimeUnit.SECONDS)) throw new AssertionError("Worker gate"); } catch (InterruptedException e) { throw new AssertionError(e); } }
+                    while (slice.nextUncharged()) if (search.step()) return true; return false;
+                }
+                public GraphPlan<String> result() { return search.result(); }
+                public void close() { search.close(); }
+            }, b);
+            check(entered.await(5, TimeUnit.SECONDS), "Worker not started");
+            var marker = scheduler.submit(new PlanningScheduler.Work<Long>() {
+                long seen;
+                public boolean advance(PlanningScheduler.Slice slice) { seen = b.nodes() - before; if (cancel) cancelled.set(true); return true; }
+                public Long result() { return seen; }
+            }, MissingMaterialExpansionTest.budget(1000));
+            release.countDown(); check(marker.get(10, TimeUnit.SECONDS) <= 256, "Shortcut compiler monopolized worker");
+            try { var result = future.get(10, TimeUnit.SECONDS); check(!cancel, "Cancellation ignored"); RefillWordPruningTest.literalVerify(result, stock, Set.of()); }
+            catch (CancellationException e) { check(cancel, "Unexpected cancel"); }
+            catch (ExecutionException e) { check(cancel && e.getCause() instanceof CancellationException, "Worker failure"); }
         }
         check(b.reservedBytes() == 0, "Scheduled workspace");
     }

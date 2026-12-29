@@ -49,8 +49,7 @@ public final class RefillCycleStructureTest {
                     for (int i = 0; i < length; i++) check(result.patternTimesExact().get("r" + i).equals(BigInteger.valueOf(needed)), "Reordered or split a cycle body");
                     var b = MissingMaterialExpansionTest.budget(100_000);
                     try (var expansion = new CountPayments<>(new GraphCompiler<>(recipes), original, stock, Set.of(), Set.of(), true, false, b)) {
-                        while (!expansion.step()) {}
-                        check(expansion.result().missingExact().equals(result.missingExact()), "Completed expansion did not refine the loop");
+                        RefillWordPruningTest.verifyExpansion(expansion, stock, result.missingExact());
                     }
                     check(b.reservedBytes() == 0, "Expansion lifecycle");
                 }

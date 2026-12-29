@@ -31,7 +31,6 @@ final class CountPeriodOrder<K> implements AutoCloseable {
     private boolean exports, stocked;
     private Iterator<Block> packing;
     private PlanStep result;
-    private long programBytes;
 
     CountPeriodOrder(RefillProducerOrder<K> order, PlanStep program, Map<String, GraphRecipe<K>> bindings,
                      Map<String, BigInteger> counts, K target, Map<K, Long> stock, Set<K> affected, PlanningBudget budget) {
@@ -46,11 +45,6 @@ final class CountPeriodOrder<K> implements AutoCloseable {
     }
 
     PlanStep result() { return result; }
-
-    GraphRecipe<K> exit(int component) {
-        var block = blocks.get(component);
-        return block == null ? null : block.export;
-    }
 
     private final class Block {
         private final int component;
@@ -159,7 +153,6 @@ final class CountPeriodOrder<K> implements AutoCloseable {
             // The run table replaces the counting index. Only blocks overlap.
             budget.release(bytes - retained);
             bytes = retained;
-            programBytes = 128L * counts.size();
             runs = counts.entrySet().iterator();
             if (budget.yieldRequested()) return false;
         }
@@ -208,15 +201,7 @@ final class CountPeriodOrder<K> implements AutoCloseable {
 
     private boolean grow(long amount) {
         if (!reserve(bytes + amount)) return false;
-        programBytes += amount;
         return true;
-    }
-
-    long takeCharge() {
-        long charge = programBytes;
-        bytes -= charge;
-        programBytes = 0;
-        return charge;
     }
 
     @Override public void close() {

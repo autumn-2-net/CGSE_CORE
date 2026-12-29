@@ -12,7 +12,7 @@ import java.util.function.Consumer;
  * domain and paid archive. The archive never starts a solver.
  */
 final class CountPayments<K> implements AutoCloseable {
-    private enum Task { PREFIX, SEEDS, MIX, LOAN, SOURCES, BALANCE, PRUNE, PERIOD, TRANSFER, OPENINGS, ENTRY, MASKS, FRESH, ORDER }
+    private enum Task { PREFIX, SEEDS, MIX, LOAN, SOURCES, BALANCE, PRUNE, PERIOD, TRANSFER, FUND, OPENINGS, ENTRY, MASKS, FRESH, ORDER }
 
     private final GraphCompiler<K> compiler;
     private final CountPrefix<K> prefix;
@@ -152,10 +152,11 @@ final class CountPayments<K> implements AutoCloseable {
                 var origin = awaiting;
                 var checked = book.receipt();
                 if (checked != null && !PlanRetention.sameWitness(checked, origin.base)) {
-                    if (origin.kind == Task.SOURCES) {
-                        if (!sourceSchedule(checked)) return false;
+                    if (origin.kind == Task.SOURCES || origin.kind == Task.TRANSFER) {
+                        if (!changedAllocation(origin, checked)) return false;
                     } else adjust(checked, origin.kind);
                 }
+                if (origin.transfers != null) origin.transfers.reviewed(checked);
                 awaiting = null;
                 orderGaps = null;
                 return false;
@@ -292,41 +293,51 @@ final class CountPayments<K> implements AutoCloseable {
     // events. Start consumers from the verified word that generated the
     // event, even if it trades one input for another and isn't the leader.
     // An ordering never starts another source search or orders itself.
-    private boolean sourceSchedule(GraphPlan<K> paid) {
-        // A new allocation can leave extra working stock after shipment.
-        // Only this surplus can be saved by permuting that count vector.
-        // This does not constrain the amount search or reject the receipt.
-        if (!feedback || paid.feasible() || paid.recipes().size() < 2) return true;
-        var summary = sources.offeredSummary();
+    private boolean feed, surplus;
+    private boolean changedAllocation(Trial origin, GraphPlan<K> paid) {
+        if (!feedback || paid.feasible()) return true;
+        var transfer = origin.transfers;
+        var summary = transfer == null ? sources.offeredSummary() : transfer.proposal().summary;
         if (summary == null) return true;
-        if (orderGaps == null) orderGaps = paid.missingExact().keySet().iterator();
+        if (orderGaps == null) {
+            feed = surplus = false;
+            orderGaps = paid.missingExact().keySet().iterator();
+        }
         do {
-            if (!orderGaps.hasNext()) return true;
-            budget.check();
-            var key = orderGaps.next();
-            var floor = java.math.BigInteger.valueOf(mandatory.getOrDefault(key, 0L));
-            if (key.equals(paid.target())) floor = floor.add(java.math.BigInteger.valueOf(paid.amount()));
-            if (summary.delta(key).add(paid.initialExact().get(key)).compareTo(floor) > 0) {
-                add(Task.ORDER, paid);
+            if (!orderGaps.hasNext()) {
+                if (transfer == null) {
+                    if (surplus && paid.recipes().size() > 1) add(Task.ORDER, paid);
+                } else if (feed) {
+                    // Exchanging carriers can expose a new upstream payment.
+                    // Reuse the prefix generator on this word, not on the leader.
+                    add(Task.FUND, paid);
+                } else {
+                    // Even with no surplus a different count vector may work.
+                    reorder(paid);
+                    if (surplus && paid.recipes().size() > 1) add(Task.PERIOD, paid);
+                }
                 return true;
             }
+            budget.check();
+            var key = orderGaps.next();
+            var node = order == null ? null : order.get(key);
+            feed |= node != null && !node.cycle && !node.sources.isEmpty();
+            var floor = java.math.BigInteger.valueOf(mandatory.getOrDefault(key, 0L));
+            if (key.equals(paid.target())) floor = floor.add(java.math.BigInteger.valueOf(paid.amount()));
+            surplus |= summary.delta(key).add(paid.initialExact().get(key)).compareTo(floor) > 0;
         } while (budget.continueTurn());
         return false;
     }
 
     private void adjust(GraphPlan<K> paid, Task origin) {
         if (minimum || paid.feasible()) return;
-        if (origin == Task.MASKS || origin == Task.ENTRY || origin == Task.BALANCE) {
+        if (origin == Task.MASKS || origin == Task.ENTRY || origin == Task.BALANCE ||
+                origin == null || origin == Task.FRESH || origin == Task.MIX) {
             add(Task.PRUNE, paid);
-            reorder(paid);
-            return;
-        }
-        if (origin == null || origin == Task.FRESH || origin == Task.MIX) {
-            add(Task.PRUNE, paid);
-        } else if (origin != Task.PRUNE && origin != Task.TRANSFER) return;
+        } else if (origin != Task.PRUNE) return;
         reorder(paid);
         if (!cyclic || !feedback || terminal) return;
-        if (origin != Task.TRANSFER) add(Task.TRANSFER, paid);
+        add(Task.TRANSFER, paid);
         if (paid.recipes().size() > 1) add(Task.PERIOD, paid);
     }
 
@@ -350,8 +361,10 @@ final class CountPayments<K> implements AutoCloseable {
         private final GraphPlan<K> base;
         private GraphPlan<K> offered;
         private RefillWordPruning<K> prune;
-        private RefillSupplySearch<K> transfers;
-        private RefillPeriods<K> period;
+        private CountTransfers<K> transfers;
+        private CountPrefix<K> refill;
+        private CountPeriodOrder<K> period;
+        private AllocationSearch.Candidate<K> packet;
         private CountReordering<K> schedule;
 
         Trial(Task kind, GraphPlan<K> base) {
@@ -431,15 +444,36 @@ final class CountPayments<K> implements AutoCloseable {
                     return offer(prune.result(), done);
                 }
                 case PERIOD -> {
-                    if (period == null) period = new RefillPeriods<>(compiler, order, base, held, mandatory, external, excluded, force, budget);
-                    done = period.step();
-                    return offer(period.result(), done);
+                    if (packet == null) {
+                        if (period == null) period = new CountPeriodOrder<>(order, base.steps(), base.recipes(),
+                                base.knownPatternTimes(), base.target(), held, base.missingExact().keySet(), budget);
+                        if (!period.step()) return false;
+                        if (period.result() == null) return true;
+                        packet = new AllocationSearch.Candidate<>(period.result(), base.recipes(), base.target(),
+                                base.amount(), held, mandatory, external, base.preserveSeeds(), force, true, budget,
+                                System.nanoTime(), compiler.mode()).countContract(compiler, excluded, mandatory, null);
+                        return false;
+                    }
+                    if (!packet.step()) return false;
+                    offer(packet.plan, true);
+                    book.borrow(packet);
+                    return true;
+                }
+                case FUND -> {
+                    if (refill == null)
+                        refill = CountPrefix.alternative(compiler, base, held, external, excluded, force, false, budget, order);
+                    return refill.step() && offer(refill.result(), true);
                 }
                 case TRANSFER -> {
-                    if (transfers == null) transfers = new RefillSupplySearch<>(base, order, stock, external, force, ignoreTarget, budget)
-                            .tradeoffs(compiler, excluded);
-                    done = transfers.step();
-                    return offer(transfers.result(), done);
+                    if (transfers == null) transfers = new CountTransfers<>(compiler, base, order,
+                            held, mandatory, external, excluded, force, exploreAllocations, budget);
+                    if (transfers.step()) return true;
+                    var assembly = transfers.proposal();
+                    if (assembly != null) {
+                        offer(assembly.plan, false);
+                        book.borrow(assembly);
+                    }
+                    return false;
                 }
                 case ORDER -> {
                     if (schedule == null) {
@@ -505,6 +539,8 @@ final class CountPayments<K> implements AutoCloseable {
 
         @Override public void close() {
             if (transfers != null) transfers.close();
+            if (refill != null) refill.close();
+            if (packet != null) packet.close();
             if (period != null) period.close();
             if (schedule != null) schedule.close();
             if (prune != null) prune.close();
