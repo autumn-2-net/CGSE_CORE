@@ -8,7 +8,7 @@ import java.util.*;
 
 import static java.math.BigInteger.*;
 
-/** The two archived generators share a seed, but only one draws LP instances first. */
+/** The archived generators share a seed, but only one draws LP instances first. */
 public final class HistoricalCoverabilityTest {
     public static void main(String[] args) {
         networks(new Random(928918), false);
@@ -102,7 +102,7 @@ public final class HistoricalCoverabilityTest {
     }
 
     private static void networks(Random random, boolean inductive) {
-        int witnessed = 0, closed = 0, unknown = 0;
+        int witnessed = 0, closed = 0, unknown = 0, inductionWords = 0, inductionProofs = 0;
         for (int sample = 0; sample < 3000; sample++) {
             int n = 2 + random.nextInt(4), t = 1 + random.nextInt(7);
             var names = new ArrayList<String>();
@@ -134,6 +134,35 @@ public final class HistoricalCoverabilityTest {
             var budget = budget();
             var initial = stock.values().stream().map(BigInteger::valueOf).toList();
             var target = List.copyOf(goals.values());
+            // InductionOracle uses exactly the first 500 forward networks,
+            // including the fresh random draw in the token loop conditions.
+            if (!inductive && sample < 500) {
+                var account = budget();
+                try (var search = new CountInduction<>(recipes, names, initial, target, account)) {
+                    while (!search.step()) {}
+                    switch (search.result()) {
+                        case CLOSED -> {
+                            if (reachable || CountInduction.verify(search.proof(), 20_000_000, ignored -> {})
+                                    != CountProof.Verdict.VERIFIED)
+                                throw new AssertionError("invalid induction " + sample);
+                            inductionProofs++;
+                        }
+                        case WITNESS -> {
+                            if (!reachable) throw new AssertionError("false induction witness " + sample);
+                            CountReachabilityTest.verifyWord(recipes, stock, goals, search.witness());
+                            inductionWords++;
+                        }
+                        case UNKNOWN -> {}
+                    }
+                }
+                for (var proof : account.proofJournal().inductions())
+                    if (CountInduction.verify(proof, 20_000_000, ignored -> {}) != CountProof.Verdict.VERIFIED)
+                        throw new AssertionError("invalid recorded induction " + sample);
+                for (var proof : account.proofJournal().executions())
+                    if (ExecutionProof.verify(proof, 20_000_000) != CountProof.Verdict.VERIFIED)
+                        throw new AssertionError("induction execution replay failed " + sample);
+                if (account.reservedBytes() != 0) throw new AssertionError("retained induction");
+            }
             BackwardCoverability.Result result;
             PlanStep word;
             if (inductive) {
@@ -168,6 +197,11 @@ public final class HistoricalCoverabilityTest {
                 if (ExecutionProof.verify(proof, 20_000_000) != CountProof.Verdict.VERIFIED)
                     throw new AssertionError("Bad replay " + sample);
             if (budget.reservedBytes() != 0) throw new AssertionError("Frontier leaked");
+        }
+        if (!inductive) {
+            if (inductionWords == 0 || inductionProofs == 0) throw new AssertionError("missing induction coverage");
+            System.out.println("Induction networks=500 witnesses=" + inductionWords + " closed=" + inductionProofs +
+                    " unknown=" + (500 - inductionWords - inductionProofs));
         }
         if (witnessed == 0 || closed == 0) throw new AssertionError("Missing reachability coverage");
         System.out.println((inductive ? "PDR" : "POR") + " networks=3000 witnesses=" + witnessed +

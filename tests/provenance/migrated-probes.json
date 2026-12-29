@@ -786,6 +786,33 @@
       "migration": "Keep seed 9031003, 2500 shifted Boolean models, pairwise pigeonhole exclusions and all caller work, memory and cancellation sweeps. Check partial results at real scheduler yields.",
       "source_artifact_sha256": "b8117579e79fb71570af3c4f63b6a995aa8b83cca78dea81189d2a62f0342ee7",
       "original_sha256_lf": "9c72aefc36d34532eea51c564078f9b6aa9bfdf248d76beb33187a94ccf3811f"
+    },
+    {
+      "id": "InductionOracle-abb6739b1eee",
+      "original_path": "probes/java/algorithm-review-20260928/InductionOracle-abb6739b1eee/InductionOracle.java",
+      "replacement": "core/java/org/cgse/core/HistoricalCoverabilityTest.java",
+      "class": "org.cgse.core.HistoricalCoverabilityTest",
+      "migration": "Use the first 500 networks of seed 928918 before LP generation, shared with forward coverability. Compare the induction engine with exhaustive inventory BFS and independently replay its primitive words, recorded proofs and closures.",
+      "source_artifact_sha256": "abb6739b1eeebe4a5964ccaac1b88dd472ea688faec351906f4f2e6f61a47b73",
+      "original_sha256_lf": "1aae0a066d38ccdba0dbd9cf587f24b15f82e1ac6a77bed34fe2ca6ea1fec13b"
+    },
+    {
+      "id": "ExecutionReview-d1a462f17c35",
+      "original_path": "probes/java/count-order-review-20260926/ExecutionReview-d1a462f17c35/ExecutionReview.java",
+      "replacement": "core/java/org/cgse/core/HistoricalExecutionGuardsTest.java",
+      "class": "org.cgse.core.HistoricalExecutionGuardsTest",
+      "migration": "Preserve seed 19292627 and 503 full-source models including dummy loops, impossible self-start and Long.MAX_VALUE. Enumerate executable prefixes with literal inventory arithmetic and check exact conflict complements for seed 17.",
+      "source_artifact_sha256": "d1a462f17c356e8b823df7c8fd7d266f8952796461041ed993e0b0130444ef4f",
+      "original_sha256_lf": "41a60d78743eca9fd38c33c3dbb648629e7706c810c579a5d77f1fc4f32f5452"
+    },
+    {
+      "id": "PlaceOracle-21d0c20aac0d",
+      "original_path": "probes/java/algorithm-review-20260928/PlaceOracle-21d0c20aac0d/PlaceOracle.java",
+      "replacement": "core/java/org/cgse/core/HistoricalExecutionGuardsTest.java",
+      "class": "org.cgse.core.HistoricalExecutionGuardsTest",
+      "migration": "Keep seed 299253, 2000 networks and eight count vectors per model. Independently verify every siphon, trap and conservation set against all input and output ports, and every guard against direct multiset reachability.",
+      "source_artifact_sha256": "21d0c20aac0d255515a39fb22b2f716559cc2ab279000ce928285ee2f6750903",
+      "original_sha256_lf": "7ce39db2e3e914cb27dfdca416d52751694d341e1b7cb11e48c9aefd8c754857"
     }
   ]
 }
