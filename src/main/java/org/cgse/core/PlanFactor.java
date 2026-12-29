@@ -25,6 +25,9 @@ final class PlanFactor extends PlanTransform.Nodes {
     }
 
     private List<PlanStep> flat;
+    private record Pair(PlanStep.Batch previous, PlanStep.Batch current) {}
+    private Set<Pair> pairs;
+    private PlanStep.Batch previous;
     private int index;
     private Block block;
     private boolean reduced;
@@ -36,14 +39,26 @@ final class PlanFactor extends PlanTransform.Nodes {
     }
 
     @Override PlanStep advance() {
-        // A flat stream of different atoms cannot contain a repetition.
+        // A repeated flat factor is either one atom doubled or repeats
+        // its first ordered pair. A recurring recipe alone proves neither.
         if (flat != null) {
             budget.check();
-            if (flat.get(index++) instanceof PlanStep.Batch atom && !atoms.containsKey(atom)) {
-                reserve(64);
-                atoms.put(atom, atom);
-                return index == flat.size() ? original : null;
+            if (flat.get(index++) instanceof PlanStep.Batch atom) {
+                if (previous == null) {
+                    reserve(80);
+                    pairs = new HashSet<>();
+                    previous = atom;
+                    return null;
+                }
+                reserve(96);
+                if (!previous.equals(atom) && pairs.add(new Pair(previous, atom))) {
+                    previous = atom;
+                    return index == flat.size() ? original : null;
+                }
+                release(96);
             }
+            if (pairs != null) release(80L + 96L * pairs.size());
+            pairs = null;
             flat = null;
             return null;
         }

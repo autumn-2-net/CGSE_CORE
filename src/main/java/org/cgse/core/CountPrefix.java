@@ -628,7 +628,9 @@ final class CountPrefix<K> implements AutoCloseable {
             case STEPS -> {
                 if (prefixIndex > 0) steps.add(prefix.get(--prefixIndex));
                 else {
-                    steps.add(original.steps()); deficits = new ReceiptAmounts<>();
+                    if (!(original.steps() instanceof PlanStep.Sequence seq && seq.children().isEmpty()))
+                        steps.add(original.steps());
+                    deficits = new ReceiptAmounts<>();
                     // The suffix may have needed a cycle seed that the new
                     // prefix now manufactures entirely from ordinary inputs.
                     terminalSeedReplacement = original.result() == GraphPlan.Result.MISSING_SEED &&
@@ -650,7 +652,8 @@ final class CountPrefix<K> implements AutoCloseable {
             case PUBLISH -> {
                 // These private builders are never mutated after transfer. The
                 // public constructors still defensively copy caller collections.
-                candidate = GraphPlan.ownedRefill(original, FrozenPlanSteps.owned(steps), recipes, required, deficits,
+                candidate = GraphPlan.ownedRefill(original,
+                        steps.size() == 1 ? steps.get(0) : FrozenPlanSteps.owned(steps), recipes, required, deficits,
                         deficits.isEmpty() ? GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL :
                                 terminalSeedReplacement ? GraphPlan.Result.MISSING_INPUT :
                         original.feasible() ? GraphPlan.Result.INCOMPLETE_MODEL : original.result(), budget.nodes());
