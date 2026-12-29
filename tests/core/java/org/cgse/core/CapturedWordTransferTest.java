@@ -2,20 +2,13 @@
 // SPDX-License-Identifier: MPL-2.0
 
 package org.cgse.core;
+import java.math.BigInteger;
 import java.util.*;
 
 /** Finite state expansion can finish its physical word before ancillary
  * work on this or a nested solver. Interrupt at each handoff. Preserve mode
  * still requires an independent startup check against the original catalog. */
 public final class CapturedWordTransferTest {
-    private enum From { CATALOG, SYMBOLIC, GRAPH, FORWARD }
-    private static Object get(Object object,String name) throws ReflectiveOperationException {
-        if (object==null) return null;
-        var f=object.getClass().getDeclaredField(name); f.setAccessible(true); return f.get(object);
-    }
-    private static void set(Object object,String name,Object value) throws ReflectiveOperationException {
-        var f=object.getClass().getDeclaredField(name); f.setAccessible(true); f.set(object,value);
-    }
     private static final class Wear implements StateFamily<String> {
         public String id(){return "material-wear";}
         public boolean accepts(String key){return key.startsWith("tool:");}
@@ -29,87 +22,92 @@ public final class CapturedWordTransferTest {
     private static CapturedCatalog.Entry<String> entry(String id,List<CapturedRecipe.Input<String>> inputs,String out) {
         return new CapturedCatalog.Entry<>(id,id,new CapturedRecipe<>(inputs,List.of(new CapturedRecipe.Amount<>(out,1)),false,false));
     }
-    private static PlanningBudget budget(boolean next) {
-        return new PlanningBudget(0,40_000_000,8192,8192,64L<<20,()->false,System::nanoTime,next);
+
+    private record Order(List<CapturedCatalog.Entry<String>> entries, Map<String, Long> stock) {}
+
+    private static Order order(boolean fixed) {
+        var state = new CapturedRecipe.Input<>(1, List.of(new CapturedRecipe.Candidate<>(
+                new CapturedRecipe.Amount<>("tool:8", 1), "tool:7", false, false, new Wear())),
+                CapturedRecipe.InputMode.INDIVISIBLE);
+        var last = fixed ? new CapturedRecipe.Input<>(1, List.of(new CapturedRecipe.Candidate<>(
+                new CapturedRecipe.Amount<>("tool:6", 1), null, true, true)), CapturedRecipe.InputMode.INDIVISIBLE)
+                : ordinary("tool:6");
+        return new Order(List.of(entry("use", List.of(state, ordinary("raw")), "part"),
+                entry("finish", List.of(last), "product")), Map.of("raw", 2L, "tool:8", 1L));
     }
-    private static void run(From from, String mode) throws Exception {
-        boolean force=mode.contains("force"), preserve=mode.contains("guard"), next=mode.startsWith("next") || from == From.FORWARD, control=mode.contains("control");
-        var state = new CapturedRecipe.Input<>(1,List.of(new CapturedRecipe.Candidate<>(
-            new CapturedRecipe.Amount<>("tool:8",1),"tool:7",false,false,new Wear())),CapturedRecipe.InputMode.INDIVISIBLE);
-        // A read slot makes the graph handoff observable even when the
-        // symbolic stock-forward witness would solve an ordinary finish.
-        var last = from == From.GRAPH ? new CapturedRecipe.Input<>(1,List.of(new CapturedRecipe.Candidate<>(
-                new CapturedRecipe.Amount<>("tool:6",1),null,true,true)),CapturedRecipe.InputMode.INDIVISIBLE) : ordinary("tool:6");
-        var e = List.of(entry("use",List.of(state,ordinary("raw")),"part"),
-                entry("finish",List.of(last),"product"));
-        var stock = new LinkedHashMap<String,Long>(); stock.put("raw",2L); stock.put("tool:8",1L);
-        var b=budget(next); b.enableMetrics();
-        boolean childSeen=false, ended=false, cut=false;
-        try (var owner=new CapturedCatalog<>(e).begin("product",1,stock,Set.of(),Map.of(),preserve,force,b)) {
-            for (int n=0;n<200_000 && !ended;n++) {
-                var expansion=get(get(owner,"statePlanning"),"expansion");
-                if (get(expansion,"reachable")!=null) {
-                    set(expansion,"reachableExtended",true);
-                    set(expansion,"reachableAllowance",0L);
-                }
-                var child=(CapturedCatalog<?>.Work)get(expansion,"planning");
-                var symbol=get(child,"symbolic");
-                // Pick the real stock-forward arm. It still owns all binding,
-                // inventory and force checks, and must not use any loans.
-                if (from == From.FORWARD && symbol!=null && !(boolean)get(symbol,"forwardTried")) {
-                    var start=symbol.getClass().getDeclaredMethod("startForward");
-                    start.setAccessible(true); start.invoke(symbol);
-                }
-                var reachable=get(child,"reachable");
-                var graph=get(child,"solving");
-                if (from == From.FORWARD && !control && !cut && get(reachable,"verification")!=null) {
-                    b.compilationCharge(b.remainingCompilationWork());
-                    cut=true;
-                }
-                PlanningBudget.Exhausted stop=null;
-                try { ended=owner.step(); }
-                catch (PlanningBudget.Exhausted limit) {
-                    if(!cut) throw limit;
-                    stop=limit;
-                }
-                if (childSeen) continue;
-                GraphPlan<?> plan = switch (from) {
-                    case CATALOG -> child != null && get(child, "result") != null ? child.result().plan() : null;
-                    case SYMBOLIC -> (GraphPlan<?>) get(symbol, "verified");
-                    case FORWARD -> (GraphPlan<?>) get(reachable, "result");
-                    case GRAPH -> {
-                        var physical = get(graph, "verified");
-                        yield physical == get(graph, "productionVerified") ? (GraphPlan<?>) physical : null;
-                    }
-                };
-                if (stop!=null && plan==null) throw new AssertionError("preempted before forward verification "+b.diagnostics(),stop);
-                if (plan==null || !plan.feasible()) continue;
-                var verifyBudget=budget(next);
-                try (var replay=new PlanVerification<>(plan,verifyBudget)) { while(!replay.step()){} }
-                if (!plan.initialExact().equals(Map.of("tool:8", java.math.BigInteger.ONE, "raw", java.math.BigInteger.TWO)))
-                    throw new AssertionError("Unexpected physical inputs " + plan.initialExact());
-                if (from == From.FORWARD && !control && !cut) throw new AssertionError("Forward cut missed");
-                childSeen=true;
-                if (!control) {
-                    var answer=ended ? owner.result() : owner.limited(stop==null ? new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT) : stop);
-                    if (answer.coverage().complete() || answer.plan().feasible()==preserve ||
-                            answer.plan().feasible() && (!answer.plan().patternTimesExact().equals(plan.patternTimesExact()) ||
-                                    answer.plan().seedOptimality() != null || !answer.plan().alternatives().isEmpty()))
-                        throw new AssertionError("transfer crossed the wrong boundary");
-                    break;
-                }
-            }
-            if (!childSeen || control && (!ended || !owner.result().plan().feasible()))
-                throw new AssertionError("no verified finite child "+from+" "+mode+" "+b.diagnostics());
-        }
-        if (b.reservedBytes()!=0) throw new AssertionError("retained "+b.reservedBytes());
+
+    private static PlanningBudget budget(long compilation) {
+        return new PlanningBudget(0, 40_000_000, compilation, 8192, 64L << 20, () -> false, System::nanoTime);
     }
-    public static void main(String[] args) throws Exception {
-        for (From from : From.values()) {
-            String prefix = from == From.SYMBOLIC ? "next" : "";
-            for (String mode : List.of("control", "cut", "force", "guard")) run(from, prefix + mode);
+
+    private static void verify(GraphPlan<String> plan) {
+        if (plan == null || !plan.feasible() || !plan.missingExact().isEmpty() ||
+                !plan.initialExact().equals(Map.of("tool:8", BigInteger.ONE, "raw", BigInteger.TWO)))
+            throw new AssertionError("Missing verified order or wrong initial stock");
+        PlanVerifier.verify(plan);
+        var counts = new HashMap<String, BigInteger>();
+        plan.patternTimesExact().forEach((id, fired) ->
+                counts.merge(plan.recipes().get(id).binding(), fired, BigInteger::add));
+        if (!counts.equals(Map.of("use", BigInteger.TWO, "finish", BigInteger.ONE)))
+            throw new AssertionError("Wrong source binding counts " + counts);
+    }
+
+    private static GraphPlan<String> expand(Order order, boolean force, boolean preserve) {
+        var b = budget(8192);
+        // Pass the reachable state identities, but fund only the original tool.
+        try (var expansion = CapturedStateExpansion.create(order.entries(),
+                List.of("tool:8", "tool:7", "tool:6"), "product", 1,
+                order.stock(), Set.of(), Map.of(), preserve, force, b)) {
+            if (expansion == null) throw new AssertionError("No state expansion");
+            while (!expansion.step()) {}
+            var plan = expansion.result();
+            verify(plan);
+            return plan;
+        } finally {
+            if (b.reservedBytes() != 0) throw new AssertionError("State expansion storage leaked");
         }
-        run(From.CATALOG, "next");
-        run(From.CATALOG, "nextforce");
+    }
+
+    private static long run(Order order, GraphPlan<String> expected, boolean force, boolean preserve,
+                            long compilation, boolean cut) {
+        var b = budget(compilation);
+        b.enableMetrics();
+        try (var owner = new CapturedCatalog<>(order.entries()).begin("product", 1, order.stock(), Set.of(),
+                Map.of(), preserve, force, b)) {
+            // This event reports the independently verified finite word,
+            // before checking its startup against the original catalog.
+            boolean done = false;
+            while (!done && (!cut || !b.diagnostics().contains("verified; states="))) done = owner.step();
+            CapturedCatalog.Result<String> answer;
+            if (cut) {
+                long before = b.nodes();
+                answer = owner.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT));
+                if (before != b.nodes()) throw new AssertionError("Paid again after interruption");
+                if (preserve) {
+                    if (done || answer.plan().feasible() || owner.latest().originalInfeasible())
+                        throw new AssertionError("Unguarded startup escaped a restricted view");
+                    return b.compilationWork();
+                }
+            } else answer = owner.result();
+            var plan = answer.plan();
+            verify(plan);
+            if (answer.coverage().complete() || plan.seedOptimality() != null || !plan.alternatives().isEmpty() ||
+                    !plan.initialExact().equals(expected.initialExact()))
+                throw new AssertionError("Changed finite execution or promoted its proof");
+            return b.compilationWork();
+        } finally {
+            if (b.reservedBytes() != 0) throw new AssertionError("Retained state storage");
+        }
+    }
+
+    public static void main(String[] args) {
+        for (boolean fixed : List.of(false, true))
+            for (boolean force : List.of(false, true))
+                for (boolean preserve : List.of(false, true)) {
+                    var order = order(fixed);
+                    var paid = expand(order, force, preserve);
+                    long used = run(order, paid, force, preserve, 8192, false);
+                    run(order, paid, force, preserve, used, true);
+                }
     }
 }

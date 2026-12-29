@@ -3,6 +3,7 @@
 
 package org.cgse.core;
 
+import java.math.BigInteger;
 import java.util.*;
 import java.util.concurrent.CancellationException;
 import java.util.function.LongSupplier;
@@ -10,7 +11,6 @@ import static org.cgse.core.CapturedRecipe.*;
 
 /** A completed forward proof must survive optional coverage enumeration. */
 public final class CapturedReachableWindowTest {
-    private static final String VERIFIED = "verified_execution; variants=";
     private static final class Clock implements LongSupplier {
         boolean fired;
         public long getAsLong() { return fired ? 1_000_001L : 1L; }
@@ -47,84 +47,99 @@ public final class CapturedReachableWindowTest {
         return new Order(List.of(p), stock, 1);
     }
 
-    // Select the production forward arm before terminal matching can solve
-    // this same order. Stop at the verified child, before any parent guard
-    // or coverage work. All physical choices and checks remain in the child.
-    private static CapturedReachableWitness<?> forward(CapturedCatalog<String>.Work work) throws Exception {
-        var symbolic = work.getClass().getDeclaredField("symbolic");
-        var reachable = work.getClass().getDeclaredField("reachable");
-        symbolic.setAccessible(true); reachable.setAccessible(true);
-        for (int i = 0; i < 200_000; i++) {
-            var child = (CapturedReachableWitness<?>) reachable.get(work);
-            if (child != null) return child;
-            var owner = symbolic.get(work);
-            if (owner != null) {
-                var start = owner.getClass().getDeclaredMethod("startForward");
-                start.setAccessible(true); start.invoke(owner);
-                continue;
-            }
-            if (work.step()) throw new AssertionError("completed without a forward trial");
+    // This proposal is exercised independently of which frontier wins the
+    // catalog race. It may publish to the caller only without a seed guard.
+    private static void forward(Order order, boolean wide, boolean preserve) {
+        var producers = new LinkedHashMap<String, List<Integer>>();
+        for (int i = 0; i < order.entries().size(); i++)
+            for (var output : order.entries().get(i).recipe().outputs())
+                producers.computeIfAbsent(output.what(), k -> new ArrayList<>()).add(i);
+        var account = budget(wide, false, new Clock());
+        var channel = new PlanChannel<String>(order.amount());
+        try (var witness = new CapturedReachableWitness<>(order.entries(), producers, "T", order.amount(), order.stock(),
+                Set.of(), Map.of(), preserve, false, account)) {
+            witness.publishTo(channel);
+            while (!witness.step()) {}
+            var plan = witness.result();
+            if (plan == null || !plan.feasible()) throw new AssertionError("No funded forward witness");
+            PlanVerifier.verify(plan);
+            var scope = witness.witnessCoverage(1, index -> BigInteger.ZERO);
+            if (scope.complete() || scope.domains().size() != order.entries().size())
+                throw new AssertionError("Incorrect forward scope " + scope);
+            if (!wide && scope.domains().stream().noneMatch(d -> d.id().equals("P") &&
+                    d.additional().contains(BigInteger.valueOf(CapturedRecipe.MAX_VARIANTS))))
+                throw new AssertionError("Missing final candidate binding");
+            var saved = channel.latest().plan();
+            if (preserve ? saved != null : saved == null || !saved.feasible())
+                throw new AssertionError("Incorrect startup publication");
         }
-        throw new AssertionError("forward trial unavailable");
+        if (account.reservedBytes() != 0) throw new AssertionError("Forward storage retained");
     }
 
-    private static void check(String test) throws Exception {
-        boolean wideOrder = test.startsWith("next");
-        boolean cut = !test.endsWith("Control"), preserve = test.endsWith("Guard"), cancel = test.endsWith("Cancel");
-        var order = wideOrder ? wide() : outside(test.startsWith("extra"));
-        var catalog = new CapturedCatalog<>(order.entries());
+    private static PlanningBudget budget(boolean wide, boolean cut, Clock clock) {
+        return new PlanningBudget(wide && cut ? 1 : 0, wide ? 28_000 : 4_000_000, 4_000_000,
+                8192, 64L << 20, () -> false, clock);
+    }
+
+    private enum Stop { FINISH, CUT, CANCEL }
+
+    // Interrupt the real request after publication without picking a solver
+    // or invoking a private action. Replay the archived binding independently.
+    private static void check(Order order, boolean wide, boolean preserve, Stop stop) {
         var clock = new Clock();
-        var b = new PlanningBudget(wideOrder && cut ? 1 : 0, wideOrder ? 28_000 : 4_000_000, 4_000_000, 8192, 64L << 20, () -> false, clock);
-        b.enableMetrics();
+        var b = budget(wide, stop != Stop.FINISH, clock);
+        var catalog = new CapturedCatalog<>(order.entries());
         try (var work = catalog.begin("T", order.amount(), order.stock(), preserve, false, b).conditionalPreviews(false)) {
-            var child = forward(work);
-            while (!child.step()) {}
-            var paid = child.result();
-            if (paid == null || !paid.feasible()) throw new AssertionError("no funded forward witness " + b.diagnostics());
+            boolean done = false;
+            while (!done && work.latest().plan() == null) done = work.step();
+            var published = work.latest();
+            var paid = published.plan();
+            if (paid == null || !paid.feasible() || published.receipt() == null || published.originalInfeasible())
+                throw new AssertionError("No verified delivery " + b.diagnostics());
             PlanVerifier.verify(paid);
             CapturedCatalog.Result<String> answer;
-            if (cut) {
+            if (stop == Stop.FINISH) {
+                while (!done) done = work.step();
+                answer = work.result();
+            } else {
+                if (done) throw new AssertionError("No publication handoff");
                 clock.fired = true;
                 try {
-                    if (wideOrder) b.checkpoint();
+                    if (wide) b.checkpoint();
                     else b.charge(b.remainingWork() + 1);
-                    throw new AssertionError("missed handoff limit");
-                } catch (PlanningBudget.Exhausted ex) {
-                    if (ex.limit() != (wideOrder ? PlanningBudget.Limit.TIMEOUT : PlanningBudget.Limit.SEARCH_LIMIT)) throw ex;
-                    if (cancel) b.cancel();
-                    answer = work.limited(ex);
+                    throw new AssertionError("Missing limit");
+                } catch (PlanningBudget.Exhausted limit) {
+                    if (limit.limit() != (wide ? PlanningBudget.Limit.TIMEOUT : PlanningBudget.Limit.SEARCH_LIMIT)) throw limit;
+                    if (stop == Stop.CANCEL) b.cancel();
+                    answer = work.limited(limit);
                 }
-            } else {
-                while (!work.step()) {}
-                answer = work.result();
+                if (stop == Stop.CANCEL) throw new AssertionError("Cancellation ignored");
             }
-            if (cancel) throw new AssertionError("cancellation lost");
-            System.out.println(test + " fired=" + clock.fired + " result=" + answer.plan().result() +
-                    " work=" + b.nodes() + " scope=" + answer.coverage());
-            if (!b.diagnostics().contains(VERIFIED)) throw new AssertionError("missing checkpoint: " + b.diagnostics());
-            if (cut != clock.fired) throw new AssertionError("did not reach intended limit");
-            if (preserve && clock.fired) {
-                if (answer.plan().feasible()) throw new AssertionError("startup guard skipped");
-                return;
-            }
-            if (!answer.plan().feasible() || answer.coverage().complete())
-                throw new AssertionError("lost verified restricted witness: " + b.diagnostics());
-            if (!answer.plan().patternTimesExact().equals(paid.patternTimesExact()) ||
-                    !answer.plan().initialExact().equals(paid.initialExact()) || answer.plan().seedOptimality() != null)
-                throw new AssertionError("restricted witness changed during transfer");
-            PlanVerifier.verify(answer.plan());
+            var plan = answer.plan();
+            if (!plan.feasible() || answer.coverage().complete() || plan.seedOptimality() != null ||
+                    !plan.patternTimesExact().equals(paid.patternTimesExact()) || !plan.initialExact().equals(paid.initialExact()))
+                throw new AssertionError("Changed a restricted delivery " + b.diagnostics());
+            PlanVerifier.verify(plan);
             var replay = CapturedProof.verify(work.certificate(1_000_000, 16L << 20), 1_000_000, 16L << 20);
             if (replay.coverage() != CountProof.Verdict.VERIFIED || replay.execution() != CountProof.Verdict.VERIFIED)
-                throw new AssertionError("missing or wrong ordinal: " + replay);
+                throw new AssertionError("Missing or wrong ordinal " + replay);
         } catch (CancellationException ex) {
-            if (!cancel || !clock.fired) throw ex;
+            if (stop != Stop.CANCEL || !clock.fired) throw ex;
         } finally {
-            if (b.reservedBytes() != 0) throw new AssertionError("residual bytes: " + b.reservedBytes());
+            if (b.reservedBytes() != 0) throw new AssertionError("Residual bytes " + b.reservedBytes());
         }
     }
-    public static void main(String[] args) throws Exception {
-        if (args.length == 0) args = new String[]{"base", "extra", "next", "baseControl", "extraControl", "nextControl",
-                "baseGuard", "extraGuard", "nextGuard", "baseCancel", "extraCancel", "nextCancel"};
-        for (String test : args) check(test);
+
+    private static void run(Order order, boolean wide) {
+        for (boolean preserve : List.of(false, true)) {
+            forward(order, wide, preserve);
+            for (var stop : Stop.values()) check(order, wide, preserve, stop);
+        }
+    }
+
+    public static void main(String[] args) {
+        run(outside(false), false);
+        run(outside(true), false);
+        run(wide(), true);
     }
 }
