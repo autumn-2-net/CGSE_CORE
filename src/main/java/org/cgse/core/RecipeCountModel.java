@@ -143,6 +143,15 @@ final class RecipeCountModel<K> extends CountScheduleInput<K> {
         private boolean outputs;
         private long bytes, entries;
         private RecipeCountModel<K> result;
+        private boolean finiteInputs;
+
+        /** A funded region has an explicit opening box. Raw ports are
+         * constrained too, except those explicitly supplied by the host. */
+        Region<K> retainInputBounds() {
+            if (phase != 0) throw new IllegalStateException("Region already indexed");
+            finiteInputs = true;
+            return this;
+        }
 
         Region(List<GraphRecipe<K>> recipes, Map<K, BigInteger> goals, Map<K, Long> stock,
                Set<K> external, PlanningBudget budget) {
@@ -196,7 +205,7 @@ final class RecipeCountModel<K> extends CountScheduleInput<K> {
                     K key = keys.get(position);
                     budget.check();
                     if (phase == 2) {
-                        if (!produced.get(position)) supplied.add(key);
+                        if (!finiteInputs && !produced.get(position)) supplied.add(key);
                         boolean active = !supplied.contains(key) && (consumed.get(position)
                                 || goals.getOrDefault(key, BigInteger.ZERO).signum() > 0);
                         if (active && !allocate(224)) return true;
