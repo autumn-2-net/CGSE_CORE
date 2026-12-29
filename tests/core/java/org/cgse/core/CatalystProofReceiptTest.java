@@ -17,7 +17,7 @@ public final class CatalystProofReceiptTest {
         boolean missing = mode.startsWith("bill");
         boolean scheduled = mode.startsWith("scheduled");
         var b = new PlanningBudget(0, 1_000_000, 1_000_000, 0, 16L << 20, () -> false,
-                System::nanoTime, !mode.contains("Legacy"));
+                System::nanoTime);
         var calls = new AtomicInteger();
         var owner = new CatalystPlanningWork<>(CatalystPolicy.STOCK, b, policy -> {
             int trial = calls.getAndIncrement();
@@ -69,7 +69,7 @@ public final class CatalystProofReceiptTest {
     }
 
     public static void main(String[] args) throws Exception {
-        if (args.length == 0) args = "trial trialLegacy wrapped exhausted scheduled scheduledLegacy laterStop laterLegacyStop bill billLegacy local localStop cancel fatal".split(" ");
+        if (args.length == 0) args = "trial wrapped exhausted scheduled laterStop bill local localStop cancel fatal".split(" ");
         for (String mode : args) check(mode);
     }
 }

@@ -17,13 +17,12 @@ public final class CatalystRefinementFaultTest {
         int calls;
         boolean fired, armed;
         Fixture(String name) {
-            boolean next = name.endsWith("Next");
-            mode = next ? name.substring(0, name.length() - 4) : name;
+            mode = name;
             growth = new GraphCompiler<>(List.of(new GraphRecipe<>("grow", "grow", List.of(
                     new GraphRecipe.Slot<>("C", 1), new GraphRecipe.Slot<>("R", 1)), Map.of("C", 2L))));
             parts = new GraphCompiler<>(List.of(new GraphRecipe<>("make", "make",
                     List.of(new GraphRecipe.Slot<>("raw", 1)), Map.of("G", 1L))));
-            budget = new PlanningBudget(1000, 1000000, 1000000, 8192, 64L << 20, () -> false, this, next);
+            budget = new PlanningBudget(1000, 1000000, 1000000, 8192, 64L << 20, () -> false, this);
         }
         void fail() {
             fired = true;
@@ -99,8 +98,8 @@ public final class CatalystRefinementFaultTest {
     }
 
     public static void main(String[] args) throws Exception {
-        if (args.length == 0) args = new String[]{"control", "controlNext", "factory", "factoryNext",
-                "strong", "strongNext", "arithmetic", "clock", "scheduler", "wrapped", "preview",
+        if (args.length == 0) args = new String[]{"control", "factory",
+                "strong", "arithmetic", "clock", "scheduler", "wrapped", "preview",
                 "limit", "early", "cancel", "fatal"};
         for (String name : args) run(name);
     }

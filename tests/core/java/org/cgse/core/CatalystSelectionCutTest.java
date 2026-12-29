@@ -16,9 +16,7 @@ public final class CatalystSelectionCutTest {
         return new GraphRecipe<>(name,name,slots,Map.of("C",growth ? 2L : 1L));
     }
 
-    private static void probe(String test) {
-        boolean next = test.endsWith("Next");
-        String mode = next ? test.substring(0,test.length()-4) : test;
+    private static void probe(String mode) {
         boolean fixed = mode.startsWith("growth");
         boolean reverse = mode.equals("reverse");
         boolean before = mode.equals("before");
@@ -26,7 +24,7 @@ public final class CatalystSelectionCutTest {
         boolean complete = mode.endsWith("Control");
         var original = new GraphCompiler<>(List.of(row("grow",1,true)));
         var stock = fixed ? Map.of("C",1L,"R",80L) : Map.<String,Long>of();
-        var budget = new PlanningBudget(0,1_000_000,1_000_000,8192,64L<<20,() -> false,System::nanoTime,next);
+        var budget = new PlanningBudget(0,1_000_000,1_000_000,8192,64L<<20,() -> false,System::nanoTime);
         var children = new ArrayList<GraphPlanningWork<String>>();
         var owner = new CatalystPlanningWork<String>(new CatalystPolicy(16,10),budget,policy -> {
             // The default growth probe uses exactly one compiler, stock and request.
@@ -40,10 +38,10 @@ public final class CatalystSelectionCutTest {
         });
         try {
             while (!owner.step()) {
-                if (children.size()==2 && (before || budget.diagnostics().contains("attempt=2; extra=0;"))) {
+                if (children.size()==2 && (before || children.get(1).latest().plan() != null)) {
                     var old = children.get(0).result();
-                    var current = before ? null : children.get(1).result();
-                    System.out.println(test+" prior="+old.missingExact()+" current="+(current==null ? "open" : current.missingExact()));
+                    var current = before ? null : children.get(1).latest().plan();
+                    System.out.println(mode+" prior="+old.missingExact()+" current="+(current==null ? "open" : current.missingExact()));
                     if (cancelled) budget.cancel();
                     GraphPlan<String> answer;
                     if (complete) {

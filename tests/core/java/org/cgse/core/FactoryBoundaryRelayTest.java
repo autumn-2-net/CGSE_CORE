@@ -11,24 +11,17 @@ public final class FactoryBoundaryRelayTest {
     enum Kind { SAME, STOCK, SMALLER }
     static void check(boolean ok, String detail) { if (!ok) throw new AssertionError(detail); }
 
-    public static void main(String[] args) throws Exception {
-        for (String config : List.of(
-                "SAME false true",
-                "STOCK false true",
-                "SMALLER true true",
-                "STOCK false false",
-                "SMALLER false false")) {
-            attempt(config.split(" "));
+    public static void main(String[] args) {
+        for (var kind : Kind.values()) {
+            attempt(kind, false);
+            attempt(kind, true);
         }
     }
 
-    private static void attempt(String[] args) {
-        Kind kind = Kind.valueOf(args[0]);
-        boolean next = Boolean.parseBoolean(args[1]);
-        boolean inject = Boolean.parseBoolean(args[2]);
+    private static void attempt(Kind kind, boolean inject) {
         var recipe = new GraphRecipe<>("make", "make", List.of(new GraphRecipe.Slot<>("A", 1)), Map.of("G", 1L));
         var compiler = new GraphCompiler<>(List.of(recipe));
-        var budget = new PlanningBudget(0, 1_000_000, 2_000_000, 8192, 64L << 20, () -> false, System::nanoTime, next);
+        var budget = new PlanningBudget(0, 1_000_000, 2_000_000, 8192, 64L << 20, () -> false, System::nanoTime);
         var children = new ArrayList<GraphPlanningWork<String>>();
         long requested = kind == Kind.SMALLER ? 2 : 1;
         var owner = new CatalystPlanningWork<String>(CatalystPolicy.STOCK, budget, policy -> {
@@ -39,7 +32,7 @@ public final class FactoryBoundaryRelayTest {
             children.add(graph);
             return graph;
         });
-        String key = kind + " next=" + next + " cancelAtReplacement=" + inject;
+        String key = kind + " cancelAtReplacement=" + inject;
         try {
             int n = 0;
             while (!owner.step()) {

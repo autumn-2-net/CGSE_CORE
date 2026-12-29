@@ -36,7 +36,7 @@ public final class SeedArchiveTest {
         } finally { check.reset(); if (b.reservedBytes() != 0) throw new AssertionError("replay leak");}
     }
     private static void run(String mode) {
-        var b=new PlanningBudget(0,100_000,100_000,8192,8L<<20,()->false,System::nanoTime,mode.endsWith("Next"));
+        var b=new PlanningBudget(0,100_000,100_000,8192,8L<<20,()->false,System::nanoTime);
         var x=candidate(X);var y=candidate(Y);
         verify(x);verify(y);
         GraphPlan<String> archive;
@@ -73,6 +73,6 @@ public final class SeedArchiveTest {
         if(!bills.equals(Set.of(Map.of("X",1L),Map.of("Y",1L)))) throw new AssertionError("lost equal-cost, incomparable paid bill");
     }
     public static void main(String[] args) {
-        for(String mode:args.length==0?"control before yield limit whole wholeNext cancel".split(" "):args) run(mode);
+        for(String mode:args.length==0?"control before yield limit whole cancel".split(" "):args) run(mode);
     }
 }

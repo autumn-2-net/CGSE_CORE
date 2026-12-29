@@ -22,7 +22,7 @@ public final class ActiveAttemptCancelTest {
         boolean publish = direct || real;
         var pool = new PlanningMemory(32L << 20);
         var root = new PlanningBudget(0, 1_000_000, 1_000_000, 0, 32L << 20,
-                () -> false, System::nanoTime, !mode.contains("Old")).memory(pool);
+                () -> false, System::nanoTime).memory(pool);
         var recipe = new GraphRecipe<>("make","make",List.of(new GraphRecipe.Slot<>("raw",1)),Map.of("T",1L));
         var owner = new AtomicReference<RequestPlanningWork<String>>();
         var reports = new AtomicInteger();
@@ -113,7 +113,6 @@ public final class ActiveAttemptCancelTest {
     public static void main(String[] args) throws Exception {
         if (args.length!=0) for (var mode : args) run(mode);
         else for (var when : List.of("direct","real","park","review","switch"))
-            for (var variant : List.of("","Old"))
-                for (var cancel : List.of("Ok","Root","Active")) run(when+variant+cancel);
+            for (var cancel : List.of("Ok","Root","Active")) run(when+cancel);
     }
 }

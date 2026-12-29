@@ -30,7 +30,7 @@ public final class ProvenPreviewReceiptTest {
 
     private static void direct(String mode) {
         var now = new AtomicLong();
-        var b = new PlanningBudget(1, 2_000_000, 2_000_000, 0, 32L << 20, () -> false, now::get, mode.contains("Next"));
+        var b = new PlanningBudget(1, 2_000_000, 2_000_000, 0, 32L << 20, () -> false, now::get);
         var gp = new GraphPlanningWork<>(chain(mode.contains("Chain")), "g", 2, STOCK, false, true, b)
                 .catalysts(CatalystPolicy.MINIMAL);
         try {
@@ -60,8 +60,8 @@ public final class ProvenPreviewReceiptTest {
         }
     }
 
-    private static void throughRequest(boolean bounded, boolean next) throws Exception {
-        var b = new PlanningBudget(0, 2_000_000, 2_000_000, 0, 32L << 20, () -> false, System::nanoTime, next);
+    private static void throughRequest(boolean bounded) throws Exception {
+        var b = new PlanningBudget(0, 2_000_000, 2_000_000, 0, 32L << 20, () -> false, System::nanoTime);
         var rq = new RequestPlanningWork<>(chain(true), "g", 2, STOCK, Set.of(), null, false, false, "DEFAULT",
                 CatalystPolicy.MINIMAL, true, bounded, b, () -> false, ignored -> {});
         try (var scheduler = new PlanningScheduler(1, 2, 1, 1000000)) {
@@ -86,10 +86,10 @@ public final class ProvenPreviewReceiptTest {
     }
 
     public static void main(String[] args) throws Exception {
-        if (args.length == 0) args = "clock clockNext clockChain workChain workNext memory memoryChainNext cancel full fullChainNext request requestNext bounded boundedNext".split(" ");
+        if (args.length == 0) args = "clock clockChain workChain work memory memoryChain cancel full fullChain request bounded".split(" ");
         for (String mode : args) {
             if (mode.startsWith("request") || mode.startsWith("bounded"))
-                throughRequest(mode.startsWith("bounded"), mode.endsWith("Next"));
+                throughRequest(mode.startsWith("bounded"));
             else direct(mode);
         }
     }

@@ -15,34 +15,26 @@ public final class CallerCancelRelayTest {
     static GraphRecipe<String> make(String id, String input, long n, String output) {
         return new GraphRecipe<>(id, id, List.of(new GraphRecipe.Slot<>(input, n)), Map.of(output, 1L));
     }
-    public static void main(String[] args) throws Exception {
-        for (String config : List.of(
-                "REQUEST false false",
-                "REQUEST false true",
-                "REQUEST true true",
-                "ACCOUNT false true",
-                "SHARED false true",
-                "EXPLICIT true true")) {
-            attempt(config.split(" "));
+    public static void main(String[] args) {
+        for (var signal : Signal.values()) {
+            attempt(signal, false);
+            attempt(signal, true);
         }
     }
 
-    private static void attempt(String[] args) {
-        Signal signal = Signal.valueOf(args[0]);
-        boolean next = Boolean.parseBoolean(args[1]);
-        boolean afterReceipt = Boolean.parseBoolean(args[2]);
+    private static void attempt(Signal signal, boolean afterReceipt) {
         var stop = new AtomicBoolean();
         BooleanSupplier active = stop::get;
         BooleanSupplier other = () -> false;
         var budget = new PlanningBudget(0, 2_000_000, 2_000_000, 8192, 64L << 20,
-                signal == Signal.ACCOUNT || signal == Signal.SHARED ? active : other, System::nanoTime, next);
+                signal == Signal.ACCOUNT || signal == Signal.SHARED ? active : other, System::nanoTime);
         var rows = List.of(make("useX", "X", 1, "A"), make("X", "raw", 100, "X"),
                 make("useY", "Y", 1, "A"), make("Y", "raw", 1, "Y"), make("finish", "A", 1, "G"));
         var request = new RequestPlanningWork<>(new GraphCompiler<>(rows), "G", 2, Map.of(), Set.of(), null,
                 false, true, "DEFAULT", CatalystPolicy.MINIMAL, false, false, budget,
                 signal == Signal.REQUEST || signal == Signal.SHARED ? active : other,
                 ignored -> { throw new AssertionError("unexpected fallback"); });
-        String key = signal + " next=" + next + " afterReceipt=" + afterReceipt;
+        String key = signal + " afterReceipt=" + afterReceipt;
         try {
             int before = 0;
             do {

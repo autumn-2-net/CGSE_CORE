@@ -44,7 +44,7 @@ public final class FactoryArchiveRelayTest {
         check(paidA || paidB, "no single inventory supports the displayed alternatives");
     }
 
-    static void run(Kind kind, boolean next, boolean reverse) {
+    static void run(Kind kind, boolean reverse) {
         long firstCount = kind == Kind.SMALLER ? 2 : 1;
         long secondCount = kind == Kind.LARGER ? 2 : 1;
         boolean pair = kind == Kind.STOCK || kind == Kind.SAME;
@@ -53,7 +53,7 @@ public final class FactoryArchiveRelayTest {
         var originalStock = pair ? Map.of(reverse ? "B" : "A", 1L) : Map.<String,Long>of();
         var changedStock = kind == Kind.STOCK ? Map.of(reverse ? "A" : "B", 1L) :
                 kind == Kind.LARGER ? Map.of("A", 2L) : originalStock;
-        var budget = new PlanningBudget(0, 1_000_000, 2_000_000, 8192, 64L << 20, () -> false, System::nanoTime, next);
+        var budget = new PlanningBudget(0, 1_000_000, 2_000_000, 8192, 64L << 20, () -> false, System::nanoTime);
         var children = new ArrayList<GraphPlanningWork<String>>();
         var work = new CatalystPlanningWork<String>(CatalystPolicy.STOCK, budget, policy -> {
             boolean first = children.isEmpty();
@@ -61,7 +61,7 @@ public final class FactoryArchiveRelayTest {
                     first ? originalStock : changedStock, false, true, budget).catalysts(policy);
             children.add(trial); return trial;
         });
-        String label = kind + " next=" + next + " reverse=" + reverse;
+        String label = kind + " reverse=" + reverse;
         try {
             int n = 0;
             while (!work.step()) check(++n < 200_000, "stalled " + label);
@@ -88,19 +88,10 @@ public final class FactoryArchiveRelayTest {
             check(budget.reservedBytes() == 0, "residual " + budget.reservedBytes());
         }
     }
-    public static void main(String[] args) throws Exception {
-        for (String config : List.of(
-                "STOCK false false",
-                "STOCK true true",
-                "BINDING false false",
-                "SAME false false",
-                "SMALLER false false",
-                "LARGER false false")) {
-            attempt(config.split(" "));
+    public static void main(String[] args) {
+        for (var kind : Kind.values()) {
+            run(kind, false);
+            if (kind == Kind.STOCK || kind == Kind.SAME) run(kind, true);
         }
-    }
-
-    private static void attempt(String[] args) {
-        run(Kind.valueOf(args[0]), Boolean.parseBoolean(args[1]), Boolean.parseBoolean(args[2]));
     }
 }

@@ -32,7 +32,7 @@ public final class RestrictedAttemptStopTest {
             var recipe = new CapturedRecipe<>(List.of(slot), List.of(new CapturedRecipe.Amount<>("part", 1)), true, false);
             var catalog = new CapturedCatalog<>(List.of(new CapturedCatalog.Entry<>("make", "make", recipe)), complete);
             b = new PlanningBudget(0, allowance, allowance, 0, 64L << 20,
-                    () -> false, System::nanoTime, !mode.equals("graph"));
+                    () -> false, System::nanoTime);
             if (!stop) b.exhausted(PlanningBudget.Limit.GRAPH_LIMIT, "Recovered optional probe");
             var direct = new GraphCompiler<>(List.of(new GraphRecipe<>("make", "make",
                     List.of(new GraphRecipe.Slot<>("raw", 1)), Map.of("part", 1L))));

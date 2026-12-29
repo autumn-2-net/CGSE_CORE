@@ -14,12 +14,12 @@ public final class CatalystPositiveRetentionTest {
         final List<GraphPlanningWork<String>> children = new ArrayList<>();
         final CatalystPlanningWork<String> owner;
 
-        Job(boolean next) {
+        Job() {
             var growth = new GraphRecipe<>("grow", "grow", List.of(
                     new GraphRecipe.Slot<>("C", 1), new GraphRecipe.Slot<>("R", 1)), Map.of("C", 2L));
             var compiler = new GraphCompiler<>(List.of(growth));
             budget = new PlanningBudget(0, 1_000_000, 1_000_000, 8192, 64L << 20,
-                    () -> false, System::nanoTime, next);
+                    () -> false, System::nanoTime);
             owner = new CatalystPlanningWork<>(new CatalystPolicy(16, 10), budget, policy -> {
                 var trial = new GraphPlanningWork<>(compiler, "C", 100, Map.of("C", 1L, "R", 105L),
                         true, true, budget).catalysts(policy);
@@ -46,10 +46,8 @@ public final class CatalystPositiveRetentionTest {
         PlanVerifier.verify(plan);
     }
 
-    private static void probe(String test) {
-        boolean next = test.endsWith("Next");
-        String label = next ? test.substring(0, test.length() - 4) : test;
-        try (var job = new Job(next)) {
+    private static void probe(String label) {
+        try (var job = new Job()) {
             var child = job.refine();
             if (label.equals("control")) {
                 while (!job.owner.step()) {}
@@ -76,7 +74,7 @@ public final class CatalystPositiveRetentionTest {
                 plan = job.owner.limited(LIMIT);
             }
             if (label.equals("cancel")) throw new AssertionError("cancellation lost");
-            System.out.println(test + " steps=" + steps + " satisfied=" + plan.seeds() +
+            System.out.println(label + " steps=" + steps + " satisfied=" + plan.seeds() +
                     " netProof=" + witness.netProductionVerified() + "->" + plan.netProductionVerified() +
                     " sameCounts=" + (counts == plan.knownPatternTimes()) +
                     " seedProof=" + witness.seedOptimality() + "->" + plan.seedOptimality());
@@ -91,8 +89,7 @@ public final class CatalystPositiveRetentionTest {
         }
     }
     public static void main(String[] args) {
-        if (args.length == 0) args = new String[]{"control", "before", "normal", "cut", "cancel",
-                "controlNext", "beforeNext", "normalNext", "cutNext", "cancelNext"};
+        if (args.length == 0) args = new String[]{"control", "before", "normal", "cut", "cancel"};
         for (String test : args) probe(test);
     }
 }
