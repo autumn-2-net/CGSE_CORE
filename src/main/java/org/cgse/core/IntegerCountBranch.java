@@ -3,6 +3,8 @@
 
 package org.cgse.core;
 
+import static org.cgse.core.CountConflict.bound;
+
 import java.math.BigInteger;
 import java.util.*;
 import java.util.function.BooleanSupplier;
@@ -172,9 +174,9 @@ final class IntegerCountBranch<K> implements AutoCloseable {
     private long candidateStarted, runStarted, observedWork;
     private boolean measuringRun;
     private final PlanningBudget.Charges charges = new PlanningBudget.Charges();
-    private final PlanningBudget.Charges scheduleCharges = new PlanningBudget.Charges();
+    private String measuredStrategy;
     private long unmergedTicks, repairTicks;
-    long memory, workspace, work, schedulingWork;
+    long memory, workspace, work;
     private long assemblyMemory, programEdges;
 
     private boolean admitWorkspace() {
@@ -324,22 +326,19 @@ final class IntegerCountBranch<K> implements AutoCloseable {
                     return;
                 }
                 long scheduleBefore = budget.threadTicks();
-                boolean inSchedule = scheduling != null;
                 if (budget.metricsEnabled()) {
-                    String strategy = activeStrategy();
+                    measuredStrategy = activeStrategy();
                     long start = System.nanoTime();
                     try {
                         advance(stopped);
                     } finally {
-                        budget.strategyTicks(strategy, budget.threadTicks() - scheduleBefore, System.nanoTime() - start);
+                        budget.strategyTicks(measuredStrategy, budget.threadTicks() - scheduleBefore, System.nanoTime() - start);
                     }
                 } else advance(stopped);
-                if (inSchedule) schedulingWork += scheduleCharges.add(budget, scheduleBefore);
-                // The speculation threshold pays for alternative order search.
-                // Never move a productive first scan into the optional continuation
-                // cache: memory pressure can immediately discard its only copy.
-                // The normal slice and the request's hard limits still apply.
-                if (scheduling != null && schedulingWork >= 8192 && !scheduling.deliveringOrder()) {
+                // Leave the productive first pass attached. Once a schedule
+                // needs alternatives, yield its cursor with the branch turn.
+                if (scheduling != null && scheduling.reconsiderOrder() && !scheduling.checkingOrder() &&
+                        budget.yieldRequested() && !forcedMultiset()) {
                     if (speculativeCandidate() && (ratioCoordinates == null || ratioCoordinates.length != 0)) {
                         rejectSpeculativeCandidate(true);
                         return;
@@ -440,9 +439,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
                 // The physical scheduler can disprove a whole branch only if
                 // its exact multiset is forced. Drain even on a diagnostic or
                 // cleanup failure after the terminal transition.
-                if (scheduling.result() == CountSchedule.Result.DEAD && !candidateOnly &&
-                        (lower != null && Arrays.equals(lower, counts) && Arrays.equals(upper, counts) ||
-                                compiled && reduction.fixes(counts)))
+                if (scheduling.result() == CountSchedule.Result.DEAD && !candidateOnly && forcedMultiset())
                     closeContradiction();
             }
             CountSchedule.Result status = scheduling.result();
@@ -473,7 +470,11 @@ final class IntegerCountBranch<K> implements AutoCloseable {
                 state = State.DEAD;
                 return;
             }
-            if (status == CountSchedule.Result.DEAD) learnUnexecutableCounts();
+            // A speculative vector and a main-branch vector use the same
+            // original-count exclusion. UNKNOWN never yields a clause.
+            long retained = scheduling.publishConflict(learnedChoices);
+            executionConflictMemory += retained;
+            if (retained != 0) budget.note("count_execution_conflict", "exact_original_multiset; speculative=" + speculativeCandidate());
             if (speculativeCandidate() && status != CountSchedule.Result.WITNESS) {
                 // Failure to schedule a local-search candidate must leave the
                 // original count domain and all the other strategies available.
@@ -560,6 +561,10 @@ final class IntegerCountBranch<K> implements AutoCloseable {
         if (!viewSearch.step()) return;
         AfterView continuation = viewStage;
         viewStage = AfterView.NONE;
+        acceptView(continuation);
+    }
+
+    private void acceptView(AfterView continuation) {
         counts = viewSearch.counts();
         if (counts != null) {
             candidateOrigin = viewSearch.candidateOrigin();
@@ -1183,7 +1188,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
         if (neighborhood != null) return "count_heuristics";
         if (branchProbe != null) return "count_probing";
         if (probing != null) return "count_probing";
-        if (recovery != null || scaling != null) return "count_recovery";
+        if (recovery != null) return "count_recovery";
         if (groups != null || components != null) return "count_decompose";
         if (separator != null) return "count_separator";
         if (network != null) return "count_network";
@@ -1641,33 +1646,15 @@ final class IntegerCountBranch<K> implements AutoCloseable {
         }
     }
 
-    private boolean speculativeCandidate() {
-        return probeSplit >= 0 || ratioCoordinates != null || failureCandidate || neighborhoodCandidate || domainCandidate || separatorCandidate || viewCandidateStage != AfterView.NONE;
+    // Splitting or parking the last exact point gains no coverage. A DEAD
+    // schedule closes this branch even if the next optional operation fails.
+    private boolean forcedMultiset() {
+        return lower != null && Arrays.equals(lower, counts) && Arrays.equals(upper, counts) ||
+                compiled && reduction.fixes(counts);
     }
 
-    private void learnUnexecutableCounts() {
-        // DEAD exhausts this original multiset (or checks an optimistic startup
-        // obstruction). It is equally useful when a primal heuristic supplied
-        // the counts. Publish before discarding that candidate, never on UNKNOWN
-        // or after rejecting just one executable order during seed assembly.
-        long bytes = 256L + 768L * counts.length;
-        for (var count : counts) {
-            budget.check();
-            bytes += (count.bitLength() + 7L) / 8;
-        }
-        if (!budget.tryReserve(bytes)) return;
-        executionConflictMemory += bytes;
-        var fixed = new ArrayList<ExactLinearProgram.Constraint>();
-        for (int i = 0; i < counts.length; i++) {
-            budget.check();
-            fixed.add(bound(i, counts[i], false));
-            if (counts[i].signum() > 0) fixed.add(bound(i, counts[i], true));
-        }
-        learnedChoices.add(new CountConflict(fixed));
-        // A fixed-count exclusion is not a generalized startup explanation.
-        // Keep its publication separate from the trigger for a global state
-        // search; launching that search here preempts productive continuations.
-        budget.note("count_execution_conflict", "exact_original_multiset; speculative=" + speculativeCandidate());
+    private boolean speculativeCandidate() {
+        return probeSplit >= 0 || ratioCoordinates != null || failureCandidate || neighborhoodCandidate || domainCandidate || separatorCandidate || viewCandidateStage != AfterView.NONE;
     }
 
     void releaseExecutionConflicts() {
@@ -1723,8 +1710,6 @@ final class IntegerCountBranch<K> implements AutoCloseable {
     }
 
     private void beginScheduling() {
-        scheduleCharges.reset();
-        schedulingWork = 0;
         PlanStep reused = scheduleContinuations.witness(counts);
         if (reused != null) {
             beginAssembly(reused);
@@ -1780,8 +1765,6 @@ final class IntegerCountBranch<K> implements AutoCloseable {
         verifying = null;
         plan = null;
         preference = null;
-        scheduleCharges.reset();
-        schedulingWork = 0;
     }
 
     private long measuredWork() {
@@ -2127,11 +2110,13 @@ final class IntegerCountBranch<K> implements AutoCloseable {
                     advancePrimary(stopped);
                     return;
                 }
+                if (budget.metricsEnabled()) measuredStrategy = (String) choice.key();
                 var next = companionsOnly ? AfterView.YIELD : AfterView.REDUCE;
                 if (choice == views) {
                     viewSearch.resume();
-                    viewStage = next;
-                    advanceView();
+                    // A single step can yield its cursor without completing the
+                    // view's batch. Keep every such step on this peer's clock.
+                    if (viewSearch.step()) acceptView(next);
                     return;
                 }
                 boolean impossible = false;
@@ -2465,10 +2450,6 @@ final class IntegerCountBranch<K> implements AutoCloseable {
         viewSearch = null;
         modelViews = null;
         viewStage = viewCandidateStage = AfterView.NONE;
-    }
-
-    private static ExactLinearProgram.Constraint bound(int variable, BigInteger value, boolean lower) {
-        return new ExactLinearProgram.Constraint(Map.of(variable, lower ? BigInteger.ONE.negate() : BigInteger.ONE), lower ? value.negate() : value);
     }
 
     @Override

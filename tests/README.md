@@ -1101,10 +1101,9 @@ outcomes, rejected broader policies and residual UNKNOWN orders are recorded in
 `../docs/integer-conflict-minimization.txt` and
 `provenance/integer-conflict-minimization-20261010.json`.
 
-`CountProgressSchedulingTest` checks retained LP progress and exact numeric
-elimination evidence against duplicate rows, fixed variables and trial faces.
-It covers mandatory visits, stagnation, one-time ceilings, proof eligibility,
-large integer budgets and cleanup. `RootPortfolioTest` also guards the work
+`CountAllocationRowsTest` exhausts tiny boxes to check elimination evidence
+against dependent rows, fixed variables and trial faces. It replays planted
+binary assignments and checks witnesses at wide work limits. `RootPortfolioTest` also guards the work
 of six cheap matching witnesses against premature LP extensions. The new 27
 20M count/order boundaries are pinned in `regression/count-boundaries.json`.
 Diagnosis and rejected broader policies are recorded in
@@ -1235,15 +1234,9 @@ Two fast infeasibility guards ensure the deeper neighborhood preserves the initi
 LP sample. Its original LP point and index remain retained for a later visit;
 candidate work must not prematurely park a nearly complete proof behind other
 expensive strategies.
-`CountStrategyTraceTest` checks that real LP/LCG and neighborhood visits appear
-under their actual strategy names, with identical results and work when metrics
-are enabled or disabled; a retained LP is not reported as model compilation.
-
-`CountProgressSchedulingTest` also checks measured LP-to-candidate handoffs:
-completed LP work excludes unrelated frontiers and resets on resume; waiting
-compensation is bounded by one policy batch, the original candidate cap and
-the shared remaining budget. Observation cannot construct scouts or bypass
-proof-mode eligibility, including long-limit and seven-unit tail controls.
+`CountCooperationTest` compares identical requests with and without metrics
+and across worker migration. It checks actual work, physical delivery,
+cancellation, limits and workspace release without choosing an internal arm.
 The `mknapcb4_16_bks` execution boundary retains its canonical order, original
 SAT oracle and 40M budget, with independent primitive-prefix validation.
 
@@ -1307,13 +1300,8 @@ work under the unchanged 40M scheduling envelope. A smaller request budget
 changes strategy allocation and is tested separately; it is not equivalent to
 this observed-cost bound.
 
-`CountPackingServiceTest` uses a planted, independently funded 100-recipe
-fixture to exercise complementary packing service on a second worker. Both
-frontiers retain their stacks and fixed ceilings; charged work cannot be
-refunded on handoff. Completion of the initial restricted exchange ends this
-extra service while preserving ordinary LP/portfolio continuation. Cancellation
-releases both owners. The existing exhaustive packing checks still validate the
-underlying searches and their proof boundaries.
+The ten-capacity fixture has an explicit funding witness. Reaching a global
+work limit cannot promote an unsuccessful attempt to a negative proof.
 Three canonical witnesses now have actual 2M request-budget guards, and another
 has a 4M guard plus a 3M observed-cost guard under the normal 40M budget. A smaller
 budget must leave a bounded initial sample and useful exchange queries after

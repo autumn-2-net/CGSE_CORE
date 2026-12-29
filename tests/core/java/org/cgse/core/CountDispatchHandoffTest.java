@@ -40,17 +40,19 @@ public final class CountDispatchHandoffTest {
              var execution = new CountExecution<>(model, budget);
              var branch = new IntegerCountBranch<>(model, execution, "product", actions, stock,
                      Map.of(), Set.of(), false, true, budget, 0, List.of())) {
-            branch.initialized = true;
-            branch.counts = new BigInteger[model.recipes.size()];
-            Arrays.fill(branch.counts, BigInteger.ONE);
-            var selected = branch.counts.clone();
-            branch.viewCandidateStage = IntegerCountBranch.AfterView.YIELD;
-            branch.scheduling = new CountSchedule<>(model, branch.counts, budget).retainWitnessForAssembly();
+            var selected = new BigInteger[model.recipes.size()];
+            Arrays.fill(selected, BigInteger.ONE);
+            branch.scheduledCandidate(new CountSchedule<>(model, selected, budget).retainWitnessForAssembly());
+            var queue = new AnytimeQueue(budget);
+            queue.add(branch, quantum * PlanningBudget.WORK_SCALE, 0);
+            long start = budget.searchWork();
             boolean cancelled = false;
             try {
                 while (branch.state == IntegerCountBranch.State.OPEN) {
-                    branch.run(quantum, List.of(), List.of(), List.of(), null, () -> false);
-                    if (cancel && branch.schedulingWork > 4096) budget.cancel();
+                    try (var visit = queue.select().begin()) {
+                        branch.run(List.of(), List.of(), List.of(), null, () -> false);
+                    }
+                    if (cancel && budget.searchWork() - start >= 4096) budget.cancel();
                 }
             } catch (CancellationException expected) {
                 cancelled = true;
@@ -59,17 +61,9 @@ public final class CountDispatchHandoffTest {
             if (cancel || !funded) {
                 if (branch.plan != null || branch.state == IntegerCountBranch.State.DEAD)
                     throw new AssertionError("incomplete point escaped its scope");
-                if (cancel && !branch.learnedChoices.isEmpty()) throw new AssertionError("cancelled cut");
-                // An exhausted fixed multiset may exclude that vector alone.
-                // Removing any one firing must escape the learned exclusion.
-                for (var conflict : branch.learnedChoices) {
-                    if (!conflict.impliedBy(selected, selected, budget)) throw new AssertionError("wrong vector");
-                    for (int i = 0; i < selected.length; i++) {
-                        selected[i] = BigInteger.ZERO;
-                        if (conflict.impliedBy(selected, selected, budget)) throw new AssertionError("overbroad cut");
-                        selected[i] = BigInteger.ONE;
-                    }
-                }
+                // An autonomous lift supplies positive evidence only.
+                if (!branch.learnedChoices.isEmpty() || branch.proofContradiction)
+                    throw new AssertionError("Local schedule escaped its scope");
             } else {
                 if (branch.state != IntegerCountBranch.State.FOUND || branch.plan == null || !branch.plan.feasible())
                     throw new AssertionError("lost first scan at " + quantum + " / " + branch.state);

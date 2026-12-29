@@ -19,6 +19,10 @@ record CountConflict(List<ExactLinearProgram.Constraint> assumptions) {
         assumptions = List.copyOf(strongest.values());
     }
 
+    static ExactLinearProgram.Constraint bound(int variable, BigInteger value, boolean lower) {
+        return new ExactLinearProgram.Constraint(Map.of(variable, lower ? BigInteger.ONE.negate() : BigInteger.ONE), lower ? value.negate() : value);
+    }
+
     boolean impliedBy(BigInteger[] lower, BigInteger[] upper, PlanningBudget budget) {
         for (var row : assumptions) {
             BigInteger maximum = BigInteger.ZERO;

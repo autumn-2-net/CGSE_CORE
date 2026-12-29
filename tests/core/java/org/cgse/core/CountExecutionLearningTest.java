@@ -19,28 +19,24 @@ public final class CountExecutionLearningTest {
                 recipe("seed", Map.of("raw", 1L), Map.of("a", 1L)));
         var budget = new PlanningBudget(0, 4_000_000, 64L << 20, () -> false, System::nanoTime);
         var stock = Map.of("raw", 1L);
-        try (var model = RecipeCountModel.create(new GraphCompiler<>(recipes), "goal", 1, stock, Map.of(), Set.of(), Set.of(), true, budget);
-             var execution = new CountExecution<>(model, budget);
-             var branch = new IntegerCountBranch<>(model, execution, "goal", 1, stock, Map.of(), Set.of(), false, true, budget, 0, List.of())) {
+        try (var model = RecipeCountModel.create(new GraphCompiler<>(recipes), "goal", 1, stock, Map.of(), Set.of(), Set.of(), true, budget)) {
             BigInteger[] dead = model.recipes.stream().map(r -> r.id().equals("seed") ? BigInteger.ZERO : BigInteger.ONE).toArray(BigInteger[]::new);
-            branch.initialized = true;
-            branch.structuralCandidate = branch.structureResuming = true;
-            branch.counts = dead;
             long held = unknown ? budget.availableBytes() : 0;
+            var learned = new ArrayList<CountConflict>();
+            long publication;
+            CountSchedule<String> task;
             budget.reserve(held);
-            try {
-                branch.scheduling = new CountSchedule<>(model, dead, budget);
-            } finally { budget.release(held); }
-            // The scheduler has already recorded its allocation refusal. Fund
-            // the branch again so UNKNOWN actually reaches the publication
-            // boundary, instead of stopping at the branch's own workspace lease.
-            while (branch.state == IntegerCountBranch.State.OPEN)
-                branch.run(256, List.of(), List.of(), List.of(), null, () -> false);
-            check(branch.state == IntegerCountBranch.State.UNRESOLVED && !branch.proofContradiction, "primal failure closed the count domain");
-            if (unknown) check(branch.learnedChoices.isEmpty(), "UNKNOWN exported a count exclusion");
+            try { task = new CountSchedule<>(model, dead, budget); }
+            finally { budget.release(held); }
+            try (task) {
+                while (!task.step()) {}
+                check(task.result() == (unknown ? CountSchedule.Result.UNKNOWN : CountSchedule.Result.DEAD), "Wrong dead-vector scope");
+                publication = task.publishConflict(learned);
+            }
+            if (unknown) check(publication == 0 && learned.isEmpty(), "UNKNOWN exported a count exclusion");
             else {
-                check(branch.learnedChoices.size() == 1, "dead speculative vector bypassed publication");
-                var conflict = branch.learnedChoices.iterator().next();
+                check(learned.size() == 1, "dead speculative vector bypassed publication");
+                var conflict = learned.iterator().next();
                 check(conflict.impliedBy(dead, dead, budget), "old multiset not excluded");
                 var sessions = new CountSessions();
                 sessions.remember(model, List.of(conflict), budget);
@@ -53,7 +49,8 @@ public final class CountExecutionLearningTest {
                     check(schedule.result() == CountSchedule.Result.WITNESS, "alternative source cannot repair test candidate");
                 }
                 long before = budget.reservedBytes();
-                branch.learnedChoices.clear(); branch.releaseExecutionConflicts();
+                learned.clear();
+                budget.release(publication);
                 check(budget.reservedBytes() < before, "publication retained the staging reservation");
                 try (var refreshed = RecipeCountModel.create(new GraphCompiler<>(recipes), "goal", 1, Map.of("raw", 1L, "a", 1L), Map.of(), Set.of(), Set.of(), true, budget);
                      var schedule = new CountSchedule<>(refreshed, refreshed.recipes.stream().map(r -> r.id().equals("seed") ? BigInteger.ZERO : BigInteger.ONE).toArray(BigInteger[]::new), budget)) {

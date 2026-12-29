@@ -1587,6 +1587,31 @@ final class CountSchedule<K> implements AutoCloseable {
         return true;
     }
 
+    /** The recipient owns the returned reservation. Only an exhausted
+     * original multiset is excluded, never a face or a failed ordering. */
+    long publishConflict(Collection<CountConflict> recipient) {
+        if (result != Result.DEAD) return 0;
+        long bytes = 256L + 768L * fullCounts.length;
+        for (var count : fullCounts) {
+            budget.check();
+            bytes += (count.bitLength() + 7L) / 8;
+        }
+        if (!budget.tryReserve(bytes)) return 0;
+        boolean retained = false;
+        try {
+            var fixed = new ArrayList<ExactLinearProgram.Constraint>();
+            for (int i = 0; i < fullCounts.length; i++) {
+                budget.check();
+                fixed.add(CountConflict.bound(i, fullCounts[i], false));
+                if (fullCounts[i].signum() > 0) fixed.add(CountConflict.bound(i, fullCounts[i], true));
+            }
+            retained = recipient.add(new CountConflict(fixed));
+            return retained ? bytes : 0;
+        } finally {
+            if (!retained) budget.release(bytes);
+        }
+    }
+
     BigInteger[] counts() {
         budget.charge(fullCounts.length);
         return fullCounts.clone();
