@@ -1,0 +1,113 @@
+// Copyright (c) 2026 autumn
+// SPDX-License-Identifier: MPL-2.0
+
+package org.cgse.core;
+
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.FutureTask;
+
+/** Scheduling must not spend, donate, reserve or partition the work allowance. */
+public final class AnytimeQueueTest {
+    public static void main(String[] args) throws Exception {
+        String reference = schedule(100_000);
+        for (int n : new int[]{1, 2, 3, 7, 8, 9, 15, 16, 17, 127, 128, 129, 1023, 1024, 1025, 4096, 16384})
+            if (!reference.startsWith(schedule(n))) throw new AssertionError("budget changed prefix " + n);
+        exclusivity();
+        cancellation();
+    }
+
+    private static String schedule(int limit) {
+        var budget = new PlanningBudget(0, limit, () -> false);
+        var queue = new AnytimeQueue(budget);
+        var cheap = queue.add("a");
+        var expensive = queue.add("b");
+        var asleep = queue.add("c");
+        var visits = new StringBuilder();
+        asleep.ready(false);
+        long cost = 0, first = 0, second = 0, late = 0;
+        for (int i = 0; i < 16384; i++) {
+            if (i == 1024) asleep.ready(true);
+            if (i == 2048) asleep.finish();
+            var ticket = queue.select();
+            try (var turn = ticket.begin()) {
+                if (ticket == expensive) {
+                    budget.charge(9);
+                    cost += 144;
+                    second += 144;
+                } else {
+                    int ticks = budget.operation(PlanningBudget.Operation.SCAN, 0);
+                    cost += ticks;
+                    if (ticket == cheap) first += ticks;
+                    else late += ticks;
+                    turn.progress();
+                }
+                visits.append(ticket.key());
+            } catch (PlanningBudget.Exhausted exhausted) {
+                if (exhausted.limit() != PlanningBudget.Limit.SEARCH_LIMIT ||
+                        budget.searchWork() <= limit || PlanningBudget.units(cost) > limit)
+                    throw new AssertionError("unearned rejection");
+                return visits.toString();
+            }
+            if (Math.abs(first - second) > 144) throw new AssertionError("starvation");
+        }
+        if (late == 0 || late >= 4096 || budget.searchWork() != PlanningBudget.units(cost))
+            throw new AssertionError("cost or wake credit");
+        return visits.toString();
+    }
+
+    private static void exclusivity() throws Exception {
+        var budget = new PlanningBudget(0, 4096, () -> false);
+        var queue = new AnytimeQueue(budget);
+        var slow = queue.add("large");
+        var fast = queue.add("small");
+        var first = queue.select();
+        var second = queue.select();
+        if (first != slow || second != fast || queue.select() != null) throw new AssertionError("double lease");
+        second.release();
+        var start = new CountDownLatch(1);
+        var done = new CountDownLatch(1);
+        var worker = new FutureTask<Void>(() -> {
+            try (var turn = first.begin()) {
+                start.countDown();
+                done.await();
+                if (turn.yielded()) throw new AssertionError("charged sibling");
+                budget.charge(1);
+                if (!turn.yielded()) throw new AssertionError("missed service");
+            }
+            return null;
+        });
+        new Thread(worker).start();
+        start.await();
+        try (var turn = queue.select().begin()) {
+            budget.charge(200);
+            if (queue.select() != null) throw new AssertionError("active cursor leased");
+        } finally {
+            done.countDown();
+        }
+        worker.get();
+        if (queue.select() != slow) throw new AssertionError("cross-worker clock");
+        try (var turn = slow.begin()) {
+            budget.charge(198);
+            if (turn.yielded()) throw new AssertionError("lost cursor credit");
+            budget.charge(1);
+            if (!turn.yielded()) throw new AssertionError("ignored peer");
+            slow.finish();
+        }
+        fast.finish();
+        if (queue.select() != null || budget.searchWork() != 400) throw new AssertionError("retirement");
+    }
+
+    private static void cancellation() {
+        var budget = new PlanningBudget(0, 1, () -> false);
+        var queue = new AnytimeQueue(budget);
+        var ticket = queue.add("cancel");
+        try (var turn = queue.select().begin()) {
+            budget.cancel();
+            budget.check();
+            throw new AssertionError("ignored cancellation");
+        } catch (java.util.concurrent.CancellationException expected) {
+            if (queue.select() != ticket || budget.searchWork() != 0) throw new AssertionError("leak");
+            ticket.finish();
+        }
+    }
+}

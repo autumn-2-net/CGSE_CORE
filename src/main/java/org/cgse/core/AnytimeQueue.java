@@ -1,0 +1,133 @@
+// Copyright (c) 2026 autumn
+// SPDX-License-Identifier: MPL-2.0
+
+package org.cgse.core;
+
+import java.util.ArrayList;
+import java.util.Objects;
+
+/**
+ * Ready continuations share service, never pieces of the request allowance.
+ * A ticket owns the accumulated (fractional) cost, a turn owns the clock
+ * reading on one worker. Parking retains both the cursor and any overshoot.
+ * A new arrival or a dependency wake-up cannot collect idle-time credit.
+ *
+ * Selection leases the cursor to exactly one worker. The owner may select
+ * several tickets before dispatching them, or execute one inline. Returning
+ * a turn has no implication about feasibility, proof or completeness.
+ */
+final class AnytimeQueue {
+    private final PlanningBudget budget;
+    private final ArrayList<Ticket> tasks = new ArrayList<>();
+    private long floor, sequence;
+
+    AnytimeQueue(PlanningBudget budget) {
+        this.budget = Objects.requireNonNull(budget);
+    }
+
+    synchronized Ticket add(Object key) {
+        Ticket ticket = new Ticket(Objects.requireNonNull(key));
+        tasks.add(ticket);
+        return ticket;
+    }
+
+    synchronized Ticket select() {
+        Ticket best = null;
+        long other = Long.MAX_VALUE;
+        for (Ticket t : tasks) {
+            if (!t.ready || t.leased) continue;
+            if (best == null || t.precedes(best)) {
+                if (best != null) other = best.service;
+                best = t;
+            } else other = Math.min(other, t.service);
+        }
+        if (best == null) return null;
+        floor = Math.max(floor, best.service);
+        best.leased = true;
+        // Catch up to the next live peer. At equality give one observed
+        // unit of service, initially a single operation. Always yield at a
+        // continuation boundary, never abort a cursor to enforce fairness.
+        best.quantum = other == Long.MAX_VALUE ? best.cost : Math.max(best.cost, other - best.service);
+        return best;
+    }
+
+    final class Ticket {
+        private final Object key;
+        private long service = floor, order = sequence++, cost = 1, quantum;
+        private boolean ready = true, leased, active, done, progress;
+
+        private Ticket(Object key) { this.key = key; }
+
+        Object key() { return key; }
+
+        private boolean precedes(Ticket other) {
+            if (service != other.service) return service < other.service;
+            if (progress != other.progress) return progress;
+            return order < other.order;
+        }
+
+        void ready(boolean value) {
+            synchronized (AnytimeQueue.this) {
+                if (value && !ready) service = Math.max(service, floor);
+                ready = value && !done;
+            }
+        }
+
+        void finish() {
+            synchronized (AnytimeQueue.this) {
+                if (done) return;
+                done = true;
+                ready = false;
+                tasks.remove(this);
+            }
+        }
+
+        void release() {
+            synchronized (AnytimeQueue.this) {
+                if (active) throw new IllegalStateException("Running continuation");
+                leased = false;
+            }
+        }
+
+        Turn begin() {
+            synchronized (AnytimeQueue.this) {
+                if (active || !leased || done) throw new IllegalStateException("No continuation lease");
+                active = true;
+            }
+            return new Turn(this);
+        }
+    }
+
+    final class Turn implements AutoCloseable {
+        private final Ticket ticket;
+        private final long start = budget.serviceTicks();
+        private boolean progress, closed;
+
+        private Turn(Ticket ticket) { this.ticket = ticket; }
+
+        boolean yielded() {
+            return Long.compareUnsigned(budget.serviceTicks() - start, ticket.quantum) >= 0;
+        }
+
+        void progress() { progress = true; }
+
+        @Override
+        public void close() {
+            if (closed) return;
+            closed = true;
+            long used = budget.serviceTicks() - start;
+            synchronized (AnytimeQueue.this) {
+                // A zero-work dependency transition yields its place, but
+                // never debits the search account. Estimate the next atomic
+                // visit only from overshoots, not from a whole catch-up run.
+                long paid = used < 0 ? Long.MAX_VALUE : Math.max(1, used);
+                if (ticket.quantum == ticket.cost) ticket.cost += (paid - ticket.cost) / 2;
+                else if (paid > ticket.quantum) ticket.cost += (paid - ticket.quantum) / 2;
+                ticket.service += Math.min(paid, Long.MAX_VALUE - ticket.service);
+                ticket.order = sequence++;
+                ticket.progress = progress && used > 0;
+                ticket.active = ticket.leased = false;
+            }
+        }
+    }
+}
