@@ -57,13 +57,21 @@ public final class CountFixedProjectionTest {
         // The group itself implies this looser individual bound.
         high[7] = high[7].add(ONE);
         var b = new PlanningBudget(0, 1_000_000, 128L << 20, () -> false, System::nanoTime);
+        try (var grouped = CountAllocationLayout.offer(rows, low, high, b).search()) {
+            if (!(grouped instanceof CountGroupedPartition)) throw new AssertionError("Lost active capacity groups");
+            CountFrontierChecks.finish(b, 1, grouped::step);
+            if (grouped.counts() == null) throw new AssertionError("Group missed allocation");
+            HistoricalCountAssertions.verify(rows, low, high, grouped.counts());
+        }
         try (var views = CountModelViews.create(rows, low, high, b); var search = new CountViewSearch(views, b)) {
             search.resume();
-            if (!search.hasGroupedPartition()) throw new AssertionError("Lost active capacity groups");
             search.mode(CountPortfolioPolicy.Mode.PROOF);
-            if (search.hasGroupedPartition()) throw new AssertionError("Candidate leaked into a proof turn");
+            CountFrontierChecks.visit(b, 1, search::step);
+            if (search.infeasible() || search.candidateOrigin() != null &&
+                    search.candidateOrigin().engine().equals("grouped_partition"))
+                throw new AssertionError("Candidate leaked into a proof turn");
             search.mode(CountPortfolioPolicy.Mode.FIRST_WITNESS);
-            while (!search.step() || search.counts() == null && search.resumable()) {}
+            CountFrontierChecks.finish(search, b, 4096);
             var x = search.counts();
             if (x == null || search.infeasible() || x.length != n) throw new AssertionError("Lost feasible allocation");
             for (int i = 0; i < n; i++) if (x[i].compareTo(low[i]) < 0 || x[i].compareTo(high[i]) > 0)
