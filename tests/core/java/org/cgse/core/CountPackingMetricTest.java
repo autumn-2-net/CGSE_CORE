@@ -22,12 +22,6 @@ public final class CountPackingMetricTest {
         if (!ok) throw new AssertionError(why);
     }
 
-    private static Object field(Object host, String name) throws ReflectiveOperationException {
-        var field = host.getClass().getDeclaredField(name);
-        field.setAccessible(true);
-        return field.get(host);
-    }
-
     // The first half forms the parent. In the positive case any exchange wins.
     // Otherwise each load is divisible by four. Even exhausting the parent's
     // rounded-down stock on every row falls short, but the LP has slack.
@@ -86,9 +80,9 @@ public final class CountPackingMetricTest {
             Arrays.fill(parents, a);
             try (var walk = CountPackingWalk.create(parents, parents.length, load, s.profit, s.target, identity, identity,
                         new CountPackingVolume.Prior(lp, identity), b)) {
-                    for (int j = 0; j < N + M + 2; j++) check(!walk.advance(), "setup");
+                    while (!walk.prepareMetric()) check(!walk.advance(), "Inactive source walk");
                     try (var pairs = walk.takePairs()) {
-                        check(walk.prepareMetric(), "no handoff");
+                        check(pairs != null && !walk.prepareMetric(), "Repeated metric handoff");
                     }
                     if (mode == 2) {
                         long blocked = b.availableBytes();
@@ -100,16 +94,12 @@ public final class CountPackingMetricTest {
                         }
                         return 0;
                     }
-                    int checks = 0;
-                    var aim = new double[M + 1];
-                    while (checks < 300) {
-                        if (field(walk, "stage").toString().equals("SELECT")) {
-                            compare(walk, s, aim);
-                            checks++;
-                        }
-                        boolean done = mode == 3 && (checks & 1) != 0
-                                ? worker.submit(() -> walk.advance()).get()
-                                : walk.advance();
+                    // Follow the live worker handoff independently of the
+                    // metric's internal phase and its distance block size.
+                    for (int visit = 0; visit < 300; ++visit) {
+                        boolean done = mode == 3 && (visit & 1) != 0
+                                ? worker.submit(() -> CountFrontierChecks.visit(b, N, walk::advance)).get()
+                                : CountFrontierChecks.visit(b, N, walk::advance);
                         if (done) {
                             var out = p.new Member();
                             check(mode == 1 && walk.supply(out), "bad endpoint");
@@ -135,34 +125,65 @@ public final class CountPackingMetricTest {
         }
     }
 
-    private static void compare(CountPackingWalk walk, CountPackingStructure s, double[] aim)
-            throws ReflectiveOperationException {
-        var metric = field(walk, "metric");
-        var rank = (Integer[]) field(walk, "rank");
-        var g = (double[]) field(metric, "gradient");
-        var weight = (double[]) field(metric, "weight");
-        var distance = (double[][]) field(metric, "distance");
-        var scale = (double[]) field(walk, "scale");
-        var free = (long[]) field(walk, "slack");
-        if ((int) field(metric, "changes") == 0) {
-            var pressure = (double[]) field(walk, "pressure");
-            for (int r = 0; r <= M; r++)
-                aim[r] = free[r] * scale[r] - pressure[r] / (2 * weight[r]);
-        }
-        for (int i = 0; i < g.length; i++) {
-            int j = (i + 1) % g.length;
-            int a = rank[i], c = rank[j];
-            double diff = 0;
-            for (int r = 0; r <= M; r++) {
-                double step = scale[r] * (r == M ? s.profit[c] - s.profit[a] : s.matrix[r][a] - s.matrix[r][c]);
-                diff += weight[r] * step * (2 * (free[r] * scale[r] - aim[r]) + step);
+    /** Compare every ranked pair with a direct change in the objective.
+     * Supply fresh gradients from positive and negative stock, then make
+     * several changes before rebuilding them. Also cross the 64-column
+     * block boundary, where the last gradient update used to be implicit. */
+    private static void compare(int size) {
+        var b = new PlanningBudget(0, 6_000_000L, 16L << 20, () -> false, System::nanoTime);
+        try (var s = fixture(b, false)) {
+            var order = new Integer[size];
+            var columns = new double[size][M + 1];
+            var rates = new double[M + 1];
+            var weight = new double[M + 1];
+            var pressure = new double[M + 1];
+            var stock = new double[M + 1];
+            var aim = new double[M + 1];
+            var random = new Random(514857L + size);
+            for (int i = 0; i < size; ++i) {
+                order[i] = size - 1 - i;
+                for (int r = 0; r <= M; ++r)
+                    columns[i][r] = r == M ? -s.profit[i] / 128. : s.matrix[r][i] / 17.;
             }
-            double cached = g[i] - g[j] + distance[i][j];
-            check(Math.abs(cached - diff) < 1.e-8 * (1 + Math.abs(diff)), "stale exchange score");
+            for (int r = 0; r <= M; r++) {
+                stock[r] = random.nextDouble() * 10 - 5;
+                rates[r] = (1 + r / 3.) / 3;
+                weight[r] = 1. / 300 + Math.max(0., 1.5 * rates[r] - .5);
+            }
+            var metric = new CountPackingWalk.Metric(order, columns, size, 300, rates, 17., 21., b);
+            while (!metric.build()) {}
+            metric.restart();
+            int changes = 0;
+            for (int round = 0; round < 300; ++round) {
+                if (metric.due()) {
+                    for (int r = 0; r <= M; ++r) {
+                        pressure[r] = -stock[r];
+                        double mean = r == M ? 0 : Math.min(2., 21. / (17. * rates[r]));
+                        double floor = Math.max(.5 * mean, stock[r]);
+                        aim[r] = floor + .5 * (floor - stock[r]) + .8 * (mean - floor);
+                    }
+                    metric.refresh(pressure);
+                    while (!metric.rebase(pressure)) {}
+                } else changes++;
+                for (int i = 0; i < size; ++i) for (int j = 0; j < size; ++j) {
+                    double diff = 0;
+                    for (int r = 0; r <= M; r++) {
+                        double step = columns[order[i]][r] - columns[order[j]][r];
+                        diff += weight[r] * step * (2 * (stock[r] - aim[r]) + step);
+                    }
+                    check(Math.abs(metric.loss(i, j) - diff) < 1.e-8 * (1 + Math.abs(diff)), "Stale exchange score");
+                }
+                int i = random.nextInt(size), j = (i + 1 + random.nextInt(size - 1)) % size;
+                metric.exchange(i, j);
+                for (int r = 0; r <= M; ++r) stock[r] += columns[order[i]][r] - columns[order[j]][r];
+            }
+            check(changes > 0, "No retained exchange scores examined");
         }
+        check(b.reservedBytes() == 0, "Distance test leaked");
     }
 
     public static void main(String[] args) throws Exception {
+        for (int n : new int[]{2, 7, 63, 64, 65, N}) compare(n);
         exercise(1);
         exercise(2);
         check(exercise(0) == exercise(3), "worker-dependent charges");
