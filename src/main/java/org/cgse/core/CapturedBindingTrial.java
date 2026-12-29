@@ -39,6 +39,13 @@ final class CapturedBindingTrial<K> implements AutoCloseable {
         bytes += amount;
     }
 
+    static final class BindingOverflow extends ArithmeticException {
+        BindingOverflow(ArithmeticException cause) {
+            super("Per-firing raw amount is not representable");
+            initCause(cause);
+        }
+    }
+
     int size() { return recipes.size(); }
     long fingerprint() { return fingerprint; }
     long bytes() { return bytes; }
@@ -89,6 +96,9 @@ final class CapturedBindingTrial<K> implements AutoCloseable {
             long before = choices.markResolved();
             try {
                 recipe = choices.bind(ordinal, id, source.binding());
+            } catch (ArithmeticException amount) {
+                counts.remove(id);
+                throw new BindingOverflow(amount);
             } finally {
                 // Return the domain to its pre-trial state, transferring
                 // the binding reservation to this workspace until close.
