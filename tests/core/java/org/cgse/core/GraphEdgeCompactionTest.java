@@ -7,6 +7,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.*;
 import java.util.concurrent.CancellationException;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -18,6 +19,7 @@ public final class GraphEdgeCompactionTest {
         var digest = MessageDigest.getInstance("SHA-256");
         for (int seed = 0; seed < 600; seed++) random(seed, digest);
         for (boolean cyclic : new boolean[] {false, true}) dense(cyclic, digest);
+        mixedWorkers();
         collidingKeys();
         interrupted();
         System.out.println("ORDERED_GRAPH_SHA256=" + HEX.formatHex(digest.digest()));
@@ -124,6 +126,16 @@ public final class GraphEdgeCompactionTest {
             }
             check(workBudget.reservedBytes() == 0, "Worker compilation leaked");
         }
+        // Exact serial footprint, with no headroom for per-lane workspace or
+        // a second copy of the repeated edges.
+        var memory = new PlanningMemory(b.peakBytes());
+        var exact = new PlanningBudget(0, 40_000_000, b.peakBytes(), () -> false, System::nanoTime).memory(memory);
+        try (var scheduler = new PlanningScheduler(4, 4, 17, 1_000_000_000);
+             var work = new GraphCompiler<>(recipes).begin("p599_0", Map.of(), Set.of(), exact)) {
+            check(cold.equals(scheduler.submit(work, exact).get(30, TimeUnit.SECONDS)), "Duplicate worker edges exhausted compact budget");
+        }
+        check(exact.reservedBytes() == 0 && memory.used() == 0, "Memory-bounded worker compilation leaked");
+
         // Explicitly prepare the optional packed catalog, avoiding an accidental
         // topology cache hit on an otherwise identical second compilation.
         var packed = new GraphCompiler<>(recipes);
@@ -133,21 +145,60 @@ public final class GraphEdgeCompactionTest {
         check(cold.equals(packedGraph), "Packed ports changed ordered graph");
         record(digest, packedGraph);
         check(packedBudget.reservedBytes() == 0 && b.reservedBytes() == 0, "Dense graph leaked");
-        // Bypass the completed topology cache while preserving the same packed
-        // index owner, so four workers really process packed dependencies.
-        // The test-only source map still needs the complete physical provider
-        // lists; retaining catalog identity does not mean retaining a boundary.
-        var sources = new LinkedHashMap<String, List<GraphRecipe<String>>>();
-        for (var recipe : recipes) for (String key : recipe.executionOutputs().keySet())
-            sources.computeIfAbsent(key, ignored -> new ArrayList<>()).add(recipe);
-        var packedWorkers = new GraphCompiler<>(packed.catalog(), sources);
-        packedWorkers.rememberCatalogIndex(packed.catalogIndex());
+        // The packed index belongs to one catalog instance. A new compiler must
+        // build its own, otherwise the worker test silently uses the cold path.
+        var packedWorkers = new GraphCompiler<>(recipes);
+        installPacked(packedWorkers);
         var parallelBudget = budget();
         try (var scheduler = new PlanningScheduler(4, 4, 17, 1_000_000_000);
              var work = packedWorkers.begin("p599_0", Map.of(), Set.of(), parallelBudget)) {
             check(cold.equals(scheduler.submit(work, parallelBudget).get(30, TimeUnit.SECONDS)), "Packed worker graph changed");
         }
+        check(parallelBudget.diagnostics().contains("packed_selected_mask"), "Packed workers missed the catalog index");
         check(parallelBudget.reservedBytes() == 0, "Packed worker graph leaked");
+    }
+
+    private static void mixedWorkers() throws Exception {
+        // Three large SCCs connected in one direction. Each row sees the
+        // same producer twice with a different producer in between, plus a
+        // missing input and a shared material hub spanning several batches.
+        var recipes = new ArrayList<GraphRecipe<String>>();
+        for (int i = 0; i < 513; i++) {
+            String hub = "hub" + i / 171;
+            var slots = List.of(new GraphRecipe.Slot<>("a" + (i - 1), 1),
+                    new GraphRecipe.Slot<>("a" + (i - 2), 1), new GraphRecipe.Slot<>("b" + (i - 1), 1),
+                    new GraphRecipe.Slot<>("raw", 1), new GraphRecipe.Slot<>(hub, 1));
+            recipes.add(new GraphRecipe<>("r" + i, "r" + i, slots, Map.of("a" + i, 1L, "b" + i, 1L, hub, 1L)));
+        }
+        var serial = budget();
+        var reference = new GraphCompiler<>(recipes).compile("a512", Map.of(), Set.of(), serial);
+        oracle(reference);
+        check(reference.regions().size() == 3 && serial.reservedBytes() == 0, "Missing mixed hub components");
+        try (var scheduler = new PlanningScheduler(4, 4, 17, 1_000_000_000)) {
+            for (boolean packed : new boolean[] {false, true}) {
+                var compiler = new GraphCompiler<>(recipes);
+                if (packed) installPacked(compiler);
+                var b = budget();
+                try (var work = compiler.begin("a512", Map.of(), Set.of(), b)) {
+                    check(reference.equals(scheduler.submit(work, b).get(30, TimeUnit.SECONDS)),
+                            "Worker compaction changed shared material or destination order");
+                }
+                check(b.reservedBytes() == 0 && b.diagnostics().contains("packed_selected_mask") == packed,
+                        "Mixed graph leaked or selected the wrong catalog");
+            }
+            var compiler = new GraphCompiler<>(recipes);
+            var memory = new PlanningMemory(serial.peakBytes() - 1);
+            var b = budget().memory(memory);
+            try (var work = compiler.begin("a512", Map.of(), Set.of(), b)) {
+                scheduler.submit(work, b).get(30, TimeUnit.SECONDS);
+                throw new AssertionError("Missing final edge admission");
+            } catch (ExecutionException failure) {
+                check(PlanRetention.cause(failure) instanceof PlanningBudget.Exhausted stop
+                        && stop.limit() == PlanningBudget.Limit.MEMORY_LIMIT, "Wrong worker memory failure");
+            }
+            check(b.reservedBytes() == 0 && memory.used() == 0
+                    && compiler.cacheMetrics().caches().get("topology").entries() == 0, "Failed edge batch leaked");
+        }
     }
 
     private static <K> void installPacked(GraphCompiler<K> compiler) {
