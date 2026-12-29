@@ -16,6 +16,7 @@ public final class CountSparseCongruenceTest {
         latin();
         determinants();
         boundaries();
+        paddedEqualities();
         System.out.println("Sparse congruence: cyclic modular proofs, 1200 determinant oracles, sparse ambient coordinates, proof replay and refusal boundaries passed");
     }
 
@@ -137,6 +138,37 @@ public final class CountSparseCongruenceTest {
             total = column % 2 == 0 ? total.add(value) : total.subtract(value);
         }
         return total;
+    }
+
+    private static void paddedEqualities() {
+        int x = 9000, y = 9001;
+        for (boolean odd : new boolean[]{true, false}) {
+            var rows = new ArrayList<ExactLinearProgram.Constraint>();
+            for (int i = 0; i < x; i++)
+                rows.add(new ExactLinearProgram.Constraint(Map.of(i, ONE), ONE));
+            equality(rows, Map.of(x, ONE, y, ONE), odd ? ONE : BigInteger.TWO);
+            equality(rows, Map.of(x, ONE, y, ONE.negate()), ZERO);
+            var budget = budget(24_000, 8L << 20, () -> false);
+            var journal = new CountProof.Journal(1L << 20);
+            budget.proofJournal(journal);
+            try (var congruence = new CountCongruence(rows, y + 1, budget);
+                 var hermite = new CountHermite(rows, y + 1, budget)) {
+                CountFrontierChecks.finish(budget, 1, congruence::step);
+                CountFrontierChecks.finish(budget, 1, hermite::step);
+                check(congruence.infeasible() == odd, "Sparse parity conclusion changed");
+                check(hermite.cuts().stream().anyMatch(row -> row.terms().isEmpty() && row.upper().signum() < 0)
+                        == odd, "Sparse rounding lost its original coordinates");
+            }
+            if (odd) check(!journal.divisibility().isEmpty() && !journal.derivations().isEmpty(),
+                    "Sparse proof missing");
+            for (var proof : journal.divisibility())
+                check(proof.variables() == y + 1 && CountProof.verify(proof, 4096) == CountProof.Verdict.VERIFIED,
+                        "Invalid original divisibility proof");
+            for (var proof : journal.derivations())
+                check(proof.variables() == y + 1 && CountProof.verify(proof, 4096) == CountProof.Verdict.VERIFIED,
+                        "Invalid original rounding proof");
+            check(budget.reservedBytes() == 0, "Sparse equality memory leaked");
+        }
     }
 
     private static void boundaries() {
