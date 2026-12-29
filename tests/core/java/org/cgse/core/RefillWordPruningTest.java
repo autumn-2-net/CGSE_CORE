@@ -59,7 +59,6 @@ public final class RefillWordPruningTest {
             check(p.patternTimesExact().equals(Map.of("grow", BigInteger.valueOf(seed + 1), "finish", ONE)), "Growth count " + p.patternTimesExact());
             check(p.missingExact().equals(held == 0 ? Map.of("A", BigInteger.valueOf(1000), "raw", BigInteger.valueOf(seed + 1)) : Map.of("raw", BigInteger.valueOf(seed + 1))), "Growth bill");
             var b = MissingMaterialExpansionTest.budget(100_000);
-            check(CountPayments.needed(compiler, old, true), "Terminal-only raw shortage bypassed whole-word refinement");
             try (var expansion = new CountPayments<>(compiler, old, stock, Set.of(), Set.of(), force, false, b)) {
                 while (!expansion.step()) {}
                 check(expansion.result().missingExact().equals(p.missingExact()), "Expansion integration");

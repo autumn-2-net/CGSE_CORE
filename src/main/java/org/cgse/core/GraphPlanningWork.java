@@ -59,8 +59,6 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
     private final Set<K> external, suppliedInputs;
     private final boolean preserve, forceCraft;
     private final PlanningBudget budget;
-    private final Set<String> excluded;
-    private final int nesting;
     private final Deque<Map<K, Integer>> pending = new ArrayDeque<>();
     private final Set<Map<K, Integer>> seen = new HashSet<>();
     private final Set<Map<K, Integer>> queued = new HashSet<>();
@@ -197,7 +195,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         if (graphMode == GraphMode.ACYCLIC) return this;
         dropReplay();
         reuseVerification = previous == null ? null : new PlanReuseVerification<>(previous, compiler, target, amount,
-                stock, external, requiredSeeds, preserve, forceCraft, budget, started, excluded);
+                stock, external, requiredSeeds, preserve, forceCraft, budget, started, Set.of());
         return this;
     }
 
@@ -230,7 +228,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
 
     boolean sameRequest(GraphPlanningWork<K> other) {
         return graphMode == other.graphMode && amount == other.amount && preserve == other.preserve &&
-                forceCraft == other.forceCraft && target.equals(other.target) && excluded.equals(other.excluded) &&
+                forceCraft == other.forceCraft && target.equals(other.target) &&
                 external.equals(other.external) && requiredSeeds.equals(other.requiredSeeds);
     }
 
@@ -299,30 +297,12 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
 
     public GraphPlanningWork(GraphCompiler<K> compiler, K target, long amount, Map<K, Long> stock, Set<K> external,
                              Map<K, Long> requiredSeeds, boolean preserve, boolean forceCraft, PlanningBudget budget, GraphMode mode) {
-        this(requestedCompiler(compiler, mode), target, amount, stock, external, requiredSeeds, preserve, forceCraft, budget, Set.of(), 0);
+        if (amount <= 0) throw new IllegalArgumentException("Non-positive order");
+        this.compiler = requestedCompiler(compiler, mode);
+        this.searchOwner = compiler;
         graphMode = mode;
         if (mode == GraphMode.ACYCLIC) catalystPolicy = CatalystPolicy.MINIMAL;
         domainPrepared = mode == compiler.mode();
-        var order = new CapturedBounds.Order<>(target, amount, this.stock, this.external, this.requiredSeeds, forceCraft);
-        outcomes.capture(CapturedProof.Subject.fixed(compiler, order, preserve, mode, true));
-    }
-
-    private static <K> GraphCompiler<K> requestedCompiler(GraphCompiler<K> compiler, GraphMode mode) {
-        java.util.Objects.requireNonNull(mode);
-        if (mode == GraphMode.FULL && compiler.mode() != GraphMode.FULL)
-            throw new IllegalArgumentException("A restricted compiler cannot recover the FULL search model");
-        return compiler;
-    }
-
-    private GraphPlanningWork(GraphCompiler<K> compiler, K target, long amount, Map<K, Long> stock, Set<K> external, Map<K, Long> requiredSeeds,
-                              boolean preserve, boolean forceCraft, PlanningBudget budget, Set<String> excluded, int nesting) {
-        if (amount <= 0) throw new IllegalArgumentException("Non-positive order");
-        if (nesting > 64) throw new PlanningBudget.Exhausted(PlanningBudget.Limit.GRAPH_LIMIT);
-        this.compiler = compiler;
-        this.searchOwner = compiler;
-        this.graphMode = compiler.mode();
-        if (graphMode == GraphMode.ACYCLIC) catalystPolicy = CatalystPolicy.MINIMAL;
-        this.domainPrepared = true;
         this.target = target;
         this.amount = amount;
         this.outcomes = new PlanChannel<>(amount);
@@ -340,12 +320,19 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         this.preserve = preserve;
         this.forceCraft = forceCraft;
         this.budget = budget;
-        this.excluded = Set.copyOf(excluded);
-        this.nesting = nesting;
         pending.add(Map.of());
-        budget.note("source_search", "target=" + target + "; amount=" + amount + "; nesting=" + nesting + "; sources=" + compiler.producers(target).size());
+        var order = new CapturedBounds.Order<>(target, amount, this.stock, this.external, this.requiredSeeds, forceCraft);
+        outcomes.capture(CapturedProof.Subject.fixed(compiler, order, preserve, mode, true));
+        budget.note("source_search", "target=" + target + "; amount=" + amount + "; sources=" + compiler.producers(target).size());
         compiler.searchOpened();
         registeredSearch.set(true);
+    }
+
+    private static <K> GraphCompiler<K> requestedCompiler(GraphCompiler<K> compiler, GraphMode mode) {
+        java.util.Objects.requireNonNull(mode);
+        if (mode == GraphMode.FULL && compiler.mode() != GraphMode.FULL)
+            throw new IllegalArgumentException("A restricted compiler cannot recover the FULL search model");
+        return compiler;
     }
 
     PlanningBudget ownerBudget() { return budget; }
@@ -358,7 +345,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
     /** Synchronous callers drive the exact same retained state machine. */
     public boolean step() { return stepAdmitted(null); }
 
-    // A catalog or a bootstrap has already consumed this slice's dispatch.
+    // A catalog has already consumed this slice's dispatch.
     // Keep the slice for forks, but perform exactly one operation on that permit.
     boolean stepAdmitted(PlanningScheduler.Slice slice) {
         return advance(slice, true);
@@ -370,7 +357,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         try {
             // Each step owns its charge. One timing scope spans this worker's slice.
             if (!admitted && !slice.nextUncharged()) return false;
-            var origin = nesting == 0 ? PlanningCostTrace.Origin.COORDINATOR : null;
+            var origin = PlanningCostTrace.Origin.COORDINATOR;
             try (var costs = budget.trace(origin, PlanningCostTrace.Stage.OTHER)) {
                 while (true) {
                     boolean done;
@@ -378,13 +365,6 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
                     // strategy is running. The scope follows the active worker.
                     try (var shared = proofs == null ? null : budget.retained(proofs)) {
                         done = step(slice, costs);
-                    }
-                    // Children can record a denial in a paused integer branch
-                    // or turn it into a local preview. Neither completes the
-                    // parent order. Let the parent recover its own evidence.
-                    if (nesting != 0 && budget.workRejected() && !PlanRetention.inFlight(waitingFor())) {
-                        budget.checkCancellation();
-                        throw new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT);
                     }
                     if (done) return true;
                     if (admitted || waitingFor() != null || !slice.nextUncharged()) return false;
@@ -394,7 +374,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         } catch (PlanningBudget.Exhausted limit) {
             // An owner's own step may stop in a portfolio arm before drive()
             // is entered. Slice admission and child joins belong to the caller.
-            if (!admitted || nesting != 0 || PlanRetention.inFlight(waitingFor())) throw limit;
+            if (!admitted || PlanRetention.inFlight(waitingFor())) throw limit;
             limited(limit);
             return true;
         } catch (RuntimeException failure) {
@@ -555,7 +535,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
     }
 
     private boolean stepSource(PlanningScheduler.Slice slice, PlanningCostTrace.Scope costs) {
-        if (costs != null) costs.select(nesting == 0 ? costOrigin() : null,
+        if (costs != null) costs.select(costOrigin(),
                 phase == 0 || phase == 1 ? PlanningCostTrace.Stage.PREPARE : PlanningCostTrace.Stage.SEARCH);
         if (stockView == null || phase == 19) return stepPhase(slice);
         try (var owner = budget.retained(stockView)) { return stepPhase(slice); }
@@ -601,7 +581,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
                     return result != null && finishResult();
                 }
                 if (chosen == funding) {
-                    if (costs != null) costs.select(nesting == 0 ? PlanningCostTrace.Origin.INTEGER_COUNTS : null,
+                    if (costs != null) costs.select(PlanningCostTrace.Origin.INTEGER_COUNTS,
                             PlanningCostTrace.Stage.SEARCH);
                     stepSupplySearch();
                     return result != null && finishResult();
@@ -612,13 +592,13 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
                 return stepExchange();
             }
                 if (chosen == projection) {
-                    if (costs != null) costs.select(nesting == 0 ? PlanningCostTrace.Origin.INTEGER_COUNTS : null,
+                    if (costs != null) costs.select(PlanningCostTrace.Origin.INTEGER_COUNTS,
                             PlanningCostTrace.Stage.SEARCH);
                     stepCountDemand();
                     return false;
                 }
                 if (chosen == scout) {
-                    if (costs != null) costs.select(nesting == 0 ? PlanningCostTrace.Origin.SOURCE_GRAPH : null,
+                    if (costs != null) costs.select(PlanningCostTrace.Origin.SOURCE_GRAPH,
                             PlanningCostTrace.Stage.SEARCH);
                     if (initialSources != null) {
                         if (initialSources.step()) {
@@ -641,7 +621,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
                     return false;
                 }
                 if (chosen == allocation) {
-                    if (costs != null) costs.select(nesting == 0 ? PlanningCostTrace.Origin.ALLOCATION : null,
+                    if (costs != null) costs.select(PlanningCostTrace.Origin.ALLOCATION,
                             PlanningCostTrace.Stage.SEARCH);
                     return stepAllocationTurn();
                 }
@@ -657,7 +637,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
                     if (!countAttempted && quantities.readyForHeavyAnalysis() &&
                             (catalystPolicy.maxExtraCopies() == 0 || candidate.seeds().isEmpty()))
                         startCountSearch();
-                    if (costs != null) costs.select(nesting == 0 ? PlanningCostTrace.Origin.COORDINATOR : null,
+                    if (costs != null) costs.select(PlanningCostTrace.Origin.COORDINATOR,
                             PlanningCostTrace.Stage.SEARCH);
                     return stepQuantityBounds();
                 }
@@ -666,7 +646,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         }
 
         boolean counts(PlanningScheduler.Slice slice, PlanningCostTrace.Scope costs) {
-            if (costs != null) costs.select(nesting == 0 ? PlanningCostTrace.Origin.INTEGER_COUNTS : null,
+            if (costs != null) costs.select(PlanningCostTrace.Origin.INTEGER_COUNTS,
                     PlanningCostTrace.Stage.SEARCH);
             if (stockView != null) countSearch.considerExecutionScout();
             return stepCountTurn(slice);
@@ -680,7 +660,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
             return false;
         }
         if (forceCraft && !external.contains(target) &&
-                compiler.producers(target).stream().noneMatch(r -> !excluded.contains(r.id()))) {
+                compiler.producers(target).isEmpty()) {
             // No admitted recipe can manufacture the target. A shopping
             // list for it is a diagnostic only. Expanding final reserves
             // from that list could spend output that was never produced.
@@ -695,13 +675,13 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         }
         if (pending.isEmpty()) {
             if (best == null || best.missingExact().isEmpty()) {
-                budget.failureDetail(compiler.producers(target).stream().noneMatch(r -> !excluded.contains(r.id())) && forceCraft ?
+                budget.failureDetail(compiler.producers(target).isEmpty() && forceCraft ?
                         "NO_TARGET_PATTERN: " + target : "NO_EXECUTABLE_WITNESS: source_choices=" + seen.size());
                 result = failure(GraphPlan.Result.UNKNOWN);
                 return finishResult();
             }
             if (stockBlocked == null) missingAnalysis = new MissingStockAnalysis<>(compiler, target, stock, external,
-                    requiredSeeds.keySet(), excluded, forceCraft, budget);
+                    requiredSeeds.keySet(), Set.of(), forceCraft, budget);
             phase = 9;
             return false;
         }
@@ -709,7 +689,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         choices = pending.removeFirst();
         queued.remove(choices);
         if (!seen.add(choices)) return false;
-        if (seen.size() == 1 && !sourceScoutTried && nesting == 0 && excluded.isEmpty() &&
+        if (seen.size() == 1 && !sourceScoutTried &&
                 compiler.producers(target).size() > 1)
             initialSources = new InitialSources();
         // Source explanations were checked with all unmentioned
@@ -724,8 +704,8 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         }
         budget.release(graphMemory);
         graphMemory = 0;
-        graph = compiler.cachedOwned(target, requiredSeeds.keySet(), choices, excluded, suppliedInputs, budget);
-        if (graph == null) compiling = compiler.beginStockView(target, requiredSeeds.keySet(), choices, excluded, suppliedInputs, budget);
+        graph = compiler.cachedOwned(target, requiredSeeds.keySet(), choices, Set.of(), suppliedInputs, budget);
+        if (graph == null) compiling = compiler.beginStockView(target, requiredSeeds.keySet(), choices, Set.of(), suppliedInputs, budget);
         phase = 1;
         return result != null && finishResult();
     }
@@ -737,7 +717,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
             if (!compiling.step(slice)) return false;
             graph = compiling.result();
             compiling.close();
-            compiler.publishOwned(target, requiredSeeds.keySet(), choices, excluded, suppliedInputs, graph, budget);
+            compiler.publishOwned(target, requiredSeeds.keySet(), choices, Set.of(), suppliedInputs, graph, budget);
             compiling = null;
         }
         long bytes = graph.estimatedBytes();
@@ -749,8 +729,8 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
             phase = 5;
             return false;
         }
-        if (sourceAttempts == 0 && firstSupply == null && graphMode == GraphMode.FULL && nesting == 0 &&
-                forceCraft && external.isEmpty() && requiredSeeds.isEmpty() && excluded.isEmpty() &&
+        if (sourceAttempts == 0 && firstSupply == null && graphMode == GraphMode.FULL &&
+                forceCraft && external.isEmpty() && requiredSeeds.isEmpty() &&
                 compiler.catalog() == compiler.verificationCatalog()) {
             if (graph.recipes().size() == 1)
                 disjoint = DisjointSupply.begin(compiler.producers(target), target, amount, stock, budget);
@@ -819,7 +799,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
             if (!backchain.funded()) return true;
             stockAssembly = new AllocationSearch.Candidate<>(backchain.steps(), backchain.recipes(),
                     target, amount, stock, requiredSeeds, external, preserve, forceCraft, false, budget, started, graphMode)
-                    .startupCatalog(compiler.verificationCatalog(), excluded);
+                    .startupCatalog(compiler.verificationCatalog(), Set.of());
         }
         if (stockAssembly == null) {
             if (!disjoint.step(slice, ticket)) return false;
@@ -839,7 +819,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
             }
             stockAssembly = new AllocationSearch.Candidate<>(new PlanStep.Sequence(steps), selected,
                     target, amount, stock, requiredSeeds, external, preserve, forceCraft, false, budget, started, graphMode)
-                    .startupCatalog(compiler.verificationCatalog(), excluded);
+                    .startupCatalog(compiler.verificationCatalog(), Set.of());
         }
         return stockAssembly.step();
     }
@@ -887,7 +867,6 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         // most of its first pass trying to repair one bad mix.
         // Project all suppliers before committing to that mix.
         if (firstSupply == null && graphMode == GraphMode.FULL && sourceAttempts == 1 &&
-                nesting == 0 && excluded.isEmpty() &&
                 graph.regions().stream().anyMatch(GraphCompiler.Region::cyclic)) {
             if (startOpening() || startActivationCheck()) return false;
             return startCycle();
@@ -954,7 +933,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         candidate = solving.result();
         releaseSourceFold();
         boolean forced = solving.forcedInputs() && graphMode == GraphMode.FULL &&
-                sourceAttempts == 1 && nesting == 0 && forceCraft && requiredSeeds.isEmpty() && choices.isEmpty() &&
+                sourceAttempts == 1 && forceCraft && requiredSeeds.isEmpty() && choices.isEmpty() &&
                 compiler.catalog() == compiler.verificationCatalog();
         // Retain only for the immediate handoff. Alternative and refill
         // searches need their entire workspace and can replace this word.
@@ -962,7 +941,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         else if (waves == null && earlyBill()) {
             var fold = solving.retainAssembly();
             if (fold != null || firstSupply != null) {
-                sourceBill = new RefillWitnessCheck<>(compiler, stock, external, requiredSeeds, excluded, forceCraft, budget);
+                sourceBill = new RefillWitnessCheck<>(compiler, stock, external, requiredSeeds, Set.of(), forceCraft, budget);
                 if (firstSupply != null) sourceBill.indexed(firstSupply.key, firstSupply.ordinal);
                 if (fold != null) sourceBill.fromAssembly(candidate, fold);
             }
@@ -997,8 +976,8 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
             }
             if (sourceBill == null) dropSupply();
         }
-        if (graphMode == GraphMode.FULL && nesting == 0 && sourceAttempts == 1 &&
-                excluded.isEmpty() && !candidate.missingExact().isEmpty() &&
+        if (graphMode == GraphMode.FULL && sourceAttempts == 1 &&
+                !candidate.missingExact().isEmpty() &&
                 graph.regions().stream().anyMatch(GraphCompiler.Region::cyclic) &&
                 candidate.missingExact().keySet().stream().allMatch(k -> {
                     var sources = compiler.producers(k);
@@ -1011,7 +990,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
 
     private boolean startActivationCheck() {
         if (!forceCraft || !requiredSeeds.isEmpty()) return false;
-        activationCheck = FirstProduction.begin(compiler, target, stock, external, excluded, budget);
+        activationCheck = FirstProduction.begin(compiler, target, stock, external, Set.of(), budget);
         if (activationCheck == null) return false;
         openingPhase = phase;
         phase = 34;
@@ -1114,7 +1093,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
             }
             openingPlan = new AllocationSearch.Candidate<>(steps, selected, target, amount, stock, requiredSeeds,
                     external, preserve, forceCraft, true, budget, started, graphMode)
-                    .startupCatalog(compiler.verificationCatalog(), excluded);
+                    .startupCatalog(compiler.verificationCatalog(), Set.of());
         }
         if (!openingPlan.step()) return false;
         var plan = openingPlan.plan;
@@ -1174,11 +1153,11 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
                 return false;
             }
         }
-        if (graphMode == GraphMode.FULL && nesting == 0 && sourceAttempts == 1 &&
-                !candidate.feasible() && excluded.isEmpty() &&
+        if (graphMode == GraphMode.FULL && sourceAttempts == 1 &&
+                !candidate.feasible() &&
                 graph.selected().keySet().stream().anyMatch(key -> compiler.producers(key).size() > 1) &&
                 startOpening()) return false;
-        if (nesting == 0 && sourceAttempts == 1 && excluded.isEmpty() &&
+        if (sourceAttempts == 1 &&
                 !candidate.feasible() && graph.regions().stream().noneMatch(GraphCompiler.Region::cyclic) &&
                 graph.selected().keySet().stream().anyMatch(key -> compiler.producers(key).size() > 1)) {
             series = new SeriesBatchAllocation<>(compiler, target, amount, stock, requiredSeeds, external,
@@ -1190,7 +1169,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         if (seen.size() >= 2 && !candidate.feasible() && graph.selected().keySet().stream().anyMatch(key -> compiler.producers(key).size() > 1)) {
             ensureProofs();
             if (proofs != null && proofs.model != null) {
-                explaining = new SourceExplanation<>(proofs, compiler, target, requiredSeeds.keySet(), excluded, graph, choices, budget);
+                explaining = new SourceExplanation<>(proofs, compiler, target, requiredSeeds.keySet(), Set.of(), graph, choices, budget);
                 phase = 16;
                 return false;
             }
@@ -1199,9 +1178,9 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         return result != null && finishResult();
     }
 
-    private boolean stepBootstrapCandidate(PlanningScheduler.Slice slice) {
+    private boolean stepBootstrapCandidate() {
         if (bootstrap != null) {
-            if (!bootstrap.step(slice)) return false;
+            if (!bootstrap.step()) return false;
             candidate = bootstrap.result;
             candidateOrigin = PlanningBudget.CandidateOrigin.BOOTSTRAP;
             bootstrap.close();
@@ -1339,14 +1318,6 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         int next = choices.getOrDefault(key, 0) + 1;
         var sources = compiler.producers(key);
         if (next >= sources.size()) return;
-        if (!excluded.isEmpty()) {
-            int count = 0;
-            for (var recipe : sources) {
-                budget.operation(PlanningBudget.Operation.SCAN, 0);
-                if (!excluded.contains(recipe.id()) && ++count > next) break;
-            }
-            if (count <= next) return;
-        }
         queueChoice(GraphSourceChoices.changed(choices, key, next), preferred);
     }
 
@@ -1441,7 +1412,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
                 if (!activation.funded()) { closeActivation(); return false; }
                 activationAssembly = new AllocationSearch.Candidate<>(activation.steps(), activation.bindings(), target, amount,
                         stock, requiredSeeds, external, preserve, forceCraft, false, budget, started, graphMode)
-                        .startupCatalog(compiler.mode() == GraphMode.FULL ? compiler.verificationCatalog() : compiler.catalog(), excluded);
+                        .startupCatalog(compiler.mode() == GraphMode.FULL ? compiler.verificationCatalog() : compiler.catalog(), Set.of());
             }
             if (!activationAssembly.step()) return false;
         } catch (PlanningBudget.Exhausted limit) {
@@ -1493,7 +1464,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
     }
 
     private boolean stepExchange() {
-        if (!paymentExchange.step(compiler, stock, requiredSeeds, external, excluded, forceCraft, started)) return false;
+        if (!paymentExchange.step(compiler, stock, requiredSeeds, external, Set.of(), forceCraft, started)) return false;
         var plan = paymentExchange.result;
         if (plan != null && positiveRefillVerified == paymentExchange.receipt &&
                 exchangeable(paymentExchange.receipt)) {
@@ -1516,7 +1487,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
 
     private boolean stepCountTurn(PlanningScheduler.Slice slice) {
         if (!countSearch.step(slice)) {
-            if (!paymentOffered && missingPreview && nesting == 0 && graphMode == GraphMode.FULL &&
+            if (!paymentOffered && missingPreview && graphMode == GraphMode.FULL &&
                     countSearch.waitingFor() == null && exchangeable(positiveRefillVerified)) {
                 paymentExchange = countSearch.exchange(positiveRefillVerified);
                 paymentOffered = paymentExchange != null;
@@ -1574,7 +1545,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
             case 35 -> { return selectSupply(); }
             case 2 -> { return solveSourceBranch(); }
             case 30 -> { return priceSourceBranch(); }
-            case 3 -> { return stepBootstrapCandidate(slice); }
+            case 3 -> { return stepBootstrapCandidate(); }
             case 4 -> { return verifyCandidate(); }
             case 5 -> { return stepSourceAlternatives(); }
             case 9 -> { return assessShortage(); }
@@ -1628,7 +1599,6 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         // Only the filtered concrete catalog may supply the physical bindings.
         // Counts are already in transfer order. Ordinary assembly still derives
         // the prefix, actual shortfall and target obligation independently.
-        if (!excluded.isEmpty()) return;
         try {
             flowAssembly = new AllocationSearch.Candidate<>(hint.witness(), hint.bindings(),
                     target, amount, stock, requiredSeeds, external, preserve, forceCraft, true, budget, started, graphMode);
@@ -1653,7 +1623,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
 
     private boolean startWaves(GraphPlan<K> plan) {
         if (graph != null && graphMode == GraphMode.FULL && preserve && amount > 1 && catalystPolicy.parallelism() > 1 &&
-                nesting == 0 && excluded.isEmpty() && !plan.initialExact().isEmpty()) {
+                !plan.initialExact().isEmpty()) {
             // A verified peer can win during an ordinary region or
             // bootstrap. Neither cursor describes this witness's waves.
             if (solving != null) { solving.close(); solving = null; }
@@ -1707,7 +1677,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
 
     private void solveRegions() {
         solving = new GraphSolve<>(graph, target, amount, stock, external, requiredSeeds, preserve, forceCraft, budget, started, catalystPolicy, stock, graphMode)
-                .startupCatalog(compiler.mode() == GraphMode.FULL ? compiler.verificationCatalog() : compiler.catalog(), excluded)
+                .startupCatalog(compiler.mode() == GraphMode.FULL ? compiler.verificationCatalog() : compiler.catalog(), Set.of())
                 .program(compiler.demandProgram(graph, budget));
         phase = 2;
     }
@@ -1755,8 +1725,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
     }
 
     private boolean startBalance(int step) {
-        if (graphMode != GraphMode.FULL || nesting != 0 || !forceCraft || !requiredSeeds.isEmpty() ||
-                !excluded.isEmpty()) return false;
+        if (graphMode != GraphMode.FULL || !forceCraft || !requiredSeeds.isEmpty()) return false;
         balance = new BalanceTrial<>(compiler, target, amount, stock, external, preserve, missingPreview, budget, started);
         // The zero-credit and positive-credit relaxations own separate cursors.
         // A short direct route can close the request while pricing is still live.
@@ -2086,7 +2055,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
                     discardFlowReplay();
                     return;
                 }
-                flowReplay = new RefillWitnessCheck<>(compiler, stock, external, requiredSeeds, excluded, forceCraft, budget);
+                flowReplay = new RefillWitnessCheck<>(compiler, stock, external, requiredSeeds, Set.of(), forceCraft, budget);
                 // A funded preview remains a conditional bill. Only a true
                 // zero-refill execution may update first-accepted timings.
                 if (plan.feasible()) flowObservation = budget.observeCandidate(PlanningBudget.CandidateOrigin.ALLOCATION);
@@ -2394,7 +2363,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
                 sharedCountsMemory += sharedCountsModelBytes;
                 var selected = new GraphCompiler<>(List.copyOf(graph.recipes().values()), compiler.mode(), compiler.verificationCatalog());
                 sharedCounts = CountFunding.terminals(selected, sharedCountsBase, stock, requiredSeeds, external,
-                        Set.copyOf(sharedCountsTerminals), excluded, forceCraft, budget);
+                        Set.copyOf(sharedCountsTerminals), Set.of(), forceCraft, budget);
                 return;
             }
         } while (budget.continueTurn());
@@ -2506,7 +2475,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
             } else if (displacedSource != null && result.alternatives().isEmpty())
                 refillPublication = new RefillPublication<>(result, displacedSource, budget).terminalTrade();
             else return true;
-            refillPublication.review(new RefillWitnessCheck<>(compiler, stock, external, requiredSeeds, excluded,
+            refillPublication.review(new RefillWitnessCheck<>(compiler, stock, external, requiredSeeds, Set.of(),
                     forceCraft, budget), this::alternativesApproved);
         }
         boolean complete = refillPublication.step();
@@ -2630,11 +2599,11 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         if (validationPending) throw new IllegalStateException("Previous candidate has no validation outcome");
         validationPending = true;
         // A recursively manufactured seed is not the requested final witness.
-        candidateObservation = nesting == 0 ? budget.observeCandidate(origin) : null;
+        candidateObservation = budget.observeCandidate(origin);
         budget.note("candidate", "proposed; origin=" + origin);
         long work = candidateObservation == null ? 0 : budget.threadTicks();
         long nanos = candidateObservation == null ? 0 : System.nanoTime();
-        try (var costs = budget.trace(nesting == 0 ? PlanningCostTrace.Origin.valueOf(origin.name()) : null,
+        try (var costs = budget.trace(PlanningCostTrace.Origin.valueOf(origin.name()),
                 PlanningCostTrace.Stage.VERIFY)) {
             verifying = verifyWithAssembly(candidate);
         } finally {
@@ -2686,12 +2655,12 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         if (proofs == null) proofs = new OrderProofs<>(null, budget);
         if (allocating != null) allocating.proofs(proofs);
         budget.note("integer_counts", "start");
-        try (var costs = budget.trace(nesting == 0 ? PlanningCostTrace.Origin.INTEGER_COUNTS : null, PlanningCostTrace.Stage.PREPARE)) {
+        try (var costs = budget.trace(PlanningCostTrace.Origin.INTEGER_COUNTS, PlanningCostTrace.Stage.PREPARE)) {
             countSearch = stockView == null ? null : stockView.takeFullSearch(compiler, target, amount, stock, requiredSeeds,
-                    external, excluded, preserve, forceCraft, budget, started, proofs);
+                    external, Set.of(), preserve, forceCraft, budget, started, proofs);
             if (countSearch == null) {
                 countSearch = new IntegerCountSearch<>(compiler, target, amount, stock, requiredSeeds,
-                        external, excluded, preserve, forceCraft, budget, started, proofs);
+                        external, Set.of(), preserve, forceCraft, budget, started, proofs);
             }
             countSearch.forward(outcomes, publicationScope());
         }
@@ -2736,10 +2705,10 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
                 positiveRefillRetained = null;
             } else {
                 missingExpansion = CountPayments.fromRequest(compiler, target, amount, stock, external,
-                        requiredSeeds, excluded, preserve, forceCraft, budget);
+                        requiredSeeds, Set.of(), preserve, forceCraft, budget);
             }
             missingExpansion.exploreAllocations(expandAllocations).publishTo(this::publishExpansion);
-            if (nesting != 0) missingExpansion.bootstrap();
+
             budget.note("missing_preview", "order_proven_infeasible; from_goals; backward_requirements");
             phase = 21;
         }
@@ -2764,7 +2733,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
     }
 
     private boolean completeDomain() {
-        return graphMode == GraphMode.FULL && nesting == 0 && excluded.isEmpty();
+        return graphMode == GraphMode.FULL;
     }
 
     private void blockInventory() {
@@ -2781,8 +2750,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
     // while sharing the outer order's budget. Keep the actual stop visible.
     private void inventoryFailure(String detail) {
         if (originalProofComplete()) budget.failureDetail("PROVEN_INFEASIBLE: " + detail);
-        else budget.note("restricted_inventory", "mode=" + graphMode + "; nesting=" + nesting +
-                "; excluded=" + excluded.size() + "; " + detail);
+        else budget.note("restricted_inventory", "mode=" + graphMode + "; " + detail);
     }
 
     private GraphPlan<K> withoutMissingPreview(String detail) {
@@ -2791,16 +2759,16 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
     }
 
     private AllocationSearch<K> newAllocation() {
-        try (var costs = budget.trace(nesting == 0 ? PlanningCostTrace.Origin.ALLOCATION : null, PlanningCostTrace.Stage.PREPARE)) {
+        try (var costs = budget.trace(PlanningCostTrace.Origin.ALLOCATION, PlanningCostTrace.Stage.PREPARE)) {
             return new AllocationSearch<>(compiler, target, amount, stock, external, requiredSeeds,
-                    preserve, forceCraft, excluded, budget, started);
+                    preserve, forceCraft, Set.of(), budget, started);
         }
     }
 
     private void ensureProofs() {
         if (proofAttempted || proofs != null && proofs.model != null) return;
         proofAttempted = true;
-        var model = RecipeCountModel.forProofs(compiler, target, amount, stock, requiredSeeds, external, excluded, forceCraft, budget);
+        var model = RecipeCountModel.forProofs(compiler, target, amount, stock, requiredSeeds, external, Set.of(), forceCraft, budget);
         if (model != null) {
             if (proofs == null) proofs = new OrderProofs<>(model, budget);
             else proofs.adopt(model);
@@ -2808,7 +2776,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
     }
 
     private boolean optimizeSeeds(GraphPlan<K> plan) {
-        if (graphMode != GraphMode.FULL || seedAttempted || nesting != 0 || !preserve || plan.seeds().isEmpty()) return false;
+        if (graphMode != GraphMode.FULL || seedAttempted || !preserve || plan.seeds().isEmpty()) return false;
         if (!independentSupply && catalystPolicy.parallelism() != 1) {
             if (plan.feasible()) return false;
             boolean unfundedParallelSeed = false;
@@ -2844,7 +2812,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
                 samePayment(plan.initialExact(), refillChoice.initialExact()) &&
                 (refillChoice.seeds().isEmpty() || samePayment(plan.seeds(), refillChoice.seeds())))
             seedReceipt = plan;
-        seedOptimization = new SeedPortfolio<>(compiler, plan, stock, requiredSeeds, external, excluded, forceCraft,
+        seedOptimization = new SeedPortfolio<>(compiler, plan, stock, requiredSeeds, external, Set.of(), forceCraft,
                 budget, verifying);
         seedOptimization.publishTo(this::publishSeedWinner);
         phase = 17;
@@ -2872,7 +2840,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         // revisit those levels, including lower indexed alternatives; jumping
         // only forward would silently lose valid source combinations.
         repairs = sourceCore.keySet().stream().flatMap(key -> java.util.stream.IntStream.range(0,
-                (int) compiler.producers(key).stream().filter(r -> !excluded.contains(r.id())).count())
+                compiler.producers(key).size())
                 .filter(i -> i != choices.getOrDefault(key, 0)).mapToObj(i -> {
                     budget.check();
                     return GraphSourceChoices.changed(choices, key, i);
@@ -2932,7 +2900,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
     }
 
     private void scoutSources() {
-        if (sourceScoutTried || nesting != 0 || !excluded.isEmpty()) return;
+        if (sourceScoutTried) return;
         closeInitialSources();
         sourceScoutTried = true;
         // One-at-a-time repairs can require thousands of intermediate graphs
@@ -2977,7 +2945,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         triedTargetSeedConsumption = true;
         budget.note("region_solve", "retry_with_target_seed; same_sources");
         solving = new GraphSolve<>(graph, target, amount, stock, external, requiredSeeds, preserve, forceCraft, budget, started, catalystPolicy, stock, graphMode)
-                .startupCatalog(compiler.mode() == GraphMode.FULL ? compiler.verificationCatalog() : compiler.catalog(), excluded)
+                .startupCatalog(compiler.mode() == GraphMode.FULL ? compiler.verificationCatalog() : compiler.catalog(), Set.of())
                 .program(compiler.demandProgram(graph, budget))
                 .allowTargetSeedConsumption(true);
         phase = 2;
@@ -3003,10 +2971,10 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
                 graphMode == GraphMode.FULL && graph.regions().stream().anyMatch(GraphCompiler.Region::cyclic)) {
             countDemandTried = true;
             countDemand = new CountProposals<>(compiler, target, amount, stock, external, null, requiredSeeds,
-                    excluded, preserve, forceCraft, !stock.isEmpty() && !cyclicStockTried, budget, started);
+                    Set.of(), preserve, forceCraft, !stock.isEmpty() && !cyclicStockTried, budget, started);
         }
         if (!candidate.feasible() && quantityBlocked == null && quantities == null) {
-            quantities = new QuantityAnalysis<>(compiler, target, amount, stock, external, requiredSeeds, excluded, budget, forceCraft);
+            quantities = new QuantityAnalysis<>(compiler, target, amount, stock, external, requiredSeeds, Set.of(), budget, forceCraft);
             phase = 12;
             return;
         }
@@ -3022,7 +2990,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
                 // bootstrapping. Failure in this optimistic model is a proof;
                 // an arbitrary failed ordering or exhausted budget is not.
                 missingAnalysis = new MissingStockAnalysis<>(compiler, target, stock, external,
-                        requiredSeeds.keySet(), excluded, forceCraft, budget);
+                        requiredSeeds.keySet(), Set.of(), forceCraft, budget);
                 phase = 11;
                 return;
             }
@@ -3041,7 +3009,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
                     // coproduct startup view. Keep it available for later SCCs.
                     outputViewTried = true;
                     outputView = new GraphOutputView<>(compiler, graph, target, amount, stock, requiredSeeds, external,
-                            excluded, preserve, forceCraft, catalystPolicy, budget, started);
+                            Set.of(), preserve, forceCraft, catalystPolicy, budget, started);
                     phase = 20;
                     return;
                 }
@@ -3064,11 +3032,11 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
     }
 
     private void requestPayment() {
-        if (positiveRefillTried || nesting != 0 || !missingPreview || positiveRefillVerified != null ||
+        if (positiveRefillTried || !missingPreview || positiveRefillVerified != null ||
                 missingExpansion != null) return;
         positiveRefillTried = true;
         positiveRefill = CountPayments.fromRequest(compiler, target, amount, stock, external,
-                requiredSeeds, excluded, preserve, forceCraft, budget).exploreAllocations(expandAllocations);
+                requiredSeeds, Set.of(), preserve, forceCraft, budget).exploreAllocations(expandAllocations);
     }
 
     private void stepPositiveRefill() {
@@ -3149,9 +3117,9 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         }
         stockViewDelayed = false;
         stockViewTried = true;
-        try (var costs = budget.trace(nesting == 0 ? PlanningCostTrace.Origin.STOCK_VIEW : null, PlanningCostTrace.Stage.PREPARE)) {
+        try (var costs = budget.trace(PlanningCostTrace.Origin.STOCK_VIEW, PlanningCostTrace.Stage.PREPARE)) {
             stockView = new GraphStockViewPortfolio<>(compiler, target, amount, stock, external, requiredSeeds,
-                    excluded, preserve, forceCraft, catalystPolicy, budget, started);
+                    Set.of(), preserve, forceCraft, catalystPolicy, budget, started);
             stockView.forward(outcomes, publicationScope());
         }
         phase = 19;
@@ -3214,16 +3182,16 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         if (!missingPreview) return false;
         boolean priced = verifiedMinimum(terminalMinimum, plan);
         boolean minimum = priced || verifiedMinimum(returnMinimum, plan) || settledSeedTrade(plan);
-        if (!CountPayments.needed(compiler, plan, nesting == 0) && (!minimum || priced)) return false;
+        if (!CountPayments.needed(compiler, plan) && (!minimum || priced)) return false;
         // An exact price bound is guidance on further improvements. Ownership
         // of a verified receipt does not depend on how the bound was found.
         var known = verifying != null ? verifying.checkedFold(plan) : null;
         if (verifying != null) { verifying.close(); verifying = null; }
         refillBoundaryPending = !minimum;
-        missingExpansion = new CountPayments<>(compiler, plan, stock, external, excluded, forceCraft, false, budget)
+        missingExpansion = new CountPayments<>(compiler, plan, stock, external, Set.of(), forceCraft, false, budget)
                 .requestedSeeds(requiredSeeds).exploreAllocations(expandAllocations).publishTo(this::publishExpansion);
         if (minimum) missingExpansion.atMinimum();
-        else if (nesting != 0) missingExpansion.bootstrap();
+
         if (productionApproved(plan) && (plan.alternatives().isEmpty() || alternativesApproved(plan)))
             missingExpansion.retainUnchanged(completeDomain() && outcomes.latest().originalInfeasible());
         if (known != null) missingExpansion.reuseSuffix(plan, known);
@@ -3251,10 +3219,6 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         if (compiling != null) {
             var waiting = compiling.waitingFor();
             if (waiting != null && (phase == 1 || !waiting.isDone())) return waiting;
-        }
-        if (bootstrap != null && bootstrap.seedWork != null) {
-            var waiting = bootstrap.seedWork.waitingFor();
-            if (phase == 3 || PlanRetention.inFlight(waiting)) return waiting;
         }
         return null;
     }
@@ -3496,7 +3460,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         closeExchange();
         if (countDemand != null) countDemand.close();
         countDemand = null;
-        try (var costs = budget.trace(nesting == 0 ? PlanningCostTrace.Origin.COORDINATOR : null, PlanningCostTrace.Stage.CLEANUP)) {
+        try (var costs = budget.trace(PlanningCostTrace.Origin.COORDINATOR, PlanningCostTrace.Stage.CLEANUP)) {
             closeMeasured();
         }
     }
@@ -3576,7 +3540,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
     private boolean singleSourceBill(GraphPlan<K> plan) {
         if (plan.missingExact().isEmpty() || graph == null) return false;
         for (K key : graph.selected().keySet())
-            if (compiler.producers(key).stream().filter(recipe -> !excluded.contains(recipe.id())).count() > 1) return false;
+            if (compiler.producers(key).size() > 1) return false;
         // Unique DAG and single-recipe regions have exact quantity propagation.
         if (graph.regions().stream().allMatch(region -> !region.cyclic() || region.recipes().size() == 1)) return true;
         for (var region : graph.regions()) {
@@ -3597,12 +3561,11 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
     private final class Bootstrap implements AutoCloseable {
 
         private final GraphPlan<K> original;
-        private final PlanningBudget.Meter active = new PlanningBudget.Meter();
         private final Iterator<Map.Entry<K, BigInteger>> deficits;
         private final List<PlanStep> prefix = new ArrayList<>();
         private final Map<String, GraphRecipe<K>> recipes;
         private final Map<K, BigInteger> available = new LinkedHashMap<>(PlanningInventory.exactAmounts(stock));
-        private GraphPlanningWork<K> seedWork;
+        private CountFunding<K> seedWork;
         private SummaryComputation<K> summary;
         private Iterator<K> updating;
         private GraphSolve<K> restarted;
@@ -3615,26 +3578,8 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
             recipes = new LinkedHashMap<>(original.recipes());
         }
 
-        private boolean step(PlanningScheduler.Slice slice) {
-            try (var turn = active.enter(budget)) {
-                return advance(slice);
-            }
-        }
-
-        private boolean advance(PlanningScheduler.Slice slice) {
+        private boolean step() {
             budget.check();
-            // A provisional ordering can ask for a large amount of a returned
-            // intermediate as if it were an external seed. Do not spend the
-            // whole request manufacturing that speculative prefix before the
-            // allocator can construct and verify a different execution order.
-            if (active.search() > 32_768L + 128L * graph.recipes().size()) {
-                result = original;
-                return true;
-            }
-            if (nesting >= 64) {
-                result = original;
-                return true;
-            }
             if (assembly != null) {
                 if (assembly.step()) result = assembly.result();
                 return result != null;
@@ -3647,7 +3592,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
                 recipes.putAll(tail.recipes());
                 prefix.add(tail.steps());
                 assembly = new PlanAssembly<>(target, amount, preserve, new PlanStep.Sequence(prefix), recipes,
-                        tail.seeds(), stock, external, graph, budget, started, catalystPolicy, graphMode).startupCatalog(compiler.mode() == GraphMode.FULL ? compiler.verificationCatalog() : compiler.catalog(), excluded);
+                        tail.seeds(), stock, external, graph, budget, started, catalystPolicy, graphMode).startupCatalog(compiler.mode() == GraphMode.FULL ? compiler.verificationCatalog() : compiler.catalog(), Set.of());
                 return false;
             }
             if (summary != null) {
@@ -3676,26 +3621,18 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
                 return false;
             }
             if (seedWork != null) {
-                if (!seedWork.stepAdmitted(slice)) return false;
+                if (!seedWork.step()) return false;
                 GraphPlan<K> seed = seedWork.result();
+                if (seed != null) paidWitnessMemory += seedWork.takeCharge();
                 seedWork.close();
                 seedWork = null;
-                if (seed.feasible()) {
+                if (seed != null && seed.feasible()) {
                     prefix.add(seed.steps());
                     recipes.putAll(seed.recipes());
                     seed.initialExact().forEach((key, count) -> {
                         if (external.contains(key)) available.merge(key, count, BigInteger::max);
                     });
                     summary = SummaryComputation.borrowed(seed.steps(), seed.recipes(), budget);
-                } else if (seed.result() == GraphPlan.Result.SEARCH_LIMIT || seed.result() == GraphPlan.Result.GRAPH_LIMIT) {
-                    // A seed subproblem's local source frontier is not the
-                    // order's budget. This check still propagates a genuinely
-                    // exhausted cumulative budget before another strategy runs.
-                    budget.check();
-                    result = original;
-                    return true;
-                } else if (seed.result() == GraphPlan.Result.TIMEOUT || seed.result() == GraphPlan.Result.MEMORY_LIMIT) {
-                    throw new PlanningBudget.Exhausted(PlanningBudget.Limit.valueOf(seed.result().name()));
                 }
                 return false;
             }
@@ -3712,13 +3649,13 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
                     prefix.add(original.steps());
                     assembly = new PlanAssembly<>(target, amount, preserve, new PlanStep.Sequence(prefix), recipes,
                             original.seeds(), stock, external, graph, budget, started, catalystPolicy, graphMode)
-                            .startupCatalog(compiler.verificationCatalog(), excluded);
+                            .startupCatalog(compiler.verificationCatalog(), Set.of());
                     return false;
                 }
                 // Bootstrapping material is newly manufactured, not new stock that
                 // grants another allowance of extra catalysts during the tail solve.
                 restarted = new GraphSolve<>(graph, target, amount, PlanningInventory.exactSnapshot(available), external, requiredSeeds, preserve, forceCraft, budget, started, catalystPolicy, stock, graphMode)
-                        .startupCatalog(compiler.mode() == GraphMode.FULL ? compiler.verificationCatalog() : compiler.catalog(), excluded)
+                        .startupCatalog(compiler.mode() == GraphMode.FULL ? compiler.verificationCatalog() : compiler.catalog(), Set.of())
                         .program(compiler.demandProgram(graph, budget))
                         .allowTargetSeedConsumption(triedTargetSeedConsumption);
                 return false;
@@ -3744,11 +3681,15 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
             var owner = graph.regions().stream().filter(region -> region.cyclic() &&
                     region.recipes().stream().anyMatch(recipe -> recipe.outputs().containsKey(deficit.getKey()))).findFirst().orElse(null);
             if (owner == null) return false;
-            Set<String> banned = new HashSet<>(excluded);
+            Set<String> banned = new HashSet<>();
             owner.recipes().forEach(recipe -> banned.add(recipe.id()));
             if (compiler.producers(deficit.getKey()).stream().noneMatch(recipe -> !banned.contains(recipe.id()))) return false;
-            seedWork = new GraphPlanningWork<>(compiler, deficit.getKey(), deficit.getValue().longValueExact(), PlanningInventory.exactSnapshot(available), external, Map.of(), false, true, budget, banned, nesting + 1);
-            seedWork.missingPreview(waves == null && missingPreview);
+            // A startup request is a zero-purchase box with its owner
+            // component removed. Neither a failed probe nor a proof in
+            // this smaller model excludes an order-level execution.
+            seedWork = new CountFunding<>(compiler, deficit.getKey(), deficit.getValue().longValueExact(),
+                    PlanningInventory.exactSnapshot(available), Map.of(), external, banned,
+                    false, true, Map.of(), budget, started);
             return false;
         }
 

@@ -35,7 +35,8 @@ final class CountPayments<K> implements AutoCloseable {
     private boolean seedScheduled;
     private RefillProducerOrder<K> order;
     private boolean ownOrder, ranked, initial, imported, active, closed;
-    private boolean minimum, replace = true, feedback, defer, unchanged, unitMinimum;
+    private final boolean feedback;
+    private boolean minimum, defer, unchanged, unitMinimum;
     private boolean exploreAllocations;
     private RefillBoundaryDiagnostics<K> diagnostics;
     private GraphPlan<K> last, finished, initialResult;
@@ -77,9 +78,9 @@ final class CountPayments<K> implements AutoCloseable {
         return new CountPayments<>(compiler, prefix, stock, external, excluded, force, false, budget);
     }
 
-    static <K> boolean needed(GraphCompiler<K> compiler, GraphPlan<K> plan, boolean sources) {
+    static <K> boolean needed(GraphCompiler<K> compiler, GraphPlan<K> plan) {
         if (plan.feasible() || plan.missingExact().isEmpty()) return false;
-        return !(plan.steps() instanceof PlanStep.Batch) || sources && compiler.producers(plan.target()).size() > 1 ||
+        return !(plan.steps() instanceof PlanStep.Batch) || compiler.producers(plan.target()).size() > 1 ||
                 CountPrefix.hasProducibleMissing(compiler, plan);
     }
 
@@ -89,9 +90,6 @@ final class CountPayments<K> implements AutoCloseable {
         return this;
     }
 
-    // Nested bootstrap requests expose the first loan without recursively
-    // exploring fresh production domains. Restricted graphs never run cycles.
-    CountPayments<K> bootstrap() { replace = feedback = false; return this; }
     CountPayments<K> atMinimum() { minimum = true; return this; }
     CountPayments<K> exploreAllocations(boolean enabled) { exploreAllocations = enabled; return this; }
     CountPayments<K> publishTo(Consumer<GraphPlan<K>> subscriber) { publish = subscriber; return this; }
@@ -254,12 +252,12 @@ final class CountPayments<K> implements AutoCloseable {
         indexOpenings(paid);
         if (minimum) {
             if (cyclic && paid.recipes().size() > 1) add(Task.PERIOD, paid);
-            if (replace) add(Task.SOURCES, paid);
+            add(Task.SOURCES, paid);
             return;
         }
         if (prefix.pendingLoan()) add(Task.LOAN, initialResult);
         if (prefix.mixtureOpportunity()) add(Task.MIX, initialResult);
-        if (replace) add(Task.SOURCES, paid);
+        add(Task.SOURCES, paid);
         if (unchanged && !PlanRetention.sameWitness(request, paid)) reorder(request);
         if (!prefix.pendingLoan()) paymentMoves(paid);
         else if (!PlanRetention.sameWitness(initialResult, paid)) adjust(paid, null);
@@ -271,7 +269,7 @@ final class CountPayments<K> implements AutoCloseable {
     private void paymentMoves(GraphPlan<K> paid) {
         if (paid.feasible()) return;
         adjust(paid, null);
-        if (replace && order != null) add(Task.OPENINGS, paid);
+        if (order != null) add(Task.OPENINGS, paid);
     }
 
     // Payment changes, count changes and timetable changes are different

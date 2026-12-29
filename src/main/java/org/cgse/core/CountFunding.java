@@ -48,7 +48,7 @@ final class CountFunding<K> implements AutoCloseable {
                  Set<K> external, Set<String> excluded, boolean preserve, boolean force,
                  Map<K, BigInteger> caps, PlanningBudget budget, long started) {
         this(compiler, target, amount, stock, seeds, external, excluded, preserve, force, caps, Set.of(), budget, started);
-        if (caps.isEmpty()) { complete = true; return; }
+        if (caps.isEmpty()) { paid = stock; startCounts(); return; }
         long bytes = 512L + 384L * caps.size();
         if (!budget.tryReserveSpare(bytes)) { complete = true; return; }
         memory = bytes;
