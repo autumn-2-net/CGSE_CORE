@@ -43,8 +43,12 @@ final class RefillFrontier<K> {
     }
 
     static <K> RefillFrontier<K> trade(GraphPlan<K> current, GraphPlan<K> proposal, PlanningBudget budget) {
+        return trade(current, proposal, false, budget);
+    }
+
+    static <K> RefillFrontier<K> trade(GraphPlan<K> current, GraphPlan<K> proposal, boolean prefer, PlanningBudget budget) {
         var trial = new RefillFrontier<>(current, budget, Choice.RANK);
-        trial.offer(proposal);
+        trial.offer(proposal, prefer, null);
         return trial;
     }
 

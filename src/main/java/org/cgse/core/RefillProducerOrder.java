@@ -68,6 +68,7 @@ final class RefillProducerOrder<K> implements AutoCloseable {
             Comparator.comparingInt(Source::nextOrdinal));
     private final Deque<Vertex> dfs = new ArrayDeque<>(), component = new ArrayDeque<>();
     private int phase, next, serial, outputSerial;
+    private boolean cyclic;
     private long memory;
 
     private Node building, propagating;
@@ -101,6 +102,7 @@ final class RefillProducerOrder<K> implements AutoCloseable {
         return node;
     }
     Node get(K key) { return indexed.get(key); }
+    boolean hasCycles() { return cyclic; }
     int rank(K key) { Node node = get(key); return node == null ? 0 : node.rank; }
 
     boolean step() {
@@ -237,6 +239,7 @@ final class RefillProducerOrder<K> implements AutoCloseable {
         } else if (memberAt < members.size()) {
             Vertex member = members.get(memberAt++);
             member.cycle = members.size() > 1 || closing.selfLoop;
+            cyclic |= member.cycle;
             member.componentId = closing.index;
             // Recipe-only components add no material level. A cyclic component
             // has one shared rank above its outside material feedstocks, just

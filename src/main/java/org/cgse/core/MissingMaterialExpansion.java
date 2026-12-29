@@ -103,6 +103,8 @@ final class MissingMaterialExpansion<K> implements AutoCloseable {
     private boolean deferDiagnostics;
     private RefillProducerOrder<K> deferredOrder;
     private RefillPlanningSearch<K> boundarySearch;
+    private RefillPeriods<K> periods;
+    private boolean firstReceipt, periodsTried;
     private boolean balanceTried, originalUnitMinimum;
     private boolean annotateOnly;
     private BalanceTrial<K> balance;
@@ -162,6 +164,12 @@ final class MissingMaterialExpansion<K> implements AutoCloseable {
     MissingMaterialExpansion<K> refineCycles(boolean enabled) { cycleSearchEnabled = enabled; return this; }
     /** Bootstrap subrequests still owe their owner later search opportunities. */
     MissingMaterialExpansion<K> refineSources(boolean enabled) { sourceSearchEnabled = enabled; return this; }
+    /** The paid startup preview gets a single repricing pass on this word.
+     * Leave the stock frontiers and any other search to the request owner. */
+    MissingMaterialExpansion<K> firstReceipt() {
+        firstReceipt = true;
+        return refineSources(false).refineCycles(false);
+    }
     MissingMaterialExpansion<K> refillInput(K key) { refillInput = key; return this; }
     /** Leave path extraction and the alternative archive to the final selection. */
     MissingMaterialExpansion<K> deferDiagnostics() { deferDiagnostics = true; return this; }
@@ -309,6 +317,13 @@ final class MissingMaterialExpansion<K> implements AutoCloseable {
     }
 
     private boolean advanceExpansion() {
+        if (periods != null) {
+            if (!periods.step()) return false;
+            result = periods.result();
+            periods.close();
+            periods = null;
+            return firstReceipt || explainBoundary();
+        }
         if (balance != null || balanced != null) return improveBill();
         if (boundarySearch != null && !boundarySearchDone) {
             if (!boundarySearch.step()) return false;
@@ -384,6 +399,7 @@ final class MissingMaterialExpansion<K> implements AutoCloseable {
             candidate.retainNetPrefix(verification);
             result = candidate; phase = Phase.DONE;
             budget.note("missing_expansion", "backward_requirements; prefixes=" + prefix.size() + "; missing_keys=" + result.missingExact().size());
+            if (firstReceipt && productionVerifiedResult(result)) return !beginPeriods(order);
             if (!allowMixed && mixtureOpportunity && !result.feasible() && budget.remainingWork() >= 512) {
                 // The ordinary expanded bill is already verified and remains
                 // available at every optional-search/parent publication limit.
@@ -941,6 +957,9 @@ final class MissingMaterialExpansion<K> implements AutoCloseable {
         }
         if (diagnosticOrder == null) diagnosticOrder = order;
         if (diagnosticOrder == null) { result = terminalResult(result); return true; }
+        // Reprice the selected physical bindings, including the private return
+        // pool fast path. Its bound is specific to the original purchase key.
+        if ((annotateOnly || cycleSearchEnabled && sourceSearchEnabled) && beginPeriods(diagnosticOrder)) return false;
         // A search cut after handoff leaves the owner its checked archive.
         // Do not start a new display pass on that immutable result. An
         // already admitted diagnostic keeps its independent allowance.
@@ -952,6 +971,15 @@ final class MissingMaterialExpansion<K> implements AutoCloseable {
         }
         return false;
     }
+    private boolean beginPeriods(RefillProducerOrder<K> graph) {
+        if (periodsTried || graph == null || !graph.hasCycles() || compiler.mode() != GraphMode.FULL ||
+                result.feasible() || result.recipes().size() < 2) return false;
+        periodsTried = true;
+        periods = new RefillPeriods<>(compiler, graph, result, purchaseStock(), requestedSeeds,
+                external, excluded, forceCraft, budget);
+        return true;
+    }
+
     private long pruningAllowance() {
         return Math.min(budget.remainingWork() / 4,
                 Math.min(MIX_WORK_LIMIT, Math.max(512, Math.min(MIX_WORK_LIMIT, service.work()) * 4)));
@@ -1319,6 +1347,7 @@ final class MissingMaterialExpansion<K> implements AutoCloseable {
     }
 
     @Override public void close() {
+        if (periods != null) { periods.close(); periods = null; }
         if (startupRepair != null) startupRepair.close();
         startupRepair = null;
         if (circulation != null) { circulation.close(); circulation = null; }

@@ -2473,6 +2473,12 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         if (refillPublication == null) {
             if (!verifyFinalProduction()) return false;
             if (result.feasible() || result.missingExact().isEmpty()) return true;
+            // The fixed-return bound belongs to its own payment. If the
+            // selected archive already includes that receipt, re-entering it
+            // as the incumbent would undo a verified change of opening form.
+            if (PlanRetention.sameWitness(returnMinimum, refillChoice) &&
+                    PlanRetention.coversOptions(result.alternatives(), refillChoice) &&
+                    result.alternatives().stream().anyMatch(p -> PlanRetention.sameWitness(p, refillChoice))) return true;
             // Relabelling this exact verified bill after a stock proof
             // creates no new binding or alternative to replay.
             if (refillChoice != null && !PlanRetention.sameArchive(refillChoice, result) && result != positiveRefillVerified) {
@@ -3119,7 +3125,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
             positiveRefillAllowance = Math.min(8192, budget.remainingWork() / 16);
             try {
                 positiveRefill = MissingMaterialExpansion.fromRequest(compiler, target, amount, stock, external,
-                        requiredSeeds, excluded, preserve, forceCraft, budget).refineSources(false).refineCycles(false);
+                        requiredSeeds, excluded, preserve, forceCraft, budget).firstReceipt();
                 phase = 27;
                 return;
             } catch (PlanningBudget.Exhausted limit) {
@@ -3207,7 +3213,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
             if (positiveRefillDeficits == null) {
                 done = positiveRefill.step();
                 var proposal = positiveRefill.result();
-                if (positiveRefill.productionVerifiedResult(proposal)) {
+                if (done && positiveRefill.productionVerifiedResult(proposal)) {
                     if (targetStockRebaseRequired(proposal)) {
                         positiveRefillDeficits = new RefillDeficitNormalization<>(proposal, stock, external, false, budget)
                                 .recheckOptions(new RefillWitnessCheck<>(compiler, stock, external, requiredSeeds, excluded, forceCraft, budget));
@@ -3439,7 +3445,8 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
             // without trading a proven minimum for another supply path.
             if (verifying != null) { verifying.close(); verifying = null; }
             missingExpansion = new MissingMaterialExpansion<>(compiler, plan, stock, external,
-                    excluded, forceCraft, false, budget).annotateVerified().publishTo(this::publishExpansion);
+                    excluded, forceCraft, false, budget).annotateVerified().requestedSeeds(requiredSeeds)
+                    .publishTo(this::publishExpansion);
             phase = 21;
             return true;
         }
