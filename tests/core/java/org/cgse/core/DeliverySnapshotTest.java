@@ -7,16 +7,16 @@ import java.util.*;
 
 /** Stable hash values and no exceptions. Save on a material change after transfer returned. */
 public final class DeliverySnapshotTest implements GraphJobRuntime.Adapter<DeliverySnapshotTest.Item> {
-    static final class Item {
+    final class Item {
         Runnable save;
         public int hashCode() {
-            if (save != null) for (var frame : Thread.currentThread().getStackTrace()) {
-                if (frame.getClassName().equals(GraphJobRuntime.class.getName()) &&
-                        frame.getMethodName().equals("markChanged")) {
-                    Runnable action = save;
-                    save = null;
-                    action.run();
-                }
+            if (save != null && job.remainingDelivery() == order - delivered) {
+                // Skip the transient interval before a partial refund
+                // is back in owned inventory. held() also hashes the key.
+                var action = save;
+                save = null;
+                if (job.held(key) == order + 1 - delivered) action.run();
+                else save = action;
             }
             return 63;
         }

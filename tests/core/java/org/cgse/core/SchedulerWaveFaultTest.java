@@ -30,13 +30,12 @@ public final class SchedulerWaveFaultTest {
         var closes = new AtomicInteger();
         var limited = new AtomicInteger();
         var exposed = new AtomicReference<Throwable>();
+        var armed = new AtomicBoolean();
         var checkpoint = new AtomicBoolean();
-        // The first outer runner stops before entering its task loop. Another
+        // Arm only at fork so the first runner stops before its task loop. Another
         // runner still claims every advertised task, including the hard failure.
         var b = new PlanningBudget(1, 1_000_000, 1_000_000, 0, 8L << 20, () -> false, () -> {
-            if (outer && !checkpoint.get() && StackWalker.getInstance().walk(frames -> frames.anyMatch(
-                    f -> f.getClassName().equals(PlanningBudget.class.getName()) && f.getMethodName().equals("checkpoint"))) &&
-                    checkpoint.compareAndSet(false,true)) throw limit;
+            if (armed.get() && checkpoint.compareAndSet(false, true)) throw limit;
             return 1L;
         });
         List<Supplier<Integer>> parts = new ArrayList<>();
@@ -62,6 +61,7 @@ public final class SchedulerWaveFaultTest {
             private CompletableFuture<List<Integer>> waiting;
             @Override public boolean advance(PlanningScheduler.Slice slice) {
                 if (waiting == null) {
+                    armed.set(outer);
                     waiting = steal || outer ? slice.forkStealing(PlanningBudget.Phase.SOLVE,parts) : slice.fork(parts);
                     if (early) return true;
                     if (retire) throw limit;

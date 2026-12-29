@@ -8,16 +8,15 @@ import java.util.*;
 /** Reading an order or failing a key notification before dispatch must never
  * expose a debit which is neither owned nor attached to a provider handoff. */
 public final class DispatchStampTest implements GraphJobRuntime.Adapter<DispatchStampTest.Item> {
-    static final class Item {
+    final class Item {
         Runnable inspect;
         @Override public int hashCode() {
-            if (inspect != null) for (var at : Thread.currentThread().getStackTrace()) {
-                if (at.getClassName().equals(GraphJobRuntime.class.getName()) && at.getMethodName().equals("markChanged")) {
-                    var callback = inspect;
-                    inspect = null;
-                    callback.run();
-                    break;
-                }
+            // Examine the first output notification between the
+            // capacity grant and the provider handoff.
+            if (inspect != null && offered && sent == 0) {
+                var callback = inspect;
+                inspect = null;
+                callback.run();
             }
             return 11;
         }
@@ -28,7 +27,11 @@ public final class DispatchStampTest implements GraphJobRuntime.Adapter<Dispatch
     private GraphJobRuntime.Snapshot<Item> before;
     private long delivered, sent, refunded;
 
-    public long capacity(GraphRecipe<Item> recipe, long requested) { return requested; }
+    private boolean offered;
+    public long capacity(GraphRecipe<Item> recipe, long requested) {
+        offered = true;
+        return requested;
+    }
     public GraphJobRuntime.Outcome push(GraphRecipe<Item> recipe, long runs, Map<Item, Long> inputs) {
         if (sent++ != 0 || runs != 1 || !inputs.equals(Map.of(raw, 1L))) throw new AssertionError("debit");
         if (job.accept(target, 1, false) != 1) throw new AssertionError("return");

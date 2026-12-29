@@ -8,19 +8,17 @@ import java.util.*;
 /** Timing observations run after the provider's ACCEPTED return and both ledger commits. */
 public final class JitAcceptanceTest implements GraphJobRuntime.Adapter<JitAcceptanceTest.Item> {
     private static final class TimingFailure extends RuntimeException {}
-    static final class Item {
+    final class Item {
         final String id;
         Runnable callback;
         boolean fired;
         Item(String id) { this.id = id; }
         public String toString() { return id; }
         public int hashCode() {
-            if (!fired && callback != null) for (var frame : Thread.currentThread().getStackTrace()) {
-                if (frame.getClassName().equals(JitPoolTiming.class.getName()) &&
-                        frame.getMethodName().equals("confirmedKey")) {
-                    fired = true;
-                    callback.run();
-                }
+            // The provider has returned and both ledgers have committed.
+            if (!fired && callback != null && job.dispatches() > 0) {
+                fired = true;
+                callback.run();
             }
             return id.hashCode();
         }

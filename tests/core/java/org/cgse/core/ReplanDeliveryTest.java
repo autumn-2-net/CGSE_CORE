@@ -7,15 +7,19 @@ import java.util.*;
 
 /** A target paid from current stock must not be delivered twice after a key notification fault. */
 public final class ReplanDeliveryTest implements GraphJobRuntime.Adapter<ReplanDeliveryTest.Material> {
-    static final class Material {
+    final class Material {
         boolean armed, fired;
         public int hashCode() {
-            if (armed && !fired) for (var frame : Thread.currentThread().getStackTrace()) {
-                if (frame.getClassName().equals(GraphJobRuntime.class.getName()) &&
-                        frame.getMethodName().equals("markChanged")) {
+            if (armed && !fired && job.remainingDelivery() == order - delivered) {
+                // A partial delivery returns unaccepted items before the
+                // host can observe the durable credit. Keep this single-shot
+                // check disarmed during the reentrant inventory read.
+                armed = false;
+                if (job.held(goal) == order + 1 - delivered) {
                     fired = true;
                     throw new NotificationFailure();
                 }
+                armed = true;
             }
             return 12345;
         }
@@ -25,7 +29,8 @@ public final class ReplanDeliveryTest implements GraphJobRuntime.Adapter<ReplanD
     private static final class NotificationFailure extends RuntimeException {}
 
     private final Material goal = new Material();
-    private long delivered, refunded;
+    private long delivered, refunded, order;
+    private GraphJobRuntime<Material> job;
     private final String mode;
 
     private ReplanDeliveryTest(String mode) {
@@ -50,11 +55,11 @@ public final class ReplanDeliveryTest implements GraphJobRuntime.Adapter<ReplanD
     }
 
     private void run(String arg) {
-        long order = mode.equals("partial") ? 2 : 1;
+        order = mode.equals("partial") ? 2 : 1;
         var original = new GraphPlan<>(goal, order, true, new PlanStep.Sequence(List.of()), Map.of(),
                 Map.of(goal, order + 1), Map.of(goal, 1L), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
         PlanVerifier.verifyRuntimeInventory(original);
-        var job = new GraphJobRuntime<>(original, original.initial(), Map.of(), Map.of(),
+        job = new GraphJobRuntime<>(original, original.initial(), Map.of(), Map.of(),
                 arg.endsWith("Jit") ? GraphJobRuntime.Backend.JIT_GRAPH : GraphJobRuntime.Backend.GRAPH);
         if (!mode.equals("direct")) {
             var cp = job.beginReplan();
