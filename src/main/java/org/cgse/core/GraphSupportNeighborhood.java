@@ -193,14 +193,13 @@ final class GraphSupportNeighborhood<K> implements AutoCloseable {
                     search.forward(owner, exact ? PlanChannel.Scope.EXACT : PlanChannel.Scope.DELIVERY_ONLY);
                     exactSearch = exact;
                 }
-                search.scout(Math.max(1, until - work()));
                 budget.note("support_neighborhood", "start; recipes=" + searchedSize + "; proposals=" + proposals);
-            } else if (search.paused()) search.resume();
+            }
             boolean done = search.step();
             if (finishProof()) return true;
             if (!done) return false;
             result = search.result();
-            if (!search.paused() || result != null) releaseSearch();
+            releaseSearch();
             running = false;
             budget.note("support_neighborhood", "handoff; witness=" + (result != null) + "; retained=" + (search != null));
             return true;

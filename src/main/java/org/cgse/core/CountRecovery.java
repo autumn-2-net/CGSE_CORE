@@ -8,7 +8,6 @@ import java.util.*;
 
 /** Optional private-intermediate macro view. Failure never excludes original interleavings. */
 final class CountRecovery<K> implements AutoCloseable {
-    private final PlanningBudget.Charges charges = new PlanningBudget.Charges();
 
     private final PlanningBudget budget;
     private final Map<String, PlanStep> bodies = new LinkedHashMap<>();
@@ -24,7 +23,6 @@ final class CountRecovery<K> implements AutoCloseable {
     private boolean pricedFuel;
     private PlanStep witness;
     private long memory;
-    private long viewWork, viewAllowance, viewMaximum;
 
     private record Signature<K>(Map<K, Long> inputs, Map<K, Long> outputs) {}
 
@@ -252,11 +250,6 @@ final class CountRecovery<K> implements AutoCloseable {
     }
 
     private void begin(Collection<GraphRecipe<K>> recipes) {
-        viewWork = 0;
-        charges.reset();
-        viewAllowance = pricedFuel && fuel != null ? Math.min(4_000_000, budget.remainingWork() / 4) :
-                Math.min(1_000_000, budget.remainingWork() / 8);
-        viewMaximum = Math.min(4_000_000, budget.remainingWork() / 4);
         GraphCompiler<K> compiler = template == null ? null : template.compiler(recipes);
         if (compiler == null) compiler = owner.model.derivedCompiler(List.copyOf(recipes));
         search = new IntegerCountSearch<>(compiler, owner.target, owner.amount,
@@ -292,30 +285,12 @@ final class CountRecovery<K> implements AutoCloseable {
 
     boolean step() {
         if (search == null) return true;
-        long before = budget.threadTicks();
-        boolean done = false;
-        if (viewWork < viewAllowance) done = search.step();
-        viewWork += charges.add(budget, before);
+        boolean done = search.step();
         // A paid child word still needs a physical lift in the parent
         // domain; it cannot settle the enclosing order on its own.
         if (done && search.terminalLimit() != null && budget.workRejected())
             throw search.terminalLimit();
-        if (search.hasCandidateProgress()) {
-            if (viewWork >= viewAllowance && viewAllowance < viewMaximum) {
-                viewAllowance = Math.min(viewMaximum, viewAllowance + 1_000_000);
-                budget.note("count_recovery", "candidate_progress; allowance=" + viewAllowance);
-            }
-            if (done && search.paused() && viewWork < viewAllowance) {
-                search.resume();
-                done = false;
-            }
-        }
-        if (pricedFuel && fuel != null && done && search.paused() && viewWork < viewAllowance) {
-            search.resume();
-            done = false;
-        }
-        if (!done && viewWork < viewAllowance) return false;
-        if (!done) budget.note("count_recovery", "candidate_work_limit; work=" + viewWork + "; alternatives=" + candidates.size());
+        if (!done) return false;
         var plan = search.result();
         boolean expanded = false;
         if (plan != null && plan.feasible()) {
@@ -370,10 +345,6 @@ final class CountRecovery<K> implements AutoCloseable {
 
     PlanStep witness() {
         return witness;
-    }
-
-    boolean hasCandidateProgress() {
-        return search != null && search.hasCandidateProgress();
     }
 
     @Override

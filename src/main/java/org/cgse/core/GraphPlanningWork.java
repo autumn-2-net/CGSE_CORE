@@ -78,8 +78,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
     private boolean validatingStockProposal;
     private boolean stockViewTried, stockViewDelayed;
     private Boolean cheapCountView;
-    private long firstGraphStarted, firstGraphWork, stockDelayStarted, stockDelayAllowance;
-    private long stockPausedAt;
+    private SearchDispatch dispatch;
     private int stockResumePhase = -1;
     private Bootstrap bootstrap;
     private PlanVerification<K> verifying;
@@ -99,14 +98,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
     private boolean finalSeedsChecked;
     private AllocationSearch<K> allocating;
     private IntegerCountSearch<K> countSearch;
-    private IntegerCountSearch<K> parkedCounts;
     private boolean terminalLots;
-    private long countPausedAt;
-    private long stockCountWork, stockCountStarted;
-    private boolean stockCountTurn;
-    private int countResumePhase = -1;
-    private int allocationResumePhase;
-    private long allocationScoutStarted, allocationScoutAllowance;
     private OrderProofs<K> proofs;
     private boolean proofAttempted;
     private SourceExplanation<K> explaining;
@@ -137,9 +129,6 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
     private SupplySchedule<K> activation;
     private AllocationSearch.Candidate<K> activationAssembly;
     private boolean quantityDeferred;
-    private boolean countBeforeQuantity;
-    private long quickSearchStarted, quickSearchAllowance;
-    private long pausedSearchTicks;
     private boolean missingPreview = true;
     private int quantityResumePhase = -1;
     private Boolean quantityBlocked;
@@ -180,11 +169,10 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
     private RefillFrontier.Comparison<K> seriesComparison;
     private RefillPreviewSelection<K> previewSelection;
     private int phase;
-    private int sourceAttempts, allocationAfterSources = 8;
+    private int sourceAttempts;
     private CountDemandSearch<K> countDemand;
     private CountCyclicStockSearch<K> cyclicStockCounts;
     private boolean countDemandTried, cyclicStockPending, cyclicStockTried;
-    private long allocationTurnStarted, allocationTurnAllowance;
     private CatalystPolicy catalystPolicy = CatalystPolicy.STOCK;
     private boolean requestTrial, independentSupply;
     private PlanReuseVerification<K> reuseVerification;
@@ -267,9 +255,6 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
             Set<K> supply, Set<String> excluded, boolean force, PlanningBudget budget) {
         var work = new GraphPlanningWork<>(compiler, original.target(), original.amount(), stock, supply, original.seeds(),
                 original.preserveSeeds(), force, budget, excluded, 1).missingPreview(false);
-        // Try the compiled supply graph first; if it remains cyclic, admit
-        // executable allocation before enumerating many source combinations.
-        work.allocationAfterSources = 1;
         return work;
     }
 
@@ -439,14 +424,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
                 initialSourcesChecked = true;
                 if (coupledTargetSources()) scoutSources();
             }
-            scheduleFrontiers();
-            if (costs != null) costs.select(nesting == 0 ? costOrigin() : null,
-                    phase == 0 || phase == 1 ? PlanningCostTrace.Stage.PREPARE : PlanningCostTrace.Stage.SEARCH);
-            // Install a synchronous lease only while a different frontier
-            // owns this step. A parallel child cannot retire its parent's work.
-            if (stockView == null || !stockView.paused() && !validatingStockProposal || optionalQuantityTurn())
-                return stepPhase(slice);
-            try (var owner = budget.retained(stockView)) { return stepPhase(slice); }
+            return dispatch(slice, costs);
         } catch (PlanningBudget.Exhausted limit) {
             if (limit.limit() == PlanningBudget.Limit.MEMORY_LIMIT && validatingStockProposal && stockView != null) {
                 // Retaining optional search state must not crowd out the final
@@ -477,112 +455,84 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         return result != null;
     }
 
-    private void scheduleFrontiers() {
-        if (waves != null) return;
-        // A cheap ordinary alternative gets a bounded turn, not ownership
-        // of the remaining order budget. Keep its partial compile/solve
-        // alive while stock views run, then resume the same state.
-        if (stockViewDelayed && !optionalQuantityTurn() && frontierWork() - stockDelayStarted >= stockDelayAllowance &&
-                phase != 4 && phase != 8 && phase != 10 && phase != 17 && phase != 20 && phase != 22 &&
-                !(phase == 3 && candidate.feasible())) {
-            int resume = phase;
-            if (startStockView()) {
-                stockResumePhase = resume;
-                budget.note("stock_view", "ordinary_source_headstart_limit; work=" + (frontierWork() - stockDelayStarted));
-            }
-        }
-        if (stockView != null && !optionalQuantityTurn() && stockView.paused()) {
-            if (!Boolean.TRUE.equals(quantityBlocked) && !Boolean.TRUE.equals(stockBlocked) &&
-                    // Recursive seed repair retains its continuation too.
-                    // It must not own the rest of an order while a stock
-                    // view waits. Finish an ordinary region candidate before
-                    // switching so source choices retain their fair turn.
-                    (phase == 0 || phase == 3 && !candidate.feasible() ||
-                            phase == 5 || phase == 6 || phase == 9 || phase == 12) &&
-                    // A restricted neighborhood must yield to admission of
-                    // the complete source/count frontier at least once.
-                    // With no queued sources the immediate-resume shortcut
-                    // otherwise preempts this handoff on every single step.
-                    !(phase == 0 && pending.isEmpty() && !countAttempted) &&
-                    // At the final handoff both retained frontiers remain
-                    // eligible. Run the older one rather than letting this
-                    // earlier hook continually preempt integer search.
-                    !(parkedCounts != null && (phase == 9 || phase == 0 && pending.isEmpty()) &&
-                            stockPausedAt >= countPausedAt) &&
-                    // A fixed wait larger than the remaining budget would
-                    // permanently strand this continuation near the limit.
-                    (frontierWork() - stockPausedAt >= stockResumeWait() || phase == 0 && pending.isEmpty() || phase == 9)) {
-                        stockResumePhase = phase;
-                        stockView.resume(Math.max(1, Math.min(2_097_152, budget.remainingWork() / 4)));
+    /** The source cursor owns its control flow. Its siblings have their own
+     * search states and borrow the current worker for one resumable step.
+     * No elapsed service from another cursor can expire a parked search. */
+    private boolean dispatch(PlanningScheduler.Slice slice, PlanningCostTrace.Scope costs) {
+        if (countSearch != null && countSearch.waitingFor() != null)
+            return dispatch.counts(slice, costs);
+        if (waves != null || phase == 4 || phase == 8 || phase == 10 || phase == 17 ||
+                phase == 3 && candidate.feasible() || inventoryBlocked())
+            return stepSource(slice, costs);
+        boolean waitingStock = stockViewDelayed || stockView != null && stockView.paused() && phase != 19;
+        if (countSearch == null && allocating == null && !waitingStock && !quantityDeferred)
+            return stepSource(slice, costs);
+        if (dispatch == null) dispatch = new SearchDispatch();
+        return dispatch.next(slice, costs, waitingStock);
+    }
+
+    private boolean stepSource(PlanningScheduler.Slice slice, PlanningCostTrace.Scope costs) {
+        if (costs != null) costs.select(nesting == 0 ? costOrigin() : null,
+                phase == 0 || phase == 1 ? PlanningCostTrace.Stage.PREPARE : PlanningCostTrace.Stage.SEARCH);
+        if (stockView == null || !stockView.paused() && !validatingStockProposal) return stepPhase(slice);
+        try (var owner = budget.retained(stockView)) { return stepPhase(slice); }
+    }
+
+    private final class SearchDispatch {
+        private final AnytimeQueue queue = new AnytimeQueue(budget);
+        private final AnytimeQueue.Ticket source = queue.add("source");
+        private final AnytimeQueue.Ticket integer = queue.add("counts");
+        private final AnytimeQueue.Ticket allocation = queue.add("allocation");
+        private final AnytimeQueue.Ticket views = queue.add("stock");
+        private final AnytimeQueue.Ticket quantity = queue.add("quantity");
+
+        boolean next(PlanningScheduler.Slice slice, PlanningCostTrace.Scope costs, boolean waitingStock) {
+            // No path through a final negative handoff may strand a live
+            // alternative. A completed positive check is published immediately.
+            boolean terminal = phase == 9 || phase == 0 && pending.isEmpty() &&
+                    (allocationAttempted || best == null || singleSourceBill(best));
+            source.ready(!terminal && phase != 19);
+            integer.ready(countSearch != null);
+            allocation.ready(allocating != null);
+            views.ready(phase == 19 || waitingStock);
+            quantity.ready(quantityDeferred);
+            var chosen = queue.select();
+            if (chosen == null) return stepSource(slice, costs);
+            try (var turn = chosen.begin()) {
+                if (chosen == integer) return counts(slice, costs);
+                if (chosen == allocation) {
+                    if (costs != null) costs.select(nesting == 0 ? PlanningCostTrace.Origin.ALLOCATION : null,
+                            PlanningCostTrace.Stage.SEARCH);
+                    return stepAllocationTurn();
+                }
+                if (chosen == views && phase != 19) {
+                    int resume = phase;
+                    if (stockView == null) {
+                        if (!startStockView()) { stockViewDelayed = false; return false; }
+                    } else {
+                        stockView.resume(budget.remainingWork());
                         phase = 19;
                     }
+                    stockResumePhase = resume;
+                } else if (chosen == quantity) {
+                    if (!countAttempted && quantities.scoutCountsBeforeHeavyAnalysis() &&
+                            (catalystPolicy.maxExtraCopies() == 0 || candidate.seeds().isEmpty()))
+                        startCountSearch();
+                    resumeQuantityAnalysis(phase);
+                }
+                return stepSource(slice, costs);
+            }
         }
-        // Retained integer views can finish without the expensive rational
-        // precheck. Interleave the two continuations instead of requiring
-        // the relaxation to finish before another integer-search slice.
-        // Queued source alternatives need the same turn as allocation:
-        // repeatedly resuming counts after a few proof-pruned choices can
-        // fill memory before a cheap, still-pending source gets examined.
-        // Stock-view repair is a retained frontier too. A long repair turn
-        // must not prevent a complete-model continuation from receiving its
-        // already-earned turn; it resumes the same view after handing back.
-        if (parkedCounts != null && !optionalQuantityTurn() && (phase == 0 || phase == 5 || phase == 6 || phase == 9 ||
-                // A recursive bootstrap on a provisional shortage can outlast
-                // the order. Resume a live count candidate on the same clock.
-                phase == 3 && !candidate.feasible() && parkedCounts.hasCandidateProgress() ||
-                phase == 19 && stockCountCredit() >= 32_768 ||
-                phase == 12 && quantities != null && quantities.heavyAnalysisActive() &&
-                        (parkedCounts.hasScaledProgress() || parkedCounts.hasRetainedViews())) &&
-                (frontierWork() - countPausedAt >= Math.min(
-                        phase == 12 ? 131_072 : phase == 6 || phase == 19 || !pending.isEmpty() ? 1_048_576 : 32_768,
-                        Math.max(4096, budget.remainingWork() / 8)) || phase == 0 && pending.isEmpty() || phase == 9)) {
-            countResumePhase = phase;
-            countSearch = parkedCounts;
-            parkedCounts = null;
-            if (phase == 19) {
-                // Extra visits earn at most a quarter of the active view's
-                // work. A broad count frontier can keep excluding dead
-                // multisets without an executable candidate; more service
-                // here displaces source/view progress and changes subsequent
-                // branch handoffs. Full-model proofs keep their bounded turn.
-                stockCountTurn = true;
-                stockCountStarted = budget.searchWork();
-                countSearch.considerExecutionScout();
-                countSearch.resumeBounded(stockCountCredit());
-            } else countSearch.resume();
-            phase = 14;
-        }
-        // Deferred analysis also counts work spent in stock views. Excluding
-        // that phase let a small complete-model proof wait behind millions of
-        // restricted repair steps. An active count turn, however, must finish
-        // or yield before deferred quantity analysis can resume.
-        if (quantityDeferred && phase != 4 && phase != 8 && phase != 10 && phase != 14 && phase != 18 && phase != 20 &&
-                !(phase == 3 && candidate.feasible()) &&
-                (phase == 9 || frontierWork() - quickSearchStarted >= quickSearchAllowance)) {
-            if (!countAttempted && quantities.scoutCountsBeforeHeavyAnalysis() &&
-                    (catalystPolicy.maxExtraCopies() == 0 || candidate.seeds().isEmpty())) {
-                // Feasibility scouts also help medium and unbounded count
-                // domains. Magnitude is not an admission criterion. Retain
-                // both frontiers when the bounded scout hands back control.
-                // Extra-catalyst trials first keep their acceleration goal;
-                // an early minimal witness would prematurely finish the
-                // outer policy's search for affordable parallel seeds.
-                quantityDeferred = false;
-                quantityResumePhase = phase;
-                countBeforeQuantity = true;
-                budget.note("quantity", "scout_exact_counts_before_relaxation");
-                startCountSearch(524_288);
-            } else resumeQuantityAnalysis(phase);
+
+        boolean counts(PlanningScheduler.Slice slice, PlanningCostTrace.Scope costs) {
+            if (costs != null) costs.select(nesting == 0 ? PlanningCostTrace.Origin.INTEGER_COUNTS : null,
+                    PlanningCostTrace.Stage.SEARCH);
+            if (stockView != null) countSearch.considerExecutionScout();
+            return stepCountTurn(slice);
         }
     }
 
     private boolean selectSourceBranch() {
-        if (stockViewDelayed && pending.isEmpty()) {
-            if (startStockView()) {
-                stockResumePhase = 0;
-                return false;
-            }
-        }
         if (bootstrapTooLarge && !countAttempted) {
             budget.note("source_dispatch", "bootstrap_range_limit; trying_exact_counts");
             startCountSearch();
@@ -598,20 +548,9 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
             result = failure(graphMode == GraphMode.ACYCLIC ? GraphPlan.Result.INCOMPLETE_MODEL : GraphPlan.Result.UNKNOWN);
             return finishResult();
         }
-        // Give alternate compiled source graphs a small head start.
-        // One bad source must not send a large DAG straight into
-        // per-batch allocation search. Mixed sources still get their
-        // own attempt before enumerating the remaining combinations.
-        if (allocating != null && (pending.isEmpty() || sourceAttempts >= allocationAfterSources)) {
-            beginAllocationTurn();
-            return false;
-        }
-        if (!allocationAttempted && best != null &&
-                (pending.isEmpty() || sourceAttempts >= allocationAfterSources) && !singleSourceBill(best)) {
-            allocationAttempted = true;
-            allocating = newAllocation().proofs(proofs);
-            beginAllocationTurn();
-            return false;
+        if (!allocationAttempted && best != null && !singleSourceBill(best)) {
+            scoutAllocation();
+            if (pending.isEmpty()) return false;
         }
         if (pending.isEmpty()) {
             if (best == null || best.missingExact().isEmpty()) {
@@ -641,7 +580,6 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         }
         budget.release(graphMemory);
         graphMemory = 0;
-        if (sourceAttempts == 0) firstGraphStarted = frontierWork();
         graph = compiler.cachedOwned(target, requiredSeeds.keySet(), choices, excluded, suppliedInputs, budget);
         if (graph == null) compiling = compiler.beginStockView(target, requiredSeeds.keySet(), choices, excluded, suppliedInputs, budget);
         phase = 1;
@@ -874,7 +812,6 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         }
         unresolvedRegion = solving.unresolvedRegion();
         candidateOrigin = PlanningBudget.CandidateOrigin.SOURCE_GRAPH;
-        if (sourceAttempts == 1) firstGraphWork = frontierWork() - firstGraphStarted;
         budget.note("region_solve", candidate.result() + "; missing_keys=" + candidate.missingExact().size());
         solving.close();
         solving = null;
@@ -1228,15 +1165,6 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
     }
 
     private boolean stepAllocationTurn() {
-        // Allocation/count search retains its frontier, but must
-        // also return to untried source combinations. Otherwise an
-        // unlucky first batch can consume the entire order budget
-        // while a cheap executable source graph is still queued.
-        if (!pending.isEmpty() && !allocating.verifying() && allocating.searchWork() - allocationTurnStarted >= allocationTurnAllowance) {
-            budget.note("allocation_handoff", "pending_sources=" + pending.size() + "; seen=" + seen.size());
-            phase = 0;
-            return false;
-        }
         if (!allocating.step()) {
             // Compile and reuse nested programs before solving global
             // counts. A count witness may need enormous buffers where
@@ -1253,7 +1181,6 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         } else {
             budget.note("allocation", "no_witness; continuing alternatives");
             if (!countAttempted) startCountSearch();
-            else phase = 0;
         }
         return result != null && finishResult();
     }
@@ -1349,26 +1276,18 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         if (!countAttempted && quantities.hasBinaryChoices()) {
             // Bounded integer choices can be solved directly before
             // paying for a relaxation that admits fractional choices.
-            countBeforeQuantity = true;
             budget.note("quantity", "binary_choices; try_integer_preprocessing");
             startCountSearch();
             return false;
         }
         if (quantityResumePhase < 0 && quantities.readyForHeavyAnalysis()) {
             quantityDeferred = true;
-            quickSearchStarted = frontierWork();
-            quickSearchAllowance = quantities.quickSearchAllowance();
             budget.note("quantity", "bounds_inconclusive; deferred_exact_analysis");
             afterSolve();
             return false;
         }
-        boolean done;
-        boolean optional = quantities.sparsePotential();
-        long before = optional ? budget.threadSearchTicks() : 0;
-        try {
-            done = quantities.step();
-            needsMultipleSources = quantities.needsMultipleSources();
-        } finally { if (optional) suspendFrontierClocks(budget.threadSearchTicks() - before); }
+        boolean done = quantities.step();
+        needsMultipleSources = quantities.needsMultipleSources();
         if (!done) {
             activation = quantities.takeProposal();
             return false;
@@ -1414,37 +1333,25 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
 
     private boolean stepCountTurn(PlanningScheduler.Slice slice) {
         if (paymentExchange != null) return stepExchange();
-        if (!countSearch.step(slice)) return false;
+        if (!countSearch.step(slice)) {
+            if (!paymentOffered && missingPreview && nesting == 0 && graphMode == GraphMode.FULL &&
+                    countSearch.waitingFor() == null && exchangeable(positiveRefillVerified)) {
+                paymentExchange = countSearch.exchange(positiveRefillVerified);
+                paymentOffered = paymentExchange != null;
+            }
+            return false;
+        }
         if (countSearch.terminalLimit() != null) {
             result = limited(countSearch.terminalLimit());
             return true;
         }
-        if (stockCountTurn) {
-            stockCountWork += budget.searchWork() - stockCountStarted;
-            stockCountTurn = false;
-        }
         GraphPlan<K> counted = countSearch.result();
         boolean proved = countSearch.infeasible();
-        // A paused branch can already hold a stock witness. Settle it before
-        // spending any more service on optional repair of a paid alternative.
-        if (counted == null && !proved && !paymentOffered && missingPreview && nesting == 0 &&
-                graphMode == GraphMode.FULL && countSearch.paused() && exchangeable(positiveRefillVerified)) {
-            paymentExchange = countSearch.exchange(positiveRefillVerified);
-            if (paymentExchange != null) {
-                paymentOffered = true;
-                return false;
-            }
-        }
         budget.note("integer_counts", "witness=" + (counted != null) + "; proven_infeasible=" + proved);
-        if (countSearch.paused()) {
-            parkedCounts = countSearch;
-            countPausedAt = frontierWork();
-        }
         countSearch = null;
         if (balance != null && (counted != null || proved)) {
             balance.close();
             balance = null;
-            countResumePhase = -1;
         }
         if (counted != null) {
             if (allocating != null) allocating.discard();
@@ -1458,15 +1365,8 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
             blockInventory();
             if (best != null && !best.missingExact().isEmpty()) candidate = best;
             beginMissingPreview();
-        } else {
-            if (countResumePhase >= 0) {
-                phase = countResumePhase;
-                countResumePhase = -1;
-            } else if (countBeforeQuantity) {
-                countBeforeQuantity = false;
-                phase = 12;
-            } else phase = allocating == null ? 0 : 6;
-            if (balance == null && !allocationAttempted) scoutAllocation();
+        } else if (balance == null && !allocationAttempted) {
+            scoutAllocation();
         }
         return result != null && finishResult();
     }
@@ -1481,28 +1381,6 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         return result != null && finishResult();
     }
 
-    private boolean stepAllocationScout() {
-        // Pass the turn back once the executable prefix has been explored
-        // and a region or deferred proof is waiting. A region finishing one
-        // step earlier must not make the proof wait for a full DFS scout.
-        boolean waiting = solving != null || allocationResumePhase == 12;
-        boolean active = !waiting || !allocating.readyForCountSearch();
-        if (allocating.verifying() || active && frontierWork() - allocationScoutStarted < allocationScoutAllowance) {
-            if (!allocating.step()) return false;
-            var allocated = allocating.result();
-            allocating = null;
-            if (allocated != null) {
-                budget.note("allocation_scout", "witness; work=" + (frontierWork() - allocationScoutStarted));
-                beginVerifiedProposal(allocated, PlanningBudget.CandidateOrigin.ALLOCATION);
-                phase = 4;
-                return false;
-            }
-        }
-        budget.note("allocation_scout", "handoff; work=" + (frontierWork() - allocationScoutStarted) + "; frontier_retained=" + (allocating != null));
-        phase = allocationResumePhase == 6 && allocating == null ? 0 : allocationResumePhase;
-        return result != null && finishResult();
-    }
-
     private boolean stepPhase(PlanningScheduler.Slice slice) {
         switch (phase) {
             case 0 -> { return selectSourceBranch(); }
@@ -1514,16 +1392,12 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
             case 3 -> { return stepBootstrapCandidate(slice); }
             case 4 -> { return verifyCandidate(); }
             case 5 -> { return stepSourceAlternatives(); }
-            case 6 -> { return stepAllocationTurn(); }
             case 9 -> { return assessShortage(); }
             case 10 -> { return verifyShortage(); }
             case 11 -> { return assessMissingInputs(); }
             case 12 -> { return stepQuantityBounds(); }
-            case 14 -> { return stepCountTurn(slice); }
-            case 15 -> startCountSearch();
             case 16 -> { return stepConflict(); }
             case 17 -> { if (!stepSeedOptimization()) return false; }
-            case 18 -> { return stepAllocationScout(); }
             case 19 -> { if (!stepStockView()) return false; }
             case 20 -> { if (!stepOutputView()) return false; }
             case 21 -> { if (!stepMissingExpansion()) return false; }
@@ -1791,7 +1665,6 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         if (funded || blocked && (!missingPreview || proposal != null && finalBill)) {
             balancePending = false;
             if (balance != null) { balance.close(); balance = null; }
-            if (phase == 31) firstGraphWork = frontierWork() - firstGraphStarted;
             if (funded) {
                 acceptCountPlan(proposal, PlanningBudget.CandidateOrigin.INTEGER_COUNTS);
             } else {
@@ -1847,7 +1720,6 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         // demand fallback. Keep the current rows and local service clock.
         if (balance != null && balance.preferCounts() && !balance.checking() && supplySearch == null &&
                 !countAttempted && !quantityDeferred && !external.contains(target)) {
-            countResumePhase = phase;
             startCountSearch();
             return;
         }
@@ -1902,7 +1774,6 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
             return;
         }
         if (supplySearch != null) { supplySearch.close(); supplySearch = null; }
-        if (phase == 31) firstGraphWork = frontierWork() - firstGraphStarted;
         if (plan.feasible()) {
             acceptCountPlan(plan, PlanningBudget.CandidateOrigin.ALLOCATION);
         } else {
@@ -2183,8 +2054,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
             return true;
         }
         var proposal = stockView.result();
-        if (stockView.paused()) stockPausedAt = frontierWork();
-        else if (proposal == null) {
+        if (!stockView.paused() && proposal == null) {
             stockView.close();
             stockView = null;
         }
@@ -2628,8 +2498,8 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
             case 0, 1, 2, 5, 16, 30, 35 -> PlanningCostTrace.Origin.SOURCE_GRAPH;
             case 3 -> bootstrap == null ? PlanningCostTrace.Origin.SOURCE_GRAPH : PlanningCostTrace.Origin.BOOTSTRAP;
             case 4 -> PlanningCostTrace.Origin.valueOf(candidateOrigin.name());
-            case 6, 13, 18, 29, 31, 32, 33, 34, 36 -> PlanningCostTrace.Origin.ALLOCATION;
-            case 14, 23 -> PlanningCostTrace.Origin.INTEGER_COUNTS;
+            case 13, 29, 31, 32, 33, 34, 36 -> PlanningCostTrace.Origin.ALLOCATION;
+            case 23 -> PlanningCostTrace.Origin.INTEGER_COUNTS;
             case 17 -> PlanningCostTrace.Origin.SEED_OPTIMIZATION;
             case 19 -> PlanningCostTrace.Origin.STOCK_VIEW;
             default -> PlanningCostTrace.Origin.COORDINATOR;
@@ -2649,44 +2519,8 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         candidateObservation = null;
     }
 
-    private void beginAllocationTurn() {
-        allocationAfterSources = sourceAttempts + 8;
-        // Stock views and proof/count strategies may interrupt this turn. They
-        // consume the shared request budget, not the paused allocator's quota.
-        // Otherwise a long interruption repeatedly hands back an unadvanced
-        // frontier before it can admit the complete count model.
-        allocationTurnStarted = allocating.searchWork();
-        allocationTurnAllowance = Math.min(1_048_576, budget.remainingWork() / 8);
-        phase = 6;
-    }
-
-    private long stockResumeWait() {
-        int currentMissing = candidate == null || candidate.missingExact().isEmpty() ?
-                Integer.MAX_VALUE : candidate.missingExact().size();
-        // Residuals only guide scheduling. A promising ordinary route must
-        // keep its turn too: unconditional aggressive tail resumption merely
-        // moves starvation from stock views to the source frontier.
-        int share = stockView.missingKeys() < currentMissing ? 8 : 2;
-        return Math.min(1_048_576, Math.max(4096, budget.remainingWork() / share));
-    }
-
-    private void startCountSearch() { startCountSearch(0); }
-
-    private void startCountSearch(long scoutWork) {
-        if (quantityDeferred) {
-            if (bootstrapTooLarge) {
-                // Exact counts can avoid the oversized speculative seed and
-                // exploit a common order multiplier. Keep the deferred quantity
-                // analysis for fallback instead of spending it before this try.
-                quantityDeferred = false;
-                quantityResumePhase = 0;
-                countBeforeQuantity = true;
-                budget.note("quantity", "bootstrap_range_limit; exact_counts_before_relaxation");
-            } else {
-                resumeQuantityAnalysis(15);
-                return;
-            }
-        }
+    private void startCountSearch() {
+        if (countAttempted) return;
         countAttempted = true;
         // The count strategy can transfer its immutable model and explanations
         // without rebuilding a second closure before a cheap DP/Boolean hit.
@@ -2699,32 +2533,21 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
             if (countSearch == null) {
                 countSearch = new IntegerCountSearch<>(compiler, target, amount, stock, requiredSeeds,
                         external, excluded, preserve, forceCraft, budget, started, proofs);
-                countSearch.forward(outcomes, publicationScope());
-                if (scoutWork != 0) countSearch.scout(scoutWork);
-            } else {
-                countSearch.forward(outcomes, publicationScope());
-                if (scoutWork != 0) countSearch.boundResumedTurn(scoutWork);
             }
+            countSearch.forward(outcomes, publicationScope());
         }
-        phase = 14;
+        if (balance == null && !allocationAttempted) scoutAllocation();
     }
 
     private void scoutAllocation() {
-        // An unfinished count strategy must not repeatedly regain the budget
-        // before inventory search has explored its own executable prefixes.
-        // Keep both frontiers; all work remains charged to the same order.
+        if (allocationAttempted) return;
         allocationAttempted = true;
         allocating = newAllocation().proofs(proofs);
-        allocationResumePhase = phase;
-        allocationScoutStarted = frontierWork();
-        allocationScoutAllowance = Math.min(1_048_576, budget.remainingWork() / 8);
-        budget.note("allocation_scout", "start; allowance=" + allocationScoutAllowance);
-        phase = 18;
+        budget.note("allocation", "ready");
     }
 
     private void beginMissingPreview() {
         discardQuantityAnalysis();
-        countBeforeQuantity = false;
         if (allocating != null) allocating.discard();
         allocating = null;
         if (!missingPreview) {
@@ -3286,16 +3109,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
                     budget.check();
                     if (!excluded.contains(source.id()) && ++alternatives >= 2) {
                         stockViewDelayed = true;
-                        stockDelayStarted = frontierWork();
-                        stockDelayAllowance = Math.max(1, Math.min(2_097_152,
-                                Math.min(Math.max(32_768, Math.min(1_048_576, firstGraphWork) * 2), budget.remainingWork() / 8)));
-                        // Both timers lend ordinary sources a head start.
-                        // Yield at the earlier deadline so a stock handoff
-                        // cannot interrupt the ensuing count/allocation turn.
-                        if (quantityDeferred)
-                            stockDelayAllowance = Math.min(stockDelayAllowance,
-                                    Math.max(0, quickSearchAllowance - (stockDelayStarted - quickSearchStarted)));
-                        budget.note("stock_view", "ordinary_source_headstart; allowance=" + stockDelayAllowance);
+                        budget.note("stock_view", "deferred_to_frontier");
                         return false;
                     }
                 }
@@ -3312,29 +3126,12 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         return true;
     }
 
-    private long frontierWork() { return PlanningBudget.units(budget.searchTicks() - pausedSearchTicks); }
-
-    private long stockCountCredit() {
-        return stockView == null ? 0 : Math.max(0, stockView.searchWork() / 4 - stockCountWork);
-    }
-
-    private boolean optionalQuantityTurn() {
-        return phase == 12 && quantities != null && quantities.sparsePotential();
-    }
-
-    private void suspendFrontierClocks(long ticks) {
-        // The proof still consumes the shared request budget. It does not spend
-        // a suspended bootstrap/source turn or make a parked view due again.
-        // Otherwise a small optional analysis can evict a useful continuation
-        // and cause many millions of units of repeated source exploration.
-        pausedSearchTicks += ticks;
-        if (bootstrap != null && bootstrap.seedWork != null) bootstrap.seedWork.suspendFrontierClocks(ticks);
-    }
+    private long frontierWork() { return budget.searchWork(); }
 
     private void resumeQuantityAnalysis(int resumePhase) {
         quantityDeferred = false;
         quantityResumePhase = resumePhase;
-        budget.note("quantity", "resume_exact_analysis; quick_work=" + (frontierWork() - quickSearchStarted));
+        budget.note("quantity", "resume_exact_analysis");
         phase = 12;
     }
 
@@ -3418,7 +3215,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         // turn. It must not interrupt each step of another frontier. Keep
         // live joins visible across handoffs, and let the issuing phase
         // observe even a wave that finished before the first poll.
-        if (countSearch != null && (phase == 14 || countSearch.awaitingWorkers())) {
+        if (countSearch != null) {
             var waiting = countSearch.waitingFor();
             if (waiting != null) return waiting;
         }
@@ -3649,10 +3446,6 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
             return missingPreview ? MissingMaterialExpansion.terminalResult(retained) : retained;
         }
         if (supplySearch != null) collectSupplyResult();
-        if (countSearch == null && parkedCounts != null) {
-            countSearch = parkedCounts;
-            parkedCounts = null;
-        }
         if (countSearch != null) {
             GraphPlan<K> counted = countSearch.result();
             if (counted != null) approve(counted);
@@ -3682,7 +3475,6 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
 
     private GraphPlan<K> failure(GraphPlan.Result reason) {
         if (countSearch != null) countSearch.close();
-        if (parkedCounts != null) parkedCounts.close();
         discardQuantityAnalysis();
         if (reason == GraphPlan.Result.UNKNOWN && inventoryBlocked()) {
             reason = GraphPlan.Result.INFEASIBLE;
@@ -3776,7 +3568,6 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         productionProof = null;
         clearAlternativeOrder();
         if (countSearch != null) countSearch.close();
-        if (parkedCounts != null) parkedCounts.close();
         if (allocating != null) allocating.discard();
         if (bootstrap != null) bootstrap.close();
         if (verifying != null) verifying.close();
