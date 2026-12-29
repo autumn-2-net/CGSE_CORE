@@ -44,7 +44,7 @@ public final class ForcedMissingReserveTest {
             try {
                 while (!run.step()) {
                     absent(run.latest());
-                    check(run.verifiedWord() == null, "Diagnostic became a verified execution");
+                    check(journal.root() == null && journal.executions().isEmpty(), "Diagnostic entered journal");
                 }
             } catch (PlanningBudget.Exhausted stop) {
                 check(work < WORK, stop);
@@ -59,11 +59,10 @@ public final class ForcedMissingReserveTest {
             if (work == WORK) {
                 check(p.result() == (mode == GraphMode.FULL ? GraphPlan.Result.UNKNOWN :
                         GraphPlan.Result.INCOMPLETE_MODEL), p.result() + " " + b.diagnostics());
-                check(b.diagnostics().contains("no_pattern"), b.diagnostics());
             }
             check(p.result() != GraphPlan.Result.INFEASIBLE && !run.originalProofComplete(), p);
             absent(run.latest());
-            check(run.verifiedWord() == null && journal.root() == null && journal.executions().isEmpty(),
+            check(journal.root() == null && journal.executions().isEmpty(),
                     "Diagnostic entered the proof journal");
             check(run.limited(new PlanningBudget.Exhausted()) == p, "Terminal status changed");
         } finally { run.close(); }

@@ -251,14 +251,6 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         return pending;
     }
 
-    /** Positive witness search for a proposed refill boundary; no recursive previews. */
-    static <K> GraphPlanningWork<K> refillView(GraphCompiler<K> compiler, GraphPlan<K> original, Map<K, Long> stock,
-            Set<K> supply, Set<String> excluded, boolean force, PlanningBudget budget) {
-        var work = new GraphPlanningWork<>(compiler, original.target(), original.amount(), stock, supply, original.seeds(),
-                original.preserveSeeds(), force, budget, excluded, 1).missingPreview(false);
-        return work;
-    }
-
     public GraphPlanningWork(GraphCompiler<K> compiler, K target, long amount, Map<K, Long> stock,
                              boolean preserve, boolean forceCraft, PlanningBudget budget) {
         this(compiler, target, amount, stock, Set.of(), Map.of(), preserve, forceCraft, budget);
@@ -2275,12 +2267,6 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
                 (latest().plan() == null || PlanRetention.sameWitness(latest().plan(), plan))) {
             outcomes.selectArchive(plan, false);
         } else outcomes.witness(plan, completeDomain());
-    }
-
-    boolean checkingWord() { return phase == 4 && validationPending; }
-
-    GraphPlan<K> verifiedWord() {
-        return verified != null && verified.feasible() && productionApproved(verified) ? verified : null;
     }
 
     private boolean productionApproved(GraphPlan<K> plan) {

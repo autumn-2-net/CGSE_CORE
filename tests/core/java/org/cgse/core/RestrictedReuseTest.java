@@ -28,16 +28,18 @@ public final class RestrictedReuseTest {
         PlanVerifier.verify(request.fundedForVerification());
         boolean valid=Set.of("all","raw","spend").contains(mode);
         var b = new PlanningBudget(0,2_000_000,64L<<20,()->false,System::nanoTime);
-        var owner=GraphPlanningWork.refillView(c,request,stock,Set.of(),excluded,true,b).reuseCandidate(paid);
-        try {
-            while (!owner.step() && !b.diagnostics().contains("declined; reason=")) {}
-            boolean accepted=b.diagnostics().contains("accepted; recipes=1");
-            boolean declined=b.diagnostics().contains("declined; reason=");
-            System.out.println(mode+" accepted="+accepted+" declined="+declined+" work="+b.nodes()+" "+b.diagnostics());
-            if (accepted!=valid || declined==valid) throw new AssertionError("wrong reuse decision");
-            if (accepted) PlanVerifier.verify(owner.result());
-        } finally {
-            owner.close();
+        try (var replay = new PlanReuseVerification<>(paid, c, request.target(), request.amount(),
+                stock, Set.of(), request.seeds(), preserve, true, b, System.nanoTime(), excluded)) {
+            while (!replay.step()) { }
+            var answer = replay.result();
+            if ((answer != null) != valid) throw new AssertionError("wrong stock or restart contract " + mode);
+            if (answer != null) {
+                if (!answer.feasible() || !answer.patternTimes().equals(Map.of("consume", 1L)) ||
+                        !answer.initial().equals(stock) || !answer.seeds().equals(request.seeds()))
+                    throw new AssertionError("Unpriced replay " + mode);
+                PlanVerifier.verify(answer);
+                PlanVerifier.verifyRuntimeInventory(answer);
+            }
         }
         if (b.reservedBytes()!=0) throw new AssertionError("leak");
     }

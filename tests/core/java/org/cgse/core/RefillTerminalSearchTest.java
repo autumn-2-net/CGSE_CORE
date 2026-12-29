@@ -6,7 +6,6 @@ import java.math.BigInteger;
 import java.util.*;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicInteger;
 
 /** The terminal proposal must restore a physical word before changing a bill. */
 public final class RefillTerminalSearchTest {
@@ -15,6 +14,7 @@ public final class RefillTerminalSearchTest {
     private static int checks;
 
     public static void main(String[] args) {
+        finiteReuse();
         var recipes = recipes();
         for (boolean reverse : List.of(false, true)) {
             var ordered = new ArrayList<>(recipes);
@@ -178,38 +178,30 @@ public final class RefillTerminalSearchTest {
         }
         check(sparse.reservedBytes() == 0, "Sparse proposal retained memory");
 
-        // The default constructor retains its complete-catalog behavior. The
-        // bounded entry point publishes the same view when its share suffices.
-        for (boolean bounded : List.of(false, true)) {
-            var full = new PlanningBudget(0, 2_000_000, 32L << 20, () -> false, System::nanoTime);
-            try (var view = bounded ? GraphSupplyView.bounded(compiler, Set.of("raw"), full, 100000) :
-                    new GraphSupplyView<>(compiler, Set.of("raw"), full)) {
-                check(view != null && view.compiler().catalog().size() == recipes.size() && view.originals().size() == recipes.size(),
-                        "Complete projection changed existing catalog behavior");
+        // A request stop must reach an active purchase search. Exercise
+        // the real meter and explicit cancellation, independent of any
+        // particular compiler visit count or local subdivision.
+        for (boolean cancel : List.of(true, false)) for (int active : List.of(1, 4)) {
+            var signal = new AtomicBoolean();
+            var hard = new PlanningBudget(0, 8192, 32L << 20, signal::get, System::nanoTime);
+            try (var child = CountFunding.terminals(new GraphCompiler<>(complete), original, Map.of("raw", 1L),
+                    original.seeds(), Set.of(), Set.of("raw"), Set.of(), true, hard)) {
+                for (int i = 0; i < active; i++) check(!child.step(), "Expected a pending sparse projection");
+                if (cancel) signal.set(true);
+                else hard.charge(hard.remainingWork());
+                try {
+                    while (!child.step()) { }
+                    throw new AssertionError("Purchase search swallowed request stop");
+                } catch (CancellationException stopped) {
+                    check(cancel, "Exhaustion became cancellation");
+                } catch (PlanningBudget.Exhausted stopped) {
+                    check(!cancel && stopped.limit() == PlanningBudget.Limit.SEARCH_LIMIT &&
+                            hard.searchWork() <= 8193, "Purchase search overran request work");
+                }
+                check(child.result() == null, "Unverified witness escaped interruption");
             }
-            check(full.reservedBytes() == 0, "Completed projection retained memory");
+            check(hard.reservedBytes() == 0, "Interrupted purchase retained memory");
         }
-        for (long local : new long[] {0, 1, 64}) {
-            var small = new PlanningBudget(0, 2_000_000, 32L << 20, () -> false, System::nanoTime);
-            try (var view = GraphSupplyView.bounded(compiler, Set.of("raw"), small, local)) {
-                check(view == null && small.nodes() <= local, "Tiny local share published or overran a partial view");
-            }
-            check(small.reservedBytes() == 0, "Tiny local refusal retained memory");
-        }
-        var checksBeforeCancel = new AtomicInteger();
-        var cancelled = new PlanningBudget(0, 2_000_000, 32L << 20, () -> checksBeforeCancel.incrementAndGet() > 15000, System::nanoTime);
-        try (var ignored = GraphSupplyView.bounded(compiler, Set.of("raw"), cancelled, 100000)) {
-            throw new AssertionError("Catalog construction swallowed cancellation");
-        } catch (CancellationException expected) { checks++; }
-        check(cancelled.reservedBytes() == 0, "Constructor cancellation leaked its partial catalog");
-        var hard = new PlanningBudget(0, 8192, 32L << 20, () -> false, System::nanoTime);
-        try (var ignored = GraphSupplyView.bounded(compiler, Set.of("raw"), hard, 100000)) {
-            throw new AssertionError("Local construction bypassed the request's hard budget");
-        } catch (PlanningBudget.Exhausted expected) {
-            check(expected.limit() == PlanningBudget.Limit.SEARCH_LIMIT && hard.nodes() <= 8193,
-                    "Construction bypassed the original hard-budget checkpoint");
-        }
-        check(hard.reservedBytes() == 0, "Hard-budget constructor refusal leaked memory");
     }
 
     private static void terminalClosure() {
@@ -300,4 +292,45 @@ public final class RefillTerminalSearchTest {
     }
 
     private static void check(boolean condition, String message) { checks++; if (!condition) throw new AssertionError(message); }
+
+    private static void finiteReuse() {
+        for (boolean reverse : List.of(false, true)) {
+            var source = new GraphRecipe<String>("source", "physical-binding", List.of(
+                    new GraphRecipe.Slot<>("a", 1), new GraphRecipe.Slot<>("ore", 1),
+                    new GraphRecipe.Slot<>("circuit", 1, 2, true, true)), Map.of("b", 1L, "circuit", 1L));
+            var recipes = new ArrayList<>(List.of(source, rule("back", Map.of("b", 1L), Map.of("a", 2L)),
+                    rule("finish", Map.of("a", 3L), Map.of("g", 1L)), rule("raw", Map.of("stone", 1L), Map.of("ore", 1L))));
+            if (reverse) Collections.reverse(recipes);
+            var compiler = new GraphCompiler<>(recipes);
+            var before = List.copyOf(compiler.catalog());
+            var producers = List.copyOf(compiler.producers("a"));
+            var supply = Set.of("ore", "circuit");
+            var stock = Map.of("a", 1L);
+            var budget = new PlanningBudget(0, 2_000_000, 16L << 20, () -> false, System::nanoTime);
+            GraphPlan<String> restored;
+            var goal = new GraphPlan<String>("g", 1, false, new PlanStep.Sequence(List.of()), Map.of(), Map.of(),
+                    Map.of(), Map.of(), GraphPlan.Result.UNKNOWN, 0, 0);
+            try (var search = CountFunding.terminals(compiler, goal, stock, Map.of(), Set.of(),
+                    supply, Set.of(), true, budget)) {
+                while (!search.step()) { }
+                restored = search.result();
+                check(restored != null && restored.missing().equals(Map.of("ore", 2L, "circuit", 1L)),
+                        "Unexpected consumption of a returned circuit or consumable ore");
+                check(!restored.patternTimes().containsKey("raw"), "Unfunded producer became an external supply");
+                check(restored.initialExact().get("ore").equals(BigInteger.TWO), "Lost finite ore consumption");
+                check(restored.initialExact().get("circuit").equals(BigInteger.ONE), "Returned circuit charged per execution");
+                check(restored.recipes().get("source") == source, "Projected binding escaped publication");
+            }
+            PlanVerifier.verify(restored.fundedForVerification());
+            PlanVerifier.verifyRuntimeInventory(restored.fundedForVerification());
+            check(List.copyOf(compiler.catalog()).equals(before) && compiler.producers("a").equals(producers),
+                    "Private view changed the source compiler/order");
+            check(budget.reservedBytes() == 0, "Supply view leaked memory");
+            // A finite-port solve after an unlimited supply proposal must still fail.
+            var finite = new GraphPlanningWork<>(compiler, "g", 1, stock, false, true, budget).missingPreview(false);
+            try { while (!finite.step()) {} check(!finite.result().feasible(), "Supply witness contaminated finite-stock search"); }
+            finally { finite.close(); }
+            check(budget.reservedBytes() == 0, "Finite check leaked");
+        }
+    }
 }

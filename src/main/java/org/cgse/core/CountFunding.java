@@ -42,6 +42,7 @@ final class CountFunding<K> implements AutoCloseable {
     private Map<K, Long> paid;
     private AllocationSearch.Candidate<K> hint;
     private Entry estimate;
+    private Prefix prefix;
 
     CountFunding(GraphCompiler<K> compiler, K target, long amount, Map<K, Long> stock, Map<K, Long> seeds,
                  Set<K> external, Set<String> excluded, boolean preserve, boolean force,
@@ -78,6 +79,91 @@ final class CountFunding<K> implements AutoCloseable {
             supplied = new LinkedHashSet<>();
             imports = external.iterator();
             prices = terminals.iterator();
+        }
+    }
+
+    /** Hold the suffix fixed and try to finance one of its consumed inputs.
+     * A coordinate projection neither authorizes purchases nor changes
+     * the inventory against which the joined program is checked. */
+    static <K> CountFunding<K> prefix(GraphCompiler<K> compiler, GraphPlan<K> suffix, K key, Map<K, Long> stock,
+                                      Map<K, Long> mandatory, Set<K> external, Set<K> purchasable,
+                                      Set<String> excluded, boolean force, PlanningBudget budget) {
+        var job = new CountFunding<>(compiler, suffix.target(), suffix.amount(), stock, mandatory, external, excluded,
+                suffix.preserveSeeds(), force, Map.of(), purchasable, budget, System.nanoTime());
+        var need = suffix.initialExact().get(key);
+        if (need == null || need.signum() <= 0 || need.compareTo(ExactAmounts.LONG_MAX) > 0 ||
+                key.equals(job.target) || purchasable.contains(key) || external.contains(key)) {
+            job.complete = true;
+            return job;
+        }
+        long bytes = 512L + 288L * stock.size();
+        if (!budget.tryReserveSpare(bytes)) { job.complete = true; return job; }
+        job.prefix = job.new Prefix(suffix, key, need.longValueExact());
+        job.beginTerminals();
+        job.memory += bytes;
+        return job;
+    }
+
+    private final class Prefix {
+        final GraphPlan<K> suffix;
+        final K key;
+        final long units;
+        final Map<K, BigInteger> available = new LinkedHashMap<>();
+        final Iterator<K> holdings = stock.keySet().iterator();
+        Iterator<GraphRecipe<K>> commands;
+        final Map<String, GraphRecipe<K>> bindings = new LinkedHashMap<>();
+        AllocationSearch.Candidate<K> joined;
+        boolean tail;
+
+        Prefix(GraphPlan<K> suffix, K key, long units) {
+            this.suffix = suffix;
+            this.key = key;
+            this.units = units;
+        }
+
+        boolean prepare() {
+            do {
+                if (!holdings.hasNext()) {
+                    demand = new CountProposals<>(compiler, key, units, PlanningInventory.exactSnapshot(available),
+                            supplied, external, Map.of(), excluded, false, false, true, budget, started);
+                    return true;
+                }
+                budget.compilationScan();
+                K held = holdings.next();
+                var amount = PlanningInventory.exactAmount(stock, held);
+                if (!held.equals(key) && !supplied.contains(held))
+                    amount = amount.subtract(suffix.initialExact().getOrDefault(held, BigInteger.ZERO));
+                if (amount.signum() > 0) available.put(held, amount);
+            } while (budget.continueTurn());
+            return false;
+        }
+
+        boolean join(GraphPlan<K> head) {
+            if (joined != null) return joined.step();
+            if (commands == null) {
+                long bytes = 512L + 176L * (head.recipes().size() + (long) suffix.recipes().size());
+                if (!budget.tryReserveSpare(bytes)) return true;
+                memory += bytes;
+                commands = head.recipes().values().iterator();
+            }
+            do {
+                if (commands.hasNext()) {
+                    budget.check();
+                    var recipe = commands.next();
+                    var bound = bindings.putIfAbsent(recipe.id(), recipe);
+                    if (bound != null && !bound.equals(recipe)) return true;
+                } else if (!tail) {
+                    tail = true;
+                    commands = suffix.recipes().values().iterator();
+                } else {
+                    joined = new AllocationSearch.Candidate<>(
+                            new PlanStep.Sequence(List.of(head.steps(), suffix.steps())), bindings, target, amount,
+                            stock, suffix.seeds(), external, preserve, force, true, budget, started, compiler.mode())
+                            .countContract(compiler, excluded, seeds, terminals);
+                    return false;
+                }
+            } while (budget.continueTurn());
+            return false;
         }
     }
 
@@ -272,20 +358,29 @@ final class CountFunding<K> implements AutoCloseable {
                 } while (budget.continueTurn());
                 return false;
             }
-            demand = new CountProposals<>(compiler, target, amount, stock, supplied, external,
+            if (prefix != null) {
+                if (!prefix.prepare()) return false;
+            } else demand = new CountProposals<>(compiler, target, amount, stock, supplied, external,
                     seeds, excluded, preserve, force, true, budget, started);
             supplied = null;
             return false;
         }
         if (demand != null && queue == null) {
             if (!demand.step()) return false;
-            proposal = demand.result();
-            if (proposal == null) return true;
-            long bytes = demand.assembly().witnessBytes();
+            if (demand.result() == null) return true;
+            var assembly = demand.assembly();
+            if (prefix != null) {
+                if (!prefix.join(demand.result())) return false;
+                assembly = prefix.joined;
+                if (assembly == null || assembly.plan == null) return true;
+            }
+            proposal = assembly.plan;
+            long bytes = assembly.witnessBytes();
             if (!budget.tryReserveSpare(bytes)) return true;
             retained = bytes;
             check = new RefillWitnessCheck<>(compiler, stock, external, seeds, excluded, force, budget);
-            check.fromAssembly(demand.assembly());
+            check.fromAssembly(assembly);
+            if (prefix != null) { prefix.joined.close(); prefix = null; }
             demand.close();
             demand = null;
             opening = proposal.missingExact().entrySet().iterator();
@@ -390,6 +485,8 @@ final class CountFunding<K> implements AutoCloseable {
     }
 
     @Override public void close() {
+        if (prefix != null && prefix.joined != null) prefix.joined.close();
+        prefix = null;
         if (hint != null) { hint.close(); hint = null; }
         if (demand != null) { demand.close(); demand = null; }
         if (counts != null) {
