@@ -46,6 +46,9 @@ final class ForwardCoverability<K> implements AutoCloseable {
     private final PlanningBudget budget;
     private final boolean reduce;
     private PartialOrder<K> order;
+    private PartialOrder<K>.Closure closure;
+    private BitSet proposed;
+    private int inspecting;
     private BitSet[] requiredCoordinates;
     private int indexedAction, indexedCoordinate;
     private final Map<K, Integer> positions = new HashMap<>();
@@ -122,9 +125,11 @@ final class ForwardCoverability<K> implements AutoCloseable {
                 return finish(BackwardCoverability.Result.WITNESS);
             }
             if (frame.todo == null) {
-                if (!enabled(frame)) return false;
-                frame.todo = !reduce || frame.enabled.cardinality() < 2
-                        ? frame.enabled : persistent(frame.stock, frame.enabled);
+                if (frame.action >= 0 && !enabled(frame)) return false;
+                frame.todo = !reduce || frame.enabled.cardinality() < 2 ? frame.enabled : persistent(frame);
+                if (frame.todo == null) return false;
+                proposed = null;
+                frame.next = null;
             }
             int id = frame.todo.nextSetBit(0);
             if (id < 0) {
@@ -252,37 +257,41 @@ final class ForwardCoverability<K> implements AutoCloseable {
         return true;
     }
 
-    private BitSet persistent(List<BigInteger> stock, BitSet enabled) {
-        // The compiled actions and coordinate table already carry the
-        // information needed for a closure. Never materialize another graph.
-        if (order == null) order = new PartialOrder<>(actions.size(), i -> actions.get(i).summary(), budget);
-        BitSet reduced = order.persistent(changing, enabled, key -> {
-            Integer k = positions.get(key);
-            return k == null ? BigInteger.ZERO : stock.get(k);
-        }, Set.of());
-        if (reduced.isEmpty() || reduced.equals(enabled)) return enabled;
-        for (int a = reduced.nextSetBit(0); a >= 0; a = reduced.nextSetBit(a + 1)) {
-            // Invisible transitions preserve the coverability predicate.
-            for (int k = 0; k < keys.size(); k++) {
+    private BitSet persistent(Frame frame) {
+        // Only the current frame is under consideration. No successor is
+        // installed before the visibility and cycle checks have run to completion.
+        if (proposed == null) {
+            if (order == null) order = new PartialOrder<>(actions.size(), i -> actions.get(i).summary(), budget);
+            if (closure == null) closure = order.new Closure(changing, frame.enabled, key -> {
+                Integer k = positions.get(key);
+                return k == null ? BigInteger.ZERO : frame.stock.get(k);
+            }, Set.of());
+            proposed = closure.step();
+            if (proposed == null) return null;
+            closure = null;
+            if (proposed.isEmpty() || proposed.equals(frame.enabled)) return frame.enabled;
+            inspecting = proposed.nextSetBit(0);
+        }
+        while (inspecting >= 0) {
+            if (frame.next == null) frame.next = new ArrayList<>(keys.size());
+            var action = actions.get(inspecting).summary();
+            while (frame.next.size() < keys.size()) {
                 charge();
-                if (goal.get(k).signum() > 0 && actions.get(a).summary().delta(keys.get(k)).signum() != 0) return enabled;
+                int k = frame.next.size();
+                var change = action.delta(keys.get(k));
+                if (goal.get(k).signum() > 0 && change.signum() != 0) return frame.enabled;
+                frame.next.add(frame.stock.get(k).add(change));
+                if (budget.yieldRequested()) return null;
             }
-            if (active.contains(successor(stock, actions.get(a).summary()))) {
+            if (active.contains(frame.next)) {
                 cycleExpansions++;
-                return enabled;
+                return frame.enabled;
             }
+            frame.next = null;
+            inspecting = proposed.nextSetBit(inspecting + 1);
         }
-        omitted += enabled.cardinality() - reduced.cardinality();
-        return reduced;
-    }
-
-    private List<BigInteger> successor(List<BigInteger> stock, SequenceSummary<K> action) {
-        var next = new ArrayList<BigInteger>();
-        for (int k = 0; k < keys.size(); k++) {
-            charge();
-            next.add(stock.get(k).add(action.delta(keys.get(k))));
-        }
-        return List.copyOf(next);
+        omitted += frame.enabled.cardinality() - proposed.cardinality();
+        return proposed;
     }
 
     private static long bitBytes(int size) {
@@ -357,6 +366,8 @@ final class ForwardCoverability<K> implements AutoCloseable {
         if (checking != null) checking.close();
         if (order != null) order.close();
         order = null;
+        closure = null;
+        proposed = null;
         checking = null;
         actions = null;
         requiredCoordinates = null;

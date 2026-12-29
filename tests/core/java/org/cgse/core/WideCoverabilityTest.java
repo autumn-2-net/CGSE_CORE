@@ -33,7 +33,7 @@ public final class WideCoverabilityTest {
         var b = new PlanningBudget(0, 4096, 2L << 20, () -> false, System::nanoTime);
         BitSet choices;
         try (var order = new PartialOrder<>(alternatives, b)) {
-            choices = order.persistent(before, enabled, key -> key.equals("ore") ? ONE : BigInteger.ZERO, Set.of());
+            choices = order.new Closure(before, enabled, key -> key.equals("ore") ? ONE : BigInteger.ZERO, Set.of()).step();
         }
         if (b.reservedBytes() != 0) throw new AssertionError("cache not released");
         if (!choices.equals(before)) throw new AssertionError("missing mutually exclusive order");
@@ -47,7 +47,7 @@ public final class WideCoverabilityTest {
         enabled.set(alternatives.size() - 1);
         b = new PlanningBudget(0, 100_000, 2L << 20, () -> false, System::nanoTime);
         try (var order = new PartialOrder<>(alternatives, b)) {
-            choices = order.persistent(enabled, enabled, key -> ONE, Set.of());
+            choices = order.new Closure(enabled, enabled, key -> ONE, Set.of()).step();
         }
         if (b.reservedBytes() != 0) throw new AssertionError("cache not released");
         if (!choices.equals(before)) throw new AssertionError("independent action absorbed or conflict skipped");

@@ -95,7 +95,70 @@ public final class CountScheduleEndpointTest {
         }
     }
 
+    /** Enumerate all executable subsets. With unit multiplicity the
+     * inventory of a subset is independent of the order that reached it. */
+    private static boolean exhaustive(List<GraphRecipe<String>> rules, Map<String, Long> stock) {
+        int size = 1 << rules.size();
+        var states = new ArrayList<Map<String, Long>>(Collections.nCopies(size, null));
+        states.set(0, stock);
+        for (int mask = 0; mask < size; mask++) {
+            var held = states.get(mask);
+            if (held == null) continue;
+            for (int i = 0; i < rules.size(); i++) {
+                int next = mask | (1 << i);
+                if (states.get(next) != null) continue;
+                var rule = rules.get(i);
+                if (!rule.inputs().entrySet().stream().allMatch(e -> held.getOrDefault(e.getKey(), 0L) >= e.getValue())) continue;
+                var after = new HashMap<>(held);
+                rule.inputs().forEach((k, v) -> after.merge(k, -v, Long::sum));
+                rule.outputs().forEach((k, v) -> after.merge(k, v, Long::sum));
+                states.set(next, after);
+            }
+        }
+        return states.get(size - 1) != null;
+    }
+
+    private static void slicedOrders() {
+        var random = new Random(73195);
+        int paid = 0, blocked = 0;
+        for (int trial = 0; trial < 128; trial++) {
+            var rules = new ArrayList<GraphRecipe<String>>();
+            var stock = new TreeMap<String, Long>();
+            var counts = new LinkedHashMap<String, BigInteger>();
+            var held = new HashMap<String, Long>();
+            for (int i = 0; i < 5 + trial % 4; i++) {
+                String key = "k" + random.nextInt(4), product = "k" + random.nextInt(4);
+                long debit = 1 + random.nextInt(3), credit = 1 + random.nextInt(3);
+                long due = Math.max(0, debit - held.getOrDefault(key, 0L));
+                if (due > 0) stock.merge(key, due, Long::sum);
+                held.merge(key, due - debit, Long::sum);
+                held.merge(product, credit, Long::sum);
+                var id = "p" + i;
+                rules.add(recipe(id, Map.of(key, debit), Map.of(product, credit)));
+                counts.put(id, BigInteger.ONE);
+            }
+            Collections.shuffle(rules, random);
+            if ((trial & 1) != 0) stock.compute(stock.firstKey(), (k, v) -> v == 1 ? null : v - 1);
+            boolean feasible = exhaustive(rules, stock);
+            if (feasible) paid++; else blocked++;
+            for (int slice : new int[]{1, 31, 10000}) {
+                var b = new PlanningBudget(0, 1_000_000, 4L << 20, () -> false, System::nanoTime);
+                var sizes = rules.stream().map(r -> BigInteger.ONE).toArray(BigInteger[]::new);
+                try (var model = CountScheduleInput.fixed(rules, Map.of(), stock, Set.of(), b);
+                     var schedule = new CountSchedule<>(model, sizes, b)) {
+                    CountFrontierChecks.finish(b, slice, schedule::step);
+                    var expected = feasible ? CountSchedule.Result.WITNESS : CountSchedule.Result.DEAD;
+                    check(schedule.result() == expected, trial + "/" + slice + " expected " + expected + ", got " + schedule.result());
+                    if (feasible) CountPeriodBoundaryTest.replay(schedule.witness(), rules, stock, counts);
+                }
+                check(b.reservedBytes() == 0, "suspended order leaked");
+            }
+        }
+        check(paid >= 64 && blocked > 0, "no mixed coverage");
+    }
+
     public static void main(String[] args) {
+        slicedOrders();
         lastRefund();
         recharge();
         secondReceipt();

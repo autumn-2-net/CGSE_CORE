@@ -84,48 +84,69 @@ final class PartialOrder<K> implements AutoCloseable, PlanningBudget.Reclaimable
         return result;
     }
 
-    /** Stubborn closure for a fixed, decreasing multiset (hence no cycle proviso). */
-    BitSet persistent(BitSet remaining, BitSet enabled, Function<K, BigInteger> stock, Set<K> external) {
-        BitSet selected = new BitSet();
-        Deque<Integer> pending = new ArrayDeque<>();
-        int first = enabled.nextSetBit(0);
-        if (first < 0) return selected;
-        selected.set(first);
-        pending.add(first);
-        int left = enabled.cardinality() - 1;
-        BitSet omitted = (BitSet) remaining.clone();
-        omitted.clear(first);
-        // The result is intersected with enabled. Once every enabled
-        // action is selected, expanding disabled members cannot change it.
-        while (left != 0 && !pending.isEmpty()) {
-            int action = pending.removeFirst();
-            K missing = null;
-            if (!enabled.get(action)) {
-                for (K key : actions.apply(action).required().keySet()) {
-                    budget.check();
-                    if (!external.contains(key) && stock.apply(key).compareTo(actions.apply(action).required(key)) < 0) {
-                        missing = key;
-                        break;
-                    }
-                }
-            }
-            for (int other = omitted.nextSetBit(0); other >= 0; other = omitted.nextSetBit(other + 1)) {
-                budget.check();
-                // An enabled member must commute with every omitted action.
-                // A disabled member must first receive a missing material;
-                // include ALL possible suppliers, not one preferred source.
-                boolean needed = enabled.get(action) ? !independent(action, other) :
-                        missing == null || actions.apply(other).delta(missing).signum() > 0;
-                if (needed) {
-                    omitted.clear(other);
-                    selected.set(other);
-                    if (enabled.get(other) && --left == 0) break;
-                    pending.addLast(other);
-                }
-            }
+    /** A stubborn closure may span turns. The caller owns the marking
+     * until the intersection with enabled actions is complete. In a
+     * nondecreasing model it must also check visibility and the cycle proviso. */
+    final class Closure {
+        private final BitSet selected = new BitSet(), pending = new BitSet(), omitted, enabled;
+        private final Function<K, BigInteger> stock;
+        private final Set<K> external;
+        private int left, action = -1, other;
+        private Iterator<Map.Entry<K, BigInteger>> needs;
+        private K missing;
+
+        Closure(BitSet remaining, BitSet enabled, Function<K, BigInteger> stock, Set<K> external) {
+            this.enabled = enabled;
+            this.stock = stock;
+            this.external = external;
+            omitted = (BitSet) remaining.clone();
+            left = enabled.cardinality();
+            if (left > 0) include(enabled.nextSetBit(0));
         }
-        selected.and(enabled);
-        return selected;
+
+        private void include(int i) {
+            selected.set(i);
+            omitted.clear(i);
+            pending.set(i);
+            if (enabled.get(i)) left--;
+        }
+
+        BitSet step() {
+            // Once all enabled actions are included no further inspection
+            // can change the returned set.
+            while (left > 0) {
+                if (action < 0) {
+                    action = pending.nextSetBit(0);
+                    if (action < 0) break;
+                    pending.clear(action);
+                    other = omitted.nextSetBit(0);
+                    missing = null;
+                    if (!enabled.get(action)) needs = actions.apply(action).required().entrySet().iterator();
+                }
+                while (needs != null && needs.hasNext()) {
+                    budget.check();
+                    var port = needs.next();
+                    if (!external.contains(port.getKey()) && stock.apply(port.getKey()).compareTo(port.getValue()) < 0) {
+                        missing = port.getKey();
+                        needs = null;
+                    }
+                    if (budget.yieldRequested()) return null;
+                }
+                needs = null;
+                while (other >= 0 && left > 0) {
+                    budget.check();
+                    // An omitted action must commute with enabled members.
+                    // For a disabled member include ALL ways to pay one missing port.
+                    if (enabled.get(action) ? !independent(action, other) :
+                            missing == null || actions.apply(other).delta(missing).signum() > 0) include(other);
+                    other = omitted.nextSetBit(other + 1);
+                    if (budget.yieldRequested()) return null;
+                }
+                action = -1;
+            }
+            selected.and(enabled);
+            return selected;
+        }
     }
 
     static boolean subset(BitSet left, BitSet right) {

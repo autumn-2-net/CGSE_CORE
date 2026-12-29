@@ -70,6 +70,7 @@ final class CountSchedule<K> implements AutoCloseable {
     private boolean repairTried, repairingOrder, componentOrderTried;
     private boolean preferEnabled, reordered;
     private State exactMarking;
+    private Expansion expanding;
     private List<SequenceSummary<K>> exactActions;
     private boolean reverseExact, reverseTried;
     private long memory, labelMemory, programMemory;
@@ -1393,6 +1394,7 @@ final class CountSchedule<K> implements AutoCloseable {
     }
 
     private boolean exactStep() {
+        if (expanding != null) return expandState();
         if (pending.isEmpty()) return finish(Result.DEAD);
         State state = pending.removeLast();
         if (state.counts.stream().allMatch(value -> value.signum() == 0)) {
@@ -1420,45 +1422,87 @@ final class CountSchedule<K> implements AutoCloseable {
             }
         }
         exactMarking = state;
-        int component = -1;
-        BitSet sleeping = (BitSet) state.sleeping.clone();
-        BitSet available = new BitSet(), active = new BitSet();
-        for (int i = 0; i < original.length; i++) if (state.counts.get(i).signum() > 0) {
-            if (component < 0) component = components[i];
-            if (components[i] != component) { orderedAway++; continue; }
-            active.set(i);
-            if (limit(exactActions.get(i), BigInteger.ONE).signum() > 0) available.set(i);
-        }
-        BitSet persistent = partialOrder.persistent(active, available, key -> held.getOrDefault(key, BigInteger.ZERO), model.external);
-        persistent.andNot(sleeping);
-        orderedAway += available.cardinality() - persistent.cardinality();
-        var children = new ArrayList<State>();
-        var order = new ArrayList<Integer>();
-        for (int i = persistent.nextSetBit(0); i >= 0; i = persistent.nextSetBit(i + 1)) order.add(i);
-        if (preferEnabled && order.size() > 1) {
-            long[] scores = new long[original.length];
-            long priorScore = Long.MAX_VALUE;
-            for (int i : order) {
-                scores[i] = enabledScore(i, state.counts, active);
-                if (scores[i] > priorScore) reordered = true;
-                priorScore = scores[i];
-            }
-            order.sort(Comparator.comparingLong(i -> -scores[i]));
-        }
-        for (int i : order) {
-            var next = new ArrayList<>(state.counts);
-            next.set(i, next.get(i).subtract(BigInteger.ONE));
-            var frozen = List.copyOf(next);
-            BitSet childSleep = partialOrder.after(sleeping, i);
-            sleeping.set(i);
-            if (remember(frozen, childSleep)) children.add(new State(frozen, childSleep, state, i));
-            if (result != null) return finish(Result.UNKNOWN);
-        }
-        // Explore the earlier alternative before its sleeping equivalents.
-        for (int i = children.size() - 1; i >= 0; i--) pending.addLast(children.get(i));
-        // Exhausting this fixed multiset is a local conclusion. No extra
-        // empty queue poll should be necessary to tell its owner.
+        expanding = new Expansion(state);
+        return expandState();
+    }
+
+    private boolean expandState() {
+        if (!expanding.step()) return false;
+        expanding = null;
+        if (result != null) return finish(Result.UNKNOWN);
         return pending.isEmpty() && finish(Result.DEAD);
+    }
+
+    /** One marking owns its closure, ranking and sleeping alternatives
+     * across turns. A suspended expansion is never an empty search queue. */
+    private final class Expansion {
+        final State state;
+        final BitSet active = new BitSet(), available = new BitSet(), sleeping;
+        final List<State> children = new ArrayList<>();
+        final List<Integer> order = new ArrayList<>();
+        PartialOrder<K>.Closure closure;
+        int position, component = -1, scoring, next;
+        long[] scores;
+        boolean ready;
+
+        Expansion(State state) {
+            this.state = state;
+            sleeping = (BitSet) state.sleeping.clone();
+        }
+
+        boolean step() {
+            while (position < original.length) {
+                int i = position++;
+                budget.operation(PlanningBudget.Operation.SCAN, 0);
+                if (state.counts.get(i).signum() > 0) {
+                    if (component < 0) component = components[i];
+                    if (component != components[i]) orderedAway++;
+                    else {
+                        active.set(i);
+                        if (limit(exactActions.get(i), BigInteger.ONE).signum() > 0) available.set(i);
+                    }
+                }
+                if (budget.yieldRequested()) return false;
+            }
+            if (!ready) {
+                if (closure == null) closure = partialOrder.new Closure(active, available,
+                        key -> held.getOrDefault(key, BigInteger.ZERO), model.external);
+                BitSet persistent = closure.step();
+                if (persistent == null) return false;
+                closure = null;
+                persistent.andNot(sleeping);
+                orderedAway += available.cardinality() - persistent.cardinality();
+                for (int i = persistent.nextSetBit(0); i >= 0; i = persistent.nextSetBit(i + 1)) order.add(i);
+                if (preferEnabled && order.size() > 1) scores = new long[original.length];
+                ready = true;
+            }
+            if (scores != null) {
+                while (scoring < order.size()) {
+                    int i = order.get(scoring++);
+                    scores[i] = enabledScore(i, state.counts, active);
+                    if (scoring > 1 && scores[i] > scores[order.get(scoring - 2)]) reordered = true;
+                    if (budget.yieldRequested()) return false;
+                }
+                order.sort((a, b) -> {
+                    budget.operation(PlanningBudget.Operation.SCAN, 0);
+                    return Long.compare(scores[b], scores[a]);
+                });
+                scores = null;
+            }
+            while (next < order.size()) {
+                int i = order.get(next++);
+                var counts = new ArrayList<>(state.counts);
+                counts.set(i, counts.get(i).subtract(BigInteger.ONE));
+                var frozen = List.copyOf(counts);
+                BitSet childSleep = partialOrder.after(sleeping, i);
+                sleeping.set(i);
+                if (remember(frozen, childSleep)) children.add(new State(frozen, childSleep, state, i));
+                if (result != null) return true;
+                if (budget.yieldRequested() && next < order.size()) return false;
+            }
+            for (int i = children.size() - 1; i >= 0; i--) pending.addLast(children.get(i));
+            return true;
+        }
     }
 
     /** Prefer firings that keep the remaining startup requirements funded. No order is excluded. */
@@ -1663,6 +1707,7 @@ final class CountSchedule<K> implements AutoCloseable {
     }
 
     private void clearLabels() {
+        expanding = null;
         exactMarking = null;
         pending.clear();
         seen.clear();
@@ -1715,6 +1760,9 @@ final class CountSchedule<K> implements AutoCloseable {
     public void close() {
         if (partialOrder != null) partialOrder.close();
         partialOrder = null;
+        expanding = null;
+        pending.clear();
+        seen.clear();
         exactMarking = null;
         completed = null;
         reverseRepair = null;
