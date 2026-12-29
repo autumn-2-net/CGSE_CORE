@@ -7,7 +7,7 @@ import java.math.BigInteger;
 import java.util.*;
 
 /**
- * Sparse two-phase revised simplex with product-form basis updates. Columns
+ * Sparse revised simplex with product-form basis updates. Columns
  * remain sparse; only basis solves use dense vectors. Exact primal/dual checks
  * own the result. Refactorization yields without publishing a partial basis.
  */
@@ -38,7 +38,7 @@ final class ExactRevisedProgram implements AutoCloseable {
     private int phase, pricing, entering = -1, cleanup;
     private long memory, work;
     private ExactLinearProgram.Result result;
-    private boolean hot;
+    private boolean hot, feasibility;
 
     static long workspace(int n, int m, long entries) {
         // Structural, slack and phase-I artificial columns share one index space.
@@ -75,7 +75,16 @@ final class ExactRevisedProgram implements AutoCloseable {
         }
         memory = bytes;
         try {
-            for (int j = 0; j < n; j++) columns.add(new LinkedHashMap<>());
+            // With zero objective the slack basis is dual feasible for any
+            // right-hand side. Start dual simplex here as well as on a warm
+            // basis. No artificial columns or phase-one cleanup are needed.
+            work += charges.addTicks(budget.operations(PlanningBudget.Operation.SCAN, 0, n));
+            feasibility = true;
+            for (int j = 0; j < n; j++) {
+                columns.add(new LinkedHashMap<>());
+                if (objective[j].signum() != 0) feasibility = false;
+            }
+            if (feasibility) phase = 4;
             basic = new int[m];
             signs = new int[m];
             values = new ExactRational[m];
@@ -86,11 +95,12 @@ final class ExactRevisedProgram implements AutoCloseable {
                     charge();
                     if (term.getValue().signum() != 0) columns.get(term.getKey()).put(r, ExactRational.of(term.getValue()));
                 }
-                boolean negative = rows.get(r).upper().signum() < 0;
+                var upper = rows.get(r).upper();
+                boolean negative = !feasibility && upper.signum() < 0;
                 signs[r] = negative ? -1 : 1;
                 basic[r] = (negative ? n + m : n) + r;
                 occupied.set(basic[r]);
-                values[r] = ExactRational.of(rows.get(r).upper().abs());
+                values[r] = ExactRational.of(negative ? upper.negate() : upper);
             }
             if (ancestor != null) warm(ancestor, match);
         } catch (Stop | ExactRational.PrecisionLimit limit) {
@@ -236,9 +246,10 @@ final class ExactRevisedProgram implements AutoCloseable {
         return true;
     }
 
-    /** Dual reoptimization keeps the ancestor objective, fixing only new primal violations. */
+    /** Fix primal violations while retaining dual feasibility. */
     private boolean dualStep() {
         if (dual == null) dual = dual();
+        work += charges.addTicks(budget.operations(PlanningBudget.Operation.SCAN, 0, m));
         int leaving = -1;
         for (int r = 0; r < m; r++) if (values[r].signum() < 0 && (leaving < 0 || basic[r] < basic[leaving])) leaving = r;
         if (leaving < 0) {
@@ -258,6 +269,9 @@ final class ExactRevisedProgram implements AutoCloseable {
             if (occupied.get(column)) continue;
             ExactRational coefficient = dotColumn(column, inverseRow);
             if (coefficient.signum() >= 0) continue;
+            // All reduced costs stay zero. Every eligible ratio ties, so
+            // Bland's rule picks the first nonbasic column in index order.
+            if (feasibility) { chosen = column; break; }
             ExactRational reduced = cost(column).subtract(dotColumn(column, dual));
             if (reduced.signum() > 0) return finish(ExactLinearProgram.Result.UNKNOWN);
             ExactRational next = reduced.divide(coefficient);
@@ -270,7 +284,7 @@ final class ExactRevisedProgram implements AutoCloseable {
         ExactRational[] direction = column(chosen);
         solve(direction);
         pivot(leaving, chosen, direction, values[leaving].divide(direction[leaving]));
-        dual = null;
+        if (!feasibility) dual = null;
         return false;
     }
 
@@ -338,6 +352,10 @@ final class ExactRevisedProgram implements AutoCloseable {
 
     private ExactRational[] dual() {
         ExactRational[] value = new ExactRational[m];
+        if (feasibility) {
+            Arrays.fill(value, ExactRational.ZERO);
+            return value;
+        }
         for (int i = 0; i < m; i++) value[i] = cost(basic[i]);
         transpose(value);
         return value;

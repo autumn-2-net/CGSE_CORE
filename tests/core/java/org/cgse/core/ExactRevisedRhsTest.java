@@ -45,9 +45,38 @@ public final class ExactRevisedRhsTest {
         }
     }
 
+    // Two coupled negative right-hand sides force x=y=1/2 at cap=1.
+    // Tightening only the cap gives a contradiction for both cold and warm LPs.
+    private static void feasibility(PlanningBudget budget) {
+        var cost = new BigInteger[]{ZERO, ZERO};
+        var rows = new ArrayList<ExactLinearProgram.Constraint>();
+        rows.add(new ExactLinearProgram.Constraint(Map.of(0, valueOf(-3), 1, ONE.negate()), TWO.negate()));
+        rows.add(new ExactLinearProgram.Constraint(Map.of(1, valueOf(-3), 0, ONE.negate()), TWO.negate()));
+        rows.add(new ExactLinearProgram.Constraint(Map.of(0, ONE, 1, ONE), ONE));
+        try (var root = new ExactRevisedProgram(2, rows, cost, budget)) {
+            while (!root.step()) {}
+            check(root.result() == ExactLinearProgram.Result.OPTIMAL, "Lost feasible face");
+            for (var value : root.point())
+                check(value.multiply(ExactRational.of(TWO)).equals(ExactRational.ONE), "Wrong exact point");
+            var tighter = new ArrayList<>(rows);
+            tighter.set(2, new ExactLinearProgram.Constraint(rows.get(2).terms(), ZERO));
+            try (var basis = root.snapshot()) {
+                check(basis != null, "Lost feasibility basis");
+                for (boolean warm : new boolean[]{false, true})
+                    try (var child = new ExactRevisedProgram(2, tighter, cost, budget, warm ? basis : null)) {
+                        while (!child.step()) {}
+                        check(child.result() == ExactLinearProgram.Result.INFEASIBLE, "Missed empty face");
+                        var proof = CountProof.certificate("feasibility", 2, tighter, List.of(), child.certificate(), true);
+                        check(CountProof.verify(proof, 10000) == CountProof.Verdict.VERIFIED, "Unverifiable dual");
+                    }
+            }
+        }
+    }
+
     public static void main(String[] args) {
         var budget = new PlanningBudget(0, 1_000_000, 8L << 20, () -> false, System::nanoTime);
         budget.start();
+        feasibility(budget);
         var original = rows(1, 2);
         ExactLinearProgram.Basis prior;
         try (var root = new ExactRevisedProgram(2, original, COST, budget)) {
