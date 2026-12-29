@@ -15,6 +15,10 @@ public final class CountChainScheduleTest {
             large(order, BigInteger.valueOf(1_000_000_007L));
             large(order, BigInteger.TEN.pow(24).add(BigInteger.valueOf(7)));
         }
+        for (int order = 0; order < 4; order++) {
+            reconverging(order, 15, BigInteger.valueOf(7));
+            reconverging(order, 40, BigInteger.TEN.pow(24));
+        }
         stockedSuffix();
         rejectedAndCancelled();
         System.out.println("Chain scheduling: exact prefix/count replay, permutations, large repetitions, stocked phases, memory, cancellation and incomplete discovery passed");
@@ -44,6 +48,30 @@ public final class CountChainScheduleTest {
             check(budget.searchWork() < 100000, "repeated chain expanded by execution count");
         }
         check(budget.reservedBytes() == 0, "schedule reservation leaked");
+    }
+
+    // Two interchangeable machines at every stage. Materializing all
+    // root-to-sink paths would require 2^depth entries. One full chain can
+    // consume every chosen recipe, leaving the other path to be discovered.
+    private static void reconverging(int order, int depth, BigInteger copies) {
+        var recipes = new ArrayList<GraphRecipe<String>>();
+        var counts = new LinkedHashMap<String, BigInteger>();
+        for (int i = 0; i < depth; i++) for (int machine = 0; machine < 2; machine++) {
+            String id = i + "/" + machine;
+            var out = i + 1 == depth ? Map.of("x0", 1L, "G", 1L) : Map.of("x" + (i + 1), 1L);
+            recipes.add(recipe(id, Map.of("x" + i, 1L), out));
+            counts.put(id, copies);
+        }
+        Collections.shuffle(recipes, new Random(4612 + order));
+        var stock = Map.of("x0", 1L);
+        var b = new PlanningBudget(0, 1_000_000, () -> false);
+        try (var model = CountScheduleInput.fixed(recipes, Map.of("G", copies.add(copies)), stock, Set.of(), b);
+             var schedule = new CountChainSchedule<>(model, counts.values().toArray(BigInteger[]::new), b)) {
+            while (!schedule.step()) {}
+            check(schedule.witness() != null, "Remaining route was not reindexed");
+            verify(schedule.witness(), recipes, stock, counts);
+        }
+        check(b.reservedBytes() == 0, "Rebuilt chain workspace leaked");
     }
 
     private static void stockedSuffix() {

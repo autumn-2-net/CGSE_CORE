@@ -9,23 +9,22 @@ import java.util.*;
 public final class CountChainReceiptTest {
     private static final int LINES = 110;
     private static final long LOT = 1000, ORDER = LINES * LOT;
-    private record Meter(long setup, long finished) {}
 
     public static void main(String[] args) {
-        for (String mode : args.length == 0 ? "control paid partial reversecontrol reverse reversepartial".split(" ") : args) sample(mode);
+        for (boolean reverse : new boolean[] {false, true}) {
+            long paid = run(4_000_000, reverse);
+            if (run(paid, reverse) != paid) throw new AssertionError("Budget changed the route");
+            try {
+                run(paid - 1, reverse);
+                throw new AssertionError("Accepted an unpaid suffix");
+            } catch (PlanningBudget.Exhausted stop) {
+                if (stop.limit() != PlanningBudget.Limit.SEARCH_LIMIT) throw stop;
+            }
+        }
         System.out.println("CountChainReceiptTest PASS");
     }
 
-    private static void sample(String mode) {
-        boolean reverse = mode.contains("reverse");
-        var full = run(4_000_000, reverse, false);
-        if (mode.contains("control")) return;
-        if (full.finished <= 4096 || full.finished > 131_072) throw new AssertionError("outside chain quota");
-        boolean partial = mode.contains("partial");
-        run(full.setup + (full.finished - (partial ? 1 : 0)) * 16, reverse, partial);
-    }
-
-    private static Meter run(long limit, boolean reverse, boolean partial) {
+    private static long run(long limit, boolean reverse) {
         var stock = new LinkedHashMap<String, Long>(Map.of("water", ORDER, "flux", ORDER, "coal", ORDER));
         var lines = new ArrayList<GraphRecipe<String>>();
         for (int i = 0; i < LINES; i++) {
@@ -40,32 +39,23 @@ public final class CountChainReceiptTest {
         var counts = new BigInteger[lines.size()];
         Arrays.fill(counts, BigInteger.valueOf(LOT));
         try (var model = CountScheduleInput.fixed(lines, Map.of("plate", BigInteger.valueOf(ORDER)), stock, Set.of(), b)) {
-            long setup = b.searchWork(), finished = 0;
             try (var chain = new CountChainSchedule<>(model, counts, b)) {
-                boolean done;
-                do {
-                    long start = b.searchWork();
-                    done = chain.step();
-                    // Every real chain checks both recipes, funded inputs and held changes.
-                    // The tail's exhausted one-recipe calls each take only two checks.
-                    if (b.searchWork() - start > 2) finished = b.searchWork() - setup;
-                } while (!done);
-                System.out.println("limit=" + limit + " setup=" + setup + " funded=" + finished + " spent=" +
-                        (b.searchWork() - setup) + " remaining=" + b.remainingWork() + " plan=" + (chain.witness() != null));
-                if (partial) {
+                try {
+                    while (!chain.step()) {}
+                } catch (PlanningBudget.Exhausted stop) {
                     if (chain.witness() != null) throw new AssertionError("incomplete sequence");
-                } else {
-                    if (chain.witness() == null) throw new AssertionError("fully funded schedule discarded");
-                    var recipes = new LinkedHashMap<String, GraphRecipe<String>>();
-                    for (var recipe : lines) recipes.put(recipe.id(), recipe);
-                    if (!PlanVerifier.initial(chain.witness(), recipes, "plate", ORDER, Map.of()).equals(stock))
-                        throw new AssertionError("incorrect startup inventory");
-                    var actual = new HashMap<String, Long>();
-                    accumulate(chain.witness(), 1, actual);
-                    if (actual.size() != lines.size() || actual.values().stream().anyMatch(n -> n != LOT))
-                        throw new AssertionError("incorrect recipe counts");
+                    throw stop;
                 }
-                return new Meter(setup, finished);
+                if (chain.witness() == null) throw new AssertionError("fully funded schedule discarded");
+                var recipes = new LinkedHashMap<String, GraphRecipe<String>>();
+                for (var recipe : lines) recipes.put(recipe.id(), recipe);
+                if (!PlanVerifier.initial(chain.witness(), recipes, "plate", ORDER, Map.of()).equals(stock))
+                    throw new AssertionError("incorrect startup inventory");
+                var actual = new HashMap<String, Long>();
+                accumulate(chain.witness(), 1, actual);
+                if (actual.size() != lines.size() || actual.values().stream().anyMatch(n -> n != LOT))
+                    throw new AssertionError("incorrect recipe counts");
+                return b.searchWork();
             }
         } finally {
             if (b.reservedBytes() != 0) throw new AssertionError("leak " + b.reservedBytes());

@@ -262,21 +262,14 @@ final class CountRecovery<K> implements AutoCloseable {
         return recipe.configurationInputs().isEmpty() && recipe.reusableInputs().isEmpty();
     }
 
-    private boolean prepareEntry() {
-        if (entryTried || fuel == null) return false;
+    private boolean beginEntry() {
         entryTried = true;
         entry = CountChainSchedule.entries(owner.model, budget);
-        if (entry == null) return false;
-        while (!entry.step()) { /* Bounded funded suffix discovery; no new raw-fed route. */ }
-        entryStock = entry.entryStock();
-        if (entryStock == null) { entry.close(); entry = null; return false; }
-        budget.note("count_recovery_entries", "original_prefix_verified; stocked_phase_returns");
-        return true;
+        return false;
     }
 
     private boolean activateEntry() {
         if (entryActive) return false;
-        if (!entryTried) prepareEntry();
         if (entryStock == null) return false;
         entryActive = true;
         fuel.initialStock(entryStock);
@@ -285,17 +278,25 @@ final class CountRecovery<K> implements AutoCloseable {
 
     boolean step() {
         if (search == null) return true;
-        boolean done = search.step();
-        // A paid child word still needs a physical lift in the parent
-        // domain; it cannot settle the enclosing order on its own.
-        if (done && search.terminalLimit() != null && budget.workRejected())
-            throw search.terminalLimit();
-        if (!done) return false;
+        boolean afterEntry = entry != null && entryStock == null;
+        if (afterEntry) {
+            if (!entry.step()) return false;
+            entryStock = entry.entryStock();
+            if (entryStock == null) { entry.close(); entry = null; }
+            else budget.note("count_recovery_entries", "original_prefix_verified; stocked_phase_returns");
+        } else {
+            if (!search.step()) return false;
+            // A suspended nested search cannot renew the request's global allowance.
+            if (search.terminalLimit() != null && budget.workRejected()) throw search.terminalLimit();
+        }
         var plan = search.result();
         boolean expanded = false;
         if (plan != null && plan.feasible()) {
             try (var costs = budget.trace(PlanningCostTrace.Stage.RESTORE)) {
-                PlanStep candidate = fuel == null ? plan.steps() : fuel.lift(plan, bytes -> memory += bytes);
+                // The completed child owns the plan until lift and prefix checks
+                // finish. A resumed visit has already tried the unadjusted stock.
+                PlanStep candidate = fuel == null ? plan.steps() : afterEntry ? null : fuel.lift(plan, bytes -> memory += bytes);
+                if (candidate == null && fuel != null && !entryTried) return beginEntry();
                 if (candidate == null && !pricedFuel && fuel != null && !entryActive && activateEntry()) {
                     // Reuse the existing counts before searching a changed
                     // stock view. An unsuccessful lift leaves original pricing
@@ -321,6 +322,7 @@ final class CountRecovery<K> implements AutoCloseable {
             }
             budget.note("count_recovery", (witness != null ? "lifted_witness" : "account_allocation_unresolved") + "; macros=" + bodies.size());
         }
+        if (witness == null && pricedFuel && fuel != null && !entryTried) return beginEntry();
         search.close();
         search = null;
         if (witness == null && pricedFuel && fuel != null && !entryActive) expanded = activateEntry();
