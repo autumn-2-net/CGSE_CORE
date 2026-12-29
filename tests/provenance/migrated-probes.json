@@ -759,6 +759,33 @@
       "migration": "Preserve the 1200 signed models in seed 15392172 draw order and the 24-row late resource. Enumerate binary assignments, replay every lifted and basic cut and test reversed input order, scarce memory and cancellation without imposing an eight-cut quota.",
       "source_artifact_sha256": "a512556c0a2010135b18c31ecb96221a3183432b48da74dfe9caa093f18821f5",
       "original_sha256_lf": "176c210b8135d383adb00c38f7a29dfa7cdeb89434dcd48147badf58e70a5a55"
+    },
+    {
+      "id": "CdclOracle-b5a1de5e045d",
+      "original_path": "probes/java/next-solvers-20260928/CdclOracle-b5a1de5e045d/CdclOracle.java",
+      "replacement": "core/java/org/cgse/core/HistoricalBooleanProofTest.java",
+      "class": "org.cgse.core.HistoricalBooleanProofTest",
+      "migration": "Preserve seed 98721645, 4000 planted signed boxes, the original draw order, 90-bit offsets, 150-bit scaling and all learned-clause checks. Distinguish incomplete search from an independent summation proof for the capacity family.",
+      "source_artifact_sha256": "b5a1de5e045d21dd4d4a10a6886f34f26dc5153ee797ab4b7060d82b8881917f",
+      "original_sha256_lf": "f2d8affed146cf436078daab73608b92cd5f48867bcc898547b931dcce10ca64"
+    },
+    {
+      "id": "PbOracle-0fa2d036ebaa",
+      "original_path": "probes/java/algorithm-review-20260928/PbOracle-0fa2d036ebaa/PbOracle.java",
+      "replacement": "core/java/org/cgse/core/HistoricalBooleanProofTest.java",
+      "class": "org.cgse.core.HistoricalBooleanProofTest",
+      "migration": "Share the same original model stream as CdclOracle. Replay all clause and weighted derivations, including attached proof steps, and compare their assumptions with every feasible point without reading internal counters.",
+      "source_artifact_sha256": "0fa2d036ebaae36386c4e9e0ba256d268373493458ab0ec0731f9baa5f767e73",
+      "original_sha256_lf": "084cc6c91f4ac1c25a83e8ae86b66d1d734765ea25541694f0133e05c5d4bfcb"
+    },
+    {
+      "id": "RetainedPbProbe-b8117579e79f",
+      "original_path": "probes/java/solver-hardcases-20261003/RetainedPbProbe-b8117579e79f/RetainedPbProbe.java",
+      "replacement": "core/java/org/cgse/core/HistoricalBooleanProofTest.java",
+      "class": "org.cgse.core.HistoricalBooleanProofTest",
+      "migration": "Keep seed 9031003, 2500 shifted Boolean models, pairwise pigeonhole exclusions and all caller work, memory and cancellation sweeps. Check partial results at real scheduler yields.",
+      "source_artifact_sha256": "b8117579e79fb71570af3c4f63b6a995aa8b83cca78dea81189d2a62f0342ee7",
+      "original_sha256_lf": "9c72aefc36d34532eea51c564078f9b6aa9bfdf248d76beb33187a94ccf3811f"
     }
   ]
 }
