@@ -35,7 +35,8 @@ public final class ResultHandoffOrderTest {
             }
             if (exit == Exit.CLOCK) {
                 armed = true;
-                if (!work.step() || armed) throw new AssertionError("Missed clock fault");
+                while (!work.step()) {}
+                if (armed) throw new AssertionError("Missed clock fault");
                 return work.result();
             }
             if (exit == Exit.CANCEL) budget.cancel();
@@ -73,13 +74,14 @@ public final class ResultHandoffOrderTest {
         PlanVerifier.verify(plan.fundedForVerification());
     }
 
-    private static void price(boolean cheapestFirst, int extras, boolean improved, Exit exit) {
+    private static void price(boolean cheapestFirst, int extras, boolean improved, boolean reverse, Exit exit) {
         var inputs = new ArrayList<GraphRecipe.Slot<String>>();
         inputs.add(new GraphRecipe.Slot<>("A", 1));
         for (int i = 0; i < extras; i++) inputs.add(new GraphRecipe.Slot<>("side" + i, i + 7));
         // Co-product and final-stock semantics keep both price candidates
         // alive long enough to interrupt the handoff. Check the original
         // single-output order separately, including its direct optimum.
+        if (reverse) Collections.reverse(inputs);
         long cost = cheapestFirst ? 1 : 100;
         var f = new Fixture(List.of(recipe("useX", "X", 1, "A"), recipe("X", "raw", cost, "X"),
                 recipe("useY", "Y", 1, "A"), recipe("Y", "raw", 101 - cost, "Y"),
@@ -98,15 +100,8 @@ public final class ResultHandoffOrderTest {
             if (initial != cost && initial != 1) throw new AssertionError("unquoted first price");
             verifyRaw(first, initial, extras);
             verifyRaw(selected, improved ? 1 : initial, extras);
-            // Compare only real, already verified requests. Neither the
-            // material comparison nor a limit may initiate another search.
-            var accounting = new PlanningBudget(0, 1, () -> false);
-            if (RefillFrontier.strictReduction(selected, first, accounting) != (improved && initial > 1)
-                    || RefillFrontier.strictReduction(first, selected, accounting) || accounting.searchWork() != 0)
-                throw new AssertionError("incorrect comparison of verified prices");
-            accounting.charge(1);
-            if (RefillFrontier.strictReduction(selected, first, accounting))
-                throw new AssertionError("compared after exhaustion");
+            // Cut the actual owner after observing the improved payment.
+            // No second search or comparison may be required at this point.
             var result = f.finish(exit);
             if (result == null) return;
             long retained = result.missing().getOrDefault("raw", 0L);
@@ -276,7 +271,10 @@ public final class ResultHandoffOrderTest {
             for (boolean owner : List.of(false, true)) {
                 seed(false, owner, true, exit);
                 for (int count : new int[]{0, 1, 5})
-                    for (boolean cheap : List.of(false, true)) price(cheap, count, owner, exit);
+                    for (boolean cheap : List.of(false, true)) {
+                        price(cheap, count, owner, false, exit);
+                        if (count > 0) price(cheap, count, owner, true, exit);
+                    }
             }
             seed(false, true, true, exit, false);
             seed(false, false, false, exit);

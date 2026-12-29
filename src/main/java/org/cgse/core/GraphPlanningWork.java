@@ -2155,11 +2155,9 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         if (!plan.alternatives().isEmpty()) plan = plan.withAlternatives(List.of());
         if (!plan.conditionalPreview())
             plan = plan.reportedInDomain(GraphPlan.Result.INCOMPLETE_MODEL, plan.searchNodes(), plan.planningNanos());
-        // Publish a strict reduction as soon as the relation is known. The
-        // owner's resumable merge still owns longer bills and alternatives.
-        var selected = previous.alternatives().isEmpty() && previous.conditionalPreview() &&
-                RefillFrontier.strictReduction(plan, previous, budget) ? plan : combineBills(previous, plan);
-        outcomes.selectArchive(selected, completeDomain());
+        // The producing search owns comparison. A handoff never starts a
+        // second unresumable comparison on the last work unit.
+        outcomes.selectArchive(combineBills(previous, plan), completeDomain());
     }
 
     private GraphPlan<K> combineBills(GraphPlan<K> saved, GraphPlan<K> next) {
@@ -2481,8 +2479,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         // The new prefix and the previous, fully verified archive have
         // distinct receipts. Do not revoke either one during a rebuild.
         var committed = refillPublication.result();
-        if (refillChoice != committed && (complete || !PlanRetention.sameWitness(refillChoice, committed) ||
-                committed.alternatives().size() > refillChoice.alternatives().size())) {
+        if (refillChoice != committed) {
             refillChoice = committed;
             if (committed.feasible() || missingPreview) outcomes.selectArchive(committed, false);
         }

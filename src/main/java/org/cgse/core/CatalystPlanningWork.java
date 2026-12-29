@@ -126,28 +126,22 @@ public final class CatalystPlanningWork<K> implements PlanningScheduler.Work<Gra
             preview = previewSelection.result();
             var other = preview == previous ? pending : previous;
             if (preview != previous) sendPreview();
-            if (comparable) publication = new RefillPublication<>(preview, other, budget);
+            if (comparable) publication = RefillPublication.merge(previous, pending, preview, budget);
             else bindingCheck = new BindingCheck<>(preview, other);
             previewSelection = null;
         }
         if (bindingCheck != null) {
             if (!bindingCheck.step(budget)) return false;
             if (bindingCheck.compatible)
-                publication = new RefillPublication<>(preview, bindingCheck.other, budget);
+                publication = RefillPublication.merge(preview, bindingCheck.other, preview, budget);
             bindingCheck = null;
         }
         if (publication != null) {
             boolean complete = publication.step();
             var merged = publication.result();
-            // The frontier starts from a flattened root and re-adds old
-            // choices. Do not shrink the prior archive on an interrupted
-            // comparison, but keep a new winner or an expanded prefix.
-            if (complete || !PlanRetention.sameWitness(preview, merged) ||
-                    merged.alternatives().size() > preview.alternatives().size()) {
-                if (preview != merged) {
-                    preview = merged;
-                    sendPreview();
-                }
+            if (preview != merged) {
+                preview = merged;
+                sendPreview();
             }
             if (!complete) return false;
             publication.close();
@@ -367,9 +361,13 @@ public final class CatalystPlanningWork<K> implements PlanningScheduler.Work<Gra
             publish(stronger ? trial : best, true);
         } else if (trial == null) publish(previewOrProof(), false);
         else if (preview != null && PlanRetention.preview(trial)) {
-            // Trial already passed its own physical checks. Selection of a
-            // display winner may still be between slices.
-            publish(PlanRetention.interruptedRefill(preview, trial, budget), false);
+            // A factory may have changed the catalogue. Only merge once
+            // common bindings are known, even at the last work unit.
+            var winner = PlanRetention.interruptedRefill(preview, trial, budget);
+            if (publication != null) winner = publication.result();
+            else if (comparable)
+                winner = RefillPublication.interrupted(winner, winner == preview ? trial : preview, budget);
+            publish(winner, false);
         } else publish(withPreview(trial), false);
     }
 

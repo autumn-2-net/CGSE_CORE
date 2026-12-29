@@ -103,11 +103,9 @@ final class PlanRetention {
     static <K> GraphPlan<K> interruptedRefill(GraphPlan<K> saved, GraphPlan<K> current, PlanningBudget budget) {
         if (!preview(current)) return saved;
         if (saved == current || saved.feasible()) return saved;
-        // A rechecked copy can carry only a prefix of the previous
-        // publication. Keep the complete archive until the merge commits.
-        if (sameWitness(saved, current) && saved.result() == current.result() &&
-                saved.alternatives().size() < current.alternatives().size() &&
-                !strongerSeedEvidence(saved, current)) return current;
+        // Archive coverage cannot be inferred from list length. The owner
+        // joins compatible siblings separately, after selecting the leader.
+        if (sameWitness(saved, current) && strongerSeedEvidence(current, saved)) return current;
         if (saved.missingExact().size() == 1 && current.missingExact().size() == 1) {
             var entry = saved.missingExact().entrySet().iterator().next();
             var other = current.missingExact().entrySet().iterator().next();

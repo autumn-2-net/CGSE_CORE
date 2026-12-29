@@ -14,6 +14,9 @@ final class RefillPublication<K> implements AutoCloseable {
     private final GraphPlan<K> retained;
     private final GraphPlan<K> proposal;
     private boolean retainedVerified;
+    private int oldStart, oldEnd;
+    private GraphPlan<K> visible, visiblePrefix;
+    private int visibleAt;
     private ReceiptOptions<K> pending;
     private int cursor;
     private GraphPlan<K> current;
@@ -32,7 +35,9 @@ final class RefillPublication<K> implements AutoCloseable {
         frontier = new RefillFrontier<>(RefillFrontier.flat(retained), budget);
         pending = ReceiptOptions.empty();
         if (proposed != retained) pending = pending.append(RefillFrontier.flat(proposed));
+        oldStart = pending.size();
         pending = pending.concat(ReceiptOptions.copy(retained.alternatives()));
+        oldEnd = pending.size();
         if (proposed.alternatives() != retained.alternatives())
             pending = pending.concat(ReceiptOptions.copy(proposed.alternatives()));
     }
@@ -46,6 +51,7 @@ final class RefillPublication<K> implements AutoCloseable {
         if (winner != previous && winner != offer) throw new IllegalArgumentException("Unknown leader");
         var other = winner == previous ? offer : previous;
         var join = new RefillPublication<>(winner, other, budget);
+        join.acceptRetained();
         join.committed = interrupted(winner, other, budget);
         return join;
     }
@@ -133,7 +139,17 @@ final class RefillPublication<K> implements AutoCloseable {
 
     void review(RefillWitnessCheck<K> check, java.util.function.Predicate<GraphPlan<K>> approved) {
         recheck(check);
-        retainedVerified = approved.test(retained);
+        if (approved.test(retained)) acceptRetained();
+    }
+
+    private void acceptRetained() {
+        retainedVerified = true;
+        if (!retained.alternativesCompared() || oldStart == oldEnd) return;
+        // The same approved antichain is already the comparison base.
+        // No re-import, no prefix smaller than the paid archive.
+        frontier = new RefillFrontier<>(retained, budget);
+        pending = pending.range(0, oldStart).concat(pending.range(oldEnd, pending.size()));
+        oldEnd = oldStart;
     }
 
     /** A replayed prefix has already consumed the corresponding input rows.
@@ -144,11 +160,8 @@ final class RefillPublication<K> implements AutoCloseable {
         if (cursor == 0 || check == null || !PlanRetention.sameWitness(proposal, approved)) return null;
         var prefix = result();
         if (prefix.feasible() || cursor == pending.size()) return prefix;
-        int split = (proposal == retained ? 0 : 1) + retained.alternatives().size();
         var options = ReceiptOptions.copy(prefix.alternatives());
-        if (cursor < split && retainedVerified)
-            options = options.concat(pending.range(cursor, split));
-        int start = Math.max(cursor, split);
+        int start = Math.max(cursor, oldEnd);
         if (start < pending.size() && PlanRetention.sameArchive(proposal, approved))
             options = options.concat(pending.range(start, pending.size()));
         return options == prefix.alternatives() ? prefix : prefix.withAlternatives(options);
@@ -177,7 +190,8 @@ final class RefillPublication<K> implements AutoCloseable {
             current = null; cursor++;
             return false;
         }
-        if (check != null) {
+        boolean verify = check != null && !(retainedVerified && cursor >= oldStart && cursor < oldEnd);
+        if (verify) {
             check.compareOpening(frontier.primary());
             if (!check.step(next, terminalTrade)) return false;
             if (!check.accepted()) {
@@ -190,11 +204,11 @@ final class RefillPublication<K> implements AutoCloseable {
         // A fully checked funded word wins before cleanup or another slice.
         if (next.feasible() && !frontier.primary().feasible()) {
             publishFunded(next);
-            if (check != null) check.reset();
+            if (verify) check.reset();
             return true;
         }
         RefillFrontier.Relation price = null;
-        if (check != null) {
+        if (verify) {
             price = check.relation(frontier.primary());
             check.reset();
             if (terminalTrade) next = PlanRetention.terminalResult(next);
@@ -215,14 +229,27 @@ final class RefillPublication<K> implements AutoCloseable {
     }
 
     GraphPlan<K> result() {
-        var current = frontier.result();
-        if (current.feasible() || committed == null || cursor == pending.size() && !comparing) return current;
-        return committed;
+        var prefix = frontier.result();
+        if (prefix.feasible() || cursor == pending.size() && !comparing) return prefix;
+        if (committed != null) prefix = committed;
+        if (!retainedVerified || oldStart == oldEnd || check == null) return prefix;
+        // Submission advances the input cursor, but an already approved
+        // receipt being compared still belongs to the unmerged suffix.
+        int consumed = comparing && committed == null ? cursor - 1 : cursor;
+        if (consumed >= oldEnd) return prefix;
+        if (consumed <= 0) return retained;
+        if (visibleAt != consumed || visiblePrefix != prefix) {
+            var rest = pending.range(Math.max(oldStart, consumed), oldEnd);
+            visible = prefix.withAlternatives(ReceiptOptions.copy(prefix.alternatives()).concat(rest));
+            visiblePrefix = prefix;
+            visibleAt = consumed;
+        }
+        return visible;
     }
 
     @Override public void close() {
         if (check != null) check.reset();
-        pending = null; current = null;
+        pending = null; current = null; visible = visiblePrefix = committed = null;
         frontier = null;
     }
 }
