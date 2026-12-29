@@ -98,7 +98,6 @@ public final class PlanningBudget {
     // consume search/compilation slices or abort an order when this cap is full.
     static final long CACHE_PREPARATION_WORK = 8192;
     private long cachePreparationTicks;
-    private final RefillAllowance refillAllowance = new RefillAllowance();
     private final AtomicLong refillVisits = new AtomicLong();
     // The common case is a slice running repeatedly on one worker. Workers
     // sharing a request have distinct clocks even when continuations migrate.
@@ -360,31 +359,13 @@ public final class PlanningBudget {
     /** Independent retention work; excluded from search, compilation and continuation quotas. */
     public synchronized long cachePreparationWork() { return units(cachePreparationTicks); }
 
-    /** A selected bill gets a fresh view allowance. Retain the request's
-     * cancellation, memory, deadline and cumulative accounting across views. */
-    final class RefillAllowance {
-        private final AtomicLong boundaries = new AtomicLong(), paths = new AtomicLong();
-
-        boolean boundary() { return tryRefillAnnotation(boundaries, 2048); }
-        boolean path() { return tryRefillAnnotation(paths, 16_384); }
-    }
-
-    RefillAllowance refillAllowance() { return refillAllowance; }
-    boolean tryRefillDiagnostic() { return refillAllowance.boundary(); }
-    boolean tryRefillCycleView() { return refillAllowance.path(); }
-
-    private boolean tryRefillAnnotation(AtomicLong counter, long limit) {
+    /** Pay each source, edge or receipt visit once. The view is finite
+     * and resumable. Its lifetime is bounded by its inputs, spare storage
+     * and the normal deadline, not by an independent search grant. */
+    void refillVisit() {
         checkpoint();
-        long previous;
-        do {
-            previous = counter.get();
-            if (previous >= limit) return false;
-        } while (!counter.compareAndSet(previous, previous + 1));
         refillVisits.incrementAndGet();
-        // Yield to queued requests without spending solver, compiler or cache
-        // preparation quotas. Metadata cannot displace a later solving view.
         if (countThreadWork) workerWork().annotations++;
-        return true;
     }
 
     /** Completed diagnostic visits, separate from search, compilation and cache preparation. */

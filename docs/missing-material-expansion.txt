@@ -909,18 +909,21 @@ refills, remain UNASSESSED. Consumers must handle that value.
 Annotation follows all refill quality passes and borrows the completed rank
 analysis. It only checks existing source-index/rank facts, without scanning all
 producers or retaining the compiler/graph in the published plan. No-prefix
-terminal bills share a constant default. Other bills use at most 2048 diagnostic
-visits per request, across views/workers, in slices of 64. This allowance is
-separate from solving, compilation and cache retention, but advances the worker
-clock for fairness. PlanningBudget.refillDiagnosticWork() exposes its usage.
+terminal bills share a constant default. Receipt selection reuses the terminal
+classification made while inspecting the price. Only the winning policy needs
+a cycle view. Each material, binding or trace operation advances the worker
+clock, yields on the scheduling turn, and is included in
+PlanningBudget.refillDiagnosticWork(). This does not debit search, compilation
+or cache retention. Views can use spare memory but cannot displace parked
+searches. Only complete paths are transferred to the result.
 Optional memory refusal/time limits keep the completed bill and proof; unvisited
 keys stay UNASSESSED. Cancellation still propagates. Annotation shares the plan's
 immutable execution/maps instead of copying a large witness.
 
 RefillBoundaryTest covers source/input permutations, actual main/fallback and
 complete/incomplete captured publication, returned tools, binding conflicts,
-final seeds, copy isolation, memory/time/cancellation, a request-wide concurrent
-cap, independent budget accounts, and real one-worker scheduler handoffs. Existing
+final seeds, copy isolation, memory/time/cancellation, concurrent accounting,
+independent budget accounts, and real one-worker scheduler handoffs. Existing
 continuation tests check that annotation retains the unchanged witness/maps.
 This is additive engine diagnostic metadata; host UI display is separate.
 

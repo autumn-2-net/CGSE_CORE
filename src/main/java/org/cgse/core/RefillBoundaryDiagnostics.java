@@ -2,10 +2,8 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.cgse.core;
 
-import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
-import java.util.List;
 import java.util.Map;
 
 /** Optional final annotation. Never replans or changes a completed refill bill. */
@@ -13,7 +11,6 @@ final class RefillBoundaryDiagnostics<K> implements AutoCloseable {
     private final GraphCompiler<K> compiler;
     private final RefillProducerOrder<K> order;
     private final PlanningBudget budget;
-    private final PlanningBudget.RefillAllowance allowance;
     private Iterator<K> keys;
     private final String retainedFailure;
     private Map<K, GraphPlan.MissingSource> sources = new LinkedHashMap<>();
@@ -23,18 +20,11 @@ final class RefillBoundaryDiagnostics<K> implements AutoCloseable {
     private long memory;
     private boolean done;
     private boolean cyclic;
-    private boolean classificationOnly, refresh;
+    private boolean refresh;
     private RefillCycleView<K> cycleView;
-    private List<RefillCycleView<K>> completedViews;
 
     RefillBoundaryDiagnostics(GraphPlan<K> plan, GraphCompiler<K> compiler, RefillProducerOrder<K> completedOrder,
                               PlanningBudget budget) {
-        this(plan, compiler, completedOrder, budget, budget.refillAllowance());
-    }
-
-    private RefillBoundaryDiagnostics(GraphPlan<K> plan, GraphCompiler<K> compiler, RefillProducerOrder<K> completedOrder,
-                                      PlanningBudget budget, PlanningBudget.RefillAllowance allowance) {
-        this.allowance = allowance;
         this.result = subject = plan; this.compiler = compiler; this.order = completedOrder; this.budget = budget;
         keys = plan.missingExact().keySet().iterator(); retainedFailure = budget.failureDetail();
     }
@@ -55,7 +45,7 @@ final class RefillBoundaryDiagnostics<K> implements AutoCloseable {
         }
 
         RefillBoundaryDiagnostics<K> select(GraphPlan<K> selected) {
-            var view = new RefillBoundaryDiagnostics<>(selected, compiler, order, budget, budget.new RefillAllowance());
+            var view = new RefillBoundaryDiagnostics<>(selected, compiler, order, budget);
             view.refresh = true;
             return view;
         }
@@ -63,23 +53,21 @@ final class RefillBoundaryDiagnostics<K> implements AutoCloseable {
         @Override public void close() { budget.release(bytes); bytes = 0; }
     }
 
-    /** Policy comparison uses terminal-source facts even before a bill wins. */
-    RefillBoundaryDiagnostics<K> classifyOnly() { classificationOnly = true; return this; }
-
     boolean step() {
         if (done) return true;
         try {
-            budget.checkpoint();
-            for (int i = 0; i < 64; i++) {
+            do {
+                budget.refillVisit();
+                if (subject == null) {
+                    if (!nextOption()) return done = true;
+                    continue;
+                }
                 if (!keys.hasNext()) {
-                    if (classificationOnly) return finish(false);
                     if (!cyclic) return finish(true);
-                    if (!allowance.path()) return finish(true);
                     if (cycleView == null) cycleView = new RefillCycleView<>(subject, order, budget, sources);
                     if (cycleView.advance()) return finish(true);
                     continue;
                 }
-                if (!allowance.boundary()) return finish(false);
                 K key = keys.next();
                 GraphPlan.MissingSource source;
                 var node = order == null ? null : order.get(key);
@@ -93,10 +81,10 @@ final class RefillBoundaryDiagnostics<K> implements AutoCloseable {
                     var previous = subject.missingBoundary(key).source();
                     if (previous != GraphPlan.MissingSource.UNASSESSED) source = previous;
                 }
-                if (!budget.tryReserve(96)) return finish(false);
+                if (!budget.tryReserveSpare(96)) return finish(false);
                 memory += 96; sources.put(key, source);
                 cyclic |= node != null && node.cycle && source == GraphPlan.MissingSource.CYCLE_BOUNDARY;
-            }
+            } while (budget.continueTurn());
             return false;
         } catch (PlanningBudget.Exhausted limit) {
             budget.failureDetail(retainedFailure);
@@ -108,12 +96,10 @@ final class RefillBoundaryDiagnostics<K> implements AutoCloseable {
     }
 
     private boolean finish(boolean more) {
-        // A refill frontier can trade different missing keys. Annotate each
-        // bill against its own selected bindings, after the primary has had
-        // first use of the shared request quotas. Never copy its paths.
+        // A classification applies to one bill and its selected bindings.
         // Pulling the last key does not mean its memory reservation
         // succeeded. A partial refresh must not replace prior labels.
-        if (option < 0 && !refresh || sources.size() == subject.missingExact().size()) {
+        if (subject != null && (option < 0 && !refresh || sources.size() == subject.missingExact().size())) {
             if (!sources.isEmpty()) subject = subject.withMissingSources(GraphPlan.MissingSource.UNASSESSED, sources);
             if (cycleView != null && !cycleView.cycles().isEmpty()) subject = subject.withRefillCycles(cycleView.cycles());
             if (option < 0) result = subject;
@@ -122,38 +108,37 @@ final class RefillBoundaryDiagnostics<K> implements AutoCloseable {
                 result = result.alternativesCompared() ? result.comparedAlternatives(options) : result.withAlternatives(options);
             }
         }
-        if (more && !result.alternatives().isEmpty() && nextOption()) return false;
-        sources = null; done = true;
+        if (cycleView != null) {
+            memory += cycleView.takeCharge();
+            cycleView.close();
+            cycleView = null;
+        }
+        sources = null;
+        if (more && !result.alternatives().isEmpty() && option + 1 < result.alternatives().size()) {
+            subject = null;
+            return false;
+        }
+        done = true;
         return true;
     }
 
     private boolean nextOption() {
-        if (options == null) {
-            options = ReceiptOptions.copy(result.alternatives());
-            completedViews = new ArrayList<>();
-        }
-        for (int cursor = option + 1; cursor < options.size(); cursor++) {
-            budget.dispatch();
-            var next = options.get(cursor);
-            if (next.missingExact().isEmpty() || !next.refillCycles().isEmpty()) continue;
-            // Pay for each annotated shell only as it is visited.
-            if (!budget.tryReserveSpare(320)) return false;
-            memory += 320;
-            option = cursor;
-            if (cycleView != null) { completedViews.add(cycleView); cycleView = null; }
-            subject = next;
-            keys = subject.missingExact().keySet().iterator();
-            sources = new LinkedHashMap<>();
-            cyclic = false;
-            return true;
-        }
-        return false;
+        if (options == null) options = ReceiptOptions.copy(result.alternatives());
+        if (++option >= options.size()) return false;
+        var next = options.get(option);
+        if (next.missingExact().isEmpty() || !next.refillCycles().isEmpty()) return true;
+        if (!budget.tryReserveSpare(320)) return false;
+        memory += 320;
+        subject = next;
+        keys = subject.missingExact().keySet().iterator();
+        sources = new LinkedHashMap<>();
+        cyclic = false;
+        return true;
     }
 
     GraphPlan<K> result() { return result; }
     @Override public void close() {
         if (cycleView != null) { cycleView.close(); cycleView = null; }
-        if (completedViews != null) { completedViews.forEach(RefillCycleView::close); completedViews = null; }
         sources = null; budget.release(memory); memory = 0;
     }
 }

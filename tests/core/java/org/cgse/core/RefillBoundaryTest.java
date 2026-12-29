@@ -138,15 +138,19 @@ public final class RefillBoundaryTest {
         try (var d = new RefillBoundaryDiagnostics<>(p, compiler, null, b)) {
             boolean done;
             do { long before = b.refillDiagnosticWork(); done = d.step(); check(b.refillDiagnosticWork() - before <= 64, "Unbounded diagnostic turn"); } while (!done);
-            check(b.refillDiagnosticWork() == 2048, "Diagnostic cap");
-            for (int i = 0; i < 4096; i++) source(d.result(), "raw" + i, i < 2048 ? GraphPlan.MissingSource.TERMINAL_UNDER_CURRENT_COVERAGE : GraphPlan.MissingSource.UNASSESSED, false);
-            check(d.result().missingExact() == p.missingExact(), "Truncated annotation truncated bill");
+            check(b.refillDiagnosticWork() >= p.missingExact().size(), "Uncharged diagnostic work");
+            for (int i = 0; i < 4096; i++)
+                source(d.result(), "raw" + i, GraphPlan.MissingSource.TERMINAL_UNDER_CURRENT_COVERAGE, false);
+            check(d.result().missingExact() == p.missingExact(), "Annotation changed bill");
         }
         check(b.nodes() == search && b.compilationWork() == compilation && b.cachePreparationWork() == cache, "Diagnostics stole another allowance");
+        long before = b.refillDiagnosticWork();
         try (var d = new RefillBoundaryDiagnostics<>(p, compiler, null, b)) {
-            check(d.step() && d.result() == p, "A second view reset the request cap");
+            while (!d.step()) {}
+            check(b.refillDiagnosticWork() >= before + p.missingExact().size(), "A view reset the request meter");
+            source(d.result(), "raw4095", GraphPlan.MissingSource.TERMINAL_UNDER_CURRENT_COVERAGE, false);
         }
-        check(b.reservedBytes() == 0, "Diagnostic cap workspace");
+        check(b.reservedBytes() == 0, "Diagnostic workspace");
         for (String limit : List.of("memory", "time", "cancel")) {
             var cancelled = new AtomicBoolean(); var clock = new AtomicLong();
             b = new PlanningBudget(1, 1_000_000, limit.equals("memory") ? 96 * 65 : 1L << 20, cancelled::get, clock::get);
@@ -156,7 +160,8 @@ public final class RefillBoundaryTest {
                 if (limit.equals("time")) clock.set(2_000_000);
                 if (limit.equals("cancel")) cancelled.set(true);
                 try {
-                    check(d.step(), "Limit did not complete optional annotation"); check(!limit.equals("cancel"), "Ignored cancellation");
+                    while (!d.step()) {}
+                    check(!limit.equals("cancel"), "Ignored cancellation");
                     check(d.result().missingExact() == p.missingExact() && b.failureDetail().equals("retained proof"), "Limit changed bill/proof");
                     source(d.result(), "raw0", GraphPlan.MissingSource.TERMINAL_UNDER_CURRENT_COVERAGE, false);
                     source(d.result(), "raw4095", GraphPlan.MissingSource.UNASSESSED, false);
@@ -172,11 +177,11 @@ public final class RefillBoundaryTest {
             var tasks = new ArrayList<Future<Integer>>();
             for (int i = 0; i < 4; i++) tasks.add(pool.submit(() -> {
                 long before = b.threadWork(), solving = b.threadSearchWork(); int admitted = 0;
-                while (b.tryRefillDiagnostic()) admitted++;
+                for (int n = 0; n < 3072; n++) { b.refillVisit(); admitted++; }
                 check(b.threadWork() - before == admitted && b.threadSearchWork() == solving, "Wrong worker accounting"); return admitted;
             }));
             int total = 0; for (var task : tasks) total += task.get(10, TimeUnit.SECONDS);
-            check(total == 2048 && b.refillDiagnosticWork() == 2048, "Concurrent diagnostic allowance");
+            check(total == 4 * 3072 && b.refillDiagnosticWork() == total, "Concurrent diagnostic accounting");
         } finally { pool.shutdownNow(); }
         check(b.threadWork() == local && b.threadSearchWork() == search && b.nodes() == 0 && b.compilationWork() == 0 &&
                 b.cachePreparationWork() == 0, "Diagnostic accounting leaked across worker/quota");

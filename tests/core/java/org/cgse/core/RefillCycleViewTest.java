@@ -123,9 +123,9 @@ public final class RefillCycleViewTest {
         var original = main.withAlternatives(List.of(large, terminal));
         var compiler = new GraphCompiler<>(recipes);
         for (boolean limited : List.of(false, true)) {
-            var b = budget();
+            // Enough for the first receipt, but not the 60-node breadth-first traversal.
+            var b = limited ? new PlanningBudget(0, 4_000_000, 8L << 10, () -> false, System::nanoTime) : budget();
             var analysis = budget();
-            if (limited) for (int i = 0; i < 16320; i++) check(b.tryRefillCycleView(), "view precharge");
             try (var order = new RefillProducerOrder<>(compiler, List.of("A", "c0", "ore"), Set.of(), Set.of(), analysis);
                     var d = new RefillBoundaryDiagnostics<>(original, compiler, order, b)) {
                 while (!order.step()) {}
@@ -148,7 +148,7 @@ public final class RefillCycleViewTest {
                 check(plain.missingBoundary("ore").source() == GraphPlan.MissingSource.TERMINAL_UNDER_CURRENT_COVERAGE,
                         "Tracing consumed the classification allowance");
                 if (limited) {
-                    check(alt.refillCycles().isEmpty() && !b.tryRefillCycleView(), "Published a partial or over-budget trace");
+                    check(alt.refillCycles().isEmpty(), "Published an interrupted path");
                 } else {
                     var groups = topology(alt, recipes).groups().stream().filter(PlanTopology.Group::cyclic).toList();
                     check(groups.size() == 1 && groups.get(0).nodes().size() == 120, "Wrong alternative cycle");
@@ -160,14 +160,13 @@ public final class RefillCycleViewTest {
         }
     }
 
-    /** An earlier search may use up both explanatory counters. Only the
-     * selected policy receives a fresh allowance, shared with its options. */
+    /** Work on a previous display must not prevent annotation of the winning policy. */
     private static void selectedPreview() {
         var recipes = pair();
         var compiler = new GraphCompiler<>(recipes);
         var b = budget();
-        while (b.tryRefillDiagnostic()) {}
-        while (b.tryRefillCycleView()) {}
+        var old = partial(recipes.get(0));
+        check(!annotate(recipes, old, Set.of(), b).refillCycles().isEmpty(), "Initial trace");
         long before = b.refillDiagnosticWork();
         int[] attempts = {0};
         var work = new CatalystPlanningWork<String>(new CatalystPolicy(16, 10), b, policy -> {
@@ -178,29 +177,30 @@ public final class RefillCycleViewTest {
         try {
             while (!work.step()) {}
             var result = work.result();
-            check(attempts[0] == 3, "Did not exercise the catalyst portfolio");
+            check(attempts[0] > 1, "Did not exercise the catalyst portfolio");
             check(!result.refillCycles().isEmpty(), "Lost the selected preview's source witness");
             cyclic(topology(result, recipes), "A");
             check(result.missingExact().keySet().stream().anyMatch(key ->
                             result.missingBoundary(key).source() == GraphPlan.MissingSource.CYCLE_BOUNDARY),
                     "Lost final boundary classification");
-            check(b.refillDiagnosticWork() > before && b.refillDiagnosticWork() <= before + 2048 + 16_384,
-                    "Final display did not use one independent allowance");
-            check(!b.tryRefillDiagnostic() && !b.tryRefillCycleView(), "Reopened the shared counters");
+            check(b.refillDiagnosticWork() > before, "Final display was not accounted");
         } finally { work.close(); }
         check(b.reservedBytes() == 0 && compiler.cacheMetrics().activeSearches() == 0, "Retained source index leaked");
     }
 
     private static void limits() {
         var recipes = pair(); var p = partial(recipes.get(0));
-        // The view allowance is independent of classification and cannot publish a broken cycle.
-        var b = budget(); for (int i = 0; i < 16_382; i++) check(b.tryRefillCycleView(), "Diagnostic precharge");
+        // Trace a component well beyond the old fixed allowance. Only
+        // complete paths may be published at either memory boundary.
+        int n = 4096;
+        var ring = new ArrayList<GraphRecipe<String>>();
+        ring.add(r("finish", Map.of("i0", 1L), Map.of("G", 1L)));
+        for (int i = 0; i < n; i++)
+            ring.add(r("r" + i, Map.of("i" + ((i + 1) % n), 1L), Map.of("i" + i, 1L)));
+        var full = annotate(ring, partial(ring.get(0)), Set.of(), budget());
+        check(full.refillCycles().size() == 1 && full.refillCycles().get(0).size() == n, "Truncated long trace");
+        var b = new PlanningBudget(0, 4_000_000, 192, () -> false, System::nanoTime);
         var limited = annotate(recipes, p, Set.of(), b);
-        check(limited.missingBoundary("A").source() == GraphPlan.MissingSource.CYCLE_BOUNDARY, "Classification displaced by tracing");
-        check(topology(limited, recipes).groups().stream().noneMatch(PlanTopology.Group::cyclic), "Incomplete trace published");
-        check(!b.tryRefillCycleView() && b.tryRefillDiagnostic(), "View cap displaced source classification");
-        b = new PlanningBudget(0, 4_000_000, 192, () -> false, System::nanoTime);
-        limited = annotate(recipes, p, Set.of(), b);
         check(limited.missingBoundary("A").source() == GraphPlan.MissingSource.CYCLE_BOUNDARY, "Optional memory admission changed boundary");
         check(topology(limited, recipes).groups().stream().noneMatch(PlanTopology.Group::cyclic), "Memory limit published partial trace");
         // Unsupported optional recipe shapes must not invalidate the otherwise displayable plan.
@@ -214,16 +214,24 @@ public final class RefillCycleViewTest {
     private static void lossySourceReferences() {
         var recipes = List.of(r("compress", Map.of("dust", 4L), Map.of("gem", 3L)),
                 r("grind", Map.of("gem", 1L), Map.of("dust", 1L)));
-        for (boolean fallback : List.of(false, true)) for (long amount : new long[]{6, Long.MAX_VALUE}) {
+        for (boolean fallback : List.of(false, true)) for (long amount : new long[]{6, 7, Long.MAX_VALUE - 1, Long.MAX_VALUE}) {
             var compiler = new GraphCompiler<>(recipes); var b = budget();
             var plan = fallback ? GraphFallback.plan(compiler, "gem", amount, Map.of("gem", 1L), Set.of(), Map.of(), true, true, b) :
                     new GraphPlanner<>(compiler).plan("gem", amount, Map.of("gem", 1L), true, true, b);
             var runs = BigInteger.valueOf(amount).add(BigInteger.TWO).divide(BigInteger.valueOf(3));
-            check(plan.patternTimesExact().equals(Map.of("compress", runs)), "Lossy return included in execution");
-            check(plan.missingExact().equals(Map.of("dust", runs.multiply(BigInteger.valueOf(4)))), "Lossy source trace inflated refill");
+            // Only a rounded-up final batch can pay for grinding. The executable
+            // count may include that genuine saving, never a display-only edge.
+            var surplus = runs.multiply(BigInteger.valueOf(3)).subtract(BigInteger.valueOf(amount));
+            var ground = plan.patternTimesExact().getOrDefault("grind", BigInteger.ZERO);
+            check(ground.signum() >= 0 && ground.compareTo(surplus) <= 0, "Overspent rounded production");
+            check(plan.patternTimesExact().equals(ground.signum() == 0 ? Map.of("compress", runs) :
+                    Map.of("compress", runs, "grind", ground)), "Inflated compression run count");
+            check(plan.missingExact().equals(Map.of("dust", runs.multiply(BigInteger.valueOf(4)).subtract(ground))),
+                    "Lossy source trace changed the exact material balance");
             var view = new PlanRingView<>(plan, plan.patternTimesExact().keySet());
             if (fallback) {
-                check(plan.result() == GraphPlan.Result.INCOMPLETE_MODEL, "Restricted lossy view became a full-model conclusion");
+                check(ground.signum() == 0 && plan.result() == GraphPlan.Result.INCOMPLETE_MODEL,
+                        "Restricted plan gained a cyclic recipe or full proof");
                 check(plan.missingBoundary("dust").source() == GraphPlan.MissingSource.EXCLUDED_SOURCES,
                         "Restricted lossy return was classified as raw supply");
                 check(view.rows().stream().noneMatch(row -> row.kind() == PlanRingView.Kind.RECIPE && row.id().equals("grind")),
@@ -232,10 +240,11 @@ public final class RefillCycleViewTest {
                         "ACYCLIC lossy view restored a production cycle");
             } else {
                 var reference = view.rows().stream().filter(row -> row.kind() == PlanRingView.Kind.RECIPE && row.id().equals("grind")).findFirst().orElseThrow();
-                check(reference.count().signum() == 0, "Lossy source reference reports production");
+                check(reference.count().equals(ground), "Source reference differs from verified production");
                 cyclic(topology(plan, recipes), "gem");
             }
-            check(view.rows().stream().noneMatch(row -> row.kind() == PlanRingView.Kind.BATCH && row.id().equals("grind")), "Display reference became an executable batch");
+            check(view.rows().stream().anyMatch(row -> row.kind() == PlanRingView.Kind.BATCH &&
+                    row.id().equals("grind")) == (ground.signum() > 0), "Invented or hidden return batch");
             check(SequenceSummary.of(plan.steps(), plan.recipes()).delta("gem").compareTo(BigInteger.valueOf(amount)) >= 0,
                     "Lossy refill substituted supplied target for actual manufacturing");
             PlanVerifier.verify(new GraphPlan<>(plan.target(), plan.amount(), plan.preserveSeeds(), plan.steps(), plan.recipes(),

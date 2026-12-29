@@ -26,7 +26,7 @@ final class CountPayments<K> implements AutoCloseable {
     private final Set<Trial> trials = new LinkedHashSet<>();
     private Trial awaiting;
     private Iterator<K> orderGaps;
-    private boolean cyclic, terminal;
+    private boolean cyclic, terminal, raw;
     private GraphPlan<K> priced;
     private Iterator<K> outstanding;
     private Map<K, Long> mandatory, held;
@@ -225,15 +225,21 @@ final class CountPayments<K> implements AutoCloseable {
     private boolean priceBoundary() {
         var primary = book.result();
         if (primary == null || PlanRetention.sameWitness(priced, primary)) return true;
-        if (outstanding == null) outstanding = primary.missingExact().keySet().iterator();
+        if (outstanding == null) {
+            raw = true;
+            outstanding = primary.missingExact().keySet().iterator();
+        }
         while (outstanding.hasNext()) {
             budget.check();
-            if (produced(outstanding.next())) {
+            var item = outstanding.next();
+            if (produced(item)) {
+                raw = false;
                 terminal = false;
                 priced = RefillFrontier.flat(primary);
                 outstanding = null;
                 return true;
             }
+            raw &= compiler.producers(item).isEmpty();
             if (!budget.continueTurn()) return false;
         }
         terminal = true;
@@ -513,9 +519,11 @@ final class CountPayments<K> implements AutoCloseable {
         var paid = book.result();
         if (paid == null || paid.feasible()) return finish(paid);
         if (order == null) return finish(PlanRetention.terminalResult(paid));
+        // Policy comparison only needs to know whether every purchased
+        // item is terminal. Do not build a source view for losing trials.
+        if (defer) return finish(raw ? PlanRetention.terminalResult(paid) : paid);
         if (diagnostics == null) {
             diagnostics = new RefillBoundaryDiagnostics<>(paid, compiler, order, budget);
-            if (defer) diagnostics.classifyOnly();
         }
         return diagnostics.step() && finish(diagnostics.result());
     }
@@ -554,7 +562,7 @@ final class CountPayments<K> implements AutoCloseable {
     boolean diagnosing() { return diagnostics != null; }
 
     RefillBoundaryDiagnostics.Pending<K> takeDiagnostics() {
-        if (diagnostics == null || !defer || order == null) return null;
+        if (!done || !defer || order == null) return null;
         defer = false;
         return new RefillBoundaryDiagnostics.Pending<>(compiler, order, budget);
     }

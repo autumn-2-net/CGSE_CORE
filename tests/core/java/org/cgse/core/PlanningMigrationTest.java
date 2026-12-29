@@ -81,7 +81,7 @@ public final class PlanningMigrationTest {
                     try (var turn = m.enter(b)) {
                         b.operation(PlanningBudget.Operation.SCAN, 0);
                         b.compilationScan();
-                        b.tryRefillDiagnostic();
+                    b.refillVisit();
                     }
                 };
                 if ((i & 1) == 0) part.run();

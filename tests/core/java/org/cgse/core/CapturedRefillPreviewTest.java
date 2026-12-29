@@ -95,9 +95,9 @@ public final class CapturedRefillPreviewTest {
         var original = new GraphPlan<>("A", 1, false, new PlanStep.Batch("make", 1), Map.of("make", make),
                 make.inputs(), Map.of(), make.inputs(), GraphPlan.Result.MISSING_INPUT, 0, 0)
                 .withMissingSources(GraphPlan.MissingSource.CYCLE_BOUNDARY, Map.of()).withRefillCycles(List.of(List.of(make, back)));
-        for (String reason : List.of("key", "amount", "slot", "output", "collision", "quota", "memory")) {
-            var b = new PlanningBudget(0, 4_000_000, reason.equals("memory") ? 192 : 64L << 20, () -> false, System::nanoTime);
-            if (reason.equals("quota")) while (b.tryRefillCycleView()) {}
+        for (String reason : List.of("key", "amount", "slot", "output", "collision", "traceMemory", "memory")) {
+            long bytes = reason.equals("memory") ? 192L : reason.equals("traceMemory") ? 416L : 64L << 20;
+            var b = new PlanningBudget(0, 4_000_000, bytes, () -> false, System::nanoTime);
             String id = reason.equals("collision") ? "back" : "renamed";
             var replacement = new GraphRecipe<>(id, "make", List.of(new GraphRecipe.Slot<>(reason.equals("key") ? "ore" : "B",
                     reason.equals("amount") ? 2 : 1, reason.equals("slot") ? 3 : -1)), Map.of("A", reason.equals("output") ? 2L : 1L));
