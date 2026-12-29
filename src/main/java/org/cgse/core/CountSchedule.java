@@ -832,23 +832,9 @@ final class CountSchedule<K> implements AutoCloseable {
             budget.check();
             BigInteger available = held.getOrDefault(key, BigInteger.ZERO);
             if (available.compareTo(requirement.getValue()) < 0) return BigInteger.ZERO;
-            maximum = batchLimit(maximum, available, requirement.getValue(), summary.delta(key));
+            maximum = SequenceSummary.batchLimit(maximum, available, requirement.getValue(), summary.delta(key));
         }
         return maximum;
-    }
-
-    /** Given a paid first run, later runs need only cover the net loss. */
-    static BigInteger batchLimit(BigInteger maximum, BigInteger stock, BigInteger required, BigInteger change) {
-        if (change.signum() >= 0 || maximum.compareTo(BigInteger.ONE) <= 0) return maximum;
-        // Callers have checked stock >= required. A positive first debit
-        // leaves room for the final +1, even at Long.MAX_VALUE.
-        if (required.signum() > 0 && stock.bitLength() <= 63 && change.bitLength() <= 63) {
-            long spent = -change.longValue();
-            if (spent <= 0) return BigInteger.ONE; // abs(Long.MIN_VALUE) exceeds this stock
-            long count = 1L + (stock.longValue() - required.longValue()) / spent;
-            return maximum.bitLength() <= 63 && maximum.longValue() <= count ? maximum : BigInteger.valueOf(count);
-        }
-        return maximum.min(stock.subtract(required).divide(change.negate()).add(BigInteger.ONE));
     }
 
     // Physical leaves are immutable. Share repeated firings of the same
@@ -1050,7 +1036,7 @@ final class CountSchedule<K> implements AutoCloseable {
                     var debit = BigInteger.valueOf(input.getValue());
                     var change = BigInteger.valueOf(-loss);
                     budget.operation(PlanningBudget.Operation.INTEGER, tokens.bitLength());
-                    var copies = batchLimit(grant, tokens, debit, change);
+                    var copies = SequenceSummary.batchLimit(grant, tokens, debit, change);
                     if (copies.equals(grant)) continue;
                     grant = copies;
                     watch = key;
@@ -1265,7 +1251,7 @@ final class CountSchedule<K> implements AutoCloseable {
                 if (stock.compareTo(debit) < 0) return BigInteger.ZERO;
                 var gain = summaries.get(i).delta(key);
                 if (gain.signum() <= 0 || runs.equals(BigInteger.ONE)) continue;
-                runs = batchLimit(runs, stock, debit, gain.negate());
+                runs = SequenceSummary.batchLimit(runs, stock, debit, gain.negate());
                 // Divide contested stock in proportion to the pending net gains.
                 var total = outstanding.get(key);
                 if (stock.compareTo(total) < 0)

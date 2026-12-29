@@ -289,9 +289,8 @@ final class CapturedReachableWitness<K> implements AutoCloseable {
             if (supplied(input.getKey())) continue;
             BigInteger required = BigInteger.valueOf(input.getValue());
             if (!funded(input.getKey(), required, true)) { next(); return; }
-            BigInteger loss = required.subtract(BigInteger.valueOf(recipe.outputs().getOrDefault(input.getKey(), 0L)));
-            if (loss.signum() > 0 && runs.compareTo(BigInteger.ONE) > 0)
-                runs = runs.min(have(input.getKey()).subtract(required).divide(loss).add(BigInteger.ONE));
+            BigInteger change = BigInteger.valueOf(recipe.outputs().getOrDefault(input.getKey(), 0L)).subtract(required);
+            runs = SequenceSummary.batchLimit(runs, have(input.getKey()), required, change);
         }
         for (var input : recipe.inputs().entrySet()) {
             budget.check();

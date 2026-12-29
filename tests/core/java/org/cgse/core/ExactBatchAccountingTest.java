@@ -34,7 +34,7 @@ public final class ExactBatchAccountingTest {
             for (BigInteger limit : values) {
                 if (limit.signum() < 0) continue;
                 var lots = c.signum() >= 0 ? limit : limit.min(a.subtract(b).divide(c.negate()).add(ONE));
-                if (!CountSchedule.batchLimit(limit, a, b, c).equals(lots))
+                if (!SequenceSummary.batchLimit(limit, a, b, c).equals(lots))
                     throw new AssertionError(List.of(limit, a, b, c));
             }
         }

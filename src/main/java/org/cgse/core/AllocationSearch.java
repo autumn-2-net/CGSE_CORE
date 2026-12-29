@@ -21,7 +21,7 @@ final class AllocationSearch<K> {
     private final Map<K, Long> requiredSeeds;
     private final Set<K> external;
     private final boolean preserve, force;
-    private final BigInteger productionGoal;
+    private final LotLimit<K> lots;
     private final PlanningBudget budget;
     private final Set<String> excluded;
     private final Map<K, BigInteger> goals = new LinkedHashMap<>();
@@ -81,7 +81,6 @@ final class AllocationSearch<K> {
         this.external = external;
         this.preserve = preserve;
         this.force = force;
-        productionGoal = force ? PlanningInventory.exactAmount(stock, target).add(BigInteger.valueOf(amount)) : null;
         this.excluded = excluded;
         this.budget = budget;
         this.started = started;
@@ -90,6 +89,7 @@ final class AllocationSearch<K> {
         pending.add(target);
         requiredSeeds.forEach((key, count) -> goals.merge(key, BigInteger.valueOf(count), BigInteger::add));
         pending.addAll(requiredSeeds.keySet());
+        lots = new LotLimit<>(held, goals, budget);
     }
 
     boolean step() {
@@ -158,6 +158,7 @@ final class AllocationSearch<K> {
                 BigInteger reserve = BigInteger.valueOf(requiredSeeds.getOrDefault(target, 0L));
                 BigInteger targetGoal = BigInteger.valueOf(amount).add(force ? reserve.max(PlanningInventory.exactAmount(stock, target)) : reserve);
                 required.put(target, targetGoal);
+                goals.merge(target, targetGoal, BigInteger::max);
                 requiredSeeds.forEach((key, count) -> required.merge(key, BigInteger.valueOf(count), BigInteger::max));
                 expansion = new DemandExpansion<>(macros == null ? relevant : macros.recipes(),
                         held, required, external, budget);
@@ -227,7 +228,11 @@ final class AllocationSearch<K> {
             return false;
         }
         if (frame.nextRuns == 0) {
-            frame.maximum = maximum(recipeIndex);
+            if (!lots.step(summaries.get(recipeIndex))) return false;
+            frame.maximum = lots.result();
+            if (frame.maximum != 0 && proofs != null && proofs.hasPrefixConflicts())
+                frame.maximum = ExactAmounts.capped(proofs.maximumAdditional(cumulativeCounts(),
+                        actionCounts.get(recipes.get(recipeIndex).id()), BigInteger.valueOf(frame.maximum)));
             frame.nextRuns = frame.maximum;
         }
         long runs = frame.nextRuns;
@@ -306,48 +311,59 @@ final class AllocationSearch<K> {
         if (discovered.add(discoveringKey)) discovering = compiler.producers(discoveringKey).iterator();
     }
 
-    private long maximum(int index) {
-        SequenceSummary<K> summary = summaries.get(index);
-        long bound = Long.MAX_VALUE, useful = 0;
-        boolean changed = false;
-        // These are one-recipe summaries (also for compiled macro recipes).
-        // Their delta map retains every input, including zero net changes, in
-        // the same order as keys(). No per-node union or support cache is needed.
-        for (var term : summary.delta().entrySet()) {
-            budget.check();
-            K key = term.getKey();
-            BigInteger current = held.getOrDefault(key, BigInteger.ZERO);
-            BigInteger required = summary.required(key);
-            if (current.compareTo(required) < 0) return 0;
-            BigInteger delta = term.getValue();
-            changed |= delta.signum() != 0;
-            if (delta.signum() < 0) {
-                if (current.bitLength() <= 63 && required.bitLength() <= 63 && delta.bitLength() <= 63 &&
-                        delta.longValue() != Long.MIN_VALUE) {
-                    long subsequent = (current.longValue() - required.longValue()) / -delta.longValue();
-                    // Compare before adding: MAX subsequent runs already reach
-                    // the long batch cap and MAX + 1 would overflow.
-                    if (subsequent < bound) bound = Math.min(bound, subsequent + 1);
-                } else bound = Math.min(bound, ExactAmounts.capped(current.subtract(required).divide(delta.negate()).add(BigInteger.ONE)));
-            }
-            else if (delta.signum() > 0) {
-                BigInteger goal = goals.getOrDefault(key, BigInteger.ZERO);
-                if (force && key.equals(target)) goal = goal.max(productionGoal);
-                if (goal.compareTo(current) > 0) {
-                    long needed = goal.bitLength() <= 63 && current.bitLength() <= 63 && delta.bitLength() <= 63 ?
-                            CheckedAmounts.ceilDiv(goal.longValue() - current.longValue(), delta.longValue()) :
-                            ExactAmounts.capped(CheckedAmounts.ceilDiv(goal.subtract(current), delta));
-                    useful = Math.max(useful, needed);
-                }
-            }
+    /** One resumable port scan per DFS decision. A useful batch is a branching
+     * preference, not a theorem about the required total production count. */
+    static final class LotLimit<K> {
+        private final Map<K, BigInteger> held, goals;
+        private final PlanningBudget budget;
+        private Iterator<Map.Entry<K, BigInteger>> ports;
+        private BigInteger bound;
+        private long useful;
+        private boolean changed;
+
+        LotLimit(Map<K, BigInteger> held, Map<K, BigInteger> goals, PlanningBudget budget) {
+            this.held = held;
+            this.goals = goals;
+            this.budget = budget;
         }
-        // A transformation with an identically zero vector cannot help a material
-        // objective. A catalyst-returning productive recipe has nonzero other keys.
-        if (!changed) return 0;
-        bound = Math.min(bound, Math.max(useful, 1));
-        if (proofs != null && proofs.hasPrefixConflicts())
-            return ExactAmounts.capped(proofs.maximumAdditional(cumulativeCounts(), actionCounts.get(recipes.get(index).id()), BigInteger.valueOf(bound)));
-        return bound;
+
+        boolean step(SequenceSummary<K> summary) {
+            // Single-recipe summaries include returned inputs even with zero delta.
+            if (ports == null) {
+                ports = summary.delta().entrySet().iterator();
+                bound = ExactAmounts.LONG_MAX;
+                useful = 1;
+                changed = false;
+            }
+            while (ports.hasNext()) {
+                budget.check();
+                var term = ports.next();
+                K key = term.getKey();
+                var current = held.getOrDefault(key, BigInteger.ZERO);
+                var required = summary.required(key);
+                if (current.compareTo(required) < 0) {
+                    bound = BigInteger.ZERO;
+                    break;
+                }
+                var delta = term.getValue();
+                changed |= delta.signum() != 0;
+                if (delta.signum() < 0) bound = SequenceSummary.batchLimit(bound, current, required, delta);
+                if (delta.signum() > 0) {
+                    var goal = goals.getOrDefault(key, BigInteger.ZERO);
+                    if (goal.compareTo(current) > 0) {
+                        long needed = goal.bitLength() <= 63 && current.bitLength() <= 63 && delta.bitLength() <= 63 ?
+                                CheckedAmounts.ceilDiv(goal.longValue() - current.longValue(), delta.longValue()) :
+                                ExactAmounts.capped(CheckedAmounts.ceilDiv(goal.subtract(current), delta));
+                        useful = Math.max(useful, needed);
+                    }
+                }
+                if (budget.yieldRequested() && ports.hasNext()) return false;
+            }
+            ports = null;
+            return true;
+        }
+
+        long result() { return changed ? Math.min(bound.longValueExact(), useful) : 0; }
     }
 
     private void set(K key, BigInteger value, boolean record) {

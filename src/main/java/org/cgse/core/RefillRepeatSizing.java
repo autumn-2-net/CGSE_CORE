@@ -45,8 +45,8 @@ final class RefillRepeatSizing<K> {
             if (required.compareTo(limit) > 0) { done = true; return true; }
             if (delta.signum() < 0) {
                 BigInteger loss = delta.negate();
-                BigInteger maximum = limit.subtract(required).divide(loss).add(BigInteger.ONE)
-                        .min(limit.subtract(suffix).divide(loss));
+                BigInteger maximum = limit.subtract(suffix).divide(loss);
+                maximum = SequenceSummary.batchLimit(maximum, limit, required, delta);
                 if (maximum.signum() <= 0) { done = true; return true; }
                 ceiling = ceiling == null ? maximum : ceiling.min(maximum);
             } else if (delta.signum() > 0 && plan.missingExact().containsKey(key)) {

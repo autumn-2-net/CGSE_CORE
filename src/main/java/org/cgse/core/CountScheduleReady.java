@@ -280,7 +280,7 @@ final class CountScheduleReady<K> implements AutoCloseable {
                 if (external.contains(key)) continue;
                 var stock = held.getOrDefault(key, BigInteger.ZERO);
                 var limit = stock.compareTo(port.getValue()) < 0 ? BigInteger.ZERO :
-                        CountSchedule.batchLimit(available, stock, port.getValue(), actions.get(id).delta(key));
+                        SequenceSummary.batchLimit(available, stock, port.getValue(), actions.get(id).delta(key));
                 if (limit.signum() == 0 || complete && limit.compareTo(available) < 0) {
                     // Only the first unpaid port can unblock this action.
                     // Recheck every port when that material arrives.

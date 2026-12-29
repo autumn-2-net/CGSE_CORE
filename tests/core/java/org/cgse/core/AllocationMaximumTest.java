@@ -7,13 +7,7 @@ import java.util.*;
 
 /** Executable batch caps against the original arbitrary-precision prefix equations. */
 public final class AllocationMaximumTest {
-    @SuppressWarnings("unchecked")
-    public static void main(String[] args) throws Exception {
-        var maximum = AllocationSearch.class.getDeclaredMethod("maximum", int.class);
-        var heldField = AllocationSearch.class.getDeclaredField("held");
-        var summariesField = AllocationSearch.class.getDeclaredField("summaries");
-        var goalsField = AllocationSearch.class.getDeclaredField("goals");
-        for (var member : List.of(maximum, heldField, summariesField, goalsField)) member.setAccessible(true);
+    public static void main(String[] args) {
         var random = new Random(2026101406L);
         var endpoints = new BigInteger[]{BigInteger.ZERO, BigInteger.ONE, BigInteger.TWO, BigInteger.valueOf(127),
                 ExactAmounts.LONG_MAX.subtract(BigInteger.ONE), ExactAmounts.LONG_MAX,
@@ -25,11 +19,11 @@ public final class AllocationMaximumTest {
             var stock = Map.of(target, sample % 4 == 0 ? Long.MAX_VALUE : (long) random.nextInt(10000));
             var seeds = Map.of(target, sample % 7 == 0 ? Long.MAX_VALUE : 0L);
             var budget = new PlanningBudget(0, 10000, 16L << 20, () -> false, System::nanoTime);
-            var search = new AllocationSearch<>(new GraphCompiler<String>(List.of()), target, amount, stock,
-                    Set.of(), seeds, false, force, Set.of(), budget, 0);
-            var held = (Map<String, BigInteger>) heldField.get(search);
-            var summaries = (List<SequenceSummary<String>>) summariesField.get(search);
-            var goals = (Map<String, BigInteger>) goalsField.get(search);
+            var held = new LinkedHashMap<String, BigInteger>();
+            var goals = Map.of(target, BigInteger.valueOf(seeds.get(target)).add(BigInteger.valueOf(amount)));
+            var effective = Map.of(target, BigInteger.valueOf(amount).add(BigInteger.valueOf(
+                    force ? Math.max(stock.get(target), seeds.get(target)) : seeds.get(target))));
+            var lots = new AllocationSearch.LotLimit<>(held, effective, budget);
             long in = sample % 9 == 0 ? Long.MAX_VALUE : 1 + random.nextInt(100);
             long out = sample % 11 == 0 ? Long.MAX_VALUE : 1 + random.nextInt(100);
             var slots = List.of(new GraphRecipe.Slot<>("input", in), new GraphRecipe.Slot<>("catalyst", 1));
@@ -40,7 +34,6 @@ public final class AllocationMaximumTest {
             if (sample % 13 == 0) { outputs.remove("output"); outputs.put("input", in); }
             var recipe = new GraphRecipe<>("r", "r", slots, outputs);
             var summary = SequenceSummary.recipe(recipe);
-            summaries.add(summary);
             for (String key : List.of("input", "output", "catalyst")) held.put(key, endpoints[random.nextInt(endpoints.length)]);
             // Include exact funding boundaries, self-returning inputs and stock
             // above long range after earlier hypothetical byproduct production.
@@ -49,7 +42,8 @@ public final class AllocationMaximumTest {
             var keys = new ArrayList<>(summary.keys());
             check(keys.equals(new ArrayList<>(summary.delta().keySet())), "Recipe support ordering differs");
             long before = budget.nodes();
-            long actual = (long) maximum.invoke(search, 0);
+            while (!lots.step(summary)) {}
+            long actual = lots.result();
             var expected = reference(summary, held, goals, stock, target, amount, force);
             check(actual == expected[0], "Batch cap differs at sample " + sample + ": " + actual + " != " + expected[0]);
             check(budget.nodes() - before == expected[1], "Resource scan work changed");

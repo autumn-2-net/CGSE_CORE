@@ -67,6 +67,20 @@ public record SequenceSummary<K>(Map<K, BigInteger> required, Map<K, BigInteger>
         return owned(required, delta, peak);
     }
 
+    /** Given a paid first run, later runs need only cover the net loss. */
+    static BigInteger batchLimit(BigInteger maximum, BigInteger stock, BigInteger required, BigInteger change) {
+        if (change.signum() >= 0 || maximum.compareTo(BigInteger.ONE) <= 0) return maximum;
+        // Callers have checked stock >= required. A positive first debit
+        // leaves room for the final +1, even at Long.MAX_VALUE.
+        if (required.signum() > 0 && stock.bitLength() <= 63 && change.bitLength() <= 63) {
+            long spent = -change.longValue();
+            if (spent <= 0) return BigInteger.ONE; // abs(Long.MIN_VALUE) exceeds this stock
+            long count = 1L + (stock.longValue() - required.longValue()) / spent;
+            return maximum.bitLength() <= 63 && maximum.longValue() <= count ? maximum : BigInteger.valueOf(count);
+        }
+        return maximum.min(stock.subtract(required).divide(change.negate()).add(BigInteger.ONE));
+    }
+
     public SequenceSummary<K> then(SequenceSummary<K> next) {
         Map<K, BigInteger> need = new LinkedHashMap<>(), change = new LinkedHashMap<>(), maximum = new LinkedHashMap<>();
         Set<K> keys = keys();
