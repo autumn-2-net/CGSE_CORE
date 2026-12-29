@@ -49,7 +49,7 @@ final class BackwardCoverability<K> implements AutoCloseable {
     private final boolean witnessOnly;
     private long work, stepStarted;
     private Node active;
-    private boolean retain, rejected, singlePending;
+    private boolean retain, rejected, singlePending, promoted;
     private BiPredicate<? super K, BigInteger> restricted;
     private int currentRisk;
     private int cursor, verifyNode, verifyRecipe;
@@ -95,7 +95,7 @@ final class BackwardCoverability<K> implements AutoCloseable {
         actions.addAll(macros);
         for (var recipe : recipes) actions.add(new Action<>(new PlanStep.Batch(recipe.id(), 1), SequenceSummary.recipe(recipe)));
         try {
-            remember(new Node(goal, null, null, 0, 0));
+            remember(new Node(goal, null, null, 0, 0), false);
         } catch (NoMemory limit) {
             finish(Result.UNKNOWN);
         } catch (PlanningBudget.Exhausted | java.util.concurrent.CancellationException failure) {
@@ -269,6 +269,7 @@ final class BackwardCoverability<K> implements AutoCloseable {
                     return false;
                 }
                 expanded++;
+                promoted = false;
                 cursor = 0;
             }
             if (cursor == actions.size()) {
@@ -288,8 +289,7 @@ final class BackwardCoverability<K> implements AutoCloseable {
             }
             if (times.compareTo(BigInteger.ONE) > 0) {
                 var repeated = action.summary().repeat(times);
-                remember(new Node(predecessor(active.required(), repeated), active,
-                        PlanStep.repeat(action.program(), times), active.depth() + 1, currentRisk));
+                predecessor(repeated, PlanStep.repeat(action.program(), times));
                 if (result != null) {
                     singlePending = retain;
                     return true;
@@ -302,8 +302,7 @@ final class BackwardCoverability<K> implements AutoCloseable {
     }
 
     private boolean single(Action<K> action) {
-        remember(new Node(predecessor(active.required(), action.summary()), active,
-                action.program(), active.depth() + 1, currentRisk));
+        predecessor(action.summary(), action.program());
         return result != null;
     }
 
@@ -340,14 +339,21 @@ final class BackwardCoverability<K> implements AutoCloseable {
         startupDone = true;
     }
 
-    private List<BigInteger> predecessor(List<BigInteger> after, SequenceSummary<K> action) {
-        List<BigInteger> before = new ArrayList<>();
+    private void predecessor(SequenceSummary<K> action, PlanStep edge) {
+        var after = active.required();
+        var before = new ArrayList<BigInteger>(keys.size());
+        int fewer = 0;
         for (int k = 0; k < keys.size(); k++) {
             charge();
             K key = keys.get(k);
-            before.add(action.required(key).max(after.get(k).subtract(action.delta(key))));
+            var need = action.required(key).max(after.get(k).subtract(action.delta(key)));
+            before.add(need);
+            if (!promoted && !need.equals(after.get(k))) {
+                if (after.get(k).compareTo(initial.get(k)) > 0) fewer++;
+                if (need.compareTo(initial.get(k)) > 0) fewer--;
+            }
         }
-        return List.copyOf(before);
+        remember(new Node(List.copyOf(before), active, edge, active.depth() + 1, currentRisk), fewer > 0);
     }
 
     private boolean verifyStep() {
@@ -400,7 +406,7 @@ final class BackwardCoverability<K> implements AutoCloseable {
         memory += bytes;
     }
 
-    private void remember(Node node) {
+    private void remember(Node node, boolean nearer) {
         for (Node old : basis) if (subsumes(old, node)) return;
         // A terminal predecessor needs no new antichain entry or sibling.
         // The caller still checks bindings, stock and the full physical word.
@@ -417,7 +423,13 @@ final class BackwardCoverability<K> implements AutoCloseable {
         reserveNode();
         basis.removeIf(old -> subsumes(node, old));
         basis.add(node);
-        pending.addLast(node);
+        // Independent deficits otherwise enumerate every subset before one
+        // complete prefix. Follow the first strict decrease in missing
+        // coordinates and retain every sibling in discovery order.
+        if (nearer) {
+            pending.addFirst(node);
+            promoted = true;
+        } else pending.addLast(node);
     }
 
     private boolean leq(List<BigInteger> left, List<BigInteger> right) {

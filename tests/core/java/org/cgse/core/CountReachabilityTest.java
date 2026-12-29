@@ -16,6 +16,7 @@ public final class CountReachabilityTest {
         scopesAndLimits();
         constructorCancellation();
         startupBoxBoundary();
+        independentPredecessors();
         rootHandoff();
         System.out.println("Count reachability: 600 exact BFS cases, proof replay, root handoff, stock changes, external/read/configuration arcs, cutoffs and cancellation passed");
     }
@@ -115,6 +116,44 @@ public final class CountReachabilityTest {
             }
         }
         check(budget.reservedBytes() == 0, "portfolio leaked");
+    }
+
+    private static void independentPredecessors() {
+        // The first way to make x needs the only token that can make y.
+        // A shorter deficit list says nothing about executable prefixes.
+        var first = recipe("first", Map.of("a", 1L), Map.of("x", 1L));
+        var other = recipe("other", Map.of("b", 1L), Map.of("x", 1L));
+        var last = recipe("last", Map.of("a", 1L), Map.of("y", 1L));
+        var goals = Map.of("a", BigInteger.ZERO, "b", BigInteger.ZERO, "x", BigInteger.ONE, "y", BigInteger.ONE);
+        for (var recipes : List.of(List.of(first, other, last), List.of(last, other, first))) {
+            for (long extra : List.of(0L, 1L)) {
+                var stock = Map.of("a", 1L, "b", extra);
+                portfolio(recipes, stock, goals, bfs(recipes, stock, goals));
+            }
+        }
+
+        // Sixteen independent deficits have a linear witness in either order.
+        var recipes = new ArrayList<GraphRecipe<String>>();
+        var stock = new LinkedHashMap<String, Long>();
+        var target = new LinkedHashMap<String, BigInteger>();
+        for (int i = 0; i < 16; i++) {
+            recipes.add(recipe("step" + i, Map.of("a" + i, 1L), Map.of("x" + i, 1L)));
+            stock.put("a" + i, 1L);
+            target.put("a" + i, BigInteger.ZERO);
+            target.put("x" + i, BigInteger.ONE);
+        }
+        var initial = new LinkedHashMap<String, BigInteger>();
+        stock.forEach((key, value) -> initial.put(key, BigInteger.valueOf(value)));
+        for (int order = 0; order < 2; order++) {
+            Collections.reverse(recipes);
+            var budget = new PlanningBudget(0, 1_000_000, 32L << 20, () -> false, System::nanoTime);
+            try (var search = new BackwardCoverability<>(recipes, initial, target, Set.of(), List.of(), budget, true)) {
+                while (!search.step()) {}
+                check(search.result() == BackwardCoverability.Result.WITNESS, "independent prefix lost");
+                verifyWord(recipes, stock, target, search.witness());
+            }
+            check(budget.reservedBytes() == 0, "independent frontier leaked");
+        }
     }
 
     private static void startupBoxBoundary() {
