@@ -61,7 +61,7 @@ public final class SeedEntryRepairTest {
     private static List<GraphSeedEntries.Entry<String>> scan(GraphCompiler<String> compiler, GraphCompiler.Compiled<String> graph,
             Set<String> missing, Map<String, Long> stock, Set<String> external, Set<String> excluded, Map<String, Set<String>> tried) {
         var budget = budget();
-        try (var entries = new GraphSeedEntries<>(compiler, graph, missing, stock, external, excluded, tried, budget, 16_384)) {
+        try (var entries = new GraphSeedEntries<>(compiler, graph, missing, stock, external, excluded, tried, budget)) {
             while (!entries.step()) {}
             return List.copyOf(entries.entries());
         } finally { check(budget.reservedBytes() == 0, "Entry scan leaked"); }
@@ -141,7 +141,7 @@ public final class SeedEntryRepairTest {
             for (boolean migrate : new boolean[] { false, true }) {
                 var budget = budget();
                 try (var scan = new GraphSeedEntries<>(compiler, graph, Set.of("A"), Map.of("ore", 1000L),
-                        Set.of(), Set.of(), Map.of(), budget, 16_384)) {
+                        Set.of(), Set.of(), Map.of(), budget)) {
                     boolean complete;
                     do {
                         long before = budget.searchWork();
@@ -161,22 +161,25 @@ public final class SeedEntryRepairTest {
         var compiler = compiler(0, 17);
         var graph = compile(compiler);
         for (long memory : new long[] { 1, 1024, 1200, 4096 }) {
-            for (long allowance : new long[] { 0, 1, 8, 32, 16_384 }) {
-                var budget = new PlanningBudget(0, 100_000, memory, () -> false, System::nanoTime);
+            for (long allowance : new long[] { 1, 8, 32, 16_384 }) {
+                var budget = new PlanningBudget(0, allowance, memory, () -> false, System::nanoTime);
                 try (var scan = new GraphSeedEntries<>(compiler, graph, Set.of("A"), Map.of("ore", 1000L),
-                        Set.of(), Set.of(), Map.of(), budget, allowance)) {
+                        Set.of(), Set.of(), Map.of(), budget)) {
                     while (!scan.step()) {}
-                    check(budget.searchWork() <= allowance, "Local scan allowance overflowed");
+                    check(budget.searchWork() <= allowance, "Scan exceeded request");
                     for (var entry : scan.entries()) check(entry.recipe().id().equals("funded"), "Partial scan manufactured an entry");
                     check(budget.failureDetail().isEmpty(), "Optional admission left a terminal failure");
+                } catch (PlanningBudget.Exhausted exhausted) {
+                    check(exhausted.limit() == PlanningBudget.Limit.SEARCH_LIMIT && budget.remainingWork() == 0,
+                            "Entry scan failed before reaching the request limit");
                 }
-                check(budget.reservedBytes() == 0, "Memory/local quota cutoff leaked");
+                check(budget.reservedBytes() == 0, "Stopped entry scan leaked");
             }
         }
         for (int stop = 0; stop < 70; stop++) {
             var budget = budget();
             var scan = new GraphSeedEntries<>(compiler, graph, Set.of("A"), Map.of("ore", 1000L),
-                    Set.of(), Set.of(), Map.of(), budget, 16_384);
+                    Set.of(), Set.of(), Map.of(), budget);
             for (int i = 0; i < stop && !scan.step(); i++) {}
             budget.cancel();
             try {

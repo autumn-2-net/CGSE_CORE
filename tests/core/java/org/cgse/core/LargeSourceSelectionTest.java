@@ -62,20 +62,35 @@ public final class LargeSourceSelectionTest {
         var compiler = new GraphCompiler<>(recipes);
         var budget = budget();
         try (var ranking = GraphSourceRanking.createLocal(compiler, Map.of("ore", 1L), Set.of(), "T", true, budget)) {
-            var partial = ranking.choose("T", true, 2, false, Set.of(), Set.of(), 8);
-            check(partial != null && partial.recipe().id().equals("good"), "Scan cutoff discarded the funded prefix");
+            while (!ranking.step()) {}
             for (boolean byCost : new boolean[]{false, true}) for (boolean batch : new boolean[]{false, true}) {
-                var order = batch ? ranking.sources("T", 2, 8192) : ranking.sources("T", byCost, 8192);
                 for (Set<String> excluded : List.of(Set.<String>of(), Set.of("missing"))) {
-                    var choice = ranking.choose("T", byCost, 2, batch, excluded, Set.of("good"), 8192);
-                    var expected = order.stream().filter(r -> !excluded.contains(r.id()) && !r.id().equals("good")).findFirst().orElseThrow();
-                    check(choice.recipe() == expected, "Selection changed stable source priority");
-                    var selectable = recipes.stream().filter(r -> !excluded.contains(r.id())).toList();
-                    check(selectable.get(choice.ordinal()) == expected, "Filtered producer ordinal changed");
+                    for (Set<String> tried : List.of(Set.<String>of(), Set.of("good"))) {
+                        var selectable = recipes.stream().filter(recipe -> !excluded.contains(recipe.id())).toList();
+                        try (var assignment = new GraphSourceAssignment<>(compiler, "T", 2, Map.of("ore", 1L),
+                                Set.of(), Map.of(), key -> key.equals("ore"), excluded, Map.of("T", tried),
+                                Map.of(), true, byCost, batch, budget)) {
+                            long visits = 0;
+                            while (!assignment.step(ranking)) {
+                                check(assignment.result() == null, "Published a prefix before completing the source walk");
+                                if (++visits == 8) budget.charge(8_192);
+                            }
+                            var found = selectable.get(assignment.result().getOrDefault("T", 0));
+                            check(found.id().equals(tried.isEmpty() ? "good" : "tie"), "Filtered producer ordinal changed");
+                        }
+                    }
                 }
             }
         }
         check(budget.reservedBytes() == 0, "Selection leaked");
+    }
+
+    static <K> GraphSourceIndex<K> prepareIndex(GraphCompiler<K> compiler, PlanningBudget budget) {
+        try (var builder = new GraphSourceIndex.Builder<>(compiler.catalog(), budget)) {
+            while (!builder.step()) {}
+            if (builder.result() != null) compiler.rememberSourceIndex(builder.result());
+            return builder.result();
+        }
     }
 
     private static void check(boolean value, String message) { if (!value) throw new AssertionError(message); }

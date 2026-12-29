@@ -28,7 +28,7 @@ public final class HistoricalCompilerReuseTest {
   }
   for(int seed=0;seed<512;seed++){
    Random rnd=new Random(9981+seed);var rs=new ArrayList<GraphRecipe<String>>();for(int i=0;i<16;i++)rs.add(recipe("r"+i,Map.of("p"+rnd.nextInt(6),1L+rnd.nextInt(5)),Map.of("p"+rnd.nextInt(6),1L+rnd.nextInt(7))));
-   var cached=new GraphCompiler<>(rs);var b=budget();if(GraphSourceIndex.create(cached,b,100_000)==null)throw new AssertionError("index missing");
+   var cached=new GraphCompiler<>(rs);var b=budget();if(LargeSourceSelectionTest.prepareIndex(cached, b)==null)throw new AssertionError("index missing");
    for(int trial=0;trial<8;trial++){
     var stock=new HashMap<String,Long>();for(int k=0;k<6;k++)stock.put("p"+k,(long)rnd.nextInt(7));Set<String> external=trial%2==0?Set.of("p1"):Set.of();Set<String> excluded=trial%3==0?Set.of("r2","r7"):Set.of();
     try(var cold=new MissingStockAnalysis<>(new GraphCompiler<>(rs),"p5",stock,external,Set.of("p3"),excluded,true,b);var warm=new MissingStockAnalysis<>(cached,"p5",stock,external,Set.of("p3"),excluded,true,b)){

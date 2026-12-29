@@ -80,8 +80,10 @@ public final class HistoricalCompilerFusionTest {
         var growth=recipe("unfunded_growth",Map.of("A",3L),Map.of("A",4L));
         var c=new GraphCompiler<>(List.of(bad,good,growth));var b=budget(10_000_000);
         try(var rank=GraphSourceRanking.createQuantitative(c,Map.of("A",1L,"B",1L),Set.of(),"T",true,b)) {
-            require(rank.sources("T",false).get(0)==good,"presence mistaken for full batch");
-            require(rank.sources("T",false).size()==2,"ranking deleted provider");
+            while (!rank.step()) {}
+            require(rank.score("T",good,false,1,false).compareTo(rank.score("T",bad,false,1,false)) < 0,
+                    "presence mistaken for full batch");
+            require(c.producers("T").size()==2,"ranking deleted provider");
         }
         require(b.reservedBytes()==0,"ranking leak");
         System.out.println("quantity-aware source ranking retains all alternatives passed");

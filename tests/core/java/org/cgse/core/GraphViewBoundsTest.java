@@ -32,10 +32,9 @@ public final class GraphViewBoundsTest {
     private static boolean blocked(GraphCompiler.Compiled<String> graph, long amount, Map<String, Long> stock,
                                    Map<String, Long> seeds, Set<String> external, boolean force) {
         var budget = budget(64L << 20);
-        try (var bounds = GraphViewBounds.create(graph, "target", amount, stock, seeds, external, force, budget, 4096)) {
+        try (var bounds = GraphViewBounds.create(graph, "target", amount, stock, seeds, external, force, budget)) {
             check(bounds != null, "Small selected graph refused admission");
             while (!bounds.step()) {}
-            check(budget.searchWork() < 8192, "Necessary precheck escaped its bounded trial");
             return bounds.blocked();
         } finally { check(budget.reservedBytes() == 0, "Necessary check leaked"); }
     }
@@ -45,6 +44,7 @@ public final class GraphViewBoundsTest {
         productionAndConfiguration();
         literalWitnesses();
         lifecycle();
+        wideChain();
         threadedCutoff();
         System.out.println("GraphViewBoundsTest: witnesses=" + witnesses + "; assertions=" + checks);
     }
@@ -139,7 +139,7 @@ public final class GraphViewBoundsTest {
         for (long bytes : new long[] {1, 512, 2048, 4096, 16384, 1L << 20}) {
             var budget = budget(bytes);
             budget.failureDetail("keep previous diagnostic");
-            try (var bounds = GraphViewBounds.create(graph, "target", 8, stock, Map.of(), Set.of(), true, budget, 4096)) {
+            try (var bounds = GraphViewBounds.create(graph, "target", 8, stock, Map.of(), Set.of(), true, budget)) {
                 if (bounds != null) { while (!bounds.step()) {} check(!bounds.blocked(), "Memory refusal became contradiction"); }
             }
             check(budget.reservedBytes() == 0 && budget.peakBytes() <= bytes, "Memory admission/release unbalanced");
@@ -149,13 +149,13 @@ public final class GraphViewBoundsTest {
             int at = stop;
             var calls = new AtomicInteger();
             var budget = new PlanningBudget(0, 4_000_000, 64L << 20, () -> calls.incrementAndGet() >= at, System::nanoTime);
-            try (var bounds = GraphViewBounds.create(graph, "target", 8, stock, Map.of(), Set.of(), true, budget, 4096)) {
+            try (var bounds = GraphViewBounds.create(graph, "target", 8, stock, Map.of(), Set.of(), true, budget)) {
                 if (bounds != null) while (!bounds.step()) {}
             } catch (CancellationException expected) { /* A cancelled check has no negative result. */ }
             check(budget.reservedBytes() == 0, "Cancellation leaked at " + stop);
         }
         var budget = budget(64L << 20);
-        try (var bounds = GraphViewBounds.create(graph, "target", 8, stock, Map.of(), Set.of(), true, budget, 4096)) {
+        try (var bounds = GraphViewBounds.create(graph, "target", 8, stock, Map.of(), Set.of(), true, budget)) {
             check(bounds != null, "Lifecycle fixture not admitted");
             budget.charge(budget.remainingWork());
             try { bounds.step(); throw new AssertionError("Exhausted parent budget continued"); }
@@ -164,9 +164,16 @@ public final class GraphViewBoundsTest {
         check(budget.reservedBytes() == 0, "Parent exhaustion leaked");
     }
 
+    private static void wideChain() {
+        var chain = new ArrayList<GraphRecipe<String>>();
+        for (int i = 0; i < 160; i++) chain.add(recipe("chain" + i, Map.of("k" + i, 1L),
+                Map.of(i == 159 ? "target" : "k" + (i + 1), 1L)));
+        var graph = compile(chain);
+        check(!blocked(graph, 2, Map.of("k0", 2L), Map.of(), Set.of(), true), "Funded wide view was blocked");
+        check(blocked(graph, 2, Map.of("k0", 1L), Map.of(), Set.of(), true), "Missing root was not propagated");
+    }
+
     private static void threadedCutoff() throws Exception {
-        // x >= 1, y >= x, 999 x >= 1000 y. CountLowerCycle can now
-        // certify this contradiction well before the local cutoff.
         threadedBounds(true);
         threadedBounds(false);
     }
@@ -175,24 +182,28 @@ public final class GraphViewBoundsTest {
         // The second instance has 1000 y >= 999 x, 1000 x >= 1001 y.
         // The integer pair (1000,999) is feasible for the relaxation but
         // naive rounding advances one unit at a time. Alternating workers
-        // must not renew the local allowance or turn it into a proof.
+        // must retain the exact work and decision of a single uninterrupted traversal.
         var graph = compile(List.of(
                 recipe("a", Map.of("a", lossy ? 1000L : 999L), Map.of("b", lossy ? 999L : 1000L, "target", 1L)),
                 recipe("b", Map.of("b", lossy ? 1000L : 1001L), Map.of("a", 1000L))));
         var budget = budget(64L << 20);
+        long service;
+        var control = budget(64L << 20);
+        try (var bounds = GraphViewBounds.create(graph, "target", 1, Map.of(), Map.of(), Set.of(), false, control)) {
+            while (!bounds.step()) {}
+            check(bounds.blocked() == lossy, "Contradiction does not match the model");
+            service = control.searchWork();
+        }
+        check(control.reservedBytes() == 0, "Control leaked");
         var first = Executors.newSingleThreadExecutor();
         var second = Executors.newSingleThreadExecutor();
-        try (var bounds = GraphViewBounds.create(graph, "target", 1, Map.of(), Map.of(), Set.of(), false, budget, 1024)) {
+        try (var bounds = GraphViewBounds.create(graph, "target", 1, Map.of(), Map.of(), Set.of(), false, budget)) {
             check(bounds != null, "Feedback cutoff fixture not admitted");
             int steps = 0;
             while (!(++steps % 2 == 0 ? first : second).submit(bounds::step).get())
-                check(steps < 1000, "A resumed precheck renewed its allowance");
-            if (lossy) {
-                check(bounds.blocked() && budget.searchWork() < 1024, "Missed lossy-cycle certificate");
-            } else {
-                check(!bounds.blocked(), "Local cutoff became contradiction");
-                check(budget.searchWork() >= 1024 && budget.searchWork() < 1100, "Precheck did not retain work across workers");
-            }
+                check(budget.searchWork() <= service, "Migrated worker restarted propagation");
+            check(bounds.blocked() == lossy && budget.searchWork() == service,
+                    "Migrated propagation changed the conclusion or the work");
         } finally { first.shutdownNow(); second.shutdownNow(); }
         check(budget.reservedBytes() == 0, "Migrated continuation leaked");
     }

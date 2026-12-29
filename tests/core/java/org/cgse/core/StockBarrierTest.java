@@ -38,7 +38,7 @@ public final class StockBarrierTest {
             var c = new GraphCompiler<>(List.of(source,other,out));
             if (mode == 1) {
                 var b=budget();
-                check(GraphSourceIndex.create(c,b,100000L)!=null,"source index");
+                check(LargeSourceSelectionTest.prepareIndex(c, b)!=null,"source index");
                 check(b.reservedBytes()==0,"source leak");
             }
             if (mode == 2) {

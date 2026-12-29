@@ -252,7 +252,7 @@ public final class SeedScopeTest {
         var p = before(old, 1, old.inputs(), old.inputs(), Map.of());
         var compiler = new GraphCompiler<>(List.of(old, off));
         var b = new PlanningBudget(0, 2_000_000, () -> false);
-        if (mode == 1 && GraphSourceIndex.create(compiler, b, 10000) == null)
+        if (mode == 1 && LargeSourceSelectionTest.prepareIndex(compiler, b) == null)
             throw new AssertionError("Missing consumer index");
         if (mode == 2) {
             try (var builder = new GraphCatalogIndex.Builder<>(compiler.catalog(), b)) {
