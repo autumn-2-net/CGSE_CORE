@@ -3,7 +3,6 @@
 
 package org.cgse.core;
 
-import java.lang.reflect.*;
 import java.math.BigInteger;
 import java.util.*;
 import java.util.concurrent.*;
@@ -32,26 +31,23 @@ public final class CountPackingPriceReuseTest {
         }
         var budget = budget(() -> false);
         var worker = Executors.newSingleThreadExecutor();
-        try (var search = CountPackingLpSearch.create(rows, bounds, budget)) {
-            check(search != null, "Certificate fixture declined");
-            Object frame = ((Object[]) get(search, "frames"))[0];
-            Method possible = CountPackingLpSearch.class.getDeclaredMethod("possible", frame.getClass());
-            possible.setAccessible(true);
+        try (var model = CountPackingLpProjection.create(rows, bounds, budget)) {
+            check(model != null, "Certificate fixture declined");
             long[] weights = new long[m];
             for (int round = 0; round < 4; round++) {
                 // The last price changes while every preceding coordinate
                 // stays equal. Returning to an earlier vector must also rebuild.
                 weights[m - 1] = round == 3 ? 0 : round * 65536L;
-                prices(search, frame, weights);
-                long builds = (long) get(search, "priceBuilds");
-                long reused = (long) get(search, "priceReuses");
+                double[] cost = prices(model, weights);
+                long builds = model.priceBuilds, reused = model.priceReuses;
                 for (int box = 0; box < 32; box++) {
                     long fixed = random.nextInt(1 << n), ones = random.nextInt(1 << n) & fixed;
-                    set(frame, "fixed", fixed); set(frame, "ones", ones);
-                    boolean actual = box % 7 == 0 ?
-                            worker.submit(() -> (boolean) possible.invoke(search, frame)).get() :
-                            (boolean) possible.invoke(search, frame);
-                    long nextFixed = (long) get(frame, "fixed"), nextOnes = (long) get(frame, "ones");
+                    var result = box % 7 == 0 ?
+                            worker.submit(() -> model.tighten(cost, fixed, ones)).get() :
+                            model.tighten(cost, fixed, ones);
+                    boolean actual = result != null;
+                    long nextFixed = actual ? result.fixed() : fixed;
+                    long nextOnes = actual ? result.ones() : ones;
                     var rhs = BigInteger.ZERO;
                     for (int r = 0; r < m; r++)
                         rhs = rhs.add(BigInteger.valueOf(weights[r]).multiply(BigInteger.valueOf(bounds[r])));
@@ -77,23 +73,26 @@ public final class CountPackingPriceReuseTest {
                         else if (reduced[j].compareTo(gap.negate()) < 0) expectedFixed |= 1L << j;
                     }
                     check(nextFixed == expectedFixed && nextOnes == expectedOnes, "Reused stale fixed literals");
-                    check((long) get(search, "priceBuilds") == builds + 1, "Incomplete key or repeated certificate construction");
-                    check((long) get(search, "priceReuses") == reused + box, "Identical prices were not reused");
+                    check(model.priceBuilds == builds + 1, "Incomplete key or repeated certificate construction");
+                    check(model.priceReuses == reused + box, "Identical prices were not reused");
                     for (long mask = 0; mask < 1L << n; mask++) if ((mask & fixed) == ones && fits(rows, bounds, mask))
                         check(actual && (mask & nextFixed) == nextOnes, "Certificate removed a feasible original assignment");
                 }
             }
-            check(((int) get(search, "certificate") == 2) == (scale > 1), "Wrong cached arithmetic width");
+            check((model.wideBounds > 0) == (scale > 1), "Wrong cached arithmetic width");
             // Non-finite proposed prices normalize to zero, including after a
             // fully built nonzero certificate. No former weight may survive.
-            var cost = ((CountPackingTableau) frame).cost;
+            var zeros = new double[n + m];
+            var baseline = model.tighten(zeros, 0, 0);
             for (double value : new double[] {Double.NaN, Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY}) {
-                weights[m - 1] = 65536; prices(search, frame, weights);
-                possible.invoke(search, frame);
+                weights[m - 1] = 65536;
+                double[] cost = prices(model, weights);
+                model.tighten(cost, 0, 0);
                 cost[n + m - 1] = value;
-                set(frame, "fixed", 0L); set(frame, "ones", 0L);
-                possible.invoke(search, frame);
-                check(Arrays.stream((long[]) get(search, "priceWeights")).allMatch(x -> x == 0), "Bad price retained old products");
+                var filtered = model.tighten(cost, 0, 0);
+                long paid = model.priceBuilds;
+                check(Objects.equals(filtered, baseline) && Objects.equals(model.tighten(zeros, 0, 0), baseline)
+                        && model.priceBuilds == paid, "Nonfinite hint retained nonzero products");
             }
         } finally { worker.shutdownNow(); }
         check(budget.reservedBytes() == 0, "Certificate cache leaked");
@@ -105,33 +104,38 @@ public final class CountPackingPriceReuseTest {
         for (int r = 0; r <= m; r++) { Arrays.fill(rows[r], r == m ? -scale : scale); bounds[r] = (r == m ? -1 : 1) * n * scale / 2; }
         var calls = new AtomicInteger(Integer.MIN_VALUE);
         var budget = budget(() -> calls.incrementAndGet() > 8);
-        try (var search = CountPackingLpSearch.create(rows, bounds, budget)) {
-            Object frame = ((Object[]) get(search, "frames"))[0];
-            Method possible = CountPackingLpSearch.class.getDeclaredMethod("possible", frame.getClass());
-            possible.setAccessible(true);
-            long[] weights = {0, 0, 0, 0}; prices(search, frame, weights);
-            possible.invoke(search, frame);
-            check((int) get(search, "certificate") != 0, "Missing first certificate");
-            weights[m - 1] = 65536; prices(search, frame, weights);
+        try (var model = CountPackingLpProjection.create(rows, bounds, budget)) {
+            long[] weights = {0, 0, 0, 0};
+            var root = model.frame(0);
+            var cold = root.point.clone();
+            var first = model.tighten(prices(model, weights), 0, 0);
+            check(first != null && model.priceBuilds == 1, "Missing first certificate");
+            weights[m - 1] = 65536;
+            var cost = prices(model, weights);
             if (cancel) calls.set(0);
             else budget.charge(budget.remainingWork() - 8);
             try {
-                possible.invoke(search, frame);
+                model.tighten(cost, 0, 0);
                 throw new AssertionError("Certificate rebuild ignored interruption");
-            } catch (InvocationTargetException failure) {
-                check(cancel ? failure.getCause() instanceof CancellationException :
-                        failure.getCause() instanceof PlanningBudget.Exhausted, "Wrong interruption");
+            } catch (CancellationException error) { check(cancel, "Unexpected cancellation"); }
+            catch (PlanningBudget.Exhausted error) { check(!cancel, "Unexpected budget failure"); }
+            check(model.priceBuilds == 1 && model.priceReuses == 0, "Published incomplete certificate");
+            check(root.fixed == 0 && Arrays.equals(cold, root.point), "Interrupted price mutated the basis");
+            if (cancel) {
+                calls.set(Integer.MIN_VALUE);
+                var second = model.tighten(cost, 0, 0);
+                check(second != null && model.priceBuilds == 2 && model.priceReuses == 0,
+                        "Resumed with an incomplete price product");
             }
-            check((int) get(search, "certificate") == 0, "Published incomplete certificate");
-            check(!search.feasible(), "Interrupted certificate became a witness");
         }
         check(budget.reservedBytes() == 0, "Interrupted certificate leaked");
     }
 
-    private static void prices(Object search, Object frame, long[] weights) throws Exception {
-        double[] scales = (double[]) get(search, "scales"), cost = ((CountPackingTableau) frame).cost;
-        int n = (int) get(search, "n"); double objective = (double) get(search, "objectiveScale");
-        for (int r = 0; r < weights.length; r++) cost[n + r] = -(weights[r] / 65536.0) * scales[r] / objective;
+    private static double[] prices(CountPackingLpProjection model, long[] weights) {
+        double[] cost = new double[model.total];
+        for (int r = 0; r < weights.length; r++)
+            cost[model.n + r] = -(weights[r] / 65536.0) * model.scales[r] / model.objectiveScale;
+        return cost;
     }
     private static boolean fits(long[][] rows, long[] bounds, long mask) {
         for (int r = 0; r < rows.length; r++) {
@@ -144,10 +148,5 @@ public final class CountPackingPriceReuseTest {
     private static PlanningBudget budget(java.util.function.BooleanSupplier cancelled) {
         return new PlanningBudget(0, 40_000_000, 64L << 20, cancelled, System::nanoTime);
     }
-    private static Field field(Object object, String name) throws Exception {
-        var field = object.getClass().getDeclaredField(name); field.setAccessible(true); return field;
-    }
-    private static Object get(Object object, String name) throws Exception { return field(object, name).get(object); }
-    private static void set(Object object, String name, Object value) throws Exception { field(object, name).set(object, value); }
     private static void check(boolean value, String message) { checks++; if (!value) throw new AssertionError(message); }
 }

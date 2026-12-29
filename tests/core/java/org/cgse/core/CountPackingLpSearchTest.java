@@ -4,7 +4,6 @@
 package org.cgse.core;
 
 import java.math.BigInteger;
-import java.lang.reflect.Field;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -44,23 +43,19 @@ public final class CountPackingLpSearchTest {
                 // box rejection and every simultaneous fixing against original
                 // assignments, without trusting LP optimality or its point.
                 var budget = budget(40_000_000, 64L << 20, () -> false);
-                try (var search = CountPackingLpSearch.create(a, b, budget)) {
-                    check(search != null, "Small exact domain declined");
-                    var frame = ((Object[]) get(search, "frames"))[0];
-                    var cost = ((CountPackingTableau) frame).cost;
-                    var scales = (double[]) get(search, "scales");
-                    double objective = (double) get(search, "objectiveScale");
-                    var possible = CountPackingLpSearch.class.getDeclaredMethod("possible", frame.getClass());
-                    possible.setAccessible(true);
+                try (var model = CountPackingLpProjection.create(a, b, budget)) {
+                    check(model != null, "Small exact domain declined");
+                    var cost = new double[n + m];
                     for (int box = 0; box < 8; box++) {
                         long fixed = random.nextInt(1 << n), ones = random.nextInt(1 << n) & fixed;
-                        set(frame, "fixed", fixed); set(frame, "ones", ones);
                         for (int r = 0; r < m; r++) {
                             double price = box == 0 ? Double.NaN : box == 1 ? Double.POSITIVE_INFINITY : random.nextInt(9) / 2.0;
-                            cost[n + r] = -price * scales[r] / objective;
+                            cost[n + r] = -price * model.scales[r] / model.objectiveScale;
                         }
-                        boolean admitted = (boolean) possible.invoke(search, frame);
-                        long nextFixed = (long) get(frame, "fixed"), nextOnes = (long) get(frame, "ones");
+                        var result = model.tighten(cost, fixed, ones);
+                        boolean admitted = result != null;
+                        long nextFixed = admitted ? result.fixed() : fixed;
+                        long nextOnes = admitted ? result.ones() : ones;
                         check((nextFixed & fixed) == fixed && (nextOnes & fixed) == ones,
                                 "Certificate changed an inherited box");
                         check((nextOnes & ~nextFixed) == 0, "Certificate fixed a value outside its box");
@@ -80,6 +75,7 @@ public final class CountPackingLpSearchTest {
             cycling();
             memory();
             pricedBoundaries();
+            interruptedFixing();
             boundaries(worker);
             scope();
             lifecycle();
@@ -114,28 +110,38 @@ public final class CountPackingLpSearchTest {
         Arrays.fill(a[1], -1);
         var budget = budget(40_000_000, 64L << 20, () -> false);
         int reused = 0;
-        try (var search = CountPackingLpSearch.create(a, b, budget)) {
-            var frames = (CountPackingTableau[]) get(search, "frames");
-            var retained = new CountPackingTableau[n + 1];
-            while (!search.step()) {
-                int depth = (int) get(search, "depth");
-                if (depth <= 0) continue;
-                var frame = frames[depth];
-                if (retained[depth] == null) retained[depth] = frame;
-                else check(frame == retained[depth], "Reallocated a retained depth");
-                var parent = frames[depth - 1];
-                if ((int) get(parent, "turn") != 2) continue;
-                int column = (int) get(parent, "branch");
-                long fixed = (long) get(frame, "fixed"), ones = (long) get(frame, "ones");
-                long branch = 1L << column;
-                check((fixed & branch) != 0 && ((ones & branch) != 0) != (boolean) get(parent, "first"),
-                        "Stale sibling in fixed box");
-                reused++;
+        try (var model = CountPackingLpProjection.create(a, b, budget)) {
+            for (int path : new int[] {0, 21, 42, 63}) {
+                for (int depth = 0; depth < n; depth++) {
+                    long bit = 1L << depth;
+                    var parent = model.frame(depth);
+                    long inherited = parent.fixed, ones = parent.ones;
+                    boolean second = (path & bit) != 0;
+                    var first = model.child(depth, depth, !second);
+                    check(first.fixed == (inherited | bit) && first.ones == (second ? ones : ones | bit),
+                            "Bad first child");
+                    // No spare workspace for another basis. The sibling must
+                    // still be reachable with its own box and basic slacks.
+                    long spare = budget.availableBytes();
+                    budget.reserve(spare);
+                    try {
+                        var next = model.child(depth, depth, second);
+                        check(next != null, "A retained depth requested a new buffer");
+                        check(next.fixed == (inherited | bit) && next.ones == (second ? ones | bit : ones),
+                                "Stale sibling in fixed box");
+                        check(parent.fixed == inherited && parent.ones == ones, "Sibling mutated ancestor");
+                        for (int j = 0; j < n; j++)
+                            check(next.point[j] == ((next.ones >>> j) & 1), "Stale nonbasic bound");
+                        check(next.point[n] == 3.5 - Long.bitCount(next.ones), "Stale basic slack");
+                    } finally { budget.release(spare); }
+                    reused++;
+                }
             }
-            check(search.feasible() && fits(a, b, search.assignment(), a.length), "Sibling search lost a point");
-            check(reused > 0, "No siblings explored");
-            return reused;
-        } finally { check(budget.reservedBytes() == 0, "Depth buffers leaked"); }
+        }
+        check(budget.reservedBytes() == 0, "Depth buffers leaked");
+        var result = solve(a, b, null);
+        check(result != null && fits(a, b, result, a.length), "Sibling search lost a point");
+        return reused;
     }
 
     private static void boundFlips() {
@@ -267,21 +273,21 @@ public final class CountPackingLpSearchTest {
     private static void price(long[][] a, long[] b, double[] prices, long expectedFixed,
                               long expectedOnes, boolean wide) throws Exception {
         var budget = budget(40_000_000, 64L << 20, () -> false);
-        try (var search = CountPackingLpSearch.create(a, b, budget)) {
-            check(search != null, "Priced boundary refused");
-            Object frame = ((Object[]) get(search, "frames"))[0];
-            double[] cost = ((CountPackingTableau) frame).cost, scales = (double[]) get(search, "scales");
-            int n = a[0].length; double objective = (double) get(search, "objectiveScale");
-            for (int r = 0; r < prices.length; r++) cost[n + r] = -prices[r] * scales[r] / objective;
-            var possible = CountPackingLpSearch.class.getDeclaredMethod("possible", frame.getClass());
-            possible.setAccessible(true);
-            check((boolean) possible.invoke(search, frame), "Valid priced box was rejected");
-            long fixed = (long) get(frame, "fixed"), ones = (long) get(frame, "ones");
+        try (var model = CountPackingLpProjection.create(a, b, budget)) {
+            check(model != null, "Priced boundary refused");
+            int n = a[0].length;
+            double[] cost = new double[model.total], scales = model.scales;
+            for (int r = 0; r < prices.length; r++) cost[n + r] = -prices[r] * scales[r] / model.objectiveScale;
+            var next = model.tighten(cost, 0, 0);
+            check(next != null, "Valid priced box was rejected");
+            var frame = model.frame(0);
+            model.apply(frame, next);
+            long fixed = frame.fixed, ones = frame.ones;
             check(fixed == expectedFixed && ones == expectedOnes, "Wrong exact reduced-cost implication");
-            check(((long) get(search, "wideBounds") > 0) == wide, "Overflow boundary used the wrong arithmetic");
+            check((model.wideBounds > 0) == wide, "Overflow boundary used the wrong arithmetic");
             // Changing a nonbasic bound must preserve the original capacity
             // equations, even when its basic slack becomes temporarily negative.
-            var point = ((CountPackingTableau) frame).point;
+            var point = frame.point;
             for (int r = 0; r < prices.length; r++) {
                 double activity = point[n + r], expected = b[r] / scales[r];
                 for (int j = 0; j < n; j++) activity += (a[r][j] / scales[r]) * point[j];
@@ -292,6 +298,28 @@ public final class CountPackingLpSearchTest {
                 check((x & fixed) == ones, "Priced boundary removed a feasible assignment");
         }
         check(budget.reservedBytes() == 0, "Priced scratch leaked");
+    }
+
+    private static void interruptedFixing() {
+        // One positive profit forces every column. Stop while paying for
+        // the second slack update and verify the current box stayed cold.
+        long[][] rows = {{1, 1, 1}, {-1, -1, -1}};
+        var b = budget(100_000, 64L << 20, () -> false);
+        try (var model = CountPackingLpProjection.create(rows, new long[]{3, -3}, b)) {
+            var frame = model.frame(0);
+            var all = model.tighten(frame.cost, 0, 0);
+            check(all != null && all.fixed() == 7 && all.ones() == 7, "Expected three exact implications");
+            var before = frame.point.clone();
+            b.charge(b.remainingWork() - 3);
+            try {
+                model.apply(frame, all);
+                throw new AssertionError("The interrupted batch was applied");
+            } catch (PlanningBudget.Exhausted expected) {
+                check(frame.fixed == 0 && frame.ones == 0 && Arrays.equals(before, frame.point),
+                        "Interrupted fixing partially changed a paid frame");
+            }
+        }
+        check(b.reservedBytes() == 0, "Interrupted exact fixing leaked");
     }
 
     private static void scope() {
@@ -352,10 +380,5 @@ public final class CountPackingLpSearchTest {
     private static PlanningBudget budget(long work, long bytes, java.util.function.BooleanSupplier stop) {
         return new PlanningBudget(0, work, bytes, stop, System::nanoTime);
     }
-    private static Field field(Object target, String name) throws Exception {
-        var field = target.getClass().getDeclaredField(name); field.setAccessible(true); return field;
-    }
-    private static Object get(Object target, String name) throws Exception { return field(target, name).get(target); }
-    private static void set(Object target, String name, Object value) throws Exception { field(target, name).set(target, value); }
     private static void check(boolean value, String message) { if (!value) throw new AssertionError(message); }
 }

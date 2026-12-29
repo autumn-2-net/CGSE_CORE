@@ -72,18 +72,19 @@ public final class CountPackingWarmRootTest {
             break;
         }
         long parentHash = hash(parent);
-        try (var search = CountPackingLpSearch.create(rows, bounds, budget)) {
-            check(search != null, "Projected face declined");
-            Object cold = ((Object[]) get(search, "frames"))[0];
+        var projection = CountPackingLpProjection.create(rows, bounds, budget);
+        check(projection != null, "Projected face declined");
+        try (var search = new CountPackingLpSearch(projection)) {
+            long cold = hash(projection.frame(0));
             // Equal values do not authorize another request/projection's basis.
-            check(!search.warm(new CountPackingLpSearch.Root(rows.clone(), bounds, budget,
+            check(!search.warm(new CountPackingLpProjection.Root(rows.clone(), bounds, budget,
                     root.tableau(), root.point(), root.cost(), root.basis(), root.scales(),
                     root.objectiveScale(), free, seed)), "Accepted another row scope");
-            check(!search.warm(new CountPackingLpSearch.Root(rows, bounds.clone(), budget,
+            check(!search.warm(new CountPackingLpProjection.Root(rows, bounds.clone(), budget,
                     root.tableau(), root.point(), root.cost(), root.basis(), root.scales(),
                     root.objectiveScale(), free, seed)), "Accepted another exterior scope");
             if (trial == 0) {
-                check(!search.warm(new CountPackingLpSearch.Root(rows, bounds,
+                check(!search.warm(new CountPackingLpProjection.Root(rows, bounds,
                         new PlanningBudget(0, 40_000_000, 64L << 20, () -> false, System::nanoTime),
                         root.tableau(), root.point(), root.cost(), root.basis(), root.scales(),
                         root.objectiveScale(), free, seed)), "Borrowed another request");
@@ -104,8 +105,7 @@ public final class CountPackingWarmRootTest {
                 costs[free[n - 1]] = Double.NaN;
                 check(!search.warm(root), "Admitted non-finite copied data");
                 costs[free[n - 1]] = value;
-                check(((Object[]) get(search, "frames"))[0] == cold && !(boolean) get(search, "initialized"),
-                        "Refusal partially replaced the cold root");
+                check(hash(projection.frame(0)) == cold, "Refusal partially replaced the cold root");
                 long held = (64L << 20) - budget.reservedBytes();
                 budget.reserve(held);
                 check(!search.warm(root), "Ignored optional projection memory limit");
@@ -114,11 +114,11 @@ public final class CountPackingWarmRootTest {
                 try { search.warm(root); throw new AssertionError("Warm root swallowed cancellation"); }
                 catch (CancellationException expected) {}
                 stop.set(false);
-                check(((Object[]) get(search, "frames"))[0] == cold, "Cancellation replaced the root");
+                check(hash(projection.frame(0)) == cold, "Cancellation replaced the root");
             }
             check(worker.submit(() -> search.warm(root)).get(), "Eligible parent basis was not retained");
             check(!search.warm(root), "Repeated handoff overwrote a live frontier");
-            equations(search, rows, bounds, root.scales());
+            equations(projection, rows, bounds, root.scales());
             while (!worker.submit(search::step).get()) {}
             check(search.feasible() && fits(rows, bounds, search.assignment(), rows.length), "Warm search lost a small original witness");
             positives++;
@@ -130,6 +130,15 @@ public final class CountPackingWarmRootTest {
                 check(used <= b[r], "Restored mask violates an original capacity");
             }
         }
+        // A partially pivoted root is live even though the relaxation
+        // has not yet produced a branching point.
+        try (var cold = CountPackingLpSearch.create(rows, bounds, budget)) {
+            boolean finished = cold.step();
+            check(!cold.warm(root), "A late import discarded a paid primal step");
+            while (!finished) finished = cold.step();
+            check(cold.feasible() && fits(rows, bounds, cold.assignment(), rows.length),
+                    "Original cold path lost its witness after a late import");
+        }
         check(hash(parent) == parentHash, "Warm projection mutated its parent");
         check(budget.reservedBytes() == 0, "Projected root leaked");
         if (trial == 0) {
@@ -138,7 +147,7 @@ public final class CountPackingWarmRootTest {
         }
     }
 
-    private static void capacityOrder(CountPackingLpSearch.Root source) throws Exception {
+    private static void capacityOrder(CountPackingLpProjection.Root source) throws Exception {
         // Dropping an empty projected capacity and adding a positive aggregate
         // can leave the same row count with a different numerical relaxation.
         // Shape and request identity alone do not establish the row mapping.
@@ -147,49 +156,51 @@ public final class CountPackingWarmRootTest {
         rows[2][0] += 100;
         long[] bounds = {0, source.bounds()[1], source.bounds()[0]};
         var budget = new PlanningBudget(0, 40_000_000, 64L << 20, () -> false, System::nanoTime);
-        var proposal = new CountPackingLpSearch.Root(rows, bounds, budget,
+        var proposal = new CountPackingLpProjection.Root(rows, bounds, budget,
                 source.tableau(), source.point(), source.cost(), source.basis(), source.scales(),
                 source.objectiveScale(), source.free(), source.seed());
-        try (var search = CountPackingLpSearch.create(rows, bounds, budget)) {
-            check(search != null, "Capacity-order fixture declined");
-            Object cold = ((Object[]) get(search, "frames"))[0];
+        var projection = CountPackingLpProjection.create(rows, bounds, budget);
+        check(projection != null, "Capacity-order fixture declined");
+        try (var search = new CountPackingLpSearch(projection)) {
+            long cold = hash(projection.frame(0));
             check(!search.warm(proposal), "Same row count admitted a different capacity mapping");
-            check(((Object[]) get(search, "frames"))[0] == cold, "Row mismatch changed cold root");
+            check(hash(projection.frame(0)) == cold, "Row mismatch changed cold root");
         }
         check(budget.reservedBytes() == 0, "Row mismatch leaked");
     }
 
-    private static void interrupted(CountPackingLpSearch.Root source) throws Exception {
+    private static void interrupted(CountPackingLpProjection.Root source) throws Exception {
         for (boolean cancel : new boolean[] {false, true}) {
             var calls = new AtomicInteger(Integer.MIN_VALUE);
             var budget = new PlanningBudget(0, 40_000_000, 64L << 20, () -> calls.incrementAndGet() > 25, System::nanoTime);
-            var proposal = new CountPackingLpSearch.Root(source.rows(), source.bounds(), budget,
+            var proposal = new CountPackingLpProjection.Root(source.rows(), source.bounds(), budget,
                     source.tableau(), source.point(), source.cost(), source.basis(), source.scales(),
                     source.objectiveScale(), source.free(), source.seed());
-            try (var search = CountPackingLpSearch.create(source.rows(), source.bounds(), budget)) {
-                Object cold = ((Object[]) get(search, "frames"))[0];
+            var projection = CountPackingLpProjection.create(source.rows(), source.bounds(), budget);
+            try (var search = new CountPackingLpSearch(projection)) {
+                long cold = hash(projection.frame(0));
                 if (cancel) calls.set(0); else budget.charge(budget.remainingWork() - 32);
                 try {
                     search.warm(proposal);
                     throw new AssertionError("Projection ignored interruption");
                 } catch (CancellationException expected) { check(cancel, "Wrong cancellation"); }
                 catch (PlanningBudget.Exhausted expected) { check(!cancel, "Wrong work limit"); }
-                check(((Object[]) get(search, "frames"))[0] == cold && !(boolean) get(search, "initialized"),
-                        "Interrupted copy published a partial root");
+                check(hash(projection.frame(0)) == cold, "Interrupted copy published a partial root");
                 check(!search.feasible(), "Interrupted copy published a witness");
             }
             check(budget.reservedBytes() == 0, "Interrupted warm root leaked");
         }
     }
 
-    private static void equations(Object search, long[][] rows, long[] bounds, double[] sourceScales) throws Exception {
-        var frame = ((CountPackingTableau[]) get(search, "frames"))[0];
+    private static void equations(CountPackingLpProjection projection, long[][] rows, long[] bounds,
+                                  double[] sourceScales) {
+        var frame = projection.frame(0);
         int n = rows[0].length, m = rows.length - 1;
-        var scales = (double[]) get(search, "scales");
+        var scales = projection.scales;
         var point = frame.point;
         var table = frame.tableau;
         var basis = frame.basis; var cost = frame.cost;
-        double objective = (double) get(search, "objectiveScale");
+        double objective = projection.objectiveScale;
         for (int r = 0; r < m; r++) {
             if (scales[r] != sourceScales[r]) scaled++;
             double value = point[n + r];
@@ -213,9 +224,9 @@ public final class CountPackingWarmRootTest {
         int n = rows[0].length;
         return j < n ? rows[r][j] / scales[r] : j == n + r ? 1 : 0;
     }
-    private static CountPackingLpSearch.Root root(long[][] rows, long[] bounds, PlanningBudget budget,
+    private static CountPackingLpProjection.Root root(long[][] rows, long[] bounds, PlanningBudget budget,
                                                   CountPackingCore.Relaxation parent, int[] free, boolean[] seed) {
-        return new CountPackingLpSearch.Root(rows, bounds, budget, parent.tableau, parent.point,
+        return new CountPackingLpProjection.Root(rows, bounds, budget, parent.tableau, parent.point,
                 parent.cost, parent.basis, parent.scales, parent.objectiveScale, free, seed);
     }
     private static boolean fits(long[][] rows, long[] bounds, long mask, int count) {
@@ -229,10 +240,7 @@ public final class CountPackingWarmRootTest {
     private static long hash(CountPackingTableau value) {
         return Arrays.deepHashCode(value.tableau) * 31L +
                 Arrays.hashCode(value.point) * 17L +
-                Arrays.hashCode(value.cost) * 7L + Arrays.hashCode(value.basis);
-    }
-    private static Object get(Object value, String name) throws Exception {
-        var field = value.getClass().getDeclaredField(name); field.setAccessible(true); return field.get(value);
+                Arrays.hashCode(value.cost) * 7L + Arrays.hashCode(value.basis) + 37L * Arrays.hashCode(value.basic);
     }
     private static void close(double actual, double expected, String message) {
         check(Math.abs(actual - expected) <= 1e-7 * Math.max(1, Math.abs(expected)), message);

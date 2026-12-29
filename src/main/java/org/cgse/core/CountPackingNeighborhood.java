@@ -103,7 +103,7 @@ final class CountPackingNeighborhood implements AutoCloseable {
         }
     }
 
-    void warm(CountPackingLpSearch.Root source) {
+    void warm(CountPackingLpProjection.Root source) {
         if (relaxation != null) relaxation.warm(source);
     }
 

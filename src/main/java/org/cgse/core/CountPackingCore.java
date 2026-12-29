@@ -364,7 +364,7 @@ final class CountPackingCore implements CountContinuation {
             long mask = original || exhaustive ? 0 : flexible();
             search = new CountPackingNeighborhood(a, b, preferred, budget, mode, mask);
             if (trial == Trial.RELAXATION)
-                search.warm(new CountPackingLpSearch.Root(a, b, budget, lp.tableau, lp.point, lp.cost,
+                search.warm(new CountPackingLpProjection.Root(a, b, budget, lp.tableau, lp.point, lp.cost,
                         lp.basis, lp.scales, lp.objectiveScale, free, seed));
             if (exhaustive) {
                 exact = new AnytimeQueue(budget);
