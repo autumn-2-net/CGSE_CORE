@@ -69,10 +69,12 @@ final class IntegerCountSearch<K> implements AutoCloseable {
     private long shellWork, shellAllowance;
     private boolean executionBlocked, reachabilityAttempted;
     private boolean executionScoutRequested, executionScoutAssessed;
+    private final AnytimeQueue lanes;
+    private final AnytimeQueue.Ticket tree;
+    private AnytimeQueue.Ticket originalState;
     private CountReachability<K> reachability;
     private IntegerCountBranch<K> reachabilityProbe;
-    private long reachabilityWork, reachabilityAllowance, reachabilityMaximum;
-    private boolean reachabilityProofGranted;
+    private long reachabilityWork;
     private final PlanningBudget.Charges charges = new PlanningBudget.Charges();
     private final PlanningBudget.Charges shellCharges = new PlanningBudget.Charges();
     private final PlanningBudget.Charges reachabilityCharges = new PlanningBudget.Charges();
@@ -126,6 +128,11 @@ final class IntegerCountSearch<K> implements AutoCloseable {
             preprocessingAllowance = Math.min(16_000_000, budget.remainingWork() / 5 * 4);
             long compilationStarted = budget.threadTicks();
             model = RecipeCountModel.create(compiler, target, amount, this.stock, this.seeds, this.external, excluded, force, budget);
+            lanes = new AnytimeQueue(budget);
+            // Start with one pass over the coordinates. Subsequent service
+            // follows measured visits, including every donated partition.
+            tree = lanes.add("tree", model == null ? 0 :
+                    ((long) model.keys.size() + model.recipes.size()) * PlanningBudget.WORK_SCALE, 0);
             try {
                 execution = model == null ? null : CountExecution.deferred(model, budget);
                 compilationWork = budget.workSince(compilationStarted);
@@ -349,8 +356,7 @@ final class IntegerCountSearch<K> implements AutoCloseable {
             prepareShell();
         }
         if (shell != null) return stepShell();
-        if (best == null && executionScoutRequested && !executionScoutAssessed && !reachabilityAttempted &&
-                work >= 32768 && allowance - work >= 16384 && budget.remainingWork() >= 32768) {
+        if (best == null && executionScoutRequested && !executionScoutAssessed && !reachabilityAttempted && rounds != 0) {
             executionScoutAssessed = true;
             long before = budget.threadTicks();
             boolean smallPopulation;
@@ -363,9 +369,24 @@ final class IntegerCountSearch<K> implements AutoCloseable {
                 if (reachability == null) reachabilityAttempted = false;
             }
         }
-        if (best == null && !reachabilityAttempted && work >= 32768 &&
+        if (best == null && !reachabilityAttempted &&
                 (executionBlocked || unresolved && pending.isEmpty() && deferred.isEmpty())) prepareReachability();
-        if (reachability != null) return stepReachability();
+        if (best != null && reachability != null) closeReachability();
+        var lane = lanes.select();
+        if (lane == null) return finish(!unresolved && best == null);
+        try (var turn = lane.begin()) {
+            if (lane == originalState) {
+                do {
+                    budget.dispatch();
+                    if (stepReachability()) return true;
+                } while (reachability != null && !turn.yielded());
+                return false;
+            }
+            return stepTree(slice);
+        }
+    }
+
+    private boolean stepTree(PlanningScheduler.Slice slice) {
         int width = slice == null ? 1 : slice.parallelism();
         long setup = budget.threadTicks();
         try {
@@ -373,7 +394,10 @@ final class IntegerCountSearch<K> implements AutoCloseable {
         } finally {
             work += charges.add(budget, setup);
         }
-        if (pending.isEmpty() && deferred.isEmpty()) return finish(!unresolved && best == null);
+        if (pending.isEmpty() && deferred.isEmpty()) {
+            tree.finish();
+            return reachability == null && finish(!unresolved && best == null);
+        }
         int batchWidth = width == 1 ? 1 : width * 2;
         List<IntegerCountBranch<K>> wave = take(batchWidth, Math.max(4, batchWidth));
         // take() transfers ownership out of the frontier. Register it before
@@ -382,15 +406,14 @@ final class IntegerCountSearch<K> implements AutoCloseable {
         dispatched = wave;
         if (wave.isEmpty()) return finish(false);
         peakWidth = Math.max(peakWidth, wave.size());
-        long quantum = Math.max(1, Math.min(4096, (Math.min(allowance, improvementUntil) - work) / wave.size()));
         rounds++;
         var guidance = new Guidance();
         if (slice != null && wave.size() > 1) {
             waveOwner = slice;
-            running = new TreeTurn(slice, wave, quantum, guidance).start();
+            running = new TreeTurn(slice, wave, guidance).start();
             return false;
         }
-        for (var branch : wave) guidance.visit(branch, quantum);
+        for (var branch : wave) guidance.visit(branch);
         merge(wave, true);
         dispatched = List.of();
         return false;
@@ -406,11 +429,11 @@ final class IntegerCountSearch<K> implements AutoCloseable {
         final BigInteger[] counts = best == null ? null : model.recipes.stream()
                 .map(recipe -> best.plan().patternTimesExact().getOrDefault(recipe.id(), BigInteger.ZERO)).toArray(BigInteger[]::new);
 
-        void visit(IntegerCountBranch<K> branch, long grant) {
+        void visit(IntegerCountBranch<K> branch) {
             if (!sameOrder(branch)) return;
             branch.publisher = IntegerCountSearch.this;
             branch.incumbentCounts = counts;
-            branch.run(grant, materials, support, choices, incumbent,
+            branch.run(materials, support, choices, incumbent,
                     branch.proofTask ? CountPortfolioPolicy.Mode.PROOF :
                     incumbent == null ? CountPortfolioPolicy.Mode.FIRST_WITNESS : CountPortfolioPolicy.Mode.IMPROVEMENT,
                     stopped::get);
@@ -427,13 +450,11 @@ final class IntegerCountSearch<K> implements AutoCloseable {
     private final class TreeTurn {
         final PlanningScheduler.Slice slice;
         final List<IntegerCountBranch<K>> live;
-        final long quantum;
         volatile Guidance guidance;
 
-        TreeTurn(PlanningScheduler.Slice slice, List<IntegerCountBranch<K>> wave, long quantum, Guidance guidance) {
+        TreeTurn(PlanningScheduler.Slice slice, List<IntegerCountBranch<K>> wave, Guidance guidance) {
             this.slice = slice;
             this.live = wave;
-            this.quantum = quantum;
             this.guidance = guidance;
         }
 
@@ -448,10 +469,9 @@ final class IntegerCountSearch<K> implements AutoCloseable {
         private Boolean service(IntegerCountBranch<K> branch) {
             long start = System.nanoTime();
             long before = budget.serviceTicks();
-            long grant = slice.workerQuantum(quantum);
-            try {
+            try (var turn = tree.delegated(slice.workerQuantum() * PlanningBudget.WORK_SCALE)) {
                 while (true) {
-                    guidance.visit(branch, grant);
+                    guidance.visit(branch);
                     // Completed witnesses are already visible to the anytime
                     // publisher. Keep their comparison in frontier order so
                     // completion races do not break ties on incomparable costs.
@@ -459,7 +479,6 @@ final class IntegerCountSearch<K> implements AutoCloseable {
                             branch.state == IntegerCountBranch.State.OPEN && branch.children.isEmpty()) return true;
                     branch = transfer(branch, start, before);
                     if (branch == null) return true;
-                    grant = slice.workerQuantum(quantum) - budget.serviceSince(before);
                 }
             } catch (RuntimeException | Error failure) {
                 recordSignal(failure);
@@ -484,7 +503,7 @@ final class IntegerCountSearch<K> implements AutoCloseable {
             var next = children ? pending.peekLast() : pending.peekFirst();
             if (!next.ownsPartition || next.initialized) return null;
             if (!canExpand(budget.availableBytes(), CountBranchWorkspace.model(model, next.current.size()))) return null;
-            if (!slice.tryDispatchWorker(start, before, quantum)) return null;
+            if (!slice.tryDispatchWorker(start, before)) return null;
             live.add(next);
             if (children) pending.removeLast();
             else pending.removeFirst();
@@ -1126,17 +1145,16 @@ final class IntegerCountSearch<K> implements AutoCloseable {
     }
 
     private void prepareReachability() {
-        // A short residual turn cannot start the retained traversal. Keep
-        // the conflict eligible when the coordinator resumes this branch.
-        if (allowance - work < ForwardCoverability.MINIMUM_WORK) return;
         reachabilityAttempted = true;
         if (!compileRecovery) return;
         long before = budget.threadTicks();
+        long service = budget.serviceTicks();
         try {
-            reachabilityMaximum = Math.min(524288, budget.remainingWork() / 16);
-            reachabilityAllowance = Math.min(32768, Math.min(budget.remainingWork() / 32, allowance - work));
-            reachability = CountReachability.create(model, reachabilityAllowance);
-            if (reachability != null) reachability.retained();
+            reachability = CountReachability.create(model);
+            if (reachability != null) {
+                long setup = budget.serviceTicks() - service;
+                originalState = lanes.add(reachability, setup, setup);
+            }
         } finally {
             accountReachability(before);
         }
@@ -1144,17 +1162,11 @@ final class IntegerCountSearch<K> implements AutoCloseable {
 
     private void accountReachability(long before) {
         reachabilityWork += reachabilityCharges.add(budget, before);
-        long spent = charges.add(budget, before);
-        work += spent;
-        // This separately bounded side task must not evict a nearly completed
-        // primary branch from its current turn. Preserve that branch's grant;
-        // every auxiliary operation still consumes the shared request budget.
-        // Short recovery/scouting views must keep their original handoff cap;
-        // extending those can crowd out the next source view entirely.
-        if (!scouting) allowance += Math.min(spent, Long.MAX_VALUE - allowance);
+        work += charges.add(budget, before);
     }
 
     private boolean stepReachability() {
+        boolean exhausted = false;
         long before = budget.threadTicks();
         try {
             if (reachabilityProbe == null) {
@@ -1171,41 +1183,17 @@ final class IntegerCountSearch<K> implements AutoCloseable {
                         reachabilityProbe.compiledCandidate(reachability.counts(), reachability.witness());
                         // A coverability witness still owes forced production,
                         // seed preservation and original-recipe verification.
-                        reachabilityAllowance = reachabilityWork + Math.min(131072, budget.remainingWork() / 32);
                     }
+                    exhausted = reachabilityProbe == null;
                 }
-            } else reachabilityProbe.run(Math.max(1, Math.min(4096, reachabilityAllowance - reachabilityWork)),
-                    List.of(), List.of(), List.of(), null, CountPortfolioPolicy.Mode.FIRST_WITNESS, stopped::get);
+            } else reachabilityProbe.run(List.of(), List.of(), List.of(), null,
+                    CountPortfolioPolicy.Mode.FIRST_WITNESS, stopped::get);
         } finally {
             accountReachability(before);
         }
         boolean found = reachabilityProbe != null && reachabilityProbe.state == IntegerCountBranch.State.FOUND;
         if (found) retain(reachabilityProbe);
-        if (reachabilityProbe == null && reachability.paused() && !reachabilityProofGranted &&
-                reachabilityWork >= reachabilityMaximum && reachability.proofCompletionWork() > 0) {
-            // A completed original-state frontier is stronger progress than
-            // another unexecutable count vector. Finish its independent check
-            // once, within the shared cap; no extra state search is admitted.
-            reachabilityProofGranted = true;
-            long extra = Math.min(reachability.proofCompletionWork(), Math.min(2_097_152, budget.remainingWork() / 16));
-            reachabilityMaximum += Math.min(extra, Long.MAX_VALUE - reachabilityMaximum);
-            budget.note("count_reachability_proof", "completed_frontier; additional_work=" + extra);
-        }
-        if (reachabilityProbe == null && reachability.paused() && reachabilityWork < reachabilityMaximum) {
-            // Keep both the original-state frontier and independent checker.
-            // More work buys new transitions/checks, not another cold traversal.
-            // This optional task still shares the original order's hard cap.
-            long extra = Math.min(Math.max(32768, reachabilityWork),
-                    Math.min(reachabilityMaximum - reachabilityWork, budget.remainingWork() / 16));
-            if (extra >= 1024) {
-                reachability.resume(extra);
-                reachabilityAllowance = reachabilityWork + extra;
-                return false;
-            }
-        }
-        if (partitionComplete() || found || reachabilityProbe != null && reachabilityWork >= reachabilityAllowance ||
-                reachabilityProbe == null && reachability.result() != null ||
-                reachabilityProbe != null && reachabilityProbe.state != IntegerCountBranch.State.OPEN) {
+        if (exhausted || reachabilityProbe != null && reachabilityProbe.state != IntegerCountBranch.State.OPEN) {
             budget.note("count_reachability", "closed=" + partitionComplete() + "; verified_witness=" + found + "; work=" + reachabilityWork);
             closeReachability();
             if (partitionComplete() || found) return finish(partitionComplete());
@@ -1214,6 +1202,8 @@ final class IntegerCountSearch<K> implements AutoCloseable {
     }
 
     private void closeReachability() {
+        if (originalState != null) originalState.finish();
+        originalState = null;
         if (reachabilityProbe != null) reachabilityProbe.close();
         reachabilityProbe = null;
         if (reachability != null) reachability.close();

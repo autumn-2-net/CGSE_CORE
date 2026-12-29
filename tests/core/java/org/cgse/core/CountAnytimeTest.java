@@ -113,8 +113,14 @@ public final class CountAnytimeTest {
                         Map.of("die",1L,"blank",1L,"plate",1L)),make("press2","blank","die"));
         var stock=Map.of("blank",1L,"flux",1L);
         var need=Map.of("die",1L);
+        // A complete original-state traversal can settle this example before
+        // the manually split branches. Isolate the partition proof unless
+        // explicitly exercising that independent route.
+        boolean global=mode.equals("cursorglobal");
+        var journal=global ? new CountProof.Journal(4L << 20) : null;
+        if (global) b.proofJournal(journal);
         try (var s = new IntegerCountSearch<>(new GraphCompiler<>(rules),"plate",1,stock,need,Set.of(),Set.of(),
-                false,false,b,0)) {
+                false,false,b,0,null,global)) {
             var pending=queue(s,"pending");
             var root=pending.getFirst();
             root.initialized=true;
@@ -139,6 +145,14 @@ public final class CountAnytimeTest {
             }
             check(!s.step() && root.partitioned && pending.size()>=2 && pending.getLast()==root,
                     "missing lexicographic partition "+root.state+" "+pending.size()+" "+b.diagnostics());
+            if (global) {
+                while (!s.step()) {}
+                check(s.infeasible() && s.result()==null,"missed original execution proof");
+                check(journal.executions().stream().anyMatch(proof ->
+                        proof.marked().isEmpty() && ExecutionProof.verify(proof, 1_000_000)==CountProof.Verdict.VERIFIED),
+                        "original execution certificate did not replay");
+                return;
+            }
             int size=pending.size()-1;
             boolean partial=mode.contains("partial");
             boolean first=mode.contains("first");
@@ -153,7 +167,16 @@ public final class CountAnytimeTest {
                 if (pending.getFirst()==root) pending.addLast(pending.removeFirst());
                 if (partial && turn==0) pending.addLast(pending.removeFirst());
                 var child=pending.getFirst();
-                check(child!=root && !s.step() && (child.assumptionsClosed ||
+                check(child!=root,"cursor entered its own complement");
+                // A child's propagator can now yield between accepted rows.
+                // Keep the same proof obligation at the head until settled.
+                do {
+                    check(!s.step(),"frontier retired before the complement");
+                    if (child.assumptionsClosed || child.state!=IntegerCountBranch.State.OPEN) break;
+                    check(!s.infeasible() && pending.remove(child),"lost a suspended complement");
+                    pending.addFirst(child);
+                } while (true);
+                check((child.assumptionsClosed ||
                         child.state==IntegerCountBranch.State.SPLIT) && !child.proofContradiction &&
                         (!s.infeasible() || first && pending.size()==1),
                         "unexpected complement "+child.state+" "+child.assumptionsClosed+" "+b.diagnostics());
@@ -258,9 +281,11 @@ public final class CountAnytimeTest {
                 branch.compiledCandidate(root.model.recipes.stream().map(r->r.id().equals(id)?ONE:ZERO)
                         .toArray(BigInteger[]::new),new PlanStep.Batch(id,1));
             }
-            check(!s.step() && s.result()!=null && s.result().initial().equals(Map.of("blank",2L)),"lost first solution");
+            while (s.result()==null) check(!s.step(),"retired without an incumbent");
+            check(s.result().initial().equals(Map.of("blank",2L)),"lost first solution");
             var first=s.result();
-            check(!s.step() && s.result()!=null && s.result().initial().equals(Map.of("blank",1L)),"improvement not published");
+            while (s.result()==first) check(!s.step(),"retired before improvement");
+            check(s.result()!=null && s.result().initial().equals(Map.of("blank",1L)),"improvement not published");
             var best=s.result();
             var committed = receipts.latest();
             check(committed.plan() == best && !committed.originalInfeasible(), "better word not relayed");
@@ -276,7 +301,7 @@ public final class CountAnytimeTest {
     public static void main(String[] args) throws Exception {
         if (args.length==0) {
             args=("oddcontrol odd oddlegacydeferred oddopen oddlive cursor cursorpartial cursorold " +
-                    "cursorcontrol witness cancel fatal cursorfirst cursorfirstpartial cursorchanged cursorunknown cursordeclined improve").split(" ");
+                    "cursorcontrol cursorglobal witness cancel fatal cursorfirst cursorfirstpartial cursorchanged cursorunknown cursordeclined improve").split(" ");
         }
         for (var mode:args) {
             if (mode.startsWith("odd")) odd(mode);
