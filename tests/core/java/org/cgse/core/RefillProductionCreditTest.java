@@ -46,7 +46,64 @@ public final class RefillProductionCreditTest {
             }
         }
     }
+    // Exhaust both active raw-input coordinates independently. Replaying
+    // a split from the archive must not overwrite the source preference
+    // needed by a later decision with exactly the same debt.
+    private static void availableParts() {
+        var costs = new int[]{2, 3, 1, 2, 2};
+        var xs = new int[]{2, 1, 0, 3, 0};
+        var ys = new int[]{0, 2, 1, 0, 2};
+        var routes = new ArrayList<GraphRecipe<String>>();
+        for (int i = 0; i < costs.length; i++) {
+            var out = new LinkedHashMap<String, Long>();
+            if (xs[i] > 0) out.put("x", (long) xs[i]);
+            if (ys[i] > 0) out.put("y", (long) ys[i]);
+            routes.add(MissingMaterialExpansionTest.recipe("r" + i, Map.of("a", (long) costs[i]), out));
+        }
+        routes.add(MissingMaterialExpansionTest.recipe("sink", Map.of("a", 1L, "x", 6L, "y", 6L), Map.of("T", 1L)));
+        var stock = Map.of("a", 8L, "x", 2L);
+        var needed = new long[]{Long.MAX_VALUE, Long.MAX_VALUE, Long.MAX_VALUE};
+        // A seventh firing of any supplier adds no useful output.
+        for (int word = 0; word < 7 * 7 * 7 * 7 * 7; word++) {
+            int a = 1, x = 0, y = 0, part = word;
+            for (int i = 0; i < costs.length; i++, part /= 7) {
+                int runs = part % 7;
+                a += costs[i] * runs;
+                x += xs[i] * runs;
+                y += ys[i] * runs;
+            }
+            if (y >= 6 && x >= 4) {
+                int index = Math.max(0, 6 - x);
+                needed[index] = Math.min(needed[index], a);
+            }
+        }
+        var optimal = new HashSet<Map<String, Long>>();
+        long least = Long.MAX_VALUE;
+        for (int i = 0; i < needed.length; i++) {
+            if (needed[i] >= least) continue;
+            least = needed[i];
+            optimal.add(i == 0 ? Map.of("a", least) : Map.of("a", least, "x", (long) i));
+        }
+        for (int i = 0; i < 4; i++) {
+            if (i > 0) Collections.shuffle(routes, new Random(i));
+            var b = new PlanningBudget(0, 131072, 16L << 20, () -> false, System::nanoTime);
+            var work = new GraphPlanningWork<>(new GraphCompiler<>(routes), "T", 1, stock, false, true, b)
+                    .catalysts(CatalystPolicy.MINIMAL);
+            try {
+                while (!work.step()) { }
+                var actual = new HashSet<Map<String, Long>>();
+                for (var offer : OpeningLifecycle.options(work.result())) {
+                    RefillWordPruningTest.literalVerify(offer, stock, Set.of());
+                    actual.add(offer.initial());
+                }
+                check(actual.containsAll(optimal), "Complementary stock trade " + optimal + " vs " + actual + " order=" + i);
+                check(work.result().missing().equals(Map.of("a", least - stock.get("a"))), "Wrong bill");
+            } finally { work.close(); }
+            check(b.reservedBytes() == 0, "Stock split workspace");
+        }
+    }
     public static void main(String[] args) {
+        availableParts();
         var expensive = r("old", 3, 2); var cheap = r("replacement", 1, 1);
         var recipes = List.of(expensive, cheap); var full = new GraphCompiler<>(recipes);
         for (var mode : GraphMode.values()) {

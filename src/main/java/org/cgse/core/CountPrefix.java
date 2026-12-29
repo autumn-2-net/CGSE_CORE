@@ -65,7 +65,7 @@ final class CountPrefix<K> implements AutoCloseable {
     }
 
     private boolean simpleSourcesOnly;
-    private boolean preferredTargetPlateau, preferCompleteTarget;
+    private boolean choiceFork, alternate, pinned;
     private boolean protectProductionCredit;
     private boolean goalConstruction;
     private final Set<K> crossedCycle = new HashSet<>();
@@ -496,7 +496,9 @@ final class CountPrefix<K> implements AutoCloseable {
                     var node = order.get(expanding);
                     if (node == null || node.sources.isEmpty()) break;
                     if (simpleSourcesOnly && direct(node)) break;
-                    sources = node.sources.iterator(); mayMix = false; mixing = false; partialOpportunity = false; pairTried = false; phase = Phase.SOURCE;
+                    sources = node.sources.iterator();
+                    pinned = mayMix = mixing = partialOpportunity = pairTried = false;
+                    phase = Phase.SOURCE;
                     // The ordinary pass evaluated the entire source list. A
                     // coordinate move has already picked its exact binding.
                     // Use the shared producer index, retaining the ordinary
@@ -505,6 +507,7 @@ final class CountPrefix<K> implements AutoCloseable {
                     firstRead |= choice != null;
                     if (choice != null && !node.cycle && jointChoice == null &&
                             !usedSourcePreferences.contains(expanding) && order.binding(choice) != null) {
+                        pinned = true;
                         sources = Collections.singleton(order.binding(choice)).iterator();
                 } else if (splits != null && node.sources.size() > 1 && !crossedCycle.contains(expanding)) {
                         pair = new RefillBatchMixture<>(node, recipes,
@@ -579,10 +582,10 @@ final class CountPrefix<K> implements AutoCloseable {
                         fundedRuns = count.subtract(BigInteger.ONE);
                         keys = source.inputs().keySet().iterator(); phase = Phase.FUNDING;
                     } else {
-                        // An explicit coordinate binds one source. Keep the joint
-                        // stock cover as a separate candidate, never overwrite
-                        // the bound coordinate with that same automatic blend.
-                        mayMix |= !preferred(expanding, source) && count.compareTo(BigInteger.ONE) > 0 && order.get(expanding).sources.size() > 1;
+                        // A bound source can also cover just the residual
+                        // after a funded prefix. Keep the whole lot too.
+                        mayMix |= (pinned || !preferred(expanding, source)) &&
+                                count.compareTo(BigInteger.ONE) > 0 && order.get(expanding).sources.size() > 1;
                         BigInteger plateau = plateau(source, expanding, count);
                         plateauRuns = plateau.equals(count) ? null : plateau;
                         beginProposal(count);
@@ -797,8 +800,14 @@ final class CountPrefix<K> implements AutoCloseable {
                 targetProduction.signum() > 0 && preferred(expanding, selected.recipe) &&
                 selected.delta.compareTo(targetProduction) >= 0 && proposal.delta.compareTo(targetProduction) < 0 &&
                 proposal.funded && !selected.funded;
-        if (displacesCompleteTarget) preferredTargetPlateau = true;
-        if (selected == null || proposal.funded && !selected.funded && !(preferCompleteTarget && displacesCompleteTarget)) finishComparison(true);
+        boolean stockSplit = pinned && mixing && selected != null && !selected.funded && proposal.funded;
+        if (displacesCompleteTarget || stockSplit) {
+            choiceFork = true;
+            // Start with the bound lot for a split, the funded lot
+            // for competing whole sources. Visit the opposite choice
+            // once the first word has been offered to the archive.
+            finishComparison(stockSplit ? alternate : !alternate);
+        } else if (selected == null || proposal.funded && !selected.funded) finishComparison(true);
         else if (!selected.funded && proposal.pair != null && preferred(expanding, proposal.recipe)) finishComparison(true);
         else if (!selected.funded && preferred(expanding, proposal.recipe) != preferred(expanding, selected.recipe))
             finishComparison(preferred(expanding, proposal.recipe));
@@ -942,8 +951,8 @@ final class CountPrefix<K> implements AutoCloseable {
     }
 
     BigInteger prefixProduction() { return targetDelta; }
-    boolean preferredTargetPlateau() { return preferredTargetPlateau; }
-    CountPrefix<K> preferCompleteTarget() { preferCompleteTarget = true; return this; }
+    boolean choiceFork() { return choiceFork; }
+    void alternate() { alternate = true; }
     /** A parent retaining this completed alternative takes its conservative
      * builder charge; close still releases verifier/child scratch separately. */
     long takeResultCharge() {

@@ -127,7 +127,7 @@ final class CountSourceMoves<K> implements AutoCloseable {
     private Iterator<Map.Entry<K, Long>> seeds;
     private Iterator<Map.Entry<K, BigInteger>> needs;
     private boolean ranked, outputs, stockChoice, coupled, heldProduct, normalize = true;
-    private boolean replayTarget, stockTried;
+    private boolean revisiting, stockTried;
     private K changed;
     private GraphRecipe<K> prior;
     private int atGroup, at, jointGroup, first, second;
@@ -433,7 +433,10 @@ final class CountSourceMoves<K> implements AutoCloseable {
         }
         if (!comparison.step()) return false;
         boolean improved = comparison.improvesMissing();
-        if (!improved && !guideComparison && canGuide()) {
+        // A complementary stock split is an independent offer. It
+        // cannot carry its partial binding as a whole-lot preference
+        // into the next move unless it actually improved the incumbent.
+        if (!improved && !revisiting && !guideComparison && canGuide()) {
             if (guide == null) return settle(false, true);
             comparison = new RefillFrontier.Comparison<>(attempt.result(), guide, budget);
             guideComparison = true;
@@ -464,11 +467,11 @@ final class CountSourceMoves<K> implements AutoCloseable {
             }
         }
         guideComparison = false;
-        boolean retry = !exchange && !result.feasible() && !replayTarget && attempt.preferredTargetPlateau();
+        boolean retry = !exchange && !result.feasible() && !revisiting && attempt.choiceFork();
         // The two-source trial reads neither choice before its
         // output is reached, and the partner only for an unfunded
         // cover. All unread suffixes replay exactly this same word.
-        if (pair != null && !retry && !replayTarget && !attempt.secondRead()) {
+        if (pair != null && !retry && !revisiting && !attempt.secondRead()) {
             if (attempt.firstRead()) second = pairs.get(jointGroup).joint.size();
             else { jointGroup++; first = second = 0; }
         }
@@ -476,9 +479,9 @@ final class CountSourceMoves<K> implements AutoCloseable {
         comparison = null;
         if (retry) {
             conditionalAccepted = keepChoice;
-            replayTarget = true;
+            revisiting = true;
             build();
-            attempt.preferCompleteTarget();
+            attempt.alternate();
             return false;
         }
         stockTriedSpecial = false;
@@ -487,7 +490,7 @@ final class CountSourceMoves<K> implements AutoCloseable {
             else preferences.put(changed, prior);
         }
         pair = null; prior = null; changed = null;
-        conditionalAccepted = replayTarget = false;
+        conditionalAccepted = revisiting = false;
         return result.feasible() && done();
     }
 
