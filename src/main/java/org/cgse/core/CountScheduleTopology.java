@@ -24,16 +24,29 @@ final class CountScheduleTopology<K> implements AutoCloseable {
     private boolean done;
     private long[] slack, peakReturn;
 
+    private enum Configuration { FIXED, EXTERNAL, ORDER_ONLY }
+
     CountScheduleTopology(CountScheduleInput<K> model, BigInteger[] counts, PlanningBudget budget) {
-        this(model, counts, budget, false);
+        this(model, counts, budget, Configuration.FIXED);
     }
 
     CountScheduleTopology(CountScheduleInput<K> model, BigInteger[] counts, PlanningBudget budget,
                           boolean allowExternalConfiguration) {
+        this(model, counts, budget, allowExternalConfiguration ? Configuration.EXTERNAL : Configuration.FIXED);
+    }
+
+    /** Finite per-push debits can guide an order. They cannot justify
+     * fixed-count cycle, seed or impossibility reasoning. */
+    static <K> CountScheduleTopology<K> batchOrder(CountScheduleInput<K> model, BigInteger[] counts, PlanningBudget budget) {
+        return new CountScheduleTopology<>(model, counts, budget, Configuration.ORDER_ONLY).forOrdering();
+    }
+
+    private CountScheduleTopology(CountScheduleInput<K> model, BigInteger[] counts, PlanningBudget budget,
+                                  Configuration configuration) {
         this.model = model; this.counts = counts; this.budget = budget;
-        if (!allowExternalConfiguration) {
+        if (configuration == Configuration.FIXED) {
             if (model.batchSensitive(counts)) { done = true; return; }
-        } else {
+        } else if (configuration == Configuration.EXTERNAL) {
             // Unused recipes and unlimited configuration supplies introduce no
             // finite per-push resource constraint in this proposed multiset.
             for (int i = 0; i < counts.length; i++) {

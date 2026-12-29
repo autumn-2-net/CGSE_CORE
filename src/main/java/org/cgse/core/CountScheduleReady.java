@@ -52,9 +52,10 @@ final class CountScheduleReady<K> implements AutoCloseable {
         var groups = topology.singleResource();
         if (groups == null || !available()) return;
         long bytes = 256L + 48L * topology.largestGroup() + (head.length + 7L) / 8;
-        if (!budget.tryReserve(bytes)) return;
-        memory += bytes;
         try {
+            // Cancellation here must release the base index built above.
+            if (!budget.tryReserve(bytes)) return;
+            memory += bytes;
             singleResource = new BitSet(head.length);
             var order = new ArrayList<Integer>(topology.largestGroup());
             for (int k = groups.nextSetBit(0); k >= 0; k = groups.nextSetBit(k + 1)) {

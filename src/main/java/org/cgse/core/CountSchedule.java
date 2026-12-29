@@ -67,7 +67,7 @@ final class CountSchedule<K> implements AutoCloseable {
         return this;
     }
     private CountScheduleTopology<K> topology;
-    private boolean repairTried, repairingOrder;
+    private boolean repairTried, repairingOrder, componentOrderTried;
     private boolean preferEnabled;
     private State exactMarking;
     private List<SequenceSummary<K>> exactActions;
@@ -520,7 +520,12 @@ final class CountSchedule<K> implements AutoCloseable {
             if (topology != null && topology.available()) {
                 readyOrder = new CountScheduleReady<>(summaries, topology, model.external, original, budget);
                 if (!readyOrder.available()) { readyOrder.close(); readyOrder = null; }
-                else readyOrder.lots(model.recipes, lotQuotas);
+                else {
+                    // A declined retry leaves the blocked marking for normal repair.
+                    if (!program.isEmpty()) reset();
+                    componentOrderTried = true;
+                    readyOrder.lots(model.recipes, lotQuotas);
+                }
             }
             // A whole-word probe indexes every action. Prefer it when a
             // single feedback component accounts for most of that work.
@@ -688,6 +693,15 @@ final class CountSchedule<K> implements AutoCloseable {
             if (readyOrder != null && !preferredOnly) {
                 if (probeWindow(SingleWord.BLOCKED)) return false;
                 return nextAttempt();
+            }
+            // A sink may have spent the only startup stock before an upstream
+            // cycle could return it. Retry once in component order. Readiness
+            // still checks every port and a failed order proves nothing.
+            if (fired != null && batchSensitive && !componentOrderTried && !preferredOnly &&
+                    !guiding && !repairTried && !rejectedWitness && !program.isEmpty()) {
+                componentOrderTried = true;
+                topology = CountScheduleTopology.batchOrder(model, original, budget);
+                return false;
             }
             if (!guiding && !repairTried && prepareRepairOrder()) {
                 repairingOrder = true;
