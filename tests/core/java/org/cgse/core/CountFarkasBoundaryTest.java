@@ -18,21 +18,6 @@ public final class CountFarkasBoundaryTest {
     static BigInteger[] zeros(int size) {
         var r = new BigInteger[size]; Arrays.fill(r,ZERO); return r;
     }
-    static void check(PlanningBudget b, String scope, long before, long prior, long replay, boolean shortByOne) {
-        long paid = b.searchWork()-before;
-        if (paid!=prior+replay-(shortByOne?1:0) || b.remainingWork()!=0)
-            throw new AssertionError("incorrect charge " + b.diagnostics());
-        var proofs = b.proofJournal().entries();
-        if (shortByOne) {
-            if (!proofs.isEmpty()) throw new AssertionError("unpaid certificate " + proofs);
-        } else {
-            if (proofs.size()!=1 || !proofs.get(0).scope().equals(scope))
-                throw new AssertionError("wrong proof " + proofs);
-            long[] charged = {0};
-            if (CountProof.verify(proofs.get(0), 100_000, x->charged[0]+=x)!=CountProof.Verdict.VERIFIED ||
-                charged[0]!=replay) throw new AssertionError("independent replay mismatch");
-        }
-    }
     static long lp(boolean warm, int count, long available, boolean shortByOne) {
         var b = make(available);
         var rows=new ArrayList<ExactLinearProgram.Constraint>();
@@ -79,34 +64,39 @@ public final class CountFarkasBoundaryTest {
         if (lp(warm, count, paid, false) != paid || lp(warm, count, paid - 1, true) != paid - 1)
             throw new AssertionError("incorrect request payment");
     }
-    static void flow(boolean shortByOne) {
-        var b=make(1_000_000);
+    static long flow(long available, boolean shortByOne) {
+        var b = make(available);
         var terms = new TreeMap<Integer,BigInteger>();
-        for(int i=0;i<N;i++) terms.put(i,ONE.negate());
-        var rows=List.of(new ExactLinearProgram.Constraint(terms,ONE.negate()));
-        try(var s=new CountNetwork(rows,zeros(N),zeros(N),b)) {
-            if(s.step()) throw new AssertionError("bad flow fixture " + b.diagnostics());
-            // step + source edge + sink-side reverse and slack reverse + two column scans.
-            long prior=1+3+2L*N, replay=1+N+2L*N;
-            b.charge(b.remainingWork()-prior-replay+(shortByOne?1:0));
-            long before=b.searchWork(), arm=s.work();
-            if(!s.step() || s.infeasible()==shortByOne || s.counts()!=null || s.paused())
-                throw new AssertionError("flow terminal result " + b.diagnostics());
-            check(b,"network_min_cut",before,prior,replay,shortByOne);
-            if(s.work()-arm!=b.searchWork()-before) throw new AssertionError("flow charged twice");
+        for (int i = 0; i < N; i++) terms.put(i, ONE.negate());
+        var rows = List.of(new ExactLinearProgram.Constraint(terms, ONE.negate()));
+        try (var search = new CountNetwork(rows, zeros(N), zeros(N), b)) {
+            CountFrontierChecks.finish(b, 1, search::step);
+            if (search.infeasible() == shortByOne || search.counts() != null || search.work() != b.searchWork())
+                throw new AssertionError("Incorrect min-cut result or charge " + b.diagnostics());
+            var proofs = b.proofJournal().entries();
+            if (shortByOne) {
+                if (!proofs.isEmpty() || b.remainingWork() != 0) throw new AssertionError("Unpaid min-cut");
+            } else {
+                // Source row, every term and both interval endpoints.
+                long replay = 1 + N + 2L * N;
+                if (proofs.size() != 1 || !proofs.get(0).scope().equals("network_min_cut") ||
+                        CountProof.verify(proofs.get(0), replay) != CountProof.Verdict.VERIFIED ||
+                        CountProof.verify(proofs.get(0), replay - 1) != CountProof.Verdict.INCOMPLETE)
+                    throw new AssertionError("Incorrect min-cut proof");
+            }
+        } finally {
+            if (b.reservedBytes() != 0) throw new AssertionError("Flow leak");
         }
-        if(b.reservedBytes()!=0) throw new AssertionError("flow leak");
+        return b.searchWork();
     }
+
     static long priced(long quantum) {
         var b=make(1_000_000);
         var rows=List.of(new ExactLinearProgram.Constraint(Map.of(0,ONE.negate(),1,ONE.negate()),ONE.negate()),
                          new ExactLinearProgram.Constraint(Map.of(0,TWO,1,valueOf(3)),ONE));
-        try(var s=new CountNetwork(rows,zeros(2),new BigInteger[]{ONE,ONE},b,1,quantum)) {
-            do {
-                if(s.paused()) s.resume(quantum);
-                while(!s.step()) {}
-                if(s.work()!=b.searchWork()) throw new AssertionError("priced duplicate billing " + b.diagnostics());
-            } while (s.paused());
+        try (var s = new CountNetwork(rows, zeros(2), new BigInteger[]{ONE, ONE}, b, 1)) {
+            CountFrontierChecks.finish(b, quantum, s::step);
+            if (s.work() != b.searchWork()) throw new AssertionError("Priced duplicate billing " + b.diagnostics());
             if(!s.infeasible() || s.counts()!=null || b.proofJournal().entries().size()!=1)
                 throw new AssertionError("price not certified " + b.diagnostics());
             var proof=b.proofJournal().entries().get(0);
@@ -120,7 +110,12 @@ public final class CountFarkasBoundaryTest {
         for(String mode : args.length==0 ? new String[]{"lp", "dual", "flow", "flowShort", "wide", "priced"} : args) {
             switch(mode) {
                 case "lp", "dual" -> boundary(mode.equals("dual"), 72);
-                case "flow", "flowShort" -> flow(mode.endsWith("Short"));
+                case "flow", "flowShort" -> {
+                    long paid = flow(1_000_000, false);
+                    boolean shortByOne = mode.endsWith("Short");
+                    long available = shortByOne ? paid - 1 : paid;
+                    if (flow(available, shortByOne) != available) throw new AssertionError("Incorrect flow payment");
+                }
                 case "wide" -> boundary(false, 323);
                 case "priced" -> {
                     long one=priced(1), longer=priced(32_768);
