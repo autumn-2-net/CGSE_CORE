@@ -20,7 +20,7 @@ public final class ColdLpContinuationTest {
                 var referenceBudget = budget(4_000_000, 64L << 20);
                 CountNumericRelaxation.Result reference;
                 try (var whole = new CountNumericRelaxation.Session()) {
-                    reference = whole.solve(model.n, model.rows, model.cost, referenceBudget, 2_000_000);
+                    reference = whole.solve(model.n, model.rows, model.cost, referenceBudget);
                     check(reference != null, "Reference did not complete: " + seed);
                 }
                 var budget = budget(4_000_000, 64L << 20);
@@ -29,7 +29,7 @@ public final class ColdLpContinuationTest {
                     int visits = 0;
                     while (result == null && visits++ < 512) {
                         long before = budget.nodes();
-                        result = workers[visits % workers.length].submit(() -> session.solve(model.n, model.rows, model.cost, budget, 2048))
+                        result = workers[visits % workers.length].submit(() -> LpTurns.visit(budget, () -> session.solve(model.n, model.rows, model.cost, budget)))
                                 .get(30, TimeUnit.SECONDS);
                         check(budget.nodes() - before < 8192, "A local visit exceeded one complete pivot");
                         if (result == null) check(session.pending(), "Cold tableau lost its continuation: " + seed);
@@ -41,7 +41,7 @@ public final class ColdLpContinuationTest {
                     // A completed basis may be re-used with a different RHS.
                     var relaxed = new ArrayList<ExactLinearProgram.Constraint>();
                     for (var row : model.rows) relaxed.add(new ExactLinearProgram.Constraint(row.terms(), row.upper().add(BigInteger.ONE)));
-                    var warm = session.solve(model.n, relaxed, model.cost, budget, 2_000_000);
+                    var warm = session.solve(model.n, relaxed, model.cost, budget);
                     check(warm != null, "Completed cold basis was unusable by warm solve");
                     check(session.reused() == 1, "Completed cold basis did not reach normal warm path");
                 }
@@ -68,9 +68,8 @@ public final class ColdLpContinuationTest {
         var workers = new ExecutorService[] {Executors.newSingleThreadExecutor(), Executors.newSingleThreadExecutor()};
         try (var session = new CountIntegerLpLearning()) {
             int proposals = 0, visits = 0;
-            for (; visits < 256 && proposals == 0; visits++) {
-                long allowance = visits == 0 ? 65536 : 4096;
-                try (var result = workers[visits % 2].submit(() -> session.solve(model.rows, low, high, -1, continuationBudget, allowance))
+            for (; visits < 2048 && proposals == 0; visits++) {
+                try (var result = workers[visits % 2].submit(() -> LpTurns.visit(continuationBudget, () -> session.solve(model.rows, low, high, -1, continuationBudget)))
                         .get(30, TimeUnit.SECONDS)) {
                     if (visits == 0) check(result == null && session.pending(), "Large projected fixture did not pause");
                     if (result != null) proposals++;
@@ -81,74 +80,52 @@ public final class ColdLpContinuationTest {
         } finally { for (var worker : workers) worker.shutdownNow(); }
         check(budget.reservedBytes() == 0, "Cached projection leaked after proposal");
 
-        var pointField = CountLcg.class.getDeclaredField("relaxationPoint");
-        pointField.setAccessible(true);
-        var integerField = CountLcg.class.getDeclaredField("integerLpSession");
-        integerField.setAccessible(true);
-        var numericalField = CountIntegerLpLearning.class.getDeclaredField("numerical");
-        numericalField.setAccessible(true);
-        var requiredField = CountLpLearning.Session.class.getDeclaredField("continuationWork");
-        requiredField.setAccessible(true);
         var ownerBudget = budget(2_000_000, 64L << 20);
-        var ownerWorkers = new ExecutorService[] {Executors.newSingleThreadExecutor(), Executors.newSingleThreadExecutor()};
-        try (var owner = new CountLcg(model.rows, low, high, ownerBudget, 131072).integerRelaxation()) {
-            boolean proposal = false;
-            int handoffs = 0;
-            for (; handoffs < 256 && !proposal; handoffs++) {
-                proposal = ownerWorkers[handoffs % 2].submit(() -> {
-                    if (owner.paused()) owner.resume(4096);
-                    do {
-                        boolean done = owner.step();
-                        if (pointField.get(owner) != null) return true;
-                        if (done) return false;
-                    } while (true);
-                }).get(30, TimeUnit.SECONDS);
-                check(proposal || owner.paused(), "Owner terminated before numerical proposal");
-                if (handoffs == 0 && owner.paused()) {
-                    // Exercise a valid continuation request larger than the
-                    // scheduler's quantum. It must accrue previous unused work,
-                    // not reset the local credit every time the worker resumes.
-                    var integer = (CountIntegerLpLearning) integerField.get(owner);
-                    check(integer.pending(), "No retained owner state to hand off");
-                    requiredField.setLong(numericalField.get(integer), 8192);
-                }
+        try (var owner = new CountLcg(model.rows, low, high, ownerBudget).integerRelaxation()) {
+            boolean pending = false;
+            while (owner.relaxationPoint() == null) {
+                boolean done = LpTurns.visit(ownerBudget, owner::step);
+                pending |= owner.pendingRelaxation();
+                if (done) break;
             }
-            check(proposal && handoffs > 1, "Actual 4096-work LCG owner did not advance its cold proposal");
-        } finally { for (var worker : ownerWorkers) worker.shutdownNow(); }
+            check(pending && owner.relaxationPoint() != null, "LCG lost the retained projection");
+        }
         check(ownerBudget.reservedBytes() == 0, "LCG owner retained projected memory after close");
 
         var limitedBudget = budget(2_000_000, 64L << 20);
-        try (var owner = new CountLcg(model.rows, low, high, limitedBudget, 131072).integerRelaxation()) {
-            while (!owner.step()) {}
-            var integer = (CountIntegerLpLearning) integerField.get(owner);
-            check(owner.paused() && integer.pending(), "No cold owner for the shrinking-cap test");
-            requiredField.setLong(numericalField.get(integer), 8192);
-            limitedBudget.charge(limitedBudget.remainingWork() - 32768);
-            owner.resume(4096);
-            for (int i = 0; i < 2048 && integer.pending(); i++) owner.step();
-            check(!integer.pending(), "Optional LP monopolized a request below its required work share");
+        try (var owner = new CountLcg(model.rows, low, high, limitedBudget).integerRelaxation()) {
+            while (!owner.pendingRelaxation() && !LpTurns.visit(limitedBudget, owner::step)) {}
+            check(owner.pendingRelaxation(), "No pending proposal before exhaustion");
+            limitedBudget.charge(limitedBudget.remainingWork());
+            try {
+                while (!owner.step()) {}
+                throw new AssertionError("Exhaustion converted to completion");
+            } catch (PlanningBudget.Exhausted stop) {
+                check(stop.limit() == PlanningBudget.Limit.SEARCH_LIMIT && !owner.infeasible()
+                        && owner.counts() == null, "Exhausted LP claimed a result");
+            }
         }
         check(limitedBudget.reservedBytes() == 0, "Abandoned pending proposal leaked");
 
         // Caller-owned arrays may mutate while the numerical phase is paused.
         // An unsupported replacement must also discard the old pending scope.
         for (boolean changeRow : new boolean[] {false, true}) {
-            budget = budget(4_000_000, 64L << 20);
-            try (var session = new CountLpLearning.Session(true, true)) {
+            var replacementBudget = budget(4_000_000, 64L << 20);
+            try (var session = new CountLpLearning.Session(true)) {
                 var small = model(3);
                 var lower = new BigInteger[small.n]; Arrays.fill(lower, BigInteger.ZERO);
                 var upper = new BigInteger[small.n]; Arrays.fill(upper, BigInteger.valueOf(7));
-                try (var result = session.solve(small.rows, lower, upper, budget, 4096)) {
+                try (var result = LpTurns.visit(replacementBudget, () -> session.solve(small.rows, lower, upper, replacementBudget))) {
                     check(result == null && session.pending(), "No projected pending scope to invalidate");
                 }
                 var rows = new ArrayList<>(small.rows);
                 if (changeRow) rows.set(0, new ExactLinearProgram.Constraint(Map.of(0, BigInteger.ONE.shiftLeft(2048)), BigInteger.ONE));
                 else upper[0] = null;
-                try (var result = session.solve(rows, lower, upper, budget, 65536)) {
+                try (var result = session.solve(rows, lower, upper, replacementBudget)) {
                     check(result == null && !session.pending(), "Unsupported scope retained old cold progress");
                 }
             }
-            check(budget.reservedBytes() == 0, "Invalidated projected scope leaked");
+            check(replacementBudget.reservedBytes() == 0, "Invalidated projected scope leaked");
         }
     }
 
@@ -165,10 +142,9 @@ public final class ColdLpContinuationTest {
             }
             var budget = budget(8_000_000, 64L << 20);
             boolean finished = false;
-            try (var session = new CountLpLearning.Session(true, true)) {
+            try (var session = new CountLpLearning.Session(true)) {
                 for (int visit = 0; visit < 2048 && !finished; visit++) {
-                    long grant = visit == 0 ? 65536 : Math.max(4096, session.continuationWork());
-                    try (var result = session.solve(rows, lower, upper, budget, grant)) {
+                    try (var result = LpTurns.visit(budget, () -> session.solve(rows, lower, upper, budget))) {
                         if (result != null) {
                             check(result.numericalInfeasible == impossible, "Maximum support changed numerical feasibility");
                             if (result.cut != null) verifyCut(rows, result.cut);
@@ -211,7 +187,7 @@ public final class ColdLpContinuationTest {
         for (int mutation = 0; mutation < 4; mutation++) {
             var budget = budget(4_000_000, 64L << 20);
             try (var session = new CountNumericRelaxation.Session(true)) {
-                check(session.solve(model.n, model.rows, model.cost, budget, 2048) == null && session.pending(), "No pending model");
+                check(LpTurns.visit(budget, () -> session.solve(model.n, model.rows, model.cost, budget)) == null && session.pending(), "No pending model");
                 var rows = new ArrayList<>(model.rows);
                 var costs = model.cost.clone();
                 if (mutation == 0) {
@@ -227,11 +203,11 @@ public final class ColdLpContinuationTest {
                     terms.merge(0, BigInteger.ONE, BigInteger::add);
                     rows.set(0, new ExactLinearProgram.Constraint(terms, row.upper()));
                 }
-                var actual = session.solve(model.n, rows, costs, budget, 2_000_000);
+                var actual = session.solve(model.n, rows, costs, budget);
                 CountNumericRelaxation.Result expected;
                 var freshBudget = budget(4_000_000, 64L << 20);
                 try (var fresh = new CountNumericRelaxation.Session()) {
-                    expected = fresh.solve(model.n, rows, costs, freshBudget, 2_000_000);
+                    expected = fresh.solve(model.n, rows, costs, freshBudget);
                 }
                 check(actual != null && expected != null, "Changed model failed numerical completion");
                 same(expected, actual);
@@ -250,7 +226,7 @@ public final class ColdLpContinuationTest {
                     () -> checks.incrementAndGet() >= stop, System::nanoTime);
             try (var session = new CountNumericRelaxation.Session(true)) {
                 try {
-                    for (int i = 0; i < 512; i++) if (session.solve(model.n, model.rows, model.cost, budget, 2048) != null) break;
+                    for (int i = 0; i < 512; i++) if (LpTurns.visit(budget, () -> session.solve(model.n, model.rows, model.cost, budget)) != null) break;
                 } catch (CancellationException expected) {
                     check(!session.pending() && budget.reservedBytes() == 0, "Cancelled partial pivot retained");
                 }
@@ -261,7 +237,7 @@ public final class ColdLpContinuationTest {
             var budget = budget(limit, 64L << 20);
             try (var session = new CountNumericRelaxation.Session(true)) {
                 try {
-                    for (int i = 0; i < 512; i++) if (session.solve(model.n, model.rows, model.cost, budget, 2048) != null) break;
+                    for (int i = 0; i < 512; i++) if (LpTurns.visit(budget, () -> session.solve(model.n, model.rows, model.cost, budget)) != null) break;
                 } catch (PlanningBudget.Exhausted expected) {
                     check(!session.pending() && budget.reservedBytes() == 0, "Exhausted partial pivot retained");
                 }
@@ -272,7 +248,7 @@ public final class ColdLpContinuationTest {
         for (long memory : new long[] {1, 1024, 65536}) {
             var budget = budget(4_000_000, memory);
             try (var session = new CountNumericRelaxation.Session(true)) {
-                session.solve(model.n, model.rows, model.cost, budget, 2048);
+                LpTurns.visit(budget, () -> session.solve(model.n, model.rows, model.cost, budget));
             }
             check(budget.reservedBytes() == 0, "Memory refusal leaked");
         }

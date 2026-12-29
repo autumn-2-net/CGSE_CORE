@@ -21,18 +21,18 @@ public final class WarmLpContinuationTest {
                 var budget = budget();
                 try (var reference = new CountNumericRelaxation.Session();
                      var retained = new CountNumericRelaxation.Session(true)) {
-                    same(reference.solve(model.n, model.rows, model.cost, referenceBudget, 2_000_000),
-                            retained.solve(model.n, model.rows, model.cost, budget, 2_000_000));
+                    same(reference.solve(model.n, model.rows, model.cost, referenceBudget),
+                            retained.solve(model.n, model.rows, model.cost, budget));
                     coldWork += budget.nodes();
                     long before = budget.nodes();
                     for (int branch = 0; branch < 3; branch++) {
                         var rows = changed(model, branch);
-                        var expected = reference.solve(model.n, rows, model.cost, referenceBudget, 2_000_000);
+                        var expected = reference.solve(model.n, rows, model.cost, referenceBudget);
                         check(expected != null, "Reference warm solve failed");
                         CountNumericRelaxation.Result result = null;
                         for (int visit = 0; result == null && visit < 1024; visit++) {
                             long start = budget.nodes();
-                            result = workers[visit % 2].submit(() -> retained.solve(model.n, rows, model.cost, budget, 512))
+                            result = workers[visit % 2].submit(() -> LpTurns.visit(budget, () -> retained.solve(model.n, rows, model.cost, budget)))
                                     .get(30, TimeUnit.SECONDS);
                             check(budget.nodes() - start < 8192, "Unbounded local continuation");
                             if (result == null) check(retained.pending(), "Lost warm progress");
@@ -72,16 +72,16 @@ public final class WarmLpContinuationTest {
         var rows = List.copyOf(changed);
         var budget = budget();
         try (var session = new CountNumericRelaxation.Session(true)) {
-            check(session.solve(n, List.copyOf(root), cost, budget, 2_000_000) != null, "No cheap initial basis");
+            check(session.solve(n, List.copyOf(root), cost, budget) != null, "No cheap initial basis");
             CountNumericRelaxation.Result result = null;
-            for (int visit = 0; result == null && visit < 512; visit++)
-                result = session.solve(n, rows, cost, budget, 4096);
-            check(result != null && !result.phaseOneInfeasible(), "Lost feasible RHS after warm retreat");
+            for (int visit = 0; result == null && visit < 4096; visit++)
+                result = LpTurns.visit(budget, () -> session.solve(n, rows, cost, budget));
+            check(result != null && !result.phaseOneInfeasible(), "Lost feasible RHS across pivots");
             for (double value : result.point()) check(value >= 1 - 1e-8 && value <= 7 + 1e-8, "Invalid fallback point");
-            check(session.fallbacks() > 0 && session.warmResumed() < 32,
-                    "A cheap root's expensive dual basis monopolized all visits");
+            check(session.warmResumed() > 0 && session.rebuilt() == 1,
+                    "Useful dual state was discarded between scheduler turns");
         }
-        check(budget.reservedBytes() == 0, "Warm retreat leaked workspace");
+        check(budget.reservedBytes() == 0, "Warm solve leaked workspace");
     }
 
     private static void invalidation() {
@@ -90,9 +90,9 @@ public final class WarmLpContinuationTest {
             var budget = budget();
             var nextBudget = mutation == 4 ? budget() : budget;
             try (var session = new CountNumericRelaxation.Session(true)) {
-                check(session.solve(model.n, model.rows, model.cost, budget, 2_000_000) != null, "Missing initial basis");
+                check(session.solve(model.n, model.rows, model.cost, budget) != null, "Missing initial basis");
                 var original = changed(model, 0);
-                check(session.solve(model.n, original, model.cost, budget, 128) == null && session.pending(), "Missing warm frontier");
+                check(LpTurns.visit(budget, () -> session.solve(model.n, original, model.cost, budget)) == null && session.pending(), "Missing warm frontier");
                 var rows = new ArrayList<>(original);
                 var cost = model.cost.clone();
                 if (mutation == 0) rows.set(0, new ExactLinearProgram.Constraint(rows.get(0).terms(), BigInteger.valueOf(1000)));
@@ -100,7 +100,7 @@ public final class WarmLpContinuationTest {
                 if (mutation == 2) rows.add(new ExactLinearProgram.Constraint(Map.of(0, BigInteger.ONE), BigInteger.valueOf(3)));
                 if (mutation == 3) cost[0] = cost[0].add(BigInteger.ONE);
                 long resumes = session.warmResumed();
-                var result = session.solve(model.n, List.copyOf(rows), cost, nextBudget, 2_000_000);
+                var result = session.solve(model.n, List.copyOf(rows), cost, nextBudget);
                 check(result != null && !result.phaseOneInfeasible() && !session.pending(), "Replacement failed");
                 check(session.warmResumed() == resumes, "Resumed a different RHS, matrix, objective or request");
                 check(mutation == 4 || session.invalidated() > 0, "Changed scope reused pending dual state");
@@ -115,12 +115,12 @@ public final class WarmLpContinuationTest {
         var budget = new PlanningBudget(0, 4_000_000, 64L << 20, cancelled::get, System::nanoTime);
         var model = model(3);
         try (var session = new CountNumericRelaxation.Session(true)) {
-            check(session.solve(model.n, model.rows, model.cost, budget, 2_000_000) != null, "Missing cancellation basis");
+            check(session.solve(model.n, model.rows, model.cost, budget) != null, "Missing cancellation basis");
             var rows = changed(model, 0);
-            check(session.solve(model.n, rows, model.cost, budget, 128) == null && session.pending(), "Missing cancellation frontier");
+            check(LpTurns.visit(budget, () -> session.solve(model.n, rows, model.cost, budget)) == null && session.pending(), "Missing cancellation frontier");
             cancelled.set(true);
             try {
-                session.solve(model.n, rows, model.cost, budget, 512);
+                LpTurns.visit(budget, () -> session.solve(model.n, rows, model.cost, budget));
                 throw new AssertionError("Cancellation ignored");
             } catch (CancellationException expected) { /* Terminal cancellation discards the whole frontier. */ }
             check(!session.pending() && budget.reservedBytes() == 0, "Cancelled dual workspace retained");

@@ -66,7 +66,6 @@ final class CountNumericRelaxation {
                     // RHS. It is not a completed basis for a different branch.
                     if (matching) {
                         boolean wasWarm = warmPending;
-                        solver.resetWork();
                         Result result = null;
                         try {
                             if (warmPending) {
@@ -108,7 +107,6 @@ final class CountNumericRelaxation {
                 boolean growing = false;
                 if (solver != null) {
                     if (matching) {
-                        solver.resetWork();
                         Result result = null;
                         try {
                             solver.beginWarm();
@@ -364,7 +362,7 @@ final class CountNumericRelaxation {
                 if (!budget.tryReserve(bytes)) return null;
                 memory = bytes;
                 dense = new CountNumericRelaxation(n, m, budget);
-            } else dense.resetWork();
+            }
             try {
                 if (first) dense.initialize(rows, costs, wide);
                 if (first && budget.yieldRequested()) {
@@ -496,12 +494,13 @@ final class CountNumericRelaxation {
         transformedBounds = new double[rowCount];
     }
 
-    private void resetWork() {
-        operations = charged = 0;
-        pivots = 0;
-    }
+    private long warmVisitStart;
 
     private void beginWarm() {
+        // A new RHS starts a new solve. Handoffs within the same solve carry
+        // the partly billed scalar batch so it cannot be rounded up twice.
+        operations = charged = 0;
+        pivots = 0;
         warmPhase = warmRow = warmColumn = warmIterations = 0;
         warmObjective = 0;
         warmResult = null;
@@ -509,6 +508,7 @@ final class CountNumericRelaxation {
 
     private Result warmRetained(List<ExactLinearProgram.Constraint> rows) {
         retainedCold = true;
+        warmVisitStart = operations;
         try { return warm(rows); }
         finally {
             retainedCold = false;
@@ -518,7 +518,7 @@ final class CountNumericRelaxation {
     private void warmOperation() {
         // These updates have durable scalar cursors. A new visit always
         // completes at least one block before consulting the outer turn.
-        if (retainedCold && operations > 0 && (operations & 255) == 0 && budget.yieldRequested()) throw new Pause();
+        if (retainedCold && operations > warmVisitStart && (operations & 255) == 0 && budget.yieldRequested()) throw new Pause();
         operation();
     }
 

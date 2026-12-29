@@ -38,7 +38,7 @@ public final class ColdLpPhaseOneTest {
                 var referenceBudget = budget();
                 CountNumericRelaxation.Result reference;
                 try (var whole = new CountNumericRelaxation.Session()) {
-                    reference = whole.solve(n, rows, cost, referenceBudget, 2_000_000);
+                    reference = whole.solve(n, rows, cost, referenceBudget);
                 }
                 check(reference != null && reference.phaseOneInfeasible() && reference.point() == null, "phase-I reference missing: " + seed);
                 var slicedBudget = budget();
@@ -46,7 +46,7 @@ public final class ColdLpPhaseOneTest {
                     CountNumericRelaxation.Result actual = null;
                     int visits = 0;
                     while (actual == null && visits++ < 512) {
-                        actual = workers[visits % 2].submit(() -> sliced.solve(n, rows, cost, slicedBudget, 2048)).get(30, TimeUnit.SECONDS);
+                        actual = workers[visits % 2].submit(() -> LpTurns.visit(slicedBudget, () -> sliced.solve(n, rows, cost, slicedBudget))).get(30, TimeUnit.SECONDS);
                         if (actual == null) check(sliced.pending(), "Lost phase-I pending: " + seed);
                     }
                     check(actual != null && actual.phaseOneInfeasible() && actual.point() == null, "No phase-I completion: " + seed);
