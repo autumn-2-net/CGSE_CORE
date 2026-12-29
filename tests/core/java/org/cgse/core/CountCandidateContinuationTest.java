@@ -6,8 +6,9 @@ package org.cgse.core;
 import java.lang.reflect.Field;
 import java.util.*;
 import java.util.concurrent.CancellationException;
+import java.util.concurrent.FutureTask;
 
-/** Real candidate handoffs at a controlled local allowance boundary. */
+/** A paid candidate survives worker changes but cannot bypass global limits. */
 public final class CountCandidateContinuationTest {
     public static void main(String[] args) throws Exception {
         for (String stage : List.of("scheduling", "assembling", "verifying")) {
@@ -15,7 +16,7 @@ public final class CountCandidateContinuationTest {
             continuation(stage, true);
         }
         spentCeiling();
-        System.out.println("Candidate continuation: schedule/assembly/verification, fixed ceiling, cancellation and cleanup passed");
+        System.out.println("Candidate continuation: schedule/assembly/verification, global limit, cancellation and cleanup passed");
     }
 
     private static void continuation(String stage, boolean cancel) throws Exception {
@@ -23,17 +24,13 @@ public final class CountCandidateContinuationTest {
         var budget = budget();
         try (var search = new IntegerCountSearch<>(new GraphCompiler<>(List.of(recipe)), "goal", 1,
                 Map.of("raw", 1L), Map.of(), Set.of(), Set.of(), false, true, budget, System.nanoTime())) {
-            search.scout(1);
             var branch = root(search);
             // Drive actual propagation and count discovery in small steps until
             // the candidate reaches the requested downstream stage.
             while (get(branch, stage) == null) {
                 check(branch.state == IntegerCountBranch.State.OPEN, "Candidate ended before " + stage);
-                branch.run(1, List.of(), List.of(), List.of(), null, () -> false);
+                branch.run(List.of(), List.of(), List.of(), null, () -> false);
             }
-            // Simulate a scout whose existing local allowance is spent. Only
-            // accounting observations change; the real candidate is untouched.
-            set(search, "work", 1L);
             check(search.result() == null, "Unverified counts became a plan");
             if (cancel) {
                 budget.cancel();
@@ -41,14 +38,14 @@ public final class CountCandidateContinuationTest {
                 try { search.step(); } catch (CancellationException expected) { stopped = true; }
                 check(stopped, "Candidate preference bypassed cancellation");
             } else {
-                search.step();
-                check(!search.paused(), "Lost candidate at " + stage + " handoff");
-                check((long) get(search, "allowance") <= 4L, "Continuation enlarged the fixed scout ceiling");
-                while (!search.step()) {}
-                while (search.paused()) {
-                    search.resume();
+                long paid = budget.searchWork();
+                var task = new FutureTask<Boolean>(() -> {
                     while (!search.step()) {}
-                }
+                    return true;
+                });
+                new Thread(task, "candidate-visitor").start();
+                task.get();
+                check(budget.searchWork() >= paid, "Lost work at " + stage + " handoff");
                 var plan = search.result();
                 check(plan != null && plan.feasible(), "Continued candidate was lost");
                 var summary = HistoricalFixtures.summary(plan.steps(), Map.of(recipe.id(), recipe));
@@ -63,15 +60,16 @@ public final class CountCandidateContinuationTest {
         var budget = budget();
         try (var search = new IntegerCountSearch<>(new GraphCompiler<>(List.of(recipe)), "goal", 1,
                 Map.of("raw", 1L), Map.of(), Set.of(), Set.of(), false, true, budget, System.nanoTime())) {
-            search.scout(1);
             var branch = root(search);
             while (branch.scheduling == null) {
                 check(branch.state == IntegerCountBranch.State.OPEN, "No scheduling stage");
-                branch.run(1, List.of(), List.of(), List.of(), null, () -> false);
+                branch.run(List.of(), List.of(), List.of(), null, () -> false);
             }
-            set(search, "allowance", 4L);
-            set(search, "work", 4L);
-            check(search.step() && search.paused(), "Live candidate bypassed the spent scout ceiling");
+            budget.charge(budget.remainingWork());
+            try { search.step(); throw new AssertionError("Live candidate bypassed the global limit"); }
+            catch (PlanningBudget.Exhausted stop) {
+                check(stop.limit() == PlanningBudget.Limit.SEARCH_LIMIT, "Wrong candidate limit");
+            }
             check(search.result() == null && !search.infeasible(), "Suspension was treated as a conclusion");
         }
         check(budget.reservedBytes() == 0, "Capped candidate leaked memory");
@@ -87,11 +85,6 @@ public final class CountCandidateContinuationTest {
         Field field = owner.getClass().getDeclaredField(name);
         field.setAccessible(true);
         return field.get(owner);
-    }
-    private static void set(Object owner, String name, Object value) throws Exception {
-        Field field = owner.getClass().getDeclaredField(name);
-        field.setAccessible(true);
-        field.set(owner, value);
     }
     private static void check(boolean value, String detail) { if (!value) throw new AssertionError(detail); }
 }

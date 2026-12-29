@@ -15,7 +15,7 @@ public final class CountPropagationStopTest {
 
     public static void main(String[] args) {
         for (String name : args.length == 0 ?
-                new String[]{"scout", "global", "cache", "funded", "memory", "guard", "refused", "control"} : args)
+                new String[]{"global", "cache", "funded", "memory", "guard", "refused", "control"} : args)
             run(name);
     }
 
@@ -39,15 +39,26 @@ public final class CountPropagationStopTest {
                  var execution = CountExecution.deferred(model, b);
                  var child = new IntegerCountBranch<>(model, execution, "part", 1, stock, Map.of(), Set.of(),
                          false, true, b, System.nanoTime(), List.of(noRun))) {
-                child.run(4096, List.of(), List.of(), List.of(), null, () -> false);
+                while (child.state == IntegerCountBranch.State.OPEN) child.run(List.of(), List.of(), List.of(), null, () -> false);
                 if (child.state != IntegerCountBranch.State.DEAD || child.proofContradiction)
                     throw new AssertionError("Guarded failure escaped its child domain");
             }
         } else try (var search = new IntegerCountSearch<>(compiler, "part", 1, stock, Map.of(),
                 Set.of(), Set.of(), false, true, b, System.nanoTime())) {
             if (!search.admitted()) throw new AssertionError("Fixture was not admitted");
-            if (name.equals("scout") || name.equals("cache")) search.scout(1);
-            if (name.equals("refused")) {
+            if (memory) {
+                long pressure = b.availableBytes();
+                b.reserve(pressure);
+                try {
+                    while (!search.step()) {}
+                } catch (PlanningBudget.Exhausted stop) {
+                    if (stop.limit() != PlanningBudget.Limit.MEMORY_LIMIT) throw stop;
+                } finally {
+                    b.release(pressure);
+                }
+                if (search.infeasible() || search.result() != null)
+                    throw new AssertionError("Refused workspace changed the feasible domain");
+            } else if (name.equals("refused")) {
                 // The first branch can start but cannot finish even its
                 // domain scan. It must report the shared stop at the wave
                 // boundary before its owner tries a different strategy.
@@ -71,10 +82,7 @@ public final class CountPropagationStopTest {
                 if (funded) {
                     if (search.infeasible() || search.result() == null) throw new AssertionError("Lost paid witness");
                     PlanVerifier.verify(search.result());
-                } else if (memory) {
-                    if (search.infeasible() || search.result() != null)
-                        throw new AssertionError("Refusal to reserve branch workspace changed the feasible domain");
-                } else if (search.paused() || !search.infeasible() || search.result() != null)
+                } else if (!search.infeasible() || search.result() != null)
                     throw new AssertionError(name + " lost the complete count proof " + b.diagnostics());
             }
         }

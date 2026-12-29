@@ -3,13 +3,12 @@
 
 package org.cgse.core;
 
-import java.lang.reflect.*;
 import java.math.BigInteger;
 import java.nio.file.*;
 import java.util.*;
 import java.util.concurrent.*;
 
-/** Captured packing service keeps its owner, finite allowance and independent ledgers. */
+/** A real packing frontier must keep its paid work across owner changes. */
 public final class CountPackingCompletionTest {
     private static int checks;
 
@@ -20,149 +19,51 @@ public final class CountPackingCompletionTest {
         var budget = new PlanningBudget(0, 40_000_000, 256L << 20, () -> false, System::nanoTime);
         try (var search = new IntegerCountSearch<>(new GraphCompiler<>(fixture.recipes), "goal", fixture.amount,
                 fixture.stock, Map.of(), Set.of(), Set.of(), false, true, budget, System.nanoTime())) {
-            CountPackingCore core = null;
-            for (int steps = 0; core == null; steps++) {
-                check(steps < 100000 && budget.nodes() < 18_000_000, "No real expanded owner; work=" + budget.nodes());
-                boolean done = search.step();
-                core = search.activePackingCompletion();
-                if (done && core == null) {
-                    check(search.paused(), "Fixture finished before expanded ownership");
-                    search.resumeBounded(1_000_000);
-                }
+            long start = budget.searchWork();
+            var task = new FutureTask<>(() -> visit(search, budget, fixture));
+            new Thread(task, "packing-visitor").start();
+            boolean complete = task.get();
+            check(budget.searchWork() > start, "Visitor paid no search work");
+            if (!complete) {
+                long transferred = budget.searchWork();
+                budget.compilationCheck();
+                check(budget.searchWork() == transferred, "Compilation debited search");
+                complete = visit(search, budget, fixture);
+                check(budget.searchWork() > transferred, "Handoff reset work or stalled search");
             }
-            check(!search.infeasible() && search.result() == null, "Partial owner became a conclusion");
-            innerOwnership(search, core, budget);
-            outerOwnership(fixture, search, core, budget);
+            check(!search.infeasible(), "A replayable original witness cannot be rejected");
+            if (!complete) {
+                check(search.result() == null, "Partial counts became a plan");
+                long remaining = budget.remainingWork();
+                check(remaining > 0, "Two visits consumed the entire request");
+                budget.charge(remaining - 1);
+                budget.compilationCheck();
+                check(budget.remainingWork() == 1, "Compilation changed the available work");
+                budget.cancel();
+                try { search.step(); throw new AssertionError("Cancelled packing search continued"); }
+                catch (CancellationException expected) { checks++; }
+            }
         }
-        check(budget.reservedBytes() == 0, "Owner preparation leaked");
-        System.out.println("Packing completion: real expanded owner, finite dispatch, separate ledgers, proof exclusion, expiry and cancellation passed; checks=" + checks);
+        check(budget.reservedBytes() == 0, "Packing handoff leaked");
+        System.out.println("Packing completion and ledger checks=" + checks);
     }
 
-    @SuppressWarnings("unchecked")
-    private static void innerOwnership(IntegerCountSearch<String> search, CountPackingCore core,
-                                       PlanningBudget budget) throws Exception {
-        var pending = (Deque<IntegerCountBranch<String>>) get(search, "pending");
-        var deferred = (Deque<IntegerCountBranch<String>>) get(search, "deferred");
-        var branch = (IntegerCountBranch<String>) get(search, "packingCompletionObserved");
-        check(branch != null && branch.viewSearch.activePackingCompletion() == core, "No observed real owner");
-        // An ordinary unopened sibling competes for the same finite search.
-        // Its real row/domain initialization remains owned by the parent queue.
-        var sibling = new IntegerCountBranch<>(branch.model, branch.execution, branch.target, branch.amount,
-                branch.stock, branch.seeds, branch.external, branch.preserve, branch.force,
-                budget, branch.started, branch.current);
-        pending.addLast(sibling);
-        check(pending.size() + deferred.size() > 1, "Fixture must retain ordinary competing branches");
-        long afterScan = budget.nodes(), memory = budget.reservedBytes(), service = budget.serviceTicks();
-        for (int i = 0; i < 10; i++) check(search.activePackingCompletion() == null, "Discovery ignored its cooldown");
-        check(budget.nodes() == afterScan && budget.serviceTicks() == service && budget.reservedBytes() == memory, "Repeated discovery charged or allocated");
-
-        // An observation is not ownership: removal from both queues invalidates it.
-        pending.remove(branch); deferred.remove(branch);
-        check(!search.preferPackingCompletion(core, budget.searchWork() + 262144), "Stale observed queue member admitted");
-        deferred.addLast(branch);
-        rescan(search, budget);
-        check(get(search, "packingCompletionObserved") == branch, "A sole deferred owner was invisible");
-
-        branch.proofTask = true;
-        check(rescan(search, budget) == null, "Proof branch advertised candidate-only service");
-        branch.proofTask = false;
-        branch.viewSearch.mode(CountPortfolioPolicy.Mode.PROOF);
-        check(rescan(search, budget) == null, "Proof portfolio advertised candidate-only service");
-        branch.viewSearch.mode(CountPortfolioPolicy.Mode.FIRST_WITNESS);
-        check(rescan(search, budget) == core, "Restoring witness mode lost the retained owner");
-        search.clearPackingCompletion();
-        check(get(search, "packingCompletionObserved") == null, "Clearing an unadopted observation retained its branch");
-        check(rescan(search, budget) == core, "Cleanup permanently suppressed an eligible owner");
-
-        long until = budget.searchWork() + 262144;
-        check(search.preferPackingCompletion(core, until) && search.ownsPackingCompletion(core), "Finite owner grant declined");
-        check(!search.preferPackingCompletion(core, until + 1_000_000) &&
-                (long) get(search, "packingCompletionUntil") == until, "Repeated grant renewed the deadline");
-        var views = branch.viewSearch;
-        branch.viewSearch = null;
-        check(!search.ownsPackingCompletion(core) && search.activePackingCompletion() == null,
-                "A detached owner still received identity-based service");
-        branch.viewSearch = views;
-        long ordinary = (long) get(search, "frontierWork"), continuation = (long) get(search, "continuationWork");
-        long raw = (long) get(search, "work"), global = budget.nodes(), local = core.work();
-        long localLimit = (long) get(core, "maximumWork");
-        var worker = Executors.newSingleThreadExecutor();
-        try {
-            long beforeCooling = budget.searchWork();
-            worker.submit(() -> {
-                budget.dispatch(262144);
-                budget.compilationCharge(262144);
-            }).get();
-            check(budget.searchWork() == beforeCooling && search.ownsPackingCompletion(core),
-                    "Another worker's compilation expired a granted owner");
-            for (int turns = 0; core.work() == local && turns < 32; turns++) {
-                var wave = (List<IntegerCountBranch<String>>) invoke(search, "take", new Class<?>[]{int.class, int.class}, 4, 8);
-                check(wave.size() == 1 && wave.get(0) == branch, "Captured owner lost dispatch to ordinary siblings");
-                set(search, "dispatched", wave);
-                worker.submit(() -> branch.run(1024, List.of(), List.of(), List.of(), null, () -> false)).get();
-                long paid = branch.work, beforeMerge = (long) get(search, "work");
-                invoke(search, "merge", new Class<?>[]{List.class, boolean.class}, wave, true);
-                set(search, "dispatched", List.of());
-                check((long) get(search, "work") == beforeMerge + paid, "Owned dispatch did not charge actual raw work");
-                check((long) get(search, "frontierWork") == ordinary &&
-                        (long) get(search, "continuationWork") == continuation, "Extra service created ordinary scheduling debt");
-                check((long) get(search, "packingCompletionUntil") == until, "Dispatch renewed the deadline");
+    private static boolean visit(IntegerCountSearch<String> search, PlanningBudget budget, Fixture fixture) {
+        long before = budget.searchWork();
+        do {
+            if (search.step()) {
+                var plan = search.result();
+                check(plan != null && plan.feasible(), "A successful witness must be executable");
+                var recipes = new HashMap<String, GraphRecipe<String>>();
+                for (var recipe : fixture.recipes) recipes.put(recipe.id(), recipe);
+                HistoricalFixtures.verify(new HistoricalFixtures.Fixture("packing", fixture.recipes, fixture.stock,
+                        "goal", fixture.amount, true), HistoricalFixtures.summary(plan.steps(), recipes));
+                return true;
             }
-        } finally { worker.shutdownNow(); }
-        check(core.work() > local && (long) get(search, "work") > raw && budget.nodes() > global,
-                "Retained owner made no charged progress");
-        check((long) get(core, "maximumWork") == localLimit, "Extra service raised the owner's original cap");
-        search.clearPackingCompletion();
-        check(!search.ownsPackingCompletion(core) && get(search, "packingCompletionObserved") == null,
-                "Clearing ownership retained an observed branch");
+        } while (budget.searchWork() - before < 50_000);
+        return false;
     }
 
-    private static CountPackingCore rescan(IntegerCountSearch<?> search, PlanningBudget budget) {
-        budget.charge(65_536);
-        long before = budget.nodes(), service = budget.serviceTicks();
-        var result = search.activePackingCompletion();
-        check(budget.serviceSince(service) > 0, "Eligible owner scan was uncharged");
-        check(budget.nodes() == before, "Owner discovery consumed search or compilation work");
-        return result;
-    }
-
-    private static void outerOwnership(Fixture fixture, IntegerCountSearch<String> search,
-                                       CountPackingCore core, PlanningBudget budget) throws Exception {
-        // Reuse the live, independently prepared owner. Only coordinator phase and
-        // completed competing-work observations are controlled here; no solution,
-        // conflict or solver domain is injected into the search.
-
-        var work = new GraphPlanner<>(new GraphCompiler<>(fixture.recipes))
-                .begin("goal", fixture.amount, fixture.stock, false, true, budget);
-        try {
-            set(work, "phase", 14); set(work, "countSearch", search);
-            // No dedicated outer window. The live solver must see every
-            // service boundary w.r.t. its own cost, independently of a cache
-            // miss or a competitor crossing the old activation threshold.
-            long used = budget.searchWork();
-            budget.compilationCheck();
-            check(budget.searchWork() == used, "Compilation debited search");
-            if (used < 16_777_215) budget.charge(16_777_215 - used);
-            long before = budget.searchWork();
-            for (int i = 0; i < 16 && budget.searchWork() == before; i++) {
-                check(!work.step(), "Partial owner returned a conclusion");
-            }
-            check(budget.searchWork() > before, "Uncharged or stalled owner");
-            check(!search.infeasible() && search.result() == null, "Grant transition became a proof");
-            long remaining = budget.remainingWork();
-            check(remaining > 0, "First turn took the entire request");
-            budget.charge(remaining - 1);
-            budget.compilationCheck();
-            check(budget.remainingWork() == 1, "Shared work counter refunded or double charged");
-            budget.cancel();
-            try { work.step(); throw new AssertionError("Cancelled outer completion continued"); }
-            catch (CancellationException expected) { checks++; }
-        } finally { work.close(); }
-        check(get(search, "packingCompletionObserved") == null && get(search, "packingCompletionDispatched") == null &&
-                get(search, "packingCompletionOwner") == null, "Closed request retained an owner reference");
-    }
-
-    /** Independently replay the checked-in Boolean witness as raw input/output recipes. */
     private static Fixture fixture() throws Exception {
         String input = String.join("\n", Files.readAllLines(Path.of("tests/core/data/packing-rounding-100.txt"))
                 .stream().filter(line -> !line.startsWith("#")).toList());
@@ -206,21 +107,6 @@ public final class CountPackingCompletionTest {
         }
     }
 
-    private static Object get(Object owner, String name) throws Exception {
-        var field = owner.getClass().getDeclaredField(name); field.setAccessible(true); return field.get(owner);
-    }
-    private static void set(Object owner, String name, Object value) throws Exception {
-        var field = owner.getClass().getDeclaredField(name); field.setAccessible(true); field.set(owner, value);
-    }
-    private static Object invoke(Object owner, String name, Class<?>[] types, Object... args) throws Exception {
-        var method = owner.getClass().getDeclaredMethod(name, types); method.setAccessible(true);
-        try { return method.invoke(owner, args); }
-        catch (InvocationTargetException failure) {
-            if (failure.getCause() instanceof RuntimeException cause) throw cause;
-            if (failure.getCause() instanceof Error cause) throw cause;
-            throw failure;
-        }
-    }
     private static void check(boolean value, String message) {
         checks++; if (!value) throw new AssertionError(message);
     }

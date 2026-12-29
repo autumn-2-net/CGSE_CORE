@@ -7,6 +7,7 @@ import java.lang.reflect.Field;
 import java.math.BigInteger;
 import java.util.*;
 import java.util.concurrent.CancellationException;
+import java.util.concurrent.FutureTask;
 
 /** Scheduling must resume even if the count proposer never emits that vector again. */
 public final class CountScheduleContinuationTest {
@@ -14,7 +15,7 @@ public final class CountScheduleContinuationTest {
         for (boolean pause : new boolean[] {false, true}) resumeWithoutDuplicate(pause);
         failedProposalIsNotProof();
         cancellation();
-        System.out.println("Count scheduling continuation: no-duplicate resume, exhausted slice, exclusive leases, negative scope and cancellation passed");
+        System.out.println("Count scheduling continuation: no-duplicate resume, worker handoff, exclusive leases, negative scope and cancellation passed");
     }
 
     private static PlanningBudget budget() {
@@ -53,9 +54,10 @@ public final class CountScheduleContinuationTest {
             field(search, "repairScheduled").setBoolean(search, true);
             field(search, "shellPrepared").setBoolean(search, true);
             if (pause) {
-                field(search, "allowance").setLong(search, 0);
-                check(search.step() && search.paused() && pool.hasPending(), "Slice cutoff discarded the only schedule");
-                search.resume();
+                var first = new FutureTask<Boolean>(() -> search.step());
+                new Thread(first, "schedule-visitor").start();
+                check(!first.get(), "Partial schedule promoted before handoff");
+                check(!search.infeasible() && search.result() == null, "Schedule handoff reported a conclusion");
             }
             while (!search.step()) {}
             var plan = search.result();
@@ -78,7 +80,7 @@ public final class CountScheduleContinuationTest {
              var branch = new IntegerCountBranch<>(model, execution, "goal", 1, Map.of(), Map.of(), Set.of(), false, true, budget, 0, List.of())) {
             branch.scheduledCandidate(new CountSchedule<>(model, new BigInteger[] {BigInteger.ONE, BigInteger.ONE}, budget));
             while (branch.state == IntegerCountBranch.State.OPEN)
-                branch.run(32, List.of(), List.of(), List.of(), null, () -> false);
+                branch.run(List.of(), List.of(), List.of(), null, () -> false);
             check(branch.state == IntegerCountBranch.State.UNRESOLVED && branch.plan == null,
                     "A fixed-multiset failure became a domain proof");
             check(branch.learnedChoices.isEmpty() && branch.supportConflicts.isEmpty(), "Optional schedule published negative constraints");
