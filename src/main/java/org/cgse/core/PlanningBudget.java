@@ -119,6 +119,18 @@ public final class PlanningBudget {
 
         WorkScope scope;
         AnytimeQueue.Turn turn;
+        Visit visit;
+        WorkerWork priorAccount;
+        long visitStart;
+
+        long serviceTicks() {
+            return searchTicks + compilationTicks + annotations * WORK_SCALE + auxiliaryTicks;
+        }
+
+        boolean yielded(AnytimeQueue.Turn turn) {
+            return turn != null && turn.spent(serviceTicks()) || visit != null && visit.spent();
+        }
+
         Parked parked;
         Retained retained;
         int projections;
@@ -604,10 +616,67 @@ public final class PlanningBudget {
 
     // A scheduling slice must yield even when it only prepares caches or
     // presents an incumbent. This clock never debits the solver.
-    long serviceTicks() {
-        WorkerWork worker = measuredWorker();
-        return worker.searchTicks + worker.compilationTicks +
-                worker.annotations * WORK_SCALE + worker.auxiliaryTicks;
+    long serviceTicks() { return measuredWorker().serviceTicks(); }
+
+    /**
+     * One scheduler visit on one worker. Switching solve accounts preserves
+     * the FIFO slice, but never transfers search work or resource limits.
+     * Only active worker records are linked. No mark survives a suspension.
+     */
+    static final class Visit implements AutoCloseable {
+        private final int limit;
+        private final long deadline;
+        private WorkerWork accounts;
+        private int steps;
+
+        Visit(PlanningBudget initial, int limit, long nanos) {
+            this.limit = limit;
+            deadline = System.nanoTime() + nanos;
+            link(initial.measuredWorker());
+        }
+
+        void attach(PlanningBudget budget) {
+            if (accounts == null || accounts.thread != Thread.currentThread())
+                throw new IllegalStateException("Changing account outside a scheduler visit");
+            link(budget.measuredWorker());
+        }
+
+        private void link(WorkerWork worker) {
+            if (worker.visit == this) return;
+            if (worker.visit != null) throw new IllegalStateException("Nested scheduler visit");
+            worker.visit = this;
+            worker.visitStart = worker.serviceTicks();
+            worker.priorAccount = accounts;
+            accounts = worker;
+        }
+
+        private boolean spent() {
+            // Sum unrounded deltas before applying the existing ceil rule.
+            long remaining = (limit - 1L) * WORK_SCALE;
+            for (var w = accounts; w != null; w = w.priorAccount) {
+                long used = w.serviceTicks() - w.visitStart;
+                if (Long.compareUnsigned(used, remaining) > 0) return true;
+                remaining -= used;
+            }
+            return false;
+        }
+
+        boolean finished() {
+            // Wall time gates outer dispatches, not the search trajectory
+            // inside a ticket. Even the shortest visit gets a first dispatch.
+            return steps >= limit || spent() || steps != 0 && System.nanoTime() - deadline >= 0;
+        }
+        void admitted() { steps++; }
+
+        @Override public void close() {
+            while (accounts != null) {
+                var w = accounts;
+                accounts = w.priorAccount;
+                w.visitStart = 0;
+                w.priorAccount = null;
+                w.visit = null;
+            }
+        }
     }
 
     long serviceSince(long mark) { return combinedUnits(serviceTicks() - mark, 0); }
@@ -629,14 +698,18 @@ public final class PlanningBudget {
 
     /** Cooperative handoff at a safe cursor boundary. Never a stop condition. */
     boolean yieldRequested() {
-        var turn = workerWork().turn;
-        return turn != null && turn.yielded();
+        var worker = workerWork();
+        return worker.yielded(worker.turn);
+    }
+
+    boolean yieldRequested(AnytimeQueue.Turn turn) {
+        return workerWork().yielded(turn);
     }
 
     /** A standalone step has no owner to schedule its next operation. */
     boolean continueTurn() {
-        var turn = workerWork().turn;
-        return turn != null && !turn.yielded();
+        var worker = workerWork();
+        return worker.turn != null && !worker.yielded(worker.turn);
     }
 
     /** Cumulative display units. Do not subtract two rounded readings. */

@@ -3,7 +3,10 @@
 
 package org.cgse.core;
 
+import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.FutureTask;
 
 /** Scheduling must not spend, donate, reserve or partition the work allowance. */
@@ -16,6 +19,11 @@ public final class AnytimeQueueTest {
         nested();
         donated();
         delegated();
+        for (int quantum : new int[]{1, 7, 64}) {
+            scheduler(quantum, false);
+            scheduler(quantum, true);
+        }
+        partition();
         cancellation();
     }
 
@@ -188,6 +196,85 @@ public final class AnytimeQueueTest {
                 root.select() != outer) throw new AssertionError("dirty worker or double charge");
         paid.release();
         outer.release();
+    }
+
+    /** A new queue turn or another account cannot restart the same worker visit. */
+    private static void scheduler(int quantum, boolean switchAccounts) throws Exception {
+        var first = new PlanningBudget(0, 10_000, () -> false);
+        var second = switchAccounts ? first.independentSolve(() -> false) : first;
+        var queue = new AnytimeQueue(second);
+        queue.add("nested", (quantum + 3L) * PlanningBudget.WORK_SCALE, 0);
+        try (var scheduler = new PlanningScheduler(1, 2, quantum, Long.MAX_VALUE)) {
+            var done = scheduler.submit(new PlanningScheduler.Work<Boolean>() {
+                int visits;
+                public boolean advance(PlanningScheduler.Slice slice) {
+                    if (!slice.nextUncharged() || first.yieldRequested())
+                        throw new AssertionError("no progress at start of visit");
+                    if (++visits > 1) {
+                        // Uncharged callbacks may switch accounts, but still share the call count.
+                        for (int i = 1; i < quantum; i++)
+                            if (!slice.withBudget(second).nextUncharged()) throw new AssertionError("short visit");
+                        if (slice.withBudget(second).nextUncharged()) throw new AssertionError("step reset");
+                        return true;
+                    }
+                    if (quantum > 1) {
+                        // One scan here and three on the other account cost one
+                        // service unit in total. The hard ledgers stay separate.
+                        first.operation(PlanningBudget.Operation.SCAN, 0);
+                        first.compilationCheck();
+                        first.dispatch();
+                    }
+                    var child = slice.withBudget(second);
+                    if (quantum > 1) second.operations(PlanningBudget.Operation.SCAN, 0, 3);
+                    int paid = 0;
+                    try (var turn = queue.select().begin()) {
+                        do {
+                            second.check();
+                            paid++;
+                        } while (second.continueTurn() && paid <= quantum);
+                        if (paid != (quantum == 1 ? 1 : quantum - 3) ||
+                                !turn.yielded() || !second.yieldRequested() || !first.yieldRequested())
+                            throw new AssertionError("inner turn restarted the slice: " + paid);
+                    }
+                    if (slice.nextUncharged() || child.nextUncharged() || child.withBudget(first).nextUncharged())
+                        throw new AssertionError("account restarted the slice");
+                    return false;
+                }
+
+                public Boolean result() { return visits == 2 && !first.yieldRequested() && !second.yieldRequested(); }
+            }, first);
+            if (!done.get(5, TimeUnit.SECONDS)) throw new AssertionError("stale worker state");
+            long inner = quantum == 1 ? 1 : quantum - 3;
+            long outer = quantum == 1 ? 0 : 1;
+            if (first.searchWork() != outer + (switchAccounts ? 0 : inner) ||
+                    switchAccounts && second.searchWork() != inner + outer)
+                throw new AssertionError("shared or duplicated search charge");
+        }
+    }
+
+    /** A delayed partition starts a fresh visit on the executing worker. */
+    private static void partition() throws Exception {
+        var budget = new PlanningBudget(0, 100, () -> false);
+        try (var scheduler = new PlanningScheduler(1, 2, 4, Long.MAX_VALUE)) {
+            var job = scheduler.submit(new PlanningScheduler.Work<Boolean>() {
+                CompletableFuture<List<Boolean>> pending;
+                public boolean advance(PlanningScheduler.Slice slice) {
+                    if (pending != null) return pending.isDone();
+                    budget.charge(4);
+                    pending = slice.fork(PlanningBudget.Phase.SOLVE, List.of(() -> {
+                        budget.charge(3);
+                        if (budget.yieldRequested()) throw new AssertionError("inherited parent visit");
+                        budget.check();
+                        return budget.yieldRequested();
+                    }));
+                    return false;
+                }
+                public CompletableFuture<?> waitingFor() { return pending; }
+                public Boolean result() { return pending.join().get(0) && !budget.yieldRequested(); }
+            }, budget);
+            if (!job.get(5, TimeUnit.SECONDS) || budget.searchWork() != 8)
+                throw new AssertionError("lost or charged partition handoff");
+        }
     }
 
     private static void cancellation() {

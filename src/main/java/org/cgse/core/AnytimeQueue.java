@@ -141,8 +141,9 @@ final class AnytimeQueue {
             outer = budget.enterTurn(this);
         }
 
-        boolean yielded() {
-            long now = budget.serviceTicks();
+        boolean yielded() { return budget.yieldRequested(this); }
+
+        boolean spent(long now) {
             for (Turn t = this; t != null; t = t.outer)
                 if (Long.compareUnsigned(now - t.start, t.quantum) >= 0) return true;
             return false;
