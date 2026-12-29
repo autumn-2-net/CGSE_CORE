@@ -74,6 +74,35 @@ final class RefillFrontier<K> {
         return insert();
     }
 
+    // A relation only describes this pair of approved sparse vectors. It
+    // has no authority over the rest of the archive or a different problem.
+    record Relation(boolean missingLess, boolean missingMore, boolean leftBetter, boolean rightBetter) {
+        boolean improvesMissing() { return missingLess && !missingMore; }
+        boolean dominated() { return rightBetter && !leftBetter; }
+
+        <T> GraphPlan<T> provisional(GraphPlan<T> paid, GraphPlan<T> candidate, boolean prefer, PlanningBudget budget) {
+            if (!leftBetter) return rightBetter ? paid : PlanRetention.join(paid, candidate);
+            if (!rightBetter) {
+                // The improved primary may dominate further siblings. Keep
+                // those reachable until the metered sweep reaches them.
+                var next = paid.alternatives().isEmpty() ? candidate : candidate.withAlternatives(paid.alternatives());
+                return paid.alternativesLimited() ? next.withLimitedAlternatives() : next;
+            }
+            return prefer && !(missingMore && !missingLess) || improvesMissing()
+                    ? RefillPublication.interrupted(candidate, paid, budget)
+                    : RefillPublication.interrupted(paid, candidate, budget);
+        }
+    }
+
+    void priced(Relation price) {
+        if (price == null || comparison.sources != null) return;
+        comparison.missingLess = price.missingLess();
+        comparison.missingMore = price.missingMore();
+        comparison.leftBetter |= price.leftBetter();
+        comparison.rightBetter |= price.rightBetter();
+        comparison.finish();
+    }
+
     private boolean discard() {
         // Equal vectors are one family. Retain its proof-bearing representative.
         boolean equivalent = comparison.leftDominates() && comparison.rightDominates();
@@ -165,16 +194,22 @@ final class RefillFrontier<K> {
         @Override boolean nextDimension() {
             ++dimension;
             if (leftBetter && rightBetter) return false;
-            // Optimality of a particular promise says nothing about a
-            // different return vector. Compare all named obligations first.
-            if (!leftBetter && !rightBetter && dimension == 3) {
-                leftBetter = PlanRetention.strongerSeedEvidence(left, right);
-                rightBetter = PlanRetention.strongerSeedEvidence(right, left);
+            if (dimension == 3) {
+                finish();
+                return false;
             }
-            if (dimension == 3) return false;
             if (dimension == 1) compare(left.initialExact(), right.initialExact());
             else compare(left.seeds(), right.seeds());
             return true;
+        }
+
+        private void finish() {
+            // Compare evidence only after all three vectors are equal.
+            if (!leftBetter && !rightBetter) {
+                leftBetter = PlanRetention.strongerSeedEvidence(left, right);
+                rightBetter = PlanRetention.strongerSeedEvidence(right, left);
+            }
+            done = true;
         }
 
         boolean leftDominates() { return !rightBetter; }

@@ -62,8 +62,9 @@ final class RefillPeriods<K> implements AutoCloseable {
             // No price or seed optimum follows a change of opening form.
             offer = offer.reportedInDomain(original.result(), budget.nodes(), offer.planningNanos());
             // A checked improvement must survive a yield in the full archive comparison.
-            result = check.reducesBill(original) ? RefillPublication.interrupted(offer, original, budget)
-                    : RefillPublication.interrupted(original, offer, budget);
+            var price = check.relation(original);
+            result = price == null ? RefillPublication.interrupted(original, offer, budget)
+                    : price.provisional(original, offer, false, budget);
             if (returnedOpening(offer)) {
                 // An existing one-unit bill already attains the discrete
                 // lower bound on its support. Only a form already stocked
@@ -72,6 +73,7 @@ final class RefillPeriods<K> implements AutoCloseable {
                 boolean prefer = !PlanRetention.unitBill(original) || PlanningInventory.exactAmount(stock, key).signum() > 0;
                 ranking = RefillFrontier.trade(original, offer, prefer, budget);
             } else ranking = RefillFrontier.trade(original, offer, budget);
+            ranking.priced(price);
         }
         if (!ranking.step()) return false;
         result = ranking.result();

@@ -193,15 +193,16 @@ final class RefillPublication<K> implements AutoCloseable {
             if (check != null) check.reset();
             return true;
         }
+        RefillFrontier.Relation price = null;
         if (check != null) {
-            boolean reduction = check.reducesBill(frontier.primary());
-            boolean same = check.samePrice(frontier.primary());
+            price = check.relation(frontier.primary());
             check.reset();
             if (terminalTrade) next = PlanRetention.terminalResult(next);
             var paid = frontier.result();
-            committed = same ? paid : reduction ? interrupted(next, paid, budget) : interrupted(paid, next, budget);
+            committed = price == null ? interrupted(paid, next, budget) : price.provisional(paid, next, false, budget);
         }
         frontier.offer(next, prefer && cursor == 0, terminalSources);
+        frontier.priced(price);
         current = null; cursor++;
         terminalSources = null;
         comparing = true;

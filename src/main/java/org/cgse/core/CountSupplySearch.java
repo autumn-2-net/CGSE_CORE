@@ -587,9 +587,9 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
         if (compare) {
             // Keep the old price reference stable while publishing the
             // checked challenger to the interruption and owner channels.
-            archive = replay.samePrice(checked) ? checked : replay.reducesBill(checked)
-                    ? RefillPublication.interrupted(candidate, checked, budget)
-                    : RefillPublication.interrupted(checked, candidate, budget);
+            var price = replay.relation(checked);
+            archive = price == null ? RefillPublication.interrupted(checked, candidate, budget)
+                    : price.provisional(checked, candidate, false, budget);
             publication = new RefillPublication<>(checked, candidate, budget);
         } else {
             if (checked != null) releaseReceipt(retained - candidateBytes -

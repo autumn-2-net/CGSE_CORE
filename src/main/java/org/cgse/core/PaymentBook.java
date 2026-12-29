@@ -22,6 +22,7 @@ final class PaymentBook<K> implements AutoCloseable, PlanningBudget.Reclaimable 
     private final ReceiptOptions.Storage storage;
     private GraphPlan<K> current, accepted, candidate, bundle, receipt;
     private RefillPreviewSelection<K> ranking;
+    private RefillFrontier.Relation price;
     private RefillFrontier<K> merge;
     private boolean prefer, verify;
     private int option;
@@ -69,7 +70,7 @@ final class PaymentBook<K> implements AutoCloseable, PlanningBudget.Reclaimable 
                     && !PlanRetention.sameWitness(current, item)) {
                 candidate = RefillFrontier.flat(item);
                 if (verify) check.compareOpening(current == null ? null : RefillFrontier.flat(current));
-                else commit(false);
+                else commit(null);
                 return;
             }
             budget.operation(PlanningBudget.Operation.SCAN, 0);
@@ -94,20 +95,30 @@ final class PaymentBook<K> implements AutoCloseable, PlanningBudget.Reclaimable 
             current = storage.reclaim(current, request);
     }
 
-    private void commit(boolean reduces) {
+    private void commit(RefillFrontier.Relation relation) {
         if (option < 0) receipt = candidate;
         if (current == null || candidate.feasible()) {
             current = candidate;
             candidate = null;
             return;
         }
-        boolean promote = reduces || prefer && option < 0;
-        accepted = check.samePrice(current) ? current :
+        price = relation;
+        if (price != null && price.dominated()) {
+            candidate = null;
+            return;
+        }
+        boolean promote = price != null && price.improvesMissing() || prefer && option < 0;
+        accepted = price != null ? price.provisional(current, candidate, promote, budget) :
                 promote ? RefillPublication.interrupted(candidate, current, budget)
-                : RefillPublication.interrupted(current, candidate, budget);
-        if (!promote && option < 0)
+                        : RefillPublication.interrupted(current, candidate, budget);
+        if (!promote && option < 0 && (price == null || price.leftBetter() && price.rightBetter()))
             ranking = new RefillPreviewSelection<>(current, candidate, budget, produces, stock);
-        else merge = RefillFrontier.trade(current, candidate, promote, budget);
+        else sweep(promote);
+    }
+
+    private void sweep(boolean promote) {
+        merge = RefillFrontier.trade(current, candidate, promote, budget);
+        merge.priced(price);
     }
 
     void step() {
@@ -118,8 +129,10 @@ final class PaymentBook<K> implements AutoCloseable, PlanningBudget.Reclaimable 
         } else if (ranking != null) {
             if (!ranking.step()) return;
             boolean promote = ranking.result() == candidate;
-            merge = RefillFrontier.trade(current, candidate, promote, budget);
-            if (promote && accepted != current) accepted = RefillPublication.interrupted(candidate, current, budget);
+            sweep(promote);
+            if (promote && accepted != current) accepted = price != null
+                    ? price.provisional(current, candidate, true, budget)
+                    : RefillPublication.interrupted(candidate, current, budget);
             ranking = null;
             return;
         } else if (candidate != null) {
@@ -138,7 +151,7 @@ final class PaymentBook<K> implements AutoCloseable, PlanningBudget.Reclaimable 
                     || check.netProduction(candidate))) {
                 if (check.netProduction(candidate)) candidate.markNetProductionVerified();
                 candidate = check.priced();
-                commit(check.reducesBill(current));
+                commit(check.relation(current));
             }
             check.reset();
             if (merge != null || ranking != null) return;

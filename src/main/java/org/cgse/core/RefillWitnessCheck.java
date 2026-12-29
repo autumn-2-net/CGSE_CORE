@@ -24,14 +24,14 @@ final class RefillWitnessCheck<K> {
     private GraphPlan<K> assembled;
     private SequenceSummary<K> fold;
     private long foldBytes;
-    private int deficits;
+    private int deficits, coveredOpening, coveredMissing, coveredReserve;
     private GraphRecipe<K> indexed;
     private RefillProducerOrder<K> bindings;
     private GraphPlan<K> subject, reference;
     private boolean importing;
     private ReceiptAmounts<K, BigInteger> repricedGaps;
     private long pricingBytes;
-    private boolean differentOpening, differentReserve, cheaper, costlier;
+    private boolean increasedOpening, increasedReserve, costlier;
     private boolean terminal, repriced, done, retired, accepted;
 
     RefillWitnessCheck(GraphCompiler<K> compiler, Map<K, Long> stock, Set<K> external,
@@ -90,21 +90,21 @@ final class RefillWitnessCheck<K> {
         reference = paid;
     }
 
-    /** All three dimensions of a receipt, compared while paying for
-     * verification. No map read is needed at the handoff boundary. */
-    boolean samePrice(GraphPlan<K> paid) {
-        return accepted() && PlanRetention.sameWitness(reference, paid) &&
-                !differentOpening && !differentReserve && !costlier && !cheaper &&
-                subject.initialExact().size() == paid.initialExact().size() &&
-                deficits == paid.missingExact().size();
+    /** The same order as the archive sweep, computed by the paid replay.
+     * Count the reference keys covered by the candidate. Any omitted key
+     * is a strict saving, even when it never occurred in the left iterator.
+     * Extra positive coordinates are increases. Neither hash nor order matters. */
+    RefillFrontier.Relation relation(GraphPlan<K> paid) {
+        if (!accepted() || !PlanRetention.sameWitness(reference, paid)) return null;
+        boolean saves = coveredMissing < paid.missingExact().size();
+        return new RefillFrontier.Relation(saves, costlier,
+                saves || coveredOpening < paid.initialExact().size() || coveredReserve < paid.seeds().size(),
+                costlier || increasedOpening || increasedReserve);
     }
 
-    /** Every positive gap was visited during replay. With no increases,
-     * fewer keys mean at least one former gap has disappeared. This says
-     * nothing about reserve dominance or optimality of the count vector. */
     boolean reducesBill(GraphPlan<K> paid) {
-        return accepted() && PlanRetention.sameWitness(reference, paid) && !costlier &&
-                (cheaper || deficits < paid.missingExact().size());
+        var price = relation(paid);
+        return price != null && price.improvesMissing();
     }
 
     boolean reprice(GraphPlan<K> plan) {
@@ -136,8 +136,9 @@ final class RefillWitnessCheck<K> {
         pricingBytes = 320;
         repricedGaps = new ReceiptAmounts<>();
         initial = subject.initialExact().entrySet().iterator();
-        cheaper = costlier = false;
-        deficits = 0;
+        costlier = false;
+        deficits = coveredOpening = coveredMissing = 0;
+        increasedOpening = false;
         return true;
     }
 
@@ -165,9 +166,9 @@ final class RefillWitnessCheck<K> {
         if (seeds == null) {
             seeds = mandatory.entrySet().iterator();
             initial = plan.initialExact().entrySet().iterator();
-            if (reference != null && plan.seeds() != reference.seeds()) {
-                differentReserve = reference.seeds().size() != plan.seeds().size();
-                if (!differentReserve) reserveCheck = plan.seeds().entrySet().iterator();
+            if (reference != null) {
+                if (plan.seeds() == reference.seeds()) coveredReserve = plan.seeds().size();
+                else reserveCheck = plan.seeds().entrySet().iterator();
             }
             recipes = plan.recipes().entrySet().iterator();
             if (plan.feasible() != plan.missingExact().isEmpty() || !PlanRetention.usable(plan)) return true;
@@ -180,8 +181,12 @@ final class RefillWitnessCheck<K> {
             } else if (initial.hasNext()) {
                 var entry = initial.next();
                 K key = entry.getKey();
-                if (reference != null && !differentOpening)
-                    differentOpening = !entry.getValue().equals(reference.initialExact().get(key));
+                if (reference != null) {
+                    var prior = reference.initialExact().get(key);
+                    int relation = prior == null ? 1 : entry.getValue().compareTo(prior);
+                    if (prior != null && relation >= 0) coveredOpening++;
+                    increasedOpening |= relation > 0;
+                }
                 var gap = external.contains(key) ? BigInteger.ZERO :
                         entry.getValue().subtract(PlanningInventory.exactAmount(stock, key)).max(BigInteger.ZERO);
                 if (repricedGaps == null && !gap.equals(plan.missingExact().getOrDefault(key, BigInteger.ZERO)))
@@ -193,18 +198,21 @@ final class RefillWitnessCheck<K> {
                         pricingBytes += bytes;
                         repricedGaps.put(key, gap);
                     }
-                    if (reference != null && !costlier) {
-                        int relation = gap.compareTo(reference.missingExact().getOrDefault(key, BigInteger.ZERO));
-                        cheaper |= relation < 0;
-                        costlier = relation > 0;
+                    if (reference != null) {
+                        var prior = reference.missingExact().get(key);
+                        int relation = prior == null ? 1 : gap.compareTo(prior);
+                        if (prior != null && relation >= 0) coveredMissing++;
+                        costlier |= relation > 0;
                     }
                     if (terminalOnly && !compiler.producers(key).isEmpty()) return true;
                     deficits++;
                 }
             } else if (repricedGaps == null && deficits != plan.missingExact().size()) return !rebuildPrice();
-            else if (reserveCheck != null && !differentReserve && !differentOpening && reserveCheck.hasNext()) {
+            else if (reserveCheck != null && reserveCheck.hasNext()) {
                 var entry = reserveCheck.next();
-                differentReserve = !entry.getValue().equals(reference.seeds().get(entry.getKey()));
+                var prior = reference.seeds().get(entry.getKey());
+                if (prior != null && entry.getValue() >= prior) coveredReserve++;
+                increasedReserve |= prior == null || entry.getValue() > prior;
             } else if (sources != null) {
                 if (!sources.hasNext()) return true;
                 // The concrete recipe owns the exact resolved slots and return
@@ -307,9 +315,9 @@ final class RefillWitnessCheck<K> {
         recipes = null;
         sources = null;
         recipe = indexed = null;
-        deficits = 0;
+        deficits = coveredOpening = coveredMissing = coveredReserve = 0;
         reference = subject = null;
-        differentOpening = differentReserve = cheaper = costlier = false;
+        increasedOpening = increasedReserve = costlier = false;
         done = retired = accepted = false;
     }
 }
