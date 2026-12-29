@@ -156,7 +156,20 @@ final class CountCdcl implements AutoCloseable {
     }
 
     static boolean supportsShape(int variables, int rows, long terms) {
-        return variables <= 1024 && rows <= 4096 && terms <= 65536;
+        return workspace(variables, rows, terms) != Long.MAX_VALUE;
+    }
+
+    /** Initial arrays and all simultaneous lazy reasons (at most one per variable). */
+    static long workspace(int variables, int rows, long terms) {
+        if (variables < 0 || rows < 0 || terms < 0 || 2L * variables + rows > Integer.MAX_VALUE - 8L)
+            return Long.MAX_VALUE;
+        try {
+            long index = 2048L + 416L * variables + 192L * rows;
+            long explanations = Math.multiplyExact(8L * variables, variables);
+            return Math.addExact(Math.addExact(index, explanations), Math.multiplyExact(160L, terms));
+        } catch (ArithmeticException overflow) {
+            return Long.MAX_VALUE;
+        }
     }
 
     /** Only an owner of the original coordinates may bind this particular Boolean model. */
@@ -173,6 +186,7 @@ final class CountCdcl implements AutoCloseable {
         this.budget = budget;
         this.branching = branching;
         allowance = maxWork;
+        retaining = maxWork == null;
         values = new int[lower.length];
         levels = new int[lower.length];
         phase = new int[lower.length];
@@ -188,7 +202,8 @@ final class CountCdcl implements AutoCloseable {
         Arrays.fill(values, -1);
         Arrays.fill(phase, -1);
         long terms = rows.stream().mapToLong(r -> r.terms().size()).sum();
-        if (!supportsShape(lower.length, rows.size(), terms) || allowance != null && allowance <= 0) {
+        long bytes = workspace(lower.length, rows.size(), terms);
+        if (bytes == Long.MAX_VALUE || allowance != null && allowance <= 0) {
             complete = true;
             return;
         }
@@ -200,8 +215,6 @@ final class CountCdcl implements AutoCloseable {
             }
             branchable++;
         }
-        // Includes all live lazy explanations, each containing at most n literals.
-        long bytes = 2048 + 8L * lower.length * lower.length + 416L * lower.length + 160L * terms + 192L * rows.size();
         if (!budget.tryReserve(bytes)) {
             complete = true;
             return;
