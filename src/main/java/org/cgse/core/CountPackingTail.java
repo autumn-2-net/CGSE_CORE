@@ -24,18 +24,18 @@ final class CountPackingTail implements AutoCloseable {
     private long queryWork;
 
     static CountPackingTail create(long[][] coefficients, int offset, PlanningBudget budget) {
-        if (coefficients.length < 1 || coefficients.length > 35) throw new IllegalArgumentException("Packing row count");
+        long allRows = CountPackingQuery.rowMask(coefficients.length);
         int size = coefficients[0].length - offset;
         if (offset < 0 || size < 1 || size > 12) throw new IllegalArgumentException("Packing tail width");
         int points = 1 << size, nodes = 2 * ((points + 7) / 8);
         var width = CountPackingValues.width(coefficients, offset, coefficients[0].length, budget);
         long bytes = 8192L + 24L * coefficients.length + points * (8L + width.bytes * coefficients.length) + nodes * (44L + 8L * coefficients.length);
-        if (!budget.tryReserve(bytes)) return null;
-        try { return new CountPackingTail(coefficients, offset, budget, bytes, width); }
+        if (!budget.tryReserveSpare(bytes)) return null;
+        try { return new CountPackingTail(coefficients, offset, budget, bytes, width, allRows); }
         catch (RuntimeException failure) { budget.release(bytes); throw failure; }
     }
 
-    private CountPackingTail(long[][] coefficients, int offset, PlanningBudget budget, long memory, CountPackingValues.Width width) {
+    private CountPackingTail(long[][] coefficients, int offset, PlanningBudget budget, long memory, CountPackingValues.Width width, long allRows) {
         this.coefficients = coefficients; this.offset = offset; this.budget = budget; this.memory = memory;
         size = coefficients[0].length - offset; dimensions = coefficients.length; points = 1 << size;
         int capacity = 2 * ((points + 7) / 8);
@@ -43,7 +43,7 @@ final class CountPackingTail implements AutoCloseable {
         maximum = new long[dimensions]; spread = new long[dimensions]; query = new long[dimensions];
         suffixMinimum = new long[dimensions]; positive = new long[dimensions]; negative = new long[dimensions];
         common = new long[capacity]; possible = new long[capacity];
-        stricter = new long[capacity]; stricter[0] = (1L << dimensions) - 1;
+        stricter = new long[capacity]; stricter[0] = allRows;
         order = new int[points]; from = new int[capacity]; to = new int[capacity];
         rejectedPoint = new int[points];
         rejected = new int[capacity];

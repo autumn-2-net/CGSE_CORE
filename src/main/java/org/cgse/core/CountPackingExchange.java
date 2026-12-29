@@ -52,7 +52,9 @@ final class CountPackingExchange implements AutoCloseable {
         // the original sparse trial keeps its existing query order.
         leafSize = flexible == 0 ? 8 : Math.max(8, Integer.highestOneBit(Math.max(1, dimensions - 1)) << 1);
         split = size / 2;
-        if (size < 2 || size > 64 || dimensions < 1 || dimensions > 35 || a.length != dimensions)             throw new IllegalArgumentException("Exchange shape");
+        if (size < 2 || size > 64 || a.length != dimensions)
+            throw new IllegalArgumentException("Exchange shape");
+        long allRows = CountPackingQuery.rowMask(dimensions);
         if (size < 64 && (flexible >>> size) != 0) throw new IllegalArgumentException("Flexible coordinates outside face");
         this.budget = budget;
         this.seed = seed;
@@ -144,7 +146,7 @@ final class CountPackingExchange implements AutoCloseable {
             maximum = new long[dimensions];
             spread = new long[dimensions];
             stricter = new long[capacity];
-            stricter[0] = (1L << dimensions) - 1;
+            stricter[0] = allRows;
             from = new int[capacity];
             to = new int[capacity];
             left = new int[capacity];

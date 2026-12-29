@@ -79,8 +79,8 @@ final class CountViewSearch implements AutoCloseable {
         if (mode == CountPortfolioPolicy.Mode.PROOF) dropJumpStart();
         else for (var view : models.available())
             if (searches.stream().anyMatch(search -> search.view == view) && binary(view)) addSearch(view, Engine.JUMP);
-        if (packingCompile != null) packingCompile.ready(mode != CountPortfolioPolicy.Mode.PROOF);
-        families.forEach((engine, family) -> family.ticket.ready(family.live > 0 && eligible(engine)));
+        families.forEach((engine, family) ->
+                family.ticket.ready((family.live > 0 || family.ticket == packingCompile) && eligible(engine)));
     }
 
     void commonSince(long started) { commonWork(shared.add(budget, started)); }
@@ -748,7 +748,10 @@ final class CountViewSearch implements AutoCloseable {
             packingCoreAttempted = true;
             packingRetryBytes = 0;
             packingViews = viewsByCost().iterator();
-            packingCompile = queue.add(CountPackingAdmission.class);
+            // Compilation and numerical search are two stages of the same
+            // offer. Preserve paid service when the first LP step is ready.
+            packingCompile = families.computeIfAbsent(Engine.PACKING_CORE, key -> new Family(key, 1)).ticket;
+            packingCompile.ready(true);
             return;
         }
         if (!relaxationNeighborhoodAttempted) { addRelaxationNeighborhood(); return; }
@@ -859,7 +862,10 @@ final class CountViewSearch implements AutoCloseable {
         if (compiling == null && packingViews.hasNext()) compiling = packingViews.next();
         if (compiling != null) {
             var offer = models.packingOffer(compiling);
-            var core = models.packingStructure(compiling) == null ? null : offer.start(budget);
+            long before = budget.serviceTicks();
+            var structure = models.packingStructure(compiling);
+            if (structure != null && before != budget.serviceTicks() && budget.yieldRequested()) return;
+            var core = structure == null ? null : offer.start(budget);
             if (core == null) {
                 if (offer.preparing()) return;
                 long needed = offer.retryBytes();
@@ -874,7 +880,7 @@ final class CountViewSearch implements AutoCloseable {
         }
         compiling = null;
         packingViews = null;
-        packingCompile.finish();
+        if (families.get(Engine.PACKING_CORE).live == 0) packingCompile.ready(false);
         packingCompile = null;
     }
 

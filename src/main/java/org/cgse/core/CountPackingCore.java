@@ -122,6 +122,9 @@ final class CountPackingCore implements CountContinuation {
         double[] prices = new double[matrix.length];
         for (int r = 0; r < prices.length; r++) prices[r] = lp.price(r);
         explanation = structure.explain(prices);
+        // The price certificate is available to peers even when the exact
+        // mask is already full of the original capacities and demand.
+        if (matrix.length + 1 == Long.SIZE) return true;
         // Shift the certified row into this compact view once. Its full-row
         // certificate remains available to other engines in the same model.
         var bound = explanation.row().upper(); var vector = new BigInteger[n];
@@ -271,6 +274,7 @@ final class CountPackingCore implements CountContinuation {
             // bounded exchange use two equal half tables when possible.
             boolean exhaustive = trial == Trial.EXACT;
             boolean distance = trial == Trial.DISTANCE;
+            if (distance && matrix.length + 1 == Long.SIZE) return false;
             boolean original = trial == Trial.FLIPS || trial == Trial.WIDE || trial == Trial.RELAXATION;
             boolean centered = trial == Trial.CENTER || trial == Trial.SLACK || trial == Trial.DISTANT;
             boolean ordinal = trial == Trial.PAIRS || trial == Trial.PAIRED || trial == Trial.ORDINAL || trial == Trial.INTERLACE;
@@ -279,7 +283,7 @@ final class CountPackingCore implements CountContinuation {
                     : full ? Long.SIZE : 40;
             size = Math.min(n, Math.min(Long.SIZE, width));
             int rows = matrix.length + 1 + (!full && trial != Trial.ROUNDED && trial != Trial.TAIL &&
-                    aggregate != null ? 1 : 0);
+                    aggregate != null && (!distance || matrix.length + 2 < Long.SIZE) ? 1 : 0);
             long bytes = 1024L + 16L * size + (80L + 8L * size) * rows;
             if (exhaustive || distance) bytes += (128L + 40L * size) * (rows + 1) + 64L * size;
             if (!budget.tryReserveSpare(bytes)) return false;

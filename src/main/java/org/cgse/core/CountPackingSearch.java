@@ -37,8 +37,9 @@ final class CountPackingSearch implements AutoCloseable {
 
     /** Takes ownership of coefficients. All row activities must fit below 2^60. */
     CountPackingSearch(long[][] coefficients, long[] bounds, long seed, PlanningBudget budget) {
-        if (coefficients.length == 0 || coefficients.length > 35 || coefficients.length != bounds.length)
+        if (coefficients.length != bounds.length)
             throw new IllegalArgumentException("Packing row count");
+        pendingRows = CountPackingQuery.rowMask(bounds.length);
         size = coefficients[0].length;
         if (size < 1 || size > 64) throw new IllegalArgumentException("Packing core width");
         this.coefficients = coefficients;
@@ -55,7 +56,6 @@ final class CountPackingSearch implements AutoCloseable {
         thresholdMasks = new long[bounds.length][size + 1];
         positive = new long[bounds.length];
         negative = new long[bounds.length];
-        pendingRows = (1L << bounds.length) - 1;
         for (int r = 0; r < bounds.length; r++) {
             if (coefficients[r].length != size || bounds[r] <= -(1L << 60) || bounds[r] >= 1L << 60)
                 throw new IllegalArgumentException("Packing row range");
@@ -97,7 +97,7 @@ final class CountPackingSearch implements AutoCloseable {
      * table owns its reservation; declining it preserves the original search. */
     private void buildIndex() {
         long bytes = 64L + 576L * positive.length;
-        if (!budget.tryReserve(bytes)) return;
+        if (!budget.tryReserveSpare(bytes)) return;
         try {
             shifts = new int[positive.length];
             buckets = new int[positive.length][];

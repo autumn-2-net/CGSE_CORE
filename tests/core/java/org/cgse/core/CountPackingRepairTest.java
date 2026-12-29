@@ -66,10 +66,13 @@ public final class CountPackingRepairTest {
     }
 
     private static void wordBoundary() throws Exception {
-        var a = new long[35][64]; var b = new long[35];
-        Arrays.fill(a[0], 1); b[0] = 1; a[34][63] = -1; b[34] = -1;
-        for (boolean learned : new boolean[] {false, true})
-            check(Objects.equals(solve(a, b, 0, learned, null), Long.MIN_VALUE), "Lost row 35 or bit 64");
+        for (int rows : new int[]{35, 64}) {
+            var a = new long[rows][64]; var b = new long[rows];
+            Arrays.fill(a[0], 1); b[0] = 1;
+            a[rows - 1][63] = -1; b[rows - 1] = -1;
+            for (boolean learned : new boolean[] {false, true})
+                check(Objects.equals(solve(a, b, 0, learned, null), Long.MIN_VALUE), "Lost last row or bit 64");
+        }
     }
 
     private static void lifecycle() {

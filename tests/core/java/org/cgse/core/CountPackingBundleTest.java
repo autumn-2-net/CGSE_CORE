@@ -18,6 +18,8 @@ public final class CountPackingBundleTest {
         verify(2, false, 512);
         verify(1, true, 512);
         verify(2, false, 1L << 40);
+        tightMember(false);
+        tightMember(true);
         boundaries();
         System.out.println("Integer resource bundles: exact and conditional projections, original cut replay, rejection, cancellation and memory passed");
     }
@@ -102,6 +104,49 @@ public final class CountPackingBundleTest {
             }
         }
         check(b.reservedBytes() == 0, "Projection leaked");
+    }
+
+    // The average capacity permits weight 5, but the tight member
+    // limits every integer point to 4. Check both Boolean and shifted
+    // columns and verify the independent cut in original coordinates.
+    private static void tightMember(boolean shifted) {
+        BigInteger origin = shifted ? ONE.shiftLeft(80) : ZERO;
+        var low = new BigInteger[]{origin, ZERO, ZERO, ZERO};
+        var high = new BigInteger[]{origin.add(shifted ? TWO : ONE), ONE, ONE, ONE};
+        var terms = new TreeMap<Integer, BigInteger>();
+        var profit = new TreeMap<Integer, BigInteger>();
+        for (int i = 0; i < 4; i++) {
+            terms.put(i, valueOf(1000L * (i + 1)));
+            profit.put(i, valueOf(-i - 1));
+        }
+        var bound = origin.multiply(valueOf(1000)).add(valueOf(5000));
+        var rows = List.of(new Constraint(terms, bound.subtract(ONE)),
+                new Constraint(terms, bound.add(ONE)), new Constraint(profit, origin.negate().subtract(valueOf(4))));
+        var budget = new PlanningBudget(0, 500_000, 1L << 20, () -> false, System::nanoTime);
+        try (var models = CountModelViews.create(rows, low, high, budget)) {
+            var view = models.available().get(0);
+            var s = models.packingStructure(view);
+            check(s != null && s.rhs.length == 1, "Missing integer capacity");
+            int legal = 0;
+            for (int mask = 0; mask < 8; mask++) for (int k = 0; k <= (shifted ? 2 : 1); k++) {
+                var point = low.clone();
+                point[0] = origin.add(valueOf(k));
+                for (int j = 1; j < 4; j++) if ((mask & 1 << (j - 1)) != 0) point[j] = ONE;
+                long projected = 0;
+                for (int j = 0; j < s.columns.length; j++) {
+                    int id = s.columns[j];
+                    long weight = s.matrix[0][j] / (s.span == null ? 1 : s.span[j]);
+                    projected += weight * point[id].subtract(low[id]).longValueExact();
+                }
+                boolean accepted = accepts(rows.get(0), point) && accepts(rows.get(1), point);
+                check(accepted == (projected <= s.rhs[0]), "Lost a member bound");
+                if (accepted && accepts(rows.get(2), point)) legal++;
+            }
+            check(legal > 0, "Missing original plan");
+            var cut = s.explain(new double[]{2000});
+            check(proof(view, cut, cut.parents()) == CountProof.Verdict.VERIFIED, "Invalid lifted cut");
+        }
+        check(budget.reservedBytes() == 0, "Bundle retained a closed request");
     }
 
     private static CountProof.Verdict proof(CountModelViews.View v, CountLpLearning.Cut cut, Map<Integer, BigInteger> parents) {

@@ -75,12 +75,12 @@ final class CountPackingNeighborhood implements AutoCloseable {
         }
         if (coefficients.length == 0) throw new IllegalArgumentException("Empty packing neighborhood");
         int n = coefficients[0].length;
-        if (n < 1 || n > 64 || coefficients.length != bounds.length || bounds.length > 35)
+        if (n < 1 || n > Long.SIZE || coefficients.length != bounds.length)
             throw new IllegalArgumentException("Packing neighborhood shape");
         // Reserve the sparse reconstruction before allocating it. The PB
         // solver separately owns its watches, explanations and learned clauses.
         long bytes = 2048L + 128L * n + (256L + 128L * n) * bounds.length;
-        if (!budget.tryReserve(bytes)) { complete = true; return; }
+        if (!budget.tryReserveSpare(bytes)) { complete = true; return; }
         memory = bytes;
         try {
             var rows = new ArrayList<ExactLinearProgram.Constraint>();

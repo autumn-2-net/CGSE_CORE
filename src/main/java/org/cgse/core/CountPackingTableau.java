@@ -100,14 +100,32 @@ class CountPackingTableau {
         if (!Double.isFinite(pivot) || Math.abs(pivot) < 1e-12) return false;
         // A complete pivot is the continuation boundary. Charge every row
         // before mutating it, with cancellation checks between rows.
+        double[] row = tableau[leave];
         budget.charge((n + m + 3L) / 4);
-        for (int i = 0; i < n + m; i++) tableau[leave][i] /= pivot;
-        for (int r = 0; r < m; r++) if (r != leave) {
-            budget.charge((n + m + 3L) / 4); double a = tableau[r][enter];
-            for (int i = 0; i < n + m; i++) tableau[r][i] -= a * tableau[leave][i];
+        for (int i = 0; i < n + m; i++) row[i] /= pivot;
+        // At most n slack columns can leave the basis. On tall tables
+        // their contribution is much cheaper than repeatedly scanning
+        // the whole identity block. Skip only literal zero entries.
+        long changed = 0;
+        int dense = n + m;
+        if (m > n && m <= Long.SIZE) {
+            budget.wordOperations(m, m);
+            for (int i = 0; i < m; i++) if (row[n + i] != 0) changed |= 1L << i;
+            if (2 * Long.bitCount(changed) < m) dense = n;
+            else changed = 0;
         }
-        budget.charge((n + m + 3L) / 4); double a = cost[enter];
-        for (int i = 0; i < n + m; i++) cost[i] -= a * tableau[leave][i];
+        long price = (dense + 2L * Long.bitCount(changed) + 3) / 4;
+        for (int r = 0; r <= m; r++) if (r != leave) {
+            double[] target = r == m ? cost : tableau[r];
+            double a = target[enter];
+            if (a == 0) { budget.wordOperations(0, 1); continue; }
+            budget.charge(price);
+            for (int i = 0; i < dense; i++) target[i] -= a * row[i];
+            for (long bits = changed; bits != 0; bits &= bits - 1) {
+                int i = n + Long.numberOfTrailingZeros(bits);
+                target[i] -= a * row[i];
+            }
+        }
         pivots++;
         basic[outgoing] = false; basic[enter] = true; basis[leave] = enter;
         return true;

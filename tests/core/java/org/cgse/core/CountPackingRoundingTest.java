@@ -83,10 +83,12 @@ public final class CountPackingRoundingTest {
     }
 
     private static void boundaries(int mode) throws Exception {
-        long[][] rows = new long[35][64]; long[] bounds = new long[35];
-        rows[34][63] = -(1L << 52); bounds[34] = -(1L << 52);
-        check(Objects.equals(solve(rows, bounds, 0, 0, mode, null), Long.MIN_VALUE), "Sign bit or scaled row lost");
-        rows = new long[1][16]; bounds = new long[] {-5}; Arrays.fill(rows[0], 0, 8, -1);
+        for (int m : new int[]{35, 64}) {
+            long[][] rows = new long[m][64]; long[] bounds = new long[m];
+            rows[m - 1][63] = -(1L << 52); bounds[m - 1] = -(1L << 52);
+            check(Objects.equals(solve(rows, bounds, 0, 0, mode, null), Long.MIN_VALUE), "Sign bit or scaled row lost");
+        }
+        long[][] rows = new long[1][16]; long[] bounds = {-5}; Arrays.fill(rows[0], 0, 8, -1);
         check(solve(rows, bounds, 0, 0, mode, null) == null && valid(rows, bounds, 31), "Restricted miss is not global infeasibility");
         var budget = new PlanningBudget(0, 20_000_000, 1, () -> false, System::nanoTime);
         try (var search = new CountPackingNeighborhood(rows, bounds, 0, budget, MODES[mode], 0)) {

@@ -8,7 +8,7 @@ import java.util.concurrent.*;
 /** A remembered rejection must be checked anew when the query changes. */
 public final class CountPackingQueryTest {
     public static void main(String[] args) throws Exception {
-        var rows = new long[35][64];
+        var rows = new long[64][64];
         for (int r = 0; r < rows.length; r++)
             for (int i = 52; i < 64; i++) rows[r][i] = (r + 1L) * (i - 51);
         var budget = new PlanningBudget(0, 100_000_000, 8L << 20, () -> false, System::nanoTime);
@@ -18,7 +18,7 @@ public final class CountPackingQueryTest {
             check(table != null, "Table admission");
             while (!table.prepare()) {}
             long storage = budget.reservedBytes();
-            var slacks = new long[35]; slacks[0] = -1;
+            var slacks = new long[rows.length]; slacks[0] = -1;
             table.begin(mask, 0, slacks);
             long before = budget.nodes();
             while (!table.step()) {}
@@ -63,9 +63,9 @@ public final class CountPackingQueryTest {
     private static void inheritedBounds() {
         var random = new java.util.Random(161016);
         var budget = new PlanningBudget(0, 100_000_000, 1L << 20, () -> false, System::nanoTime);
-        for (int dimensions : new int[] {1, 2, 7, 32, 35}) for (int trial = 0; trial < 64; trial++) {
+        for (int dimensions : new int[] {1, 2, 7, 32, 35, 36, 63, 64}) for (int trial = 0; trial < 64; trial++) {
             var values = new long[32 * dimensions];
-            var rows = new long[32]; rows[1] = (1L << dimensions) - 1;
+            var rows = new long[32]; rows[1] = dimensions == Long.SIZE ? -1L : (1L << dimensions) - 1;
             for (int leaf = 16; leaf < 32; leaf++) for (int r = 0; r < dimensions; r++) {
                 int kind = random.nextInt(16);
                 values[leaf * dimensions + r] = kind == 0 ? Long.MIN_VALUE : kind == 1 ? Long.MAX_VALUE :
@@ -132,7 +132,7 @@ public final class CountPackingQueryTest {
     private static void accounting() {
         var actual = new PlanningBudget(0, 1_000_000, 1L << 20, () -> false, System::nanoTime);
         var reference = new PlanningBudget(0, 1_000_000, 1L << 20, () -> false, System::nanoTime);
-        for (int rows : new int[] {0, 36}) {
+        for (int rows : new int[] {0, 65}) {
             try {
                 CountPackingTail.create(new long[rows][12], 0, actual);
                 throw new AssertionError("Unbounded packing query admitted");
@@ -141,7 +141,7 @@ public final class CountPackingQueryTest {
         check(actual.nodes() == 0 && actual.reservedBytes() == 0, "Rejected shape consumed a budget");
         actual.threadWork(); reference.threadWork();
         for (boolean compact : new boolean[] {true, false}) {
-            for (int size : new int[] {1, 2, 7, 32, 35}) {
+            for (int size : new int[] {1, 2, 7, 32, 35, 36, 63, 64}) {
                 var query = new long[size];
                 var values = new long[size + 11];
                 var points = new CountPackingValues(values.length, compact ? CountPackingValues.Width.INT : CountPackingValues.Width.LONG);

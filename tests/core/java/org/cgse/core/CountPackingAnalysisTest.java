@@ -60,18 +60,35 @@ public final class CountPackingAnalysisTest {
         }
         check(budget.reservedBytes() == 0, "Compiler descriptor lifecycle leaked");
 
-        var manyRows = new ArrayList<ExactLinearProgram.Constraint>();
-        for (int i = 0; i < 33; i++) manyRows.add(rows.get(0));
-        manyRows.add(rows.get(1));
-        try (var models = CountModelViews.create(manyRows, lower, upper, budget)) {
-            var view = models.available().get(0); long owned = budget.reservedBytes();
-            check(models.packingStructure(view) == null, "Exceeded the auxiliary matrix row limit");
-            check(budget.reservedBytes() == owned, "Unsupported analysis leaked partial rows");
-            long work = budget.threadWork();
-            check(models.packingStructure(view) == null && budget.threadWork() == work,
-                    "Repeated an unsupported analysis on the same immutable view");
+        // Exceeding the former shape limit says nothing about active
+        // resources. Replaying in reverse must keep the same original box.
+        for (int copies : new int[]{33, 64, 197}) {
+            var aliases = new ArrayList<ExactLinearProgram.Constraint>();
+            for (int i = 0; i < copies; i++) {
+                long x = (1L << 44) + i;
+                aliases.add(row(4 * x + i, 2 * x, 3 * x, x, 0));
+                aliases.add(rows.get(1));
+            }
+            for (boolean reverse : new boolean[]{false, true}) {
+                if (reverse) Collections.reverse(aliases);
+                try (var models = CountModelViews.create(aliases, lower, upper, budget)) {
+                    var view = models.available().get(0);
+                    var shape = models.packingStructure(view);
+                    check(shape != null, "Capacity aliases blocked a reachable root");
+                    try (var search = models.packingOffer(view).start(budget)) {
+                        while (!search.step()) {}
+                        var x = search.counts();
+                        check(x != null && models.restoreAndCheck(view, x) != null,
+                                "Compressed face did not restore in the original domain");
+                        check(x[0].signum() == 0 && x[1].equals(BigInteger.ONE) && x[2].equals(BigInteger.ONE),
+                                "A wide cross product changed the only solution");
+                    }
+                }
+                check(budget.reservedBytes() == 0, "Reduced rows leaked");
+            }
         }
-        check(budget.reservedBytes() == 0, "Unsupported compiler owner leaked");
+        for (int m : new int[]{33, 62, 63, 64}) masks(m, budget);
+        zeroBounds(budget);
 
         // Failure during analysis must release the descriptor reservation, while
         // leaving the model owner's existing allocation intact until its close.
@@ -83,6 +100,75 @@ public final class CountPackingAnalysisTest {
         }
         check(budget.reservedBytes() == 0, "Cancelled compiler owner leaked");
         System.out.println("Packing auxiliary analysis: exact scope, request isolation, shared reuse, permutations and cleanup passed");
+    }
+
+    private static void masks(int m, PlanningBudget budget) {
+        // Maximizing the LP gives y=1 and all x_i=1/2. A valid Boolean
+        // point needs y=1 and every x_i=0. No two capacities imply one
+        // another, including the two end columns that share a folded bit.
+        var lower = new BigInteger[m + 1]; Arrays.fill(lower, BigInteger.ZERO);
+        var upper = new BigInteger[m + 1]; Arrays.fill(upper, BigInteger.ONE);
+        var rows = new ArrayList<ExactLinearProgram.Constraint>();
+        var profit = new TreeMap<Integer, BigInteger>();
+        var two = BigInteger.TWO;
+        for (int i = 0; i < m; i++) {
+            rows.add(new ExactLinearProgram.Constraint(Map.of(i, two, m, two), BigInteger.valueOf(3)));
+            profit.put(i, BigInteger.ONE.negate());
+        }
+        profit.put(m, BigInteger.valueOf(-m - 1));
+        rows.add(new ExactLinearProgram.Constraint(profit, profit.get(m)));
+        try (var models = CountModelViews.create(rows, lower, upper, budget)) {
+            var view = models.available().get(0);
+            long owned = budget.reservedBytes();
+            var offer = models.packingOffer(view);
+            var turns = new AnytimeQueue(budget);
+            turns.add(view);
+            CountPackingStructure shape;
+            do {
+                try (var turn = turns.select().begin()) { shape = models.packingStructure(view); }
+            } while (offer.preparing());
+            if (m == Long.SIZE) {
+                check(shape == null && budget.reservedBytes() == owned, "Mask overflow retained partial rows");
+                long work = budget.threadWork();
+                check(models.packingStructure(view) == null && budget.threadWork() == work,
+                        "Repeated unsupported analysis on the same immutable view");
+            } else {
+                check(shape != null && shape.matrix.length == m, "Dropped an independent capacity");
+                try (var search = offer.start(budget)) {
+                    while (!search.step()) {}
+                    var x = search.counts();
+                    check(x != null && models.restoreAndCheck(view, x) != null &&
+                            x[m].equals(BigInteger.ONE), "Packing repair did not reach the original target");
+                    for (int i = 0; i < m; i++) check(x[i].signum() == 0, "Accepted forbidden pair");
+                }
+            }
+        }
+        check(budget.reservedBytes() == 0, "Packed mask lifecycle leaked");
+    }
+
+    private static void zeroBounds(PlanningBudget budget) {
+        var lower = new BigInteger[64]; Arrays.fill(lower, BigInteger.ZERO);
+        var upper = lower.clone();
+        Arrays.fill(upper, 0, 3, BigInteger.ONE);
+        var rows = new ArrayList<ExactLinearProgram.Constraint>();
+        rows.add(row(1, 1, 2, 1, 0));
+        for (int i = 0; i < 65; i++) rows.add(row(0, i + 1, 0, 0, 0));
+        rows.add(row(-1, -1, -1, -1, 0));
+        try (var models = CountModelViews.create(rows, lower, upper, budget)) {
+            var view = models.available().get(0);
+            var s = models.packingStructure(view);
+            check(s != null, "Zero bounds blocked resource compaction");
+            for (int bits = 0; bits < 8; bits++) {
+                boolean legal = true;
+                for (int r = 0; r < s.matrix.length; r++) {
+                    long sum = 0;
+                    for (int j = 0; j < 3; j++) if ((bits & 1 << j) != 0) sum += s.matrix[r][j];
+                    legal &= sum <= s.rhs[r];
+                }
+                check(legal == ((bits & 3) == 0), "Zero bound removed a distinct capacity");
+            }
+        }
+        check(budget.reservedBytes() == 0, "Zero-capacity reduction leaked");
     }
 
     private static ExactLinearProgram.Constraint row(long rhs, long a, long b, long c, long fixed) {
