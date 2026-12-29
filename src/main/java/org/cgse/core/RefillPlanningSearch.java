@@ -90,8 +90,7 @@ final class RefillPlanningSearch<K> implements AutoCloseable {
                     return false;
                 }
                 rescheduling = new RefillRescheduling<>(result, stock, external, force, ignoreTargetStock,
-                        compiler.mode() == GraphMode.FULL ? compiler.verificationCatalog() : compiler.catalog(), excluded, budget)
-                        .graphMode(compiler.mode());
+                        compiler, excluded, budget);
                 return false;
             }
             if (opening != null) {
