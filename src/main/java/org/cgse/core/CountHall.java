@@ -320,37 +320,17 @@ final class CountHall implements AutoCloseable {
     }
 
     private void certifyCapacity(List<Integer> component, Map<Integer, Map<Integer, Integer>> reasons) {
-        long pairs = (long) component.size() * (component.size() - 1) / 2;
-        // Account for the compact pair premises, domain axioms and independent
-        // replay. Do not charge a copy of the unrelated full row catalog here.
-        long bytes = 1024L + 16L * lower.length + 496L * component.size() + 512L * pairs;
-        if (!budget.tryReserve(bytes)) return;
-        try {
-            var premises = new ArrayList<CountProof.Row>();
-            var witnesses = new ArrayList<Integer>();
-            for (int i = 0; i < component.size(); i++) for (int j = i + 1; j < component.size(); j++) {
-                witnesses.add(premises.size());
-                budget.check();
-                premises.add(axioms.get(reasons.get(component.get(i)).get(component.get(j))));
-            }
-            var members = component;
-            for (int id : members) {
-                premises.add(new CountProof.Row(Map.of(id, BigInteger.ONE.negate()), lower[id].negate()));
-                premises.add(new CountProof.Row(Map.of(id, BigInteger.ONE), upper[id]));
-            }
-            var terms = new TreeMap<Integer, BigInteger>();
-            members.forEach(id -> terms.put(id, BigInteger.ONE));
-            var cut = new ExactLinearProgram.Constraint(terms, BigInteger.ONE);
-            var proof = new CountProof.Clique("hall_pair_capacity", lower.length, premises, Arrays.asList(lower),
-                    Arrays.asList(upper), members.stream().map(id -> 2 * id + 1).toList(), witnesses, CountProof.row(cut));
-            if (CountProof.replay(proof, budget, CountProof::verify) != CountProof.Verdict.VERIFIED) return;
-            budget.exportProof(sink -> sink.add(proof));
-            int resourceId = capacities.size();
-            capacities.add(axioms.size());
-            axioms.add(proof.consequence());
-            capacityCuts.add(cut);
-            members.forEach(id -> resource[id] = resourceId);
-        } finally { budget.release(bytes); }
+        var terms = new TreeMap<Integer, BigInteger>();
+        component.forEach(id -> terms.put(id, BigInteger.ONE));
+        var cut = new ExactLinearProgram.Constraint(terms, BigInteger.ONE);
+        var literals = component.stream().map(id -> 2 * id + 1).toList();
+        if (!CountCliques.certify("hall_pair_capacity", rows, lower, upper, literals,
+                (a, b) -> reasons.get(a / 2).get(b / 2), cut, budget)) return;
+        int resourceId = capacities.size();
+        capacities.add(axioms.size());
+        axioms.add(CountProof.row(cut));
+        capacityCuts.add(cut);
+        component.forEach(id -> resource[id] = resourceId);
     }
 
     private boolean augment(int g, int forbidden, BitSet left, BitSet right) {
