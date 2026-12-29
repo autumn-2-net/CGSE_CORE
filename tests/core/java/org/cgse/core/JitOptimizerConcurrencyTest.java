@@ -34,6 +34,7 @@ public final class JitOptimizerConcurrencyTest implements GraphJobRuntime.Adapte
             reverseCompletion(workers);
             staleCallbacks(workers);
             pressure(workers);
+            liveFeedback();
         } finally {
             workers.shutdownNow();
         }
@@ -96,9 +97,13 @@ public final class JitOptimizerConcurrencyTest implements GraphJobRuntime.Adapte
         check(!toggled.job.requestJitTemplate(disabled::addLast, false), "wide task submitted in short mode");
         toggled.install(workers, 2);
         while (!disabled.isEmpty()) workers.submit(disabled.removeLast()).get();
-        toggled.step(1); // A paid wave must survive the next disable.
+        long before = toggled.job.jitOptimizationMetrics().residentBytes();
+        check(toggled.step(1) == 1, "expected one paid wave");
+        long after = toggled.job.jitOptimizationMetrics().residentBytes();
+        check(after > 0 && after < before, "one-shot wave certificate was not retired");
         toggled.job.disableJitTemplates();
-        toggled.install(workers, 4);
+        toggled.install(workers, 3);
+        check(!toggled.job.requestJitTemplate(disabled::addLast, true), "recompiled a consumed wave");
         toggled.finishBatched();
 
         var cancelled = new JitOptimizerConcurrencyTest(2);
@@ -181,6 +186,41 @@ public final class JitOptimizerConcurrencyTest implements GraphJobRuntime.Adapte
         var blocks = new ArrayList<PlanStep>();
         for (int i = 0; i < WIDTH; i++) blocks.add(new PlanStep.Batch(prefix + i, 1));
         return new PlanStep.Repeat(new PlanStep.Sequence(blocks), TURNS);
+    }
+
+    private static void liveFeedback() {
+        var recipes = new LinkedHashMap<>(plan(1).recipes());
+        var steps = new ArrayList<>(((PlanStep.Sequence) ROOT).children());
+        for (String id : List.of("feed", "finish", "direct")) {
+            var input = new GraphRecipe.Slot<>(id.equals("finish") ? "intermediate" : "ore", 1);
+            var output = Map.of(id.equals("feed") ? "intermediate" : "out", 1L);
+            recipes.put(id, new GraphRecipe<>(id, id, List.of(input), output));
+            steps.add(new PlanStep.Batch(id, 8));
+        }
+        var stock = new LinkedHashMap<>(SEEDS);
+        stock.put("ore", 16L);
+        var plan = new GraphPlan<>("out", 2 * TURNS + 16, true, new PlanStep.Sequence(steps), recipes,
+                stock, SEEDS, Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+        var scheduler = new JitGraphScheduler<>(plan, null, plan.patternTimesExact(), k -> stock.getOrDefault(k, 0L));
+        var queue = new ArrayDeque<Runnable>();
+        try {
+            scheduler.timing.tick(1, true);
+            check(scheduler.requestTemplate(queue::addLast, true, null), "first region");
+            scheduler.timing.confirmedKey("intermediate", Map.of("intermediate", 1L), 0, 1, 7);
+            scheduler.timing.tick(2, true);
+            scheduler.timing.drained("intermediate");
+            long paid = scheduler.diagnostics().residentBytes();
+            check(paid > 0, "missing machine observation");
+            check(scheduler.requestTemplate(queue::addLast, true, null), "feedback pass");
+            queue.removeLast().run();
+            check(scheduler.requestTemplate(queue::addLast, true, null), "next independent template");
+            check(scheduler.metrics().installed() == 1 && scheduler.diagnostics().residentBytes() == paid &&
+                    queue.size() == 2, "live machine feedback was queued behind speculative templates");
+        } finally {
+            scheduler.invalidateTemplate();
+            queue.forEach(Runnable::run);
+            check(scheduler.diagnostics().residentBytes() == 0, "stale mixed worker charge");
+        }
     }
 
     // Same immutable root and recipe IDs for all orders. A different binding
