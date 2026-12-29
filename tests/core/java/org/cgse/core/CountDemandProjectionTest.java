@@ -57,10 +57,65 @@ public final class CountDemandProjectionTest {
         var impossible = List.of(row(Map.of(0, -1, 1, -1), -10), row(Map.of(0, 1), 3), row(Map.of(1, 1), 3));
         check(solve(2, impossible, 2_000_000, 16L << 20) == null, "Contradictory capacities fabricated a candidate");
         exactCapacityRestoration();
+        feedbackSources();
         wideNumericAdmission();
         pivotStockBoundary();
         cancellation();
         System.out.println("CountDemandProjectionTest PASS: checks=" + checks);
+    }
+
+    private static void feedbackSources() {
+        // x1 >= x0 and 1009*x0 >= 1008*x1 + 100 force x0 >= 100.
+        // Only the source split remains open at the lower corner.
+        var rows = new ArrayList<ExactLinearProgram.Constraint>();
+        rows.add(row(Map.of(0, -1009, 1, 1008), -100));
+        rows.add(row(Map.of(0, 1, 1, -1), 0));
+        rows.add(row(Map.of(0, 1, 2, -1, 3, -1), 0));
+        var cancelled = new AtomicBoolean();
+        for (long cap : new long[]{64, 120, 8_000}) {
+            var budget = new PlanningBudget(0, 20_000, 8L << 20, cancelled::get, System::nanoTime);
+            try (var p = new CountDemandProjection(4, rows, budget, cap, 512, true)) {
+                while (!p.step()) {}
+                var first = p.result();
+                if (cap >= 120) check(first != null, "Open source split lost the feedback solution");
+                if (first != null) {
+                    var saved = first.clone();
+                    check(valid(rows, first), "Unverified feedback solution");
+                    if (p.compareFloor()) {
+                        while (!p.step()) {}
+                        check(p.result() == null || valid(rows, p.result()), "Invalid alternative corner");
+                        check(Arrays.equals(first, saved) && !p.compareFloor(), "Modified or retried the retained corner");
+                    }
+                }
+                check(p.work() <= cap + 1, "Feedback repair reset the projection account");
+            }
+            check(budget.reservedBytes() == 0, "Feedback repair retained workspace");
+        }
+        var budget = new PlanningBudget(0, 20_000, 8L << 20, cancelled::get, System::nanoTime);
+        try (var p = new CountDemandProjection(4, rows, budget, 8_000, 512, true)) {
+            while (!budget.diagnostics().contains("feedback repair")) check(!p.step(), "Missed repair interruption");
+            cancelled.set(true);
+            try { p.step(); throw new AssertionError("Feedback repair swallowed cancellation"); }
+            catch (java.util.concurrent.CancellationException expected) { checks++; }
+            check(p.result() == null, "Cancelled feedback repair published an incomplete point");
+        }
+        check(budget.reservedBytes() == 0, "Cancelled feedback repair retained workspace");
+
+        // All three sources must participate. Paying the residual with any
+        // single supplier violates a capacity. Its choice must not enter the
+        // ordinary projection. With the smaller capacities the row cannot hold.
+        rows.set(2, row(Map.of(0, 1, 2, -1, 3, -1, 4, -1), 0));
+        for (int capacity : new int[]{37, 33}) {
+            var split = new ArrayList<>(rows);
+            for (int v = 2; v < 5; v++) split.add(row(Map.of(v, 1), capacity));
+            var b = new PlanningBudget(0, 20_000, 8L << 20, () -> false, System::nanoTime);
+            try (var p = new CountDemandProjection(5, split, b, 8_000, 512, true)) {
+                while (!p.step()) {}
+                check(capacity * 3 < 100 ? p.result() == null : p.result() != null && valid(split, p.result()),
+                        "Feedback repair leaked a source choice or ignored a capacity");
+            }
+            check(b.reservedBytes() == 0, "Affine continuation retained workspace");
+        }
     }
 
     private static void exactCapacityRestoration() {

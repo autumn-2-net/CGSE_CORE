@@ -63,6 +63,7 @@ final class CountDemandProjection implements AutoCloseable {
     private long roundingSeedMemory;
     private long neutralMemory;
     private int phase, block, cursor, updates, validation;
+    private static final int REPAIR_FEEDBACK = 10, RESUME_AFFINE = 11;
     private static final int MAX_NEUTRAL_RELEASES = 128;
     // Rebuild once per wave of conflicts. A single broad numerical ray
     // should leave room for later independent rows in the same allowance.
@@ -189,6 +190,10 @@ final class CountDemandProjection implements AutoCloseable {
                 if (residual.step()) { result = residual.result(); done = true; }
                 return done;
             }
+            if (phase == REPAIR_FEEDBACK) {
+                repairFeedback();
+                return false;
+            }
             hit();
             switch (phase) {
                 case 0 -> {
@@ -204,7 +209,8 @@ final class CountDemandProjection implements AutoCloseable {
                                 discardActivity();
                                 phase = 7;
                             }
-                        } else resumeProjection();
+                        } else if (repairPivots && !roundingGuard && stalled()) missedFeedbackPoint();
+                        else resumeProjection();
                     }
                 }
                 case 1 -> {
@@ -302,7 +308,8 @@ final class CountDemandProjection implements AutoCloseable {
                     if (validation == original.size()) {
                         result = counts; done = true;
                         budget.note("count_demand_projection", "verified; variables=" + variables +
-                                (adjusting ? "; adjusted" : "; projected=" + free.size() + "; rows=" + projectedRows) +
+                                (feedbackReserve > 0 ? "; repaired feedback" : adjusting ? "; adjusted" :
+                                        "; projected=" + free.size() + "; rows=" + projectedRows) +
                                 "; repairs=" + updates +
                                 (sweep == null ? "" : "; rounds=" + sweep.rounds + "; jumps=" + sweep.jumps));
                     }
@@ -310,6 +317,7 @@ final class CountDemandProjection implements AutoCloseable {
                 case 7 -> checkFeedbackPoint();
                 case 9 -> checkResidualOrigin();
                 case 8 -> { restoreFloor(); phase = 5; }
+                case RESUME_AFFINE -> resumeProjection();
                 default -> throw new IllegalStateException("projection phase");
             }
         } catch (Limit | ExactRational.PrecisionLimit ignored) {
@@ -458,8 +466,7 @@ final class CountDemandProjection implements AutoCloseable {
         }
         if (validation < original.size()) {
             if (!holds(original.get(validation), endpoint)) {
-                endpoint = null;
-                resumeProjection();
+                missedFeedbackPoint();
                 return;
             }
             if (++validation < original.size()) return;
@@ -522,9 +529,7 @@ final class CountDemandProjection implements AutoCloseable {
             var rhs = queued.get(r) ? demand[r] : original.get(r).upper();
             if (rhs.signum() < 0) {
                 queued.clear();
-                endpoint = null;
-                cursor = 0;
-                resumeProjection();
+                missedFeedbackPoint();
                 return;
             }
             if (validation < original.size()) return;
@@ -541,6 +546,51 @@ final class CountDemandProjection implements AutoCloseable {
         validation = 0;
         prepareProjection();
         phase = 1;
+    }
+
+    // When feedback jumps or stalls, the forced chain can be nearly paid
+    // except for competing sources. Try the ordinary integer repair on the
+    // lower corner before compiling a second representation of every row.
+    // Do not freeze upper endpoints or feed any choice into the LP bounds.
+    private long feedbackReserve;
+
+    private void missedFeedbackPoint() {
+        endpoint = null;
+        cursor = validation = 0;
+        discardActivity();
+        if (!repairPivots) { resumeProjection(); return; }
+        // At most the cost already spent reaching this point, preserving
+        // at least half of what remains for the original affine search.
+        long left = remaining();
+        feedbackReserve = left - Math.min(work, left / 2);
+        projectionBase = memory;
+        phase = REPAIR_FEEDBACK;
+    }
+
+    private void repairFeedback() {
+        try {
+            hit();
+            if (counts == null) {
+                budget.note("count_demand_projection", "feedback repair");
+                beginOriginalRepair(low);
+            } else if (!queue.isEmpty()) repair(pop());
+            else phase = 6; // Recheck every original row, including side bounds.
+        } catch (Limit ignored) {
+            // A blocked payment is not a conflict, even for this proposal.
+            leaveFeedbackRepair();
+        }
+    }
+
+    private void leaveFeedbackRepair() {
+        feedbackReserve = 0;
+        queue.clear(); queued.clear();
+        counts = debts = null;
+        canonical = supplier = null;
+        gain = null; feedbackCost = null;
+        mixed = false; updates = 0;
+        budget.release(memory - projectionBase);
+        memory = projectionBase;
+        phase = RESUME_AFFINE;
     }
 
     private void prepareProjection() {
@@ -1204,15 +1254,7 @@ final class CountDemandProjection implements AutoCloseable {
             if (phase != 0 || seed.length != variables) throw new IllegalArgumentException("Invalid repair origin");
             adjusting = true;
             discardActivity();
-            counts = seed.clone();
-            canonical = new int[variables];
-            for (int i = 0; i < variables; i++) {
-                hit();
-                if (counts[i].signum() < 0) throw new Limit();
-                bounded(counts[i]);
-                canonical[i] = i;
-            }
-            beginRepair();
+            beginOriginalRepair(seed);
             phase = 5;
         } catch (Limit ignored) { done = true; }
         catch (RuntimeException | Error error) { close(); throw error; }
@@ -1220,14 +1262,33 @@ final class CountDemandProjection implements AutoCloseable {
         return this;
     }
 
-    /** Once the upper rounding passes physical checks, its owner may
+    private void beginOriginalRepair(BigInteger[] seed) {
+        counts = seed.clone();
+        canonical = new int[variables];
+        for (int i = 0; i < variables; i++) {
+            hit();
+            if (counts[i].signum() < 0) throw new Limit();
+            bounded(counts[i]);
+            canonical[i] = i;
+        }
+        beginRepair();
+    }
+
+    /** Once the first corner passes physical checks, its owner may
      * also ask for a cheaper bill. The first plan stays with the owner. */
     boolean compareFloor() {
-        if (result == null || floorSeed == null || work >= allowance) return false;
+        if (result == null || work >= allowance || comparing) return false;
+        if (feedbackReserve > 0) {
+            // The owner has retained this corner as a physical plan. The
+            // affine alternative can still improve a non-empty supply bill.
+            leaveFeedbackRepair();
+        } else {
+            if (floorSeed == null) return false;
+            phase = 8;
+        }
         result = null;
         done = false;
         comparing = true;
-        phase = 8;
         return true;
     }
 
@@ -1245,7 +1306,11 @@ final class CountDemandProjection implements AutoCloseable {
 
     private void beginRepair() {
         debts = new BigInteger[original.size()]; queue.clear(); queued.clear();
-        reserve(64L + 12L * original.size());
+        long indexBytes = 64L + 12L * original.size();
+        if (phase == REPAIR_FEEDBACK) {
+            if (!budget.tryReserveSpare(indexBytes)) throw new Limit();
+            memory += indexBytes;
+        } else reserve(indexBytes);
         supplier = new int[original.size()];
         gain = new double[original.size()];
         for (int r = 0; r < original.size(); r++) {
@@ -1276,7 +1341,7 @@ final class CountDemandProjection implements AutoCloseable {
         }
         if (!queue.isEmpty() && mixed) {
             long bytes = 256L + 8L * original.size();
-            if (budget.tryReserve(bytes)) {
+            if (phase == REPAIR_FEEDBACK ? budget.tryReserveSpare(bytes) : budget.tryReserve(bytes)) {
                 memory += bytes;
                 feedbackCost = new CountRepairFeedback(original, supplier, debts, this::hit);
             }
@@ -1544,7 +1609,7 @@ final class CountDemandProjection implements AutoCloseable {
     private int pop() { int row = queue.removeFirst(); queued.clear(row); return row; }
     private long remaining() { return allowance - work - charges.pending(budget, visitStart); }
     private void hit() {
-        if (remaining() <= 0) { budget.checkpoint(); throw new Limit(); }
+        if (remaining() <= (phase == REPAIR_FEEDBACK ? feedbackReserve : 0)) { budget.checkpoint(); throw new Limit(); }
         budget.check();
     }
     private void reserve(long bytes) { if (!budget.tryReserve(bytes)) throw new Limit(); memory += bytes; }
@@ -1588,6 +1653,7 @@ final class CountDemandProjection implements AutoCloseable {
         neutralRows.clear(); budget.release(neutralMemory); neutralMemory = 0;
         free.clear(); reduced = null; costs = null; canonical = pivot = freeIndex = null;
         feedback = null;
+        feedbackReserve = 0;
         tail = null;
         repairOrder = null;
         feedbackCost = null;
