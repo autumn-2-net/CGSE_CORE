@@ -269,8 +269,12 @@ final class ForwardCoverability<K> implements AutoCloseable {
         return List.copyOf(next);
     }
 
+    static long frameBytes(int dimensions, boolean reduced) {
+        return 384L + dimensions * 128L + (reduced ? 0 : 256L + dimensions * 32L);
+    }
+
     private void push(List<BigInteger> stock, PlanStep edge) {
-        long bytes = 384L + keys.size() * 128L + (order == null ? 256L + keys.size() * 32L : 0);
+        long bytes = frameBytes(keys.size(), order != null);
         if (!budget.tryReserve(bytes)) throw new Stop();
         memory += bytes;
         visited.add(stock);

@@ -13,12 +13,52 @@ import java.util.concurrent.TimeUnit;
 public final class CountReachabilityTest {
     public static void main(String[] args) throws Exception {
         randomConservedNets();
+        conservedLots();
         scopesAndLimits();
         constructorCancellation();
         startupBoxBoundary();
         independentPredecessors();
         rootHandoff();
         System.out.println("Count reachability: 600 exact BFS cases, proof replay, root handoff, stock changes, external/read/configuration arcs, cutoffs and cancellation passed");
+    }
+
+    /** A balanced but unfireable route tries to borrow its own seed.
+     * A second unit of starting stock opens an ordinary physical path. */
+    private static void conservedLots() {
+        for (long lot : new long[]{1, 13}) for (boolean reversed : List.of(false, true)) {
+            var recipes = new ArrayList<>(List.of(
+                    recipe("restore", Map.of("p", lot, "q", lot), Map.of("a", lot, "q", lot)),
+                    recipe("read", Map.of("p", lot, "g", lot), Map.of("p", lot, "g", lot)),
+                    recipe("split", Map.of("g", 2 * lot), Map.of("p", 2 * lot)),
+                    recipe("hold", Map.of("q", lot), Map.of("q", lot)),
+                    recipe("finish", Map.of("p", lot), Map.of("g", lot)),
+                    recipe("join", Map.of("a", lot, "q", lot, "g", lot), Map.of("a", lot, "p", 2 * lot)),
+                    recipe("feed", Map.of("a", lot), Map.of("p", lot))));
+            if (reversed) Collections.reverse(recipes);
+            var compiler = new GraphCompiler<>(recipes);
+            var goals = Map.of("a", BigInteger.ZERO, "p", BigInteger.ZERO, "q", BigInteger.ZERO, "g", BigInteger.valueOf(2 * lot));
+            for (long units : new long[]{1, 2, 1}) {
+                var stock = Map.of("a", units * lot, "q", lot);
+                var possible = bfs(recipes, stock, goals);
+                check(possible == (units == 2), "invalid independent lot fixture");
+                var budget = new PlanningBudget(0, 150_000, 48L << 20, () -> false, System::nanoTime);
+                var journal = new CountProof.Journal(4L << 20);
+                budget.proofJournal(journal);
+                var plan = new GraphPlanner<>(compiler).plan("g", 2 * lot, stock, false, false, budget);
+                check(plan.feasible() == possible, "lot delivery disagrees with physical reachability");
+                check(plan.feasible() || plan.result() == GraphPlan.Result.INFEASIBLE || !plan.missingExact().isEmpty(),
+                        "small conserved population exhausted its order");
+                if (plan.feasible() || !plan.missingExact().isEmpty()) {
+                    var paid = new LinkedHashMap<>(stock);
+                    plan.missingExact().forEach((key, amount) -> paid.merge(key, amount.longValueExact(), Math::addExact));
+                    verifyWord(recipes, paid, goals, plan.steps());
+                }
+                for (var proof : journal.executions())
+                    check(ExecutionProof.verify(proof, 1_000_000) == CountProof.Verdict.VERIFIED,
+                            "conserved lot certificate failed replay");
+                check(budget.reservedBytes() == 0, "lot reachability leaked");
+            }
+        }
     }
 
     private static void randomConservedNets() {

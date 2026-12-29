@@ -684,6 +684,10 @@ final class IntegerCountSearch<K> implements AutoCloseable {
                 shellPrepared = true;
                 shellLane = lanes.add("suffix", (model.incidences + model.recipes.size()) * PlanningBudget.WORK_SCALE, 0);
             }
+            // A stalled speculative ordering may send a local neighborhood
+            // into a long repair without ever closing a physical branch.
+            // Invite an independent small-state scout, not a contradiction.
+            executionScoutRequested |= branch.failureNeighborhood != null;
             executionBlocked |= branch.needsRepair || branch.executionRefined;
             if (best == null && branch.needsRepair && !repairScheduled) enqueueRepair();
             try {

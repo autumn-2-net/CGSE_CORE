@@ -16,46 +16,61 @@ final class CountReachability<K> implements AutoCloseable {
     private BigInteger[] counts;
     private boolean complete;
 
-    /** A scheduling hint for small token populations. Terminal feed may be
-     * consumed, but every original transition must preserve/decrease the number
-     * of produced tokens. This is not a reachability or infeasibility proof. */
-    static boolean smallClosedPopulation(RecipeCountModel<?> model) {
+    /** Scout only. Bound the number of markings by stars and bars on the
+     * moving coordinates. Every change is a multiple of the common lot,
+     * so the fixed residues and read-only coordinates need no population.
+     * A failed estimate defers the scout, never proves infeasibility. */
+    static <K> boolean smallClosedPopulation(RecipeCountModel<K> model) {
         if (model.keys.size() > 32 || model.recipes.size() > 64 || model.recipes.isEmpty()) return false;
         long bytes = 512L + 64L * model.keys.size();
-        if (!model.budget.tryReserve(bytes)) return false;
+        if (!model.budget.tryReserveSpare(bytes)) return false;
         try {
-            var produced = new HashSet<Object>();
+            var moving = new HashSet<K>();
+            var lot = BigInteger.ZERO;
+            boolean conserved = true;
             for (var recipe : model.recipes) {
                 model.budget.check();
                 if (recipe.batchSensitiveInputs()) return false;
-                for (var output : recipe.outputs().entrySet()) {
-                    model.budget.check();
-                    if (model.external.contains(output.getKey())) continue;
-                    if (output.getValue() != 1) return false;
-                    produced.add(output.getKey());
+                var net = BigInteger.ZERO;
+                for (var key : recipe.inputs().keySet()) {
+                    model.budget.operation(PlanningBudget.Operation.SCAN, 1);
+                    if (model.external.contains(key)) continue;
+                    var delta = RecipeCountModel.delta(recipe, key);
+                    if (delta.signum() == 0) continue;
+                    model.budget.wordOperations(2, 0);
+                    moving.add(key);
+                    net = net.add(delta);
+                    lot = lot.gcd(delta);
                 }
+                for (var key : recipe.outputs().keySet()) {
+                    model.budget.operation(PlanningBudget.Operation.SCAN, 1);
+                    if (recipe.inputs().containsKey(key) || model.external.contains(key)) continue;
+                    var delta = RecipeCountModel.delta(recipe, key);
+                    if (delta.signum() == 0) continue;
+                    model.budget.wordOperations(2, 0);
+                    moving.add(key);
+                    net = net.add(delta);
+                    lot = lot.gcd(delta);
+                }
+                if (net.signum() > 0) return false;
+                conserved &= net.signum() == 0;
             }
-            int population = 0;
-            for (var key : produced) {
+            if (moving.isEmpty()) return true;
+            var population = BigInteger.ZERO;
+            for (var key : moving) {
                 model.budget.check();
-                long present = model.stock.getOrDefault(key, 0L);
-                if (present < 0 || present > 8 - population) return false;
-                population += (int) present;
+                population = population.add(PlanningInventory.exactAmount(model.stock, key).divide(lot));
             }
-            if (population == 0) return false;
-            for (var recipe : model.recipes) {
-                int inputs = 0, outputs = 0;
-                for (var input : recipe.inputs().entrySet()) {
-                    model.budget.check();
-                    if (!produced.contains(input.getKey())) continue;
-                    if (input.getValue() != 1) return false;
-                    inputs++;
-                }
-                for (var output : recipe.outputs().keySet()) {
-                    model.budget.check();
-                    if (produced.contains(output)) outputs++;
-                }
-                if (outputs > inputs) return false;
+            var capacity = BigInteger.valueOf(model.budget.availableBytes() /
+                    ForwardCoverability.frameBytes(model.keys.size(), false));
+            // With conservation one coordinate is determined by the others.
+            int dimensions = moving.size() - (conserved ? 1 : 0);
+            var states = BigInteger.ONE;
+            for (int i = 1; i <= dimensions; i++) {
+                model.budget.wordOperations(3, 0);
+                var step = BigInteger.valueOf(i);
+                states = states.multiply(population.add(step)).divide(step);
+                if (states.compareTo(capacity) > 0) return false;
             }
             return true;
         } finally { model.budget.release(bytes); }
