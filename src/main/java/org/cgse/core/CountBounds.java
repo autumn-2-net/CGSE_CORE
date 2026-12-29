@@ -34,11 +34,11 @@ final class CountBounds implements AutoCloseable {
     private final List<BitSet> rowReasons = new ArrayList<>();
     private final BitSet[] lowerReasons, upperReasons;
     private BitSet conflict;
-    private final Set<CountConflict> learned = new LinkedHashSet<>();
+    private BitSet settled = new BitSet(0);
     private final Set<CountConflict> usedConflicts = new LinkedHashSet<>();
     private final Set<ExactLinearProgram.Constraint> propagatedRows = new HashSet<>();
     private List<CountConflict> checking = List.of();
-    private int conflictCursor;
+    private int firstConflict, conflictCursor;
 
     /** One immutable image per parent. Only the references, never its
      * arrays or derived rows, are copied into pending siblings. */
@@ -626,11 +626,17 @@ final class CountBounds implements AutoCloseable {
     }
 
     void learn(List<CountConflict> conflicts) {
-        if (complete) return;
-        if (learned.addAll(conflicts)) {
-            checking = List.copyOf(learned);
-            conflictCursor = 0;
-        }
+        if (complete || checking.equals(conflicts)) return;
+        // A delivery is an immutable snapshot in the original coordinates.
+        // Old clauses that have already yielded rows need no extra copy.
+        checking = List.copyOf(conflicts);
+        int words = (int) ((checking.size() + 63L) >>> 6);
+        long bytes = words * 8L - (settled.size() >>> 3);
+        if (bytes > 0 && budget.tryReserveSpare(bytes)) {
+            memory += bytes;
+            settled = new BitSet(checking.size());
+        } else settled.clear();
+        firstConflict = conflictCursor = 0;
     }
 
     Set<CountConflict> usedConflicts() {
@@ -661,8 +667,12 @@ final class CountBounds implements AutoCloseable {
         }
         budget.check();
         if (conflictCursor < checking.size()) {
-            propagateConflict(checking.get(conflictCursor++));
+            int scanned = conflictCursor;
+            boolean done = propagateConflict(checking.get(scanned));
             if (blocked) return true;
+            if (done && scanned < settled.size()) settled.set(scanned);
+            conflictCursor = settled.nextClearBit(scanned + 1);
+            if (done && scanned == firstConflict) firstConflict = conflictCursor;
             return false;
         }
         if (queue.isEmpty()) return finish(false);
@@ -730,7 +740,7 @@ final class CountBounds implements AutoCloseable {
                     if (explain) conflict = lowerCycle.conflict();
                     return finish(true);
                 }
-                conflictCursor = 0;
+                conflictCursor = firstConflict;
                 notifyRows(unknown, false);
             }
             return false;
@@ -755,7 +765,7 @@ final class CountBounds implements AutoCloseable {
                 if (explain) lowerReasons[variable] = reason(id, variable);
                 lower[variable] = next;
             }
-            conflictCursor = 0;
+            conflictCursor = firstConflict;
             notifyRows(variable, positive);
             if (lowerCycle != null && lowerCycle.update(variable, positive, id, propagated)) {
                 if (explain) conflict = lowerCycle.conflict();
@@ -796,7 +806,7 @@ final class CountBounds implements AutoCloseable {
             }
             var endpoint = ratios.publish(lower, upper);
             if (endpoint != null) {
-                conflictCursor = 0;
+                conflictCursor = firstConflict;
                 if (ratios.hasEqualities()) proposal = endpoint;
                 if (offerCounts) {
                     parameters = ratios.candidate(endpoint);
@@ -875,21 +885,28 @@ final class CountBounds implements AutoCloseable {
         return CheckedAmounts.ceilDiv(limit.negate(), coefficient.negate());
     }
 
-    private void propagateConflict(CountConflict learned) {
+    /**
+     * Bounds only tighten. A false singleton stays false, and a forced
+     * complement remains on the ordinary row queue with its premises.
+     * Ambiguous clauses and refused rows must remain eligible for later
+     * tightening. This decision is local to one propagation workspace.
+     */
+    private boolean propagateConflict(CountConflict learned) {
         var consequence = learned.propagate(lower, upper, budget);
-        if (consequence == null) return;
+        if (consequence == null) return learned.assumptions().size() == 1;
         usedConflicts.add(learned);
         if (consequence.row() == null) {
             contradiction(() -> support(consequence));
-            return;
+            return true;
         }
-        if (propagatedRows.contains(consequence.row())) return;
+        if (propagatedRows.contains(consequence.row())) return true;
         long bytes = 192L + 128L * consequence.row().terms().size();
-        if (!budget.tryReserve(bytes)) return;
+        if (!budget.tryReserve(bytes)) return false;
         memory += bytes;
         derivedBytes += bytes;
         propagatedRows.add(consequence.row());
         append(consequence.row(), explain ? support(consequence) : null);
+        return true;
     }
 
     private BitSet support(CountConflict.Propagation consequence) {

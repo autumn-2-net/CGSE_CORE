@@ -54,6 +54,48 @@ public final class CountGuardDifferentialTest {
         for (int k = 0; k < 128; k++) run(k);
         if (carried == 0 || closures == 0 || learned == 0 || decoded == 0 || open == 0)
             throw new AssertionError("probe did not exercise intended paths");
+        retainedClauses();
+    }
+
+    private static void retainedClauses() {
+        // An initially undecided pair must wake up once x0 is forced on.
+        // The other independent implications are already represented by
+        // rows. Rechecking all of them after each bound is quadratic.
+        int n = 2048;
+        var inputs = new ArrayList<ExactLinearProgram.Constraint>();
+        var clauses = new ArrayList<CountConflict>();
+        clauses.add(new CountConflict(List.of(CountConflict.bound(0, BigInteger.ONE, true),
+                CountConflict.bound(1, BigInteger.ONE, true))));
+        for (int i = 0; i < n; i++) {
+            inputs.add(CountConflict.bound(i, BigInteger.TEN, false));
+            clauses.add(new CountConflict(List.of(CountConflict.bound(i, BigInteger.TWO, true))));
+        }
+        inputs.add(CountConflict.bound(0, BigInteger.ONE, true));
+        var published = List.copyOf(clauses);
+        var b = new PlanningBudget(0, 1_000_000, 8L << 20, () -> false, System::nanoTime);
+        try (var bounds = new CountBounds(n, inputs, b, inputs.size())) {
+            bounds.learn(published);
+            long held = b.availableBytes();
+            b.reserve(held);
+            try {
+                // A rejected complement is still eligible after pressure.
+                bounds.step();
+                bounds.step();
+            } finally {
+                b.release(held);
+            }
+            do {
+                bounds.learn(published);
+            } while (!bounds.step());
+            if (bounds.blocked() || bounds.declined() || !BigInteger.ONE.equals(bounds.lowerBounds()[0]))
+                throw new AssertionError("rejected feasible independent clauses");
+            var upper = bounds.upperBounds();
+            for (int i = 0; i < n; i++) {
+                var expected = i == 1 ? BigInteger.ZERO : BigInteger.ONE;
+                if (!expected.equals(upper[i])) throw new AssertionError("lost implication for x" + i);
+            }
+        }
+        if (b.reservedBytes() != 0) throw new AssertionError("clause state leak");
     }
 
     private static void run(int k) {
