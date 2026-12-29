@@ -863,7 +863,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             if (counts != null) {
                 if (!preprocessingOnly && refineSupport()) state = State.SPLIT;
                 else beginScheduling();
-            } else if (weightedChoices()) matching = new CountMeetInMiddle(reduction.rows(), reduction.lower(), reduction.upper(), budget).retained();
+            } else if (weightedChoices()) matching = new CountMeetInMiddle(reduction.rows(), reduction.lower(), reduction.upper(), budget);
             else beginBoolean();
             return;
         }
@@ -904,7 +904,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
                 if (viewSearch != null && viewSearch.retained()) {
                     viewSearch.resume();
                     viewStage = AfterView.DIAGRAM;
-                } else cdcl = new CountDomainSearch(reduction.rows(), reduction.lower(), reduction.upper(), budget, 1_048_576).retained();
+                } else cdcl = new CountDomainSearch(reduction.rows(), reduction.lower(), reduction.upper(), budget);
             } else afterBoolean();
             return;
         }
@@ -936,10 +936,6 @@ final class IntegerCountBranch<K> implements AutoCloseable {
         }
         if (cdcl != null) {
             if (!cdcl.step()) return;
-            if (auxiliaryMode == 1 && cdcl.paused()) {
-                state = State.UNRESOLVED;
-                return;
-            }
             counts = reduction.expand(cdcl.counts());
             boolean impossible = cdcl.infeasible();
             if (counts == null && !impossible) importReducedConflicts(cdcl.learnedConflicts());
@@ -951,7 +947,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             } else if (impossible) {
                 learnContradiction();
             } else if (auxiliaryMode != 0) state = State.UNRESOLVED;
-            else diagram = new CountDecisionDiagram(reduction.rows(), reduction.lower(), reduction.upper(), budget, 65536).retained();
+            else diagram = new CountDecisionDiagram(reduction.rows(), reduction.lower(), reduction.upper(), budget);
             return;
         }
         if (obbt != null) {
@@ -1067,7 +1063,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
                 viewSearch.commonWork(measuredWork());
                 viewSearch.resume();
                 viewStage = AfterView.YIELD;
-            } else if (auxiliaryMode == 1) cdcl = new CountDomainSearch(reduction.rows(), reduction.lower(), reduction.upper(), budget, 131072, CountCdcl.Branching.LEARNING_RATE).retained();
+            } else if (auxiliaryMode == 1) cdcl = new CountDomainSearch(reduction.rows(), reduction.lower(), reduction.upper(), budget, CountCdcl.Branching.LEARNING_RATE);
             else if (auxiliaryMode >= 2) {
                 int anchor = auxiliaryMode == 4 ? CountIntegerLpLearning.support(reduction.rows(),
                     reduction.lower(), reduction.upper(), budget) : -1;
@@ -2025,7 +2021,6 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             if (limit != null) return false;
             if (auxiliaryMode == 1) {
                 if (cdcl == null) return false;
-                if (cdcl.paused()) cdcl.resume(131072);
             } else {
                 if (auxiliaryLcg == null) return false;
                 if (auxiliaryLcg.paused()) auxiliaryLcg.resume();
@@ -2430,7 +2425,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             case NONE -> throw new IllegalStateException("No view continuation");
             case CONGRUENCE -> congruence = new CountCongruence(reduction.rows(), reduction.variables(), budget);
             case DIAGRAM -> diagram = new CountDecisionDiagram(reduction.rows(), reduction.lower(), reduction.upper(),
-                    budget, 65536).retained();
+                    budget);
             case YIELD -> state = State.UNRESOLVED;
             case PORTFOLIO -> beginCompiledPortfolio();
             case MATCH -> beginMatchingScout();
