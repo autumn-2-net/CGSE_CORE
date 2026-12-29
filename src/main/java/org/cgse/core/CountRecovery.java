@@ -15,6 +15,8 @@ final class CountRecovery<K> implements AutoCloseable {
     private final IntegerCountBranch<K> owner;
     private final Deque<Collection<GraphRecipe<K>>> candidates = new ArrayDeque<>();
     private CountRecoveryFuel<K> fuel;
+    private CountRecoveryFuel<K>.Allocation allocation;
+    private boolean expanded;
     private CountChainSchedule<K> entry;
     private Map<K, Long> entryStock;
     private boolean entryTried, entryActive;
@@ -250,6 +252,7 @@ final class CountRecovery<K> implements AutoCloseable {
     }
 
     private void begin(Collection<GraphRecipe<K>> recipes) {
+        expanded = false;
         GraphCompiler<K> compiler = template == null ? null : template.compiler(recipes);
         if (compiler == null) compiler = owner.model.derivedCompiler(List.copyOf(recipes));
         search = new IntegerCountSearch<>(compiler, owner.target, owner.amount,
@@ -278,65 +281,87 @@ final class CountRecovery<K> implements AutoCloseable {
 
     boolean step() {
         if (search == null) return true;
-        boolean afterEntry = entry != null && entryStock == null;
-        if (afterEntry) {
+        if (entry != null && entryStock == null) {
             if (!entry.step()) return false;
             entryStock = entry.entryStock();
             if (entryStock == null) { entry.close(); entry = null; }
             else budget.note("count_recovery_entries", "original_prefix_verified; stocked_phase_returns");
-        } else {
-            if (!search.step()) return false;
-            // A suspended nested search cannot renew the request's global allowance.
-            if (search.terminalLimit() != null && budget.workRejected()) throw search.terminalLimit();
+            return search.result() != null && search.result().feasible() ? afterFixed() : next();
         }
-        var plan = search.result();
-        boolean expanded = false;
-        if (plan != null && plan.feasible()) {
+        if (allocation != null) {
             try (var costs = budget.trace(PlanningCostTrace.Stage.RESTORE)) {
-                // The completed child owns the plan until lift and prefix checks
-                // finish. A resumed visit has already tried the unadjusted stock.
-                PlanStep candidate = fuel == null ? plan.steps() : afterEntry ? null : fuel.lift(plan, bytes -> memory += bytes);
-                if (candidate == null && fuel != null && !entryTried) return beginEntry();
-                if (candidate == null && !pricedFuel && fuel != null && !entryActive && activateEntry()) {
-                    // Reuse the existing counts before searching a changed
-                    // stock view. An unsuccessful lift leaves original pricing
-                    // and source order intact, while keeping the paid prefix.
-                    candidate = fuel.lift(plan, bytes -> memory += bytes);
-                    if (candidate == null) candidate = fuel.repair(plan, bytes -> memory += bytes);
-                    if (candidate == null) { entryActive = false; fuel.initialStock(owner.model.stock); }
-                }
-                if (candidate == null && pricedFuel && fuel != null) {
-                    // Preserve the original free/priced witnesses. A stock entry
-                    // changes source preferences, and belongs to a later trial.
-                    expanded = activateEntry();
-                    if (expanded) candidate = fuel.lift(plan, bytes -> memory += bytes);
-                    if (candidate == null) candidate = fuel.repair(plan, bytes -> memory += bytes);
-                }
-                if (candidate != null) witness = PlanRewrite.batches(candidate, batch -> bodies.containsKey(batch.recipe()) ?
-                        PlanStep.repeat(bodies.get(batch.recipe()), BigInteger.valueOf(batch.runs())) : batch, budget, bytes -> memory += bytes);
-                if (witness != null && entryActive) {
-                    budget.reserve(128);
-                    memory += 128;
-                    witness = new PlanStep.Sequence(List.of(entry.witness(), witness));
+                if (!allocation.step()) return false;
+                var candidate = allocation.result();
+                boolean repaired = allocation.isRepair();
+                allocation.close();
+                allocation = null;
+                if (candidate != null) return publish(candidate);
+                if (!repaired) return afterFixed();
+                if (entryActive && !pricedFuel) {
+                    entryActive = false;
+                    fuel.initialStock(owner.model.stock);
                 }
             }
-            budget.note("count_recovery", (witness != null ? "lifted_witness" : "account_allocation_unresolved") + "; macros=" + bodies.size());
+            return next();
         }
-        if (witness == null && pricedFuel && fuel != null && !entryTried) return beginEntry();
+
+        if (!search.step()) return false;
+        if (search.terminalLimit() != null && budget.workRejected()) throw search.terminalLimit();
+        var plan = search.result();
+        if (plan == null || !plan.feasible()) return next();
+        if (fuel == null) {
+            try (var costs = budget.trace(PlanningCostTrace.Stage.RESTORE)) {
+                return publish(plan.steps());
+            }
+        }
+        allocation = fuel.fixed(plan, bytes -> memory += bytes);
+        return false;
+    }
+
+    // Keep the submitted count solution live across entry construction and
+    // both allocation cursors. Each allocation is scoped to one opening stock.
+    private boolean afterFixed() {
+        if (!entryTried) return beginEntry();
+        if (activateEntry()) {
+            expanded = pricedFuel;
+            allocation = fuel.fixed(search.result(), bytes -> memory += bytes);
+        } else if (pricedFuel || entryActive) {
+            allocation = fuel.repair(search.result(), bytes -> memory += bytes);
+        } else return next();
+        return false;
+    }
+
+    private boolean publish(PlanStep candidate) {
+        var body = PlanRewrite.batches(candidate, batch -> bodies.containsKey(batch.recipe()) ?
+                PlanStep.repeat(bodies.get(batch.recipe()), BigInteger.valueOf(batch.runs())) : batch, budget, bytes -> memory += bytes);
+        if (entryActive) {
+            budget.reserve(128);
+            memory += 128;
+            body = new PlanStep.Sequence(List.of(entry.witness(), body));
+        }
+        witness = body;
+        budget.note("count_recovery", "lifted_witness; macros=" + bodies.size());
         search.close();
         search = null;
-        if (witness == null && pricedFuel && fuel != null && !entryActive) expanded = activateEntry();
-        if (witness == null && expanded) {
+        return true;
+    }
+
+    private boolean next() {
+        if (pricedFuel && fuel != null && !entryTried) return beginEntry();
+        search.close();
+        search = null;
+        if (pricedFuel && fuel != null && !entryActive) expanded = activateEntry();
+        if (expanded) {
             pricedFuel = false;
             begin(fuel.recipes());
             return false;
         }
-        if (witness == null && fuel != null && !pricedFuel) {
+        if (fuel != null && !pricedFuel) {
             pricedFuel = true;
             begin(fuel.pricedRecipes());
             return false;
         }
-        if (witness == null && !candidates.isEmpty()) {
+        if (!candidates.isEmpty()) {
             fuel = null;
             if (entry != null) { entry.close(); entry = null; entryStock = null; entryActive = false; }
             begin(candidates.removeFirst());
@@ -351,6 +376,7 @@ final class CountRecovery<K> implements AutoCloseable {
 
     @Override
     public void close() {
+        if (allocation != null) { allocation.close(); allocation = null; }
         if (entry != null) { entry.close(); entry = null; }
         if (search != null) search.close();
         search = null;
