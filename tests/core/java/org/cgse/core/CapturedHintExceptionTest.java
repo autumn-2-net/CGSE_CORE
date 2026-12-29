@@ -13,18 +13,16 @@ public final class CapturedHintExceptionTest {
     private static String mode;
     private static final class Clock implements LongSupplier {
         PlanningBudget budget;
+        PlanningSnapshot.Source<String> owner;
         final String event;
         boolean fired, startup;
         Clock(String event) { this.event = event; }
         @Override public long getAsLong() {
             if (fired) return mode.equals("guard") || mode.equals("deadline") ? 1_000_001L : 1L;
             if (budget == null || event == null || !budget.diagnostics().contains(event)) return 1L;
-            boolean cache = false;
-            for (var frame : Thread.currentThread().getStackTrace()) {
-                if (!frame.getClassName().equals("org.cgse.core.CapturedCatalog$Work")) continue;
-                if (frame.getMethodName().equals("verifyStartup")) startup = true;
-                if (frame.getMethodName().equals("rememberState")) cache = true;
-            }
+            var posted = owner == null ? null : owner.latest().plan();
+            boolean cache = posted != null && posted.feasible() && budget.phase() == PlanningBudget.Phase.COMPLETE;
+            if (!cache) startup = true;
             if (mode.equals("guard") && startup) {
                 fired = true;
                 return 1_000_001L;
@@ -101,14 +99,19 @@ public final class CapturedHintExceptionTest {
         var control = catalog.plan("product", amount, stock, false, false, account(new Clock(null)));
         if (!control.plan().feasible()) throw new AssertionError("positive state control failed");
         PlanVerifier.verify(control.plan());
-        // The two-state-rule fixture is solved by physical boundary expansion.
-        // Its first "candidate_reachable" is a proposal for this parent.
+        PlanVerifier.verifyRuntimeInventory(control.plan());
+        // A verified inner proposal is still subject to startup checks.
+        // Only a certificate on this owner's public stream authorizes
+        // post-publication cache writes, even if a child reached COMPLETE.
+        var prior = catalog.stateSourceMetrics();
         var clock = new Clock("verified; states=");
         var b = account(clock);
-        var answer = catalog.plan("product", amount, stock, preserve, false, b);
+        var work = catalog.begin("product", amount, stock, preserve, false, b);
+        clock.owner = work.updates();
+        var answer = PlanRetention.solve(work, b);
         if (mode.equals("reject")) {
             if (!clock.startup || clock.fired || answer.plan().feasible() || !answer.plan().missingExact().isEmpty() ||
-                    b.reservedBytes() != 0 || !b.diagnostics().contains("open_state_feedback"))
+                    b.reservedBytes() != 0 || catalog.stateSourceMetrics().sources() != prior.sources())
                 throw new AssertionError("Unverified state was used as cache evidence");
             return;
         }
@@ -121,6 +124,7 @@ public final class CapturedHintExceptionTest {
         } else {
             if (!plan.feasible()) throw new AssertionError("lost a verified plan to optional retention: " + b.diagnostics());
             PlanVerifier.verify(plan);
+            PlanVerifier.verifyRuntimeInventory(plan);
             if (!plan.target().equals("product") || plan.amount()!=amount ||
                     !plan.initialExact().equals(control.plan().initialExact()))
                 throw new AssertionError("Changed paid word during cache stop");

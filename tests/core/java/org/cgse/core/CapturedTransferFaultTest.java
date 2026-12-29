@@ -32,14 +32,7 @@ public final class CapturedTransferFaultTest {
         public String nominalAfterOne(String key) { return capacity(key) <= 1 ? null : "tool:" + (capacity(key) - 1); }
     }
 
-    private static Object read(Object owner,String field) throws ReflectiveOperationException {
-        var f=owner.getClass().getDeclaredField(field);
-        f.setAccessible(true);
-        return f.get(owner);
-    }
-
-    @SuppressWarnings("unchecked")
-    private static void test(String mode) throws ReflectiveOperationException {
+    private static void test(String mode) {
         boolean whole=mode.startsWith("whole"),early=mode.startsWith("early");
         boolean cancel=mode.startsWith("cancel"),preserve=mode.startsWith("guard");
         var ring=entry("ring",List.of(ordinary("raw",2),tool("tool:3",new Worn())),"ring");
@@ -58,12 +51,15 @@ public final class CapturedTransferFaultTest {
         var bundle=entry("bundle",inputs,"book");
         var stock=Map.of("raw",4L,"other",3L,"tool:3",1L);
         var catalog=new CapturedCatalog<>(List.of(ring,bundle));
-        boolean handoff=mode.startsWith("handoff") || preserve || cancel;
+        boolean handoff=mode.startsWith("handoff") || mode.startsWith("cut") || early || preserve || cancel;
         class Clock implements java.util.function.LongSupplier {
+            PlanningBudget account;
+            long paid;
             boolean armed, fired;
             public long getAsLong() {
-                if (armed && !fired && (handoff || Arrays.stream(Thread.currentThread().getStackTrace())
-                        .anyMatch(x->x.getClassName().equals("org.cgse.core.CapturedRefillSources")))) {
+                // Fail on the next source visit before its label is
+                // checked. A terminal handoff must not consult the clock.
+                if (armed && !fired && (handoff || account.refillDiagnosticWork() > paid)) {
                     fired=true;
                     if (mode.equals("wrappedCancel")) throw new java.util.concurrent.CompletionException(new CancellationException("transfer-cancel"));
                     if (mode.equals("fatal")) throw new java.util.concurrent.CompletionException(new AssertionError("transfer-fatal"));
@@ -74,23 +70,20 @@ public final class CapturedTransferFaultTest {
             }
         }
         var clock=new Clock();
-        var b=new PlanningBudget(1,4_000_000,4_000_000,8192,64L<<20,()->false,clock);
+        var b=new PlanningBudget(whole || mode.equals("cut") || early ? 0 : 1,4_000_000,4_000_000,8192,64L<<20,()->false,clock);
+        clock.account=b;
         try (var work=catalog.begin("book",1,stock,preserve,true,b).conditionalPreviews(true)) {
             boolean reached=false;
-            Map<String,GraphPlan.MissingSource> paid=Map.of();
             while (!work.step()) {
-                var recovery=read(work,"refillRecovery");
-                if (recovery==null) continue;
-                var source=read(recovery,"sources");
-                if (source==null) continue;
-                var labels=(Map<String,GraphPlan.MissingSource>)read(source,"labels");
-                if (!early && labels.isEmpty()) continue;
-                paid=Map.copyOf(labels);
+                var plan = work.latest().plan();
+                if (early ? plan == null || !plan.missingExact().equals(missing) :
+                        b.refillDiagnosticWork() == 0) continue;
                 reached=true;
                 if (!whole) break;
             }
             if (!reached) throw new AssertionError(mode+" incomplete fixture "+b.diagnostics());
-            clock.armed=true;
+            clock.paid=b.refillDiagnosticWork();
+            clock.armed=!whole;
             if (mode.startsWith("guardFail")) {
                 // The child's bill still needs a full-catalog startup check.
                 // A fault here must not leave a provisional UNKNOWN in result().
@@ -106,7 +99,7 @@ public final class CapturedTransferFaultTest {
                 return;
             }
             if (cancel) b.cancel();
-            if (!handoff) {
+            if (!whole && !handoff) {
                 while (!work.step()) {}
                 if (!clock.fired) throw new AssertionError("no callback");
                 if (mode.equals("fatal") || mode.equals("wrappedCancel")) throw new AssertionError("swallowed exception");
@@ -115,13 +108,15 @@ public final class CapturedTransferFaultTest {
             if (handoff && clock.fired) throw new AssertionError("unexpected terminal clock");
             if (cancel) throw new AssertionError("cancellation suppressed");
             var plan=answer.plan();
-            int seen=0;
+            int seen=0, index=0;
             for (String key:plan.missingExact().keySet()) {
                 var label=plan.missingBoundary(key).source();
+                if (!preserve && (label == GraphPlan.MissingSource.TERMINAL_UNDER_CURRENT_COVERAGE)
+                        != (index++ < clock.paid)) throw new AssertionError("moved paid prefix: " + key);
                 if (label==GraphPlan.MissingSource.TERMINAL_UNDER_CURRENT_COVERAGE) seen++;
                 else if (label!=GraphPlan.MissingSource.UNASSESSED) throw new AssertionError("unsupported source "+label);
             }
-            System.out.println(mode+" paid="+paid.size()+" seen="+seen+" keys="+plan.missingExact().size()+
+            System.out.println(mode+" paid="+clock.paid+" seen="+seen+" keys="+plan.missingExact().size()+
                     " status="+plan.result()+" diagnosticWork="+b.refillDiagnosticWork());
             if (answer.coverage().complete()||plan.feasible()) throw new AssertionError("conditional scope");
             if (preserve) {
@@ -129,10 +124,10 @@ public final class CapturedTransferFaultTest {
                 return;
             }
             if (!plan.conditionalPreview()||!plan.missingExact().equals(missing)) throw new AssertionError("wrong bill "+plan.missingExact());
-            PlanVerifier.verify(plan.fundedForVerification());
-            for (var e:paid.entrySet())
-                if (plan.missingBoundary(e.getKey()).source()!=e.getValue()) throw new AssertionError("paid label lost: "+e.getKey());
-            if (!whole && seen!=paid.size()) throw new AssertionError("invented label");
+            AnytimeCaptureChecks.replay(plan, stock, "book");
+            // Every physical key here has exactly one terminal source.
+            // No part of the next visit is committed if a callback fails.
+            if (!whole && seen != clock.paid) throw new AssertionError("lost or invented source");
             if (whole && seen!=missing.size()) throw new AssertionError("incomplete full refresh");
         } catch (CancellationException cancelled) {
             if (!cancel) throw cancelled;
@@ -141,8 +136,8 @@ public final class CapturedTransferFaultTest {
         }
     }
 
-    public static void main(String[] args) throws ReflectiveOperationException {
-        if (args.length == 0) args = ("fault wrapped handoff guard guardFail cancel fatal wrappedCancel").split(" ");
+    public static void main(String[] args) {
+        if (args.length == 0) args = ("whole cut early handoff fault wrapped guard guardFail cancel fatal wrappedCancel").split(" ");
         for (String mode:args) {
             try { test(mode); }
             catch (RuntimeException | AssertionError fault) {

@@ -13,41 +13,59 @@ import static org.cgse.core.CapturedRecipe.*;
 public final class CapturedOptionDeadlineTest {
     private static final class Probe extends IllegalStateException {}
     private static final class Fatal extends Error {}
-    // The primary and each option pass through the same nonrecursive
-    // check. Many checkpoints can belong to a single bill. The option
-    // loop checkpoints between calls, before entering the next bill.
-    private static final class BillVisits {
-        private final StackWalker walker = StackWalker.getInstance();
-        private boolean inside;
-        int count;
 
-        boolean entered(int cut) {
-            boolean paying = walker.walk(frames -> frames.anyMatch(f ->
-                    f.getMethodName().equals("checkedBill") && f.getClassName().contains("CapturedCatalog$")));
-            boolean start = paying && !inside;
-            inside = paying;
-            return start && ++count == cut;
+    private record Debit(long search, long compilation, long memory) {}
+
+    // Measure a real receipt boundary on an independent cold request.
+    // The prior child can release workspaces before the next option is
+    // funded. Sample the low-water mark of the relevant compilation turn.
+    private static final class Calibration implements LongSupplier {
+        PlanningBudget budget;
+        Debit turn;
+        public long getAsLong() {
+            if (budget != null && (turn == null || budget.reservedBytes() < turn.memory() ||
+                    budget.reservedBytes() == turn.memory() && budget.compilationWork() > turn.compilation()))
+                turn = new Debit(budget.searchWork(), budget.compilationWork(), budget.reservedBytes());
+            return 1;
+        }
+    }
+
+    private static Debit calibrate(List<CapturedCatalog.Entry<String>> rows, Map<String, Long> stock,
+                                    long search, boolean guard, boolean primary) {
+        var measure = new Calibration();
+        var b = new PlanningBudget(1, search, 4_000_000, 8192, 64L << 20, () -> false, measure);
+        measure.budget = b;
+        Debit last = null;
+        try (var work = new CapturedCatalog<>(rows).begin("P", 1, stock, guard, true, b)
+                .conditionalPreviews(true)) {
+            for (;;) {
+                long before = b.compilationWork();
+                measure.turn = null;
+                boolean done = work.step();
+                if (b.compilationWork() > before && measure.turn != null) last = measure.turn;
+                var seen = work.latest().plan();
+                if (seen != null && (guard || primary || !seen.alternatives().isEmpty()))
+                    return Objects.requireNonNull(last);
+                if (done) throw new AssertionError("No verified reference option");
+            }
+        } finally {
+            if (b.reservedBytes() != 0) throw new AssertionError("Reference workspace leaked");
         }
     }
 
     private static final class Clock implements LongSupplier {
-        final int cut;
-        final BillVisits bills = new BillVisits();
+        Debit cut;
         PlanningBudget budget;
         boolean fired;
         long held;
         final String mode;
         Clock(String mode) {
             this.mode = mode;
-            cut = switch (mode) {
-                case "control" -> Integer.MAX_VALUE;
-                case "unpaid", "unpaidFault", "memoryPrimary", "guardMemory" -> 1;
-                default -> 2;
-            };
         }
         public long getAsLong() {
-            if (!fired && cut != Integer.MAX_VALUE && budget != null && budget.searchWork() > 0) {
-                fired = bills.entered(cut);
+            if (!fired && cut != null && budget != null) {
+                fired = budget.searchWork() == cut.search() && budget.compilationWork() == cut.compilation() &&
+                        budget.reservedBytes() <= cut.memory();
                 if (fired) switch (mode) {
                     case "memoryPrimary", "memoryOption", "guardMemory" -> {
                         held = budget.availableBytes();
@@ -115,6 +133,9 @@ public final class CapturedOptionDeadlineTest {
                 new Input<>(1, candidates, InputMode.INDIVISIBLE));
         var rows = List.of(goal, recipe("b2a", "A", fixed("B",1)), recipe("c2a", "A", fixed("C",1)));
         var catalog = new CapturedCatalog<>(rows);
+        if (!id.equals("control")) clock.cut = calibrate(rows, stock, search, preserve,
+                id.startsWith("unpaid") || id.equals("memoryPrimary"));
+
         try (var work = catalog.begin("P", 1, stock, preserve, true, b).conditionalPreviews(true)) {
             GraphPlan<String> plan;
             try {
