@@ -183,18 +183,23 @@ public final class CountAggregationTest {
             rows.add(new ExactLinearProgram.Constraint(inverse, target.negate()));
         }
         var budget = budget();
-        try (var scale = new CountScale(rows, low, high, budget, true, true)) {
-            while (!scale.step()) {}
-            check(scale.paused() && scale.counts() == null, "Wide finite search should retain an undecided table");
-            long used = budget.searchWork();
-            scale.resume(32768);
-            while (!scale.step()) {}
-            check(scale.paused() && budget.searchWork() > used && budget.searchWork() - used < 100000,
-                    "Scaled continuation restarted or ignored its turn");
+        try (var scale = new CountScale(rows, low, high, budget)) {
+            var owner = new AnytimeQueue(budget);
+            owner.add(scale);
+            boolean done = false;
+            for (int visit = 0; visit < 64 && !done; visit++) {
+                try (var turn = owner.select().begin()) {
+                    do { done = scale.step(); } while (!done && !turn.yielded());
+                }
+            }
+            check(budget.searchWork() > 0 && !done, "Wide finite search should still be resumable");
             budget.cancel();
-            boolean cancelled = false;
-            try { scale.resume(32768); } catch (CancellationException expected) { cancelled = true; }
-            check(cancelled, "Retained scale ignored cancellation");
+            try {
+                while (!scale.step()) {}
+                throw new AssertionError("Retained scale ignored cancellation");
+            } catch (CancellationException expected) {
+                check(scale.counts() == null, "Published a partial vector");
+            }
         }
         check(budget.reservedBytes() == 0, "Retained matching table leaked");
     }

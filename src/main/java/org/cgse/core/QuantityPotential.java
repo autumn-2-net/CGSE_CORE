@@ -139,7 +139,7 @@ final class QuantityPotential<K> implements AutoCloseable {
         if (phase == 2) {
             long remaining = allowance - work - charges.pending(budget, visit);
             if (remaining < 1024) return finish();
-            candidate = numerical.solve(columns.length, rows, costs, budget, Math.min(16_384, remaining), priorColumns);
+            candidate = numerical.solve(columns.length, rows, costs, budget, priorColumns);
             priorColumns = null;
             if (candidate == null) return numerical.pending() ? false : finish();
             precision = 0;

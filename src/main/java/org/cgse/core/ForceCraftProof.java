@@ -201,7 +201,7 @@ final class ForceCraftProof<K> implements AutoCloseable {
                     }
                 }
                 if (added) propagating = CountBounds.propagateInto(low, high, rows, budget);
-                else counterexample = new CountQuickSolve(rows, low, high, budget, false, false, 8192);
+                else counterexample = new CountQuickSolve(rows, low, high, budget, false, false);
                 return false;
             }
             if (!counterexample.step()) return false;

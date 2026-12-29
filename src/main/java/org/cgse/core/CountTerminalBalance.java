@@ -158,7 +158,7 @@ final class CountTerminalBalance<K> implements AutoCloseable {
             for (var hi : high) if (hi == null) return true;
             priority = rank();
             if (!payments.isEmpty() && debt.compareTo(rates.price[0]) >= 0 && columns >= materials.size())
-                jump = new CountJump(rows, low, high, budget, MAX_QUANTUM, null).retained();
+                jump = new CountJump(rows, low, high, budget, null);
         }
         if (jump != null) {
             if (!jump.step()) return false;

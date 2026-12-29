@@ -146,8 +146,6 @@ public final class PlanningBudget {
     private final AtomicBoolean cancelRequested = new AtomicBoolean();
     private volatile Runnable cancelListener;
     private volatile PlanningBudget sponsor;
-    private final AtomicBoolean lpProximityClaimed = new AtomicBoolean();
-    private final AtomicBoolean lpCoreClaimed = new AtomicBoolean();
     private final AtomicBoolean linkedFlowClaimed = new AtomicBoolean();
     private final AtomicBoolean terminalProjectionClaimed = new AtomicBoolean();
     private volatile Phase phase = Phase.QUEUED;
@@ -233,12 +231,6 @@ public final class PlanningBudget {
             return true;
         }
     }
-
-    /** One optional root neighborhood per request, shared by views, branches and workers. */
-    boolean claimLpProximity() { return lpProximityClaimed.compareAndSet(false, true); }
-
-    /** One bounded conflict-learning core across all representations and workers. */
-    boolean claimLpCore() { return lpCoreClaimed.compareAndSet(false, true); }
 
     /** Do not repeat speculative lot linking when lowering a captured order to fixed recipes. */
     boolean claimLinkedFlow() { return linkedFlowClaimed.compareAndSet(false, true); }

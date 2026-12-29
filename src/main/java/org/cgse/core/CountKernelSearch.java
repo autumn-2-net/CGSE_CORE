@@ -137,15 +137,11 @@ final class CountKernelSearch implements AutoCloseable {
     }
 
     private void beginJump(BigInteger[] initial) {
-        long remaining = allowance - work - charges.pending(budget, started);
-        if (retaining) remaining = Math.max(1, remaining);
-        else if (remaining < 1024) throw new Stop();
         if (initial == null) {
             initial = new BigInteger[basis.size()];
             Arrays.fill(initial, BigInteger.ZERO);
         }
-        search = new CountJump(projected, low, high, budget, remaining, initial);
-        if (retaining) search.retained();
+        search = new CountJump(projected, low, high, budget, initial);
         phase = 3;
         budget.note("count_kernel", "admitted; original=" + lower.length + "; coordinates=" + basis.size() + "; rows=" + projected.size());
     }
@@ -213,12 +209,8 @@ final class CountKernelSearch implements AutoCloseable {
             if (phase == 3) {
                 if (!search.step()) return false;
                 if (search.paused()) {
-                    // The parent projection may have used part of an earlier
-                    // grant before yielding. Keep its remaining work available
-                    // when the inner walk subsequently reaches that deadline.
-                    long remaining = allowance - work - charges.pending(budget, started);
-                    if (remaining > 0) { search.resume(remaining); return false; }
-                    return paused = true;
+                    if (retaining) return paused = true;
+                    return complete = true;
                 }
                 values = search.counts();
                 if (values == null) return complete = true;
@@ -277,7 +269,7 @@ final class CountKernelSearch implements AutoCloseable {
     void resume(long quantum) {
         if (!retaining || !paused || complete) throw new IllegalStateException("Kernel search is not paused");
         allowance = CountContinuation.deadline(work, quantum, budget);
-        if (search != null && search.paused()) search.resume(allowance - work);
+        if (search != null && search.paused()) search.resume();
         paused = false;
     }
     @Override public void close() {

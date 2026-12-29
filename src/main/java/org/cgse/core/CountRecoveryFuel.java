@@ -323,7 +323,7 @@ final class CountRecoveryFuel<K> {
         catalysts.forEach((key, terms) -> rows.add(new ExactLinearProgram.Constraint(terms, available.get(key))));
         fuels.forEach((key, terms) -> rows.add(new ExactLinearProgram.Constraint(terms, need.get(key).negate())));
         long started = budget.threadTicks(), allowance = Math.min(131072, budget.remainingWork() / 32);
-        try (var work = new CountQuickSolve(rows, lower, upper, budget, false, false, allowance / 2)) {
+        try (var work = new CountQuickSolve(rows, lower, upper, budget, false, false)) {
             while (budget.workSince(started) < allowance && !work.step()) { /* bounded optional allocation */ }
             BigInteger[] values = work.counts();
             if (values == null) return null; // Even a local proof applies only to these fixed program counts.

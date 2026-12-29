@@ -185,7 +185,7 @@ final class CountResidualFit implements AutoCloseable {
         for (int i = 0; i < n; i++) seed[i] = BigInteger.valueOf(Math.round(point[i]));
         budget.note("count_residual_fit", "rows=" + rows.length + "; variables=" + n +
                 "; iterations=" + iteration + "; integer_repair");
-        repair = new CountJump(original, low, high, budget, CountPortfolioPolicy.MAX_QUANTUM, seed);
+        repair = new CountJump(original, low, high, budget, seed);
         return false;
     }
 

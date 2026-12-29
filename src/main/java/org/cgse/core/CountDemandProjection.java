@@ -255,7 +255,7 @@ final class CountDemandProjection implements AutoCloseable {
                 }
                 case 4 -> {
                     if (free.isEmpty()) { restore(new double[0]); phase = 5; break; }
-                    var answer = numeric.solve(reduced, costs, entries, remaining());
+                    var answer = numeric.solve(reduced, costs, entries);
                     if (answer == null) {
                         if (!numeric.pending()) throw new Limit();
                     } else if (answer.point() == null || answer.phaseOneInfeasible()) {
@@ -1160,8 +1160,7 @@ final class CountDemandProjection implements AutoCloseable {
     }
 
     private boolean sparseFits() {
-        return CountSparseRelaxation.canStart(free.size(), projected.size(), entries,
-                remaining() - expressions.size(), budget.availableBytes());
+        return CountSparseRelaxation.canStart(free.size(), projected.size(), entries, budget.availableBytes());
     }
 
     private void finishProjection() {
