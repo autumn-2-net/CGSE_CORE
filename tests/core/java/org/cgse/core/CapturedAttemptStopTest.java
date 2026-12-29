@@ -16,9 +16,12 @@ public final class CapturedAttemptStopTest {
         final PlanningBudget b;
         final RequestPlanningWork<String> owner;
         final boolean stop;
+        final long localCut;
+        long before;
         boolean cut;
 
-        Order(String mode) {
+        Order(String mode, long localCut) {
+            this.localCut = localCut;
             boolean complete = !mode.equals("omitted");
             stop = !mode.equals("noise");
             var slot = new CapturedRecipe.Input<>(1, List.of(
@@ -35,7 +38,11 @@ public final class CapturedAttemptStopTest {
 
         @Override public boolean advance(PlanningScheduler.Slice slice) {
             boolean done = owner.advance(slice);
-            if (!done && stop && !cut && b.diagnostics().contains("order_proven_infeasible;")) {
+            // Omitted suppliers cannot publish a global proof. Interrupt
+            // its local search at the same service as the complete control.
+            if (!done && stop && !cut && (owner.latest().originalInfeasible() ||
+                    localCut >= 0 && b.searchWork() >= localCut)) {
+                before = b.searchWork();
                 cut = true;
                 b.charge(b.remainingWork());
                 b.compilationCharge(b.remainingCompilationWork());
@@ -51,38 +58,47 @@ public final class CapturedAttemptStopTest {
     }
 
     public static void main(String[] args) throws Exception {
+        long provedAt = -1;
         for (String mode : args.length == 0 ? new String[]{"interrupted", "noise", "omitted"} : args) {
-            var order = new Order(mode);
-            GraphPlan.Result result;
-            try (var scheduler = new PlanningScheduler(1, 2, 1, 10_000_000)) {
-                try {
-                    var plan = scheduler.submit(order, order.b).get(10, TimeUnit.SECONDS);
-                    result = plan.result();
-                    if (plan.feasible()) PlanVerifier.verify(plan);
-                } catch (ExecutionException failure) {
-                    result = PlanningFailure.result(failure);
-                }
-            }
-            var attempts = order.owner.attempts();
-            var report = attempts.primary();
-            System.out.println(mode + " " + result + " " + attempts);
-            if (report == null || attempts.fallback() != null) throw new AssertionError("Unexpected attempt owner");
-            if (!order.stop) {
-                if (report.stoppedBy() != null || report.lastObservedLimit() != PlanningBudget.Limit.GRAPH_LIMIT ||
-                        report.fullInfeasibilityProven() || !order.owner.result().feasible())
-                    throw new AssertionError("Optional limit promoted to a terminal stop");
-            } else if (mode.equals("omitted")) {
-                if (report.fullInfeasibilityProven() || result == GraphPlan.Result.INFEASIBLE)
-                    throw new AssertionError("Omitted providers cannot support a root proof");
-            } else {
-                if (!order.cut || result != GraphPlan.Result.INFEASIBLE || !report.fullInfeasibilityProven() ||
-                        report.refill() != null || report.result() != result)
-                    throw new AssertionError("Missing original proof " + order.b.diagnostics());
-                if (report.stoppedBy() != PlanningBudget.Limit.SEARCH_LIMIT ||
-                        report.lastObservedLimit() != PlanningBudget.Limit.SEARCH_LIMIT)
-                    throw new AssertionError("Capture dropped the child's terminal stop");
-            }
-            if (order.b.reservedBytes() != 0) throw new AssertionError("Leaked memory");
+            if (mode.equals("omitted") && provedAt < 0) provedAt = run("interrupted", -1);
+            long before = run(mode, mode.equals("omitted") ? provedAt : -1);
+            if (mode.equals("interrupted")) provedAt = before;
         }
+    }
+
+    private static long run(String mode, long localCut) throws Exception {
+        var order = new Order(mode, localCut);
+        GraphPlan.Result result;
+        try (var scheduler = new PlanningScheduler(1, 2, 1, 10_000_000)) {
+            try {
+                var plan = scheduler.submit(order, order.b).get(10, TimeUnit.SECONDS);
+                result = plan.result();
+                if (plan.feasible()) PlanVerifier.verify(plan);
+            } catch (ExecutionException failure) {
+                result = PlanningFailure.result(failure);
+            }
+        }
+        var attempts = order.owner.attempts();
+        var report = attempts.primary();
+        System.out.println(mode + " " + result + " " + attempts);
+        if (report == null || attempts.fallback() != null) throw new AssertionError("Unexpected attempt owner");
+        if (!order.stop) {
+            if (report.stoppedBy() != null || report.lastObservedLimit() != PlanningBudget.Limit.GRAPH_LIMIT ||
+                    report.fullInfeasibilityProven() || !order.owner.result().feasible())
+                throw new AssertionError("Optional limit promoted to a terminal stop");
+        } else if (mode.equals("omitted")) {
+            if (!order.cut || report.stoppedBy() != PlanningBudget.Limit.SEARCH_LIMIT ||
+                    report.fullInfeasibilityProven() || result == GraphPlan.Result.INFEASIBLE)
+                throw new AssertionError("Omitted providers cannot support a root proof");
+        } else {
+            if (!order.cut || result != GraphPlan.Result.INFEASIBLE || !report.fullInfeasibilityProven() ||
+                    report.refill() != null || report.result() != result)
+                throw new AssertionError("Missing original proof " + order.b.diagnostics());
+            if (report.stoppedBy() != PlanningBudget.Limit.SEARCH_LIMIT ||
+                    report.lastObservedLimit() != PlanningBudget.Limit.SEARCH_LIMIT)
+                throw new AssertionError("Capture dropped the child's terminal stop");
+        }
+        if (order.b.reservedBytes() != 0) throw new AssertionError("Leaked memory");
+        return order.before;
     }
 }

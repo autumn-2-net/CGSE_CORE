@@ -68,25 +68,30 @@ public final class CapturedWordTransferTest {
         }
     }
 
-    private static long run(Order order, GraphPlan<String> expected, boolean force, boolean preserve,
-                            long compilation, boolean cut) {
+    private record Milestone(long compilation, int published) {}
+
+    private static Milestone run(Order order, GraphPlan<String> expected, boolean force, boolean preserve,
+                            long compilation, int cut) {
         var b = budget(compilation);
         b.enableMetrics();
         try (var owner = new CapturedCatalog<>(order.entries()).begin("product", 1, order.stock(), Set.of(),
                 Map.of(), preserve, force, b)) {
-            // This event reports the independently verified finite word,
-            // before checking its startup against the original catalog.
             boolean done = false;
-            while (!done && (!cut || !b.diagnostics().contains("verified; states="))) done = owner.step();
+            int steps = 0, published = 0;
+            while (!done && (cut < 0 || steps < cut)) {
+                done = owner.step();
+                steps++;
+                if (published == 0 && owner.latest().plan() != null) published = steps;
+            }
             CapturedCatalog.Result<String> answer;
-            if (cut) {
+            if (cut >= 0) {
                 long before = b.nodes();
                 answer = owner.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT));
                 if (before != b.nodes()) throw new AssertionError("Paid again after interruption");
-                if (preserve) {
+                if (published == 0) {
                     if (done || answer.plan().feasible() || owner.latest().originalInfeasible())
                         throw new AssertionError("Unguarded startup escaped a restricted view");
-                    return b.compilationWork();
+                    return new Milestone(b.compilationWork(), published);
                 }
             } else answer = owner.result();
             var plan = answer.plan();
@@ -94,7 +99,7 @@ public final class CapturedWordTransferTest {
             if (answer.coverage().complete() || plan.seedOptimality() != null || !plan.alternatives().isEmpty() ||
                     !plan.initialExact().equals(expected.initialExact()))
                 throw new AssertionError("Changed finite execution or promoted its proof");
-            return b.compilationWork();
+            return new Milestone(b.compilationWork(), published);
         } finally {
             if (b.reservedBytes() != 0) throw new AssertionError("Retained state storage");
         }
@@ -106,8 +111,12 @@ public final class CapturedWordTransferTest {
                 for (boolean preserve : List.of(false, true)) {
                     var order = order(fixed);
                     var paid = expand(order, force, preserve);
-                    long used = run(order, paid, force, preserve, 8192, false);
-                    run(order, paid, force, preserve, used, true);
+                    var full = run(order, paid, force, preserve, 8192, -1);
+                    if (full.published() == 0) throw new AssertionError("No published word");
+                    var at = run(order, paid, force, preserve, full.compilation(), full.published());
+                    var before = run(order, paid, force, preserve, full.compilation(), full.published() - 1);
+                    if (at.published() == 0 || before.published() != 0)
+                        throw new AssertionError("Publication boundary changed");
                 }
     }
 }

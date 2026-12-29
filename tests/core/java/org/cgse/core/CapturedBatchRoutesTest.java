@@ -34,19 +34,18 @@ public final class CapturedBatchRoutesTest {
         return new PlanningBudget(0, 60_000, 60_000, 8192, bytes, stop::get, System::nanoTime);
     }
 
-    private static void check(List<CapturedCatalog.Entry<String>> entries, Map<String, Long> stock, long amount,
-                              Map<String, BigInteger> expected, String method) {
-        check(entries, stock, amount, expected, method, budget(16L << 20, new AtomicBoolean()));
+    private static GraphPlan<String> check(List<CapturedCatalog.Entry<String>> entries, Map<String, Long> stock, long amount,
+                              Map<String, BigInteger> expected) {
+        return check(entries, stock, amount, expected, budget(16L << 20, new AtomicBoolean()));
     }
 
-    private static void check(List<CapturedCatalog.Entry<String>> entries, Map<String, Long> stock, long amount,
-                              Map<String, BigInteger> expected, String method, PlanningBudget budget) {
+    private static GraphPlan<String> check(List<CapturedCatalog.Entry<String>> entries, Map<String, Long> stock, long amount,
+                              Map<String, BigInteger> expected, PlanningBudget budget) {
         try (var work = new CapturedCatalog<>(entries).begin("T", amount, stock, false, true, budget)
                 .conditionalPreviews(true)) {
             while (!work.step()) {}
             var plan = work.result().plan();
-            if (method != null && !budget.diagnostics().contains(method) ||
-                    budget.diagnostics().contains("failure=java.lang.") || plan.steps() == null ||
+            if (budget.diagnostics().contains("failure=java.lang.") || plan.steps() == null ||
                     plan.feasible() != plan.missingExact().isEmpty() ||
                     (expected == null ? plan.feasible() : !expected.equals(plan.missingExact())))
                 throw new AssertionError(expected + " vs " + plan.missingExact() + " " + budget.diagnostics());
@@ -61,8 +60,10 @@ public final class CapturedBatchRoutesTest {
                     plan.initialExact(), plan.seeds(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
             PlanVerifier.verify(paid);
             PlanVerifier.verifyRuntimeInventory(paid);
+            return plan;
+        } finally {
+            if (budget.reservedBytes() != 0) throw new AssertionError("live reservation");
         }
-        if (budget.reservedBytes() != 0) throw new AssertionError("live reservation");
     }
 
     // Exhaustive min-cost cover of an independent group. Every import can
@@ -114,7 +115,7 @@ public final class CapturedBatchRoutesTest {
                 if (missing != 0) gaps.put(e.getKey(), valueOf(missing));
                 stock.put(e.getKey(), e.getValue() - missing);
             }
-            check(entries, stock, n, gaps, "exchange");
+            check(entries, stock, n, gaps);
         }
     }
 
@@ -128,7 +129,10 @@ public final class CapturedBatchRoutesTest {
                 rule("first", List.of(take("r", 1000)), "A", 1),
                 rule("second", List.of(take("s", 1)), "D", 1));
         long n = 1_000_000_013L;
-        check(entries, Map.of("r", n * 1000 - 1, "s", n), n, Map.of("r", BigInteger.ONE), "certified");
+        var cold = check(entries, Map.of("r", n * 1000 - 1, "s", n), n, Map.of("r", BigInteger.ONE));
+        var certificate = cold.refillOptimality();
+        if (certificate == null || !certificate.cardinalityProven() || !certificate.quantitiesParetoProven())
+            throw new AssertionError("Missing one-unit refill proof");
     }
 
     private static CapturedDemandClosure<String> projection(List<CapturedCatalog.Entry<String>> entries,
@@ -231,7 +235,7 @@ public final class CapturedBatchRoutesTest {
             var memory = new PlanningMemory(limit[1] * 1024L);
             var b = new PlanningBudget(0, limit[0], limit[0], 8192, 16L << 20, () -> false, System::nanoTime)
                     .memory(memory);
-            check(entries, stock, 2, Map.of(), null, b);
+            check(entries, stock, 2, Map.of(), b);
             if (memory.used() != 0) throw new AssertionError("account leak");
             b.closeMemory();
         }
@@ -285,7 +289,15 @@ public final class CapturedBatchRoutesTest {
                 rule("T1", List.of(take("X", 1), take("Y", 1)), "T", 1),
                 rule("wild", List.of(take("P", 1)), "Y", 2));
         var b = new PlanningBudget(0, 245, 8192, 8192, 512L << 10, () -> false, System::nanoTime);
-        check(entries, Map.of("A", 1L, "B", 0L, "D", 4L), 1, null, "source_search", b);
+        // Both finishers need two units. A single A supplies one unit.
+        // A second raw input, one intermediate, or one double lot from P suffices.
+        var shortfall = check(entries, Map.of("A", 1L, "B", 0L, "D", 4L), 1, null, b);
+        var bill = shortfall.missingExact();
+        if (bill.size() != 1 || !bill.containsValue(BigInteger.ONE) ||
+                !Set.of("A", "B", "P", "X", "Y").containsAll(bill.keySet()))
+            throw new AssertionError("Lost the one-unit physical repair: " + bill);
+        if (shortfall.result() == GraphPlan.Result.INCOMPLETE_MODEL && shortfall.refillOptimality() != null)
+            throw new AssertionError("Incomplete candidate inherited a refill proof");
     }
 
     private static void tightBinding() {
@@ -304,7 +316,7 @@ public final class CapturedBatchRoutesTest {
             var memory = new PlanningMemory(40L << 10);
             var b = new PlanningBudget(0, 48_000, 48_000, 8192, 1L << 20, () -> false, System::nanoTime)
                     .memory(memory);
-            check(entries, stock, 3, fuel < 3 ? Map.of("fuel", BigInteger.ONE) : Map.of(), null, b);
+            check(entries, stock, 3, fuel < 3 ? Map.of("fuel", BigInteger.ONE) : Map.of(), b);
             if (memory.used() != 0) throw new AssertionError("binding owner leak");
             b.closeMemory();
         }

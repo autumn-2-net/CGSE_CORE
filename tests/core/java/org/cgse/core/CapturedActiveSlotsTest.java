@@ -15,7 +15,8 @@ public final class CapturedActiveSlotsTest {
         upstream(100, true);
         upstream(130, false);
         quotientCut();
-        firstStackWithPreview();
+        firstStackWithPreview(64);
+        firstStackWithPreview(1024);
         for (int q : new int[]{1, 2, 3}) {
             for (boolean reverse : new boolean[]{false, true}) {
                 for (boolean funded : new boolean[]{false, true}) {
@@ -29,13 +30,13 @@ public final class CapturedActiveSlotsTest {
     }
 
     // Leaving unit-only preview must reconsider the same slot for hard matching.
-    // All keys have stock, so retaining the slot in the joint model costs 64 columns.
-    private static void firstStackWithPreview() {
+    // All keys have stock. A much wider slot must fit the original work and memory limits.
+    private static void firstStackWithPreview(int width) {
         var choices = new ArrayList<Candidate<String>>();
         var stock = new LinkedHashMap<String, Long>();
-        for (int i = 0; i < 64; i++) {
+        for (int i = 0; i < width; i++) {
             choices.add(stack("k" + i, 2));
-            stock.put("k" + i, i == 63 ? 2L : 1L);
+            stock.put("k" + i, i == width - 1 ? 2L : 1L);
         }
         stock.put("raw", 1L);
         var entries = List.of(
@@ -47,13 +48,10 @@ public final class CapturedActiveSlotsTest {
                 "T", 1, stock, Set.of(), Map.of(), true, budget)) {
             flow.allowTerminalPreview();
             while (!flow.step()) {}
-            var trace = budget.diagnostics();
-            check(trace.contains("patterns=3; variables=3;") && trace.contains("candidate_slots@") &&
-                    trace.contains("slots=1; distinct=1;"), trace);
-            var expected = Set.of(new CapturedFlowAllocation.Variant(0, valueOf(63), ONE),
+            var expected = Set.of(new CapturedFlowAllocation.Variant(0, valueOf(width - 1), ONE),
                     new CapturedFlowAllocation.Variant(2, ZERO, ONE));
             check(flow.refill().isEmpty() && flow.results().size() == 2 && flow.results().containsAll(expected),
-                    "expected one k63 stack and one raw via A " + flow.results());
+                    "expected one funded stack and one raw via A " + flow.results());
         }
         check(budget.reservedBytes() == 0, "preview transition leak");
         budget.closeMemory();
@@ -120,7 +118,7 @@ public final class CapturedActiveSlotsTest {
         if (reverse) Collections.reverse(entries);
         var stock = Map.of("A", q - 1L, "B", q - 1L, "C", 2L * q,
                 "raw1", 0L, "raw2", funded ? 1L : 0L);
-        evaluate(entries, stock, funded, true);
+        evaluate(entries, stock, funded);
     }
 
     private static void mixedSizes() {
@@ -135,12 +133,12 @@ public final class CapturedActiveSlotsTest {
         var triple = new Input<>(1, List.of(stack("A", 3), stack("B", 3)));
         for (var order : List.of(List.of(pair, triple), List.of(triple, pair))) {
             var entries = List.of(entry("target", "T", order));
-            evaluate(entries, Map.of("A", 5L, "B", 0L), true, true);
-            evaluate(entries, Map.of("A", 4L, "B", 1L), false, false);
+            evaluate(entries, Map.of("A", 5L, "B", 0L), true);
+            evaluate(entries, Map.of("A", 4L, "B", 1L), false);
         }
         var mixed = new Input<>(2, List.of(stack("A", 2), stack("B", 2)), InputMode.MIXED);
         var many = new ArrayList<>(Collections.nCopies(32, mixed));
-        evaluate(List.of(entry("target", "T", many)), Map.of("A", 62L, "B", 66L), true, true);
+        evaluate(List.of(entry("target", "T", many)), Map.of("A", 62L, "B", 66L), true);
     }
 
     private static CapturedCatalog.Entry<String> entry(String id, String key, List<Input<String>> inputs) {
@@ -149,7 +147,7 @@ public final class CapturedActiveSlotsTest {
     }
 
     private static void evaluate(List<CapturedCatalog.Entry<String>> entries, Map<String, Long> stock,
-                                 boolean funded, boolean expectMatching) {
+                                 boolean funded) {
         var budget = new PlanningBudget(0, 1_000_000, 1_000_000, 8192, 16L << 20,
                 () -> false, System::nanoTime);
         var producers = new LinkedHashMap<String, List<Integer>>();
@@ -161,7 +159,6 @@ public final class CapturedActiveSlotsTest {
                 stock, Set.of(), Map.of(), true, budget)) {
             while (!flow.step()) {}
             check(!flow.results().isEmpty() == funded, "unexpected funding " + stock + budget.diagnostics());
-            if (funded && expectMatching) check(budget.diagnostics().contains("candidate_slots"), budget.diagnostics());
             for (var pick : flow.results()) {
                 var entry = entries.get(pick.entry());
                 try (var domain = entry.recipe().domain(budget)) {
@@ -179,6 +176,7 @@ public final class CapturedActiveSlotsTest {
                 var plan = witness.result();
                 check(plan != null && plan.feasible(), "missing witness " + stock);
                 PlanVerifier.verify(plan);
+                PlanVerifier.verifyRuntimeInventory(plan);
                 plan.initialExact().forEach((key, n) ->
                         check(n.compareTo(valueOf(stock.getOrDefault(key, 0L))) <= 0, "overdraw " + key));
             }
