@@ -287,6 +287,15 @@ public final class PlanningScheduler implements AutoCloseable {
             return workers;
         }
 
+        long workerQuantum(long quantum) { return Math.min(stepsPerSlice, quantum); }
+
+        /** A continuation stolen by a forked worker shares its original
+         * visit. Service clocks are local to that worker, never the submitter. */
+        boolean canContinueWorker(long started, long before, long quantum) {
+            return System.nanoTime() - started < nanosPerSlice &&
+                    account.serviceSince(before) < workerQuantum(quantum);
+        }
+
         /** Private result buffers, merged in submission order. Never wait inside the pool. */
         public <R> CompletableFuture<List<R>> fork(List<? extends Supplier<R>> partitions) {
             return fork(PlanningBudget.Phase.BUILD, partitions);
