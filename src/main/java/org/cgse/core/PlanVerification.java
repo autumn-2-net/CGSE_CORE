@@ -41,7 +41,7 @@ public final class PlanVerification<K> implements AutoCloseable {
     private final Output output;
     private Map<K, BigInteger> totals;
     private int phase;
-    private boolean checkingSeeds, exactTarget;
+    private boolean checkingSeeds, exactTarget, loansListed = true;
 
     public PlanVerification(GraphPlan<K> plan, PlanningBudget budget) {
         this(plan, budget, null);
@@ -198,6 +198,7 @@ public final class PlanVerification<K> implements AutoCloseable {
             }
             BigInteger goal = BigInteger.valueOf(plan.seeds().getOrDefault(key, 0L));
             BigInteger delta = summary.delta(key);
+            if (delta.signum() >= 0 && summary.required(key).compareTo(goal) > 0) loansListed = false;
             boolean target = key.equals(plan.target());
             if (target) {
                 goal = goal.add(BigInteger.valueOf(plan.amount()));
@@ -242,6 +243,8 @@ public final class PlanVerification<K> implements AutoCloseable {
     boolean provesNetPrefix(GraphPlan<K> subject) {
         return sameFunding(subject) && targetDelta.compareTo(BigInteger.valueOf(plan.amount())) >= 0;
     }
+
+    boolean loansListed() { return phase == 4 && loansListed; }
 
     boolean exactTarget() { return phase == 4 && exactTarget; }
 

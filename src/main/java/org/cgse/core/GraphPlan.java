@@ -21,7 +21,7 @@ public final class GraphPlan<K> {
     private final SeedOptimality seedOptimality;
     private final RefillOptimality refillOptimality;
     private volatile boolean netProductionVerified;
-    private volatile boolean netPrefixVerified, targetAdvanceVerified;
+    private volatile boolean netPrefixVerified, targetAdvanceVerified, loansListed;
     // This instance only. Never read from a save, inherited by a copy,
     // or inferred from the planner's net production or refill proofs.
     private volatile boolean fundingChecked;
@@ -215,6 +215,7 @@ public final class GraphPlan<K> {
         alternativesCompared = original.alternativesCompared;
         netProductionVerified = original.netProductionVerified;
         netPrefixVerified = original.netPrefixVerified;
+        loansListed = original.loansListed;
         targetAdvanceVerified = original.targetAdvanceVerified;
         initialView = original.initialView; missingView = original.missingView; exactTimes = original.exactTimes;
         shape = original.shape;
@@ -465,6 +466,7 @@ public final class GraphPlan<K> {
         boolean sameProgram = steps == original.steps && recipes == original.recipes && initial == original.initial;
         this.netProductionVerified = sameProgram && original.netProductionVerified;
         this.netPrefixVerified = sameProgram && original.netPrefixVerified;
+        this.loansListed = sameProgram && original.loansListed;
         this.targetAdvanceVerified = sameProgram && original.targetAdvanceVerified;
         if (steps == original.steps) {
             exactTimes = original.exactTimes;
@@ -486,9 +488,11 @@ public final class GraphPlan<K> {
         if (replay.provesNetPrefix(this)) {
             netPrefixVerified = true;
             if (replay.exactTarget()) targetAdvanceVerified = true;
+            if (replay.loansListed()) loansListed = true;
         }
     }
 
+    boolean loansListed() { return loansListed; }
     boolean netPrefixVerified() { return netPrefixVerified; }
 
     // A target advance must equal max(prefix, final goal - gain). Mere
@@ -498,6 +502,7 @@ public final class GraphPlan<K> {
     void markNetProductionVerified(PlanVerification<K> paid) {
         if (!paid.provesNetPrefix(this)) return;
         netProductionVerified = netPrefixVerified = true;
+        if (paid.loansListed()) loansListed = true;
         if (paid.exactTarget()) targetAdvanceVerified = true;
     }
 

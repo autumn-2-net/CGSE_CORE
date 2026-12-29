@@ -56,6 +56,7 @@ final class CapturedStartupVerification<K> implements AutoCloseable {
     private final List<CapturedRecipeDomain<K>> retained = new ArrayList<>();
     private SequenceSummary<K> summary;
     private Iterator<K> roots;
+    private Set<K> otherKeys;
     private List<Integer> sources = List.of();
     private int source, phase;
     private CapturedRecipeDomain<K> domain;
@@ -82,6 +83,17 @@ final class CapturedStartupVerification<K> implements AutoCloseable {
         this.stateFamilies = stateFamilies;
         computation = SummaryComputation.borrowed(plan.steps(), plan.recipes(), budget);
         if (stateFamilies) { stockKeys = stock.keySet().iterator(); wordRecipes = plan.recipes().values().iterator(); phase = -2; }
+        // A funded net delivery can deplete only opening keys. With
+        // no dynamic returns the capture index includes every possible
+        // producer. An empty intersection rules out a renewable loss.
+        // Listed loans are a separate fact from that physical replay.
+        if (!stateFamilies && plan.netPrefixVerified() && plan.loansListed()) {
+            var opening = plan.initialExact().keySet();
+            var made = producers.keySet();
+            boolean indexed = made.size() < opening.size();
+            roots = (indexed ? made : opening).iterator();
+            otherKeys = indexed ? opening : made;
+        }
         if (!plan.preserveSeeds()) { accepted = done = true; reason = "ordinary_order"; }
     }
 
@@ -97,7 +109,12 @@ final class CapturedStartupVerification<K> implements AutoCloseable {
                 return done;
             }
             budget.check();
-            if (phase == -2) prepareStates();
+            if (otherKeys != null) {
+                if (!roots.hasNext()) {
+                    accepted = done = true;
+                    reason = "no_consumed_produced_inputs";
+                } else if (otherKeys.contains(roots.next())) otherKeys = null;
+            } else if (phase == -2) prepareStates();
             else if (phase == -1) expandStates();
             else if (phase == 0) {
                 if (!computation.step()) return false;
@@ -463,7 +480,7 @@ final class CapturedStartupVerification<K> implements AutoCloseable {
 
     private boolean decline(String why) { done = true; accepted = false; reason = why; return true; }
     boolean accepted() { return done && accepted; }
-    boolean seedsAccounted() { return accepted() && summary != null && accounted; }
+    boolean seedsAccounted() { return accepted() && (summary != null && accounted || plan.preserveSeeds() && otherKeys != null); }
     String reason() { return reason; }
 
     @Override public void close() {
