@@ -12,6 +12,9 @@ final class RecipeCountModel<K> extends CountScheduleInput<K> {
     // rows are charged separately, on both fresh and cached models.
     static final long BASE_WORKSPACE = 1024L;
 
+    // Producer ordinals belong to this exact ordered source catalog. A
+    // terminal, regional or funded projection has no authority to export them.
+    List<GraphRecipe<K>> sourceCatalog;
     List<GraphRecipe<K>> verificationRecipes;
     Set<String> verificationExcluded = Set.of();
     final Map<K, Integer> ids;
@@ -106,6 +109,7 @@ final class RecipeCountModel<K> extends CountScheduleInput<K> {
                     new RecipeCountModel<>(recipes, keys, stock, external, budget, goals, closure.incidences(),
                             compiler.catalogIndex(), !terminal && compiler.reuseCountCatalogs() ? compiler : null);
             model.attach(compiler, excluded);
+            if (!terminal) model.sourceCatalog = compiler.catalog();
             if (force) model.requireProduction(target, amount);
             if (cached != null) {
                 budget.note("count_catalog", "reused; recipes=" + recipes.size() + "; materials=" + keys.size());
