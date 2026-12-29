@@ -13,6 +13,7 @@ public final class CountPresolveOracleTest {
     public static void main(String[] args) {
         long chain = chain();
         wideImplications();
+        capacityChain();
         var random = new Random(1211017);
         int feasible = 0, impossible = 0;
         for (int sample = 0; sample < 384; sample++) {
@@ -105,6 +106,42 @@ public final class CountPresolveOracleTest {
         var opposite = new LinkedHashMap<Integer, BigInteger>();
         terms.forEach((k, v) -> opposite.put(k, v.negate()));
         rows.add(new ExactLinearProgram.Constraint(opposite, rhs.negate()));
+    }
+
+    // x0 + x1 + x2 <= 1, last <= ... <= x0. A joint demand of
+    // two units is impossible even though every upper endpoint is one.
+    private static void capacityChain() {
+        int n = 611, last = 44;
+        var constraints = new ArrayList<ExactLinearProgram.Constraint>();
+        constraints.add(new ExactLinearProgram.Constraint(Map.of(0, ONE, 1, ONE, 2, ONE), ONE));
+        for (int i = 3; i <= last; i++)
+            constraints.add(new ExactLinearProgram.Constraint(Map.of(i == 3 ? 0 : i - 1, ONE.negate(), i, ONE), ZERO));
+        var witness = new BigInteger[n];
+        Arrays.fill(witness, ZERO);
+        witness[1] = ONE;
+        for (int order = 0; order < 2; order++) {
+            Collections.reverse(constraints);
+            for (int demand : new int[]{1, 2}) {
+                var rows = new ArrayList<>(constraints);
+                rows.add(new ExactLinearProgram.Constraint(Map.of(1, ONE.negate(), 2, ONE.negate(),
+                        last, ONE.negate()), valueOf(-demand)));
+                var budget = budget(24_000);
+                try (var bounds = new CountBounds(n, rows, budget, constraints.size())) {
+                    CountFrontierChecks.finish(budget, 1, bounds::step);
+                    if (bounds.blocked() != (demand == 2)) throw new AssertionError("joint capacity");
+                    if (bounds.blocked()) {
+                        if (!BitSet.valueOf(new long[]{1}).equals(bounds.conflictingAssumptions()))
+                            throw new AssertionError("local demand escaped the capacity proof");
+                    } else {
+                        for (var row : rows) if (!CountBounds.holds(row, witness, budget))
+                            throw new AssertionError("invalid fixture");
+                        for (var row : bounds.tightened()) if (!CountBounds.holds(row, witness, budget))
+                            throw new AssertionError("lost capacity witness");
+                    }
+                }
+                if (budget.reservedBytes() != 0) throw new AssertionError("capacity memory");
+            }
+        }
     }
 
     private static long chain() {
