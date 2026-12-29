@@ -162,7 +162,9 @@ final class UniqueRegionPeriod<K> implements AutoCloseable {
     boolean step() {
         if (phase == Phase.DONE) return true;
         for (int i = 0; i < 16 && phase != Phase.DONE; i++) {
-            budget.check();
+            // SummaryComputation already charges its frame and port work.
+            // A resumed replay performs no new regional transition.
+            if (phase != Phase.REPLAY) budget.check();
             advance();
             if (phase == Phase.REPLAY || budget.yieldRequested()) break;
         }
