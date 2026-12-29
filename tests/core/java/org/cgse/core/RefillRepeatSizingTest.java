@@ -115,58 +115,16 @@ public final class RefillRepeatSizingTest {
         long before = b.nodes(); check(!sizing.step() && b.nodes() - before <= 32, "Wide supply scan did not yield");
         while (!sizing.step()) {} check(sizing.result().equals(BigInteger.valueOf(9)), "Zero-net requirements lost");
     }
-    private static Object field(Object owner, String name) throws Exception {
-        var field = owner.getClass().getDeclaredField(name); field.setAccessible(true); return field.get(owner);
-    }
-    private static void reach(RefillSupplySearch<String> search, String phase) throws Exception {
-        for (int i = 0; !(boolean) field(search, "resizing") || !field(search, "phase").toString().equals(phase); i++)
-            check(i < 100_000 && !search.step(), "No sizing phase " + phase);
-    }
     private static GraphPlan<String> original(List<GraphRecipe<String>> recipes, Map<String, Long> stock) {
         return RefillWordPruningTest.literalPlan(recipes, new PlanStep.Sequence(List.of(new PlanStep.Batch("return", 10), new PlanStep.Batch("finish", 1))), Map.of(), stock, Set.of());
     }
-    private static void limits() throws Exception {
-        for (String phase : List.of("SIZE_SUMMARY", "SIZE", "VERIFY")) for (String mode : List.of("work", "time", "memory", "cancel")) {
-            var recipes = chain(2, 10); var stock = m("feed", 10); var plan = original(recipes, stock);
-            var clock = new AtomicLong(); var cancel = new AtomicBoolean(); var b = new PlanningBudget(1, 100_000, 4L << 20, cancel::get, clock::get); long held = 0;
-            try (var order = new RefillProducerOrder<>(new GraphCompiler<>(recipes), plan.missingExact().keySet(), Set.of(), Set.of(), b)) {
-                while (!order.step()) {} b.failureDetail("retained proof");
-                try (var search = new RefillSupplySearch<>(plan, order, stock, Set.of(), true, false, b)) {
-                    reach(search, phase); var incumbent = search.result(); check(incumbent.missing().equals(m("B", 8)), "Earlier passes changed");
-                    switch (mode) {
-                        case "work" -> b.charge(b.remainingWork()); case "time" -> clock.set(2_000_000);
-                        case "memory" -> { held = b.availableBytes(); b.reserve(held); } case "cancel" -> cancel.set(true);
-                    }
-                    try {
-                        while (!search.step()) {} check(!mode.equals("cancel"), "Cancellation swallowed");
-                        check(noLarger(search.result().missingExact(), incumbent.missingExact()), "Lost completed incumbent");
-                        if (!mode.equals("memory")) check(search.result() == incumbent, "Published interrupted sizing");
-                        RefillWordPruningTest.literalVerify(search.result(), stock, Set.of());
-                    } catch (CancellationException expected) { check(mode.equals("cancel"), "Unexpected cancellation"); }
-                    check(b.failureDetail().equals("retained proof"), "Replaced proof diagnostic");
-                } finally { b.release(held); }
-            }
-            check(b.reservedBytes() == 0, "Sizing interruption workspace " + phase + "/" + mode);
-        }
+    private static void limits() {
+        var recipes = chain(2, 10);
+        var stock = m("feed", 10);
+        OpeningLifecycle.sweep(recipes, original(recipes, stock), stock, false, false, true);
     }
-    private static void parentRetention() throws Exception {
-        var recipes = chain(2, 10); var stock = m("feed", 10); var b = MissingMaterialExpansionTest.budget(4_000_000);
-        var work = new GraphPlanningWork<>(new GraphCompiler<>(recipes), "G", 1, stock, Set.of(), Map.of(), false, true, b);
-        try {
-            GraphPlan<String> accepted = null;
-            for (int i = 0; accepted == null; i++) {
-                check(i < 100_000 && !work.step(), "No retained sizing result");
-                var expansion = field(work, "missingExpansion"); if (expansion == null) continue;
-                // The common constructor can be nested below boundary search.
-                // Interrupt after its completed result reaches the owning
-                // expansion, rather than depending on the old child layout.
-                @SuppressWarnings("unchecked") var value = ((MissingMaterialExpansion<String>) expansion).result();
-                if (value != null && value.missing().equals(m("B", 5))) accepted = value;
-            }
-            b.charge(b.remainingWork()); while (!work.step()) {}
-            check(work.result() == accepted, "Parent discarded completed sizing"); RefillWordPruningTest.literalVerify(accepted, stock, Set.of());
-        } finally { work.close(); }
-        check(b.reservedBytes() == 0, "Parent sizing workspace");
+    private static void parentRetention() {
+        OpeningLifecycle.retainPublished(chain(2, 10), m("feed", 10), Map.of(), 5);
     }
     private static void scheduler(boolean cancel) throws Exception {
         var recipes = chain(2, 10); var stock = m("feed", 10); var plan = original(recipes, stock); var cancelled = new AtomicBoolean();
@@ -174,7 +132,7 @@ public final class RefillRepeatSizingTest {
         try (var order = new RefillProducerOrder<>(new GraphCompiler<>(recipes), plan.missingExact().keySet(), Set.of(), Set.of(), b)) {
             while (!order.step()) {}
             try (var search = new RefillSupplySearch<>(plan, order, stock, Set.of(), true, false, b); var scheduler = new PlanningScheduler(1, 8, 64, 1_000_000_000)) {
-                reach(search, "SIZE"); long before = b.nodes(); var entered = new CountDownLatch(1); var release = new CountDownLatch(1);
+                long before = b.nodes(); var entered = new CountDownLatch(1); var release = new CountDownLatch(1);
                 var future = scheduler.submit(new PlanningScheduler.Work<GraphPlan<String>>() {
                     boolean started;
                     public boolean advance(PlanningScheduler.Slice slice) {

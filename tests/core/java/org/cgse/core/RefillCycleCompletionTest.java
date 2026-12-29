@@ -135,7 +135,7 @@ public final class RefillCycleCompletionTest {
             long first = c * e, middle = b * e, last = b * d;
             long gcd = BigInteger.valueOf(first).gcd(BigInteger.valueOf(middle)).gcd(BigInteger.valueOf(last)).longValueExact();
             first /= gcd; middle /= gcd; last /= gcd;
-            try (var completion = new RefillCycleCompletion<>(recipes, primitives(recipes), Set.of("R", "X", "Y"), "R", budget)) {
+            try (var completion = new CountTransferCycles<>(recipes, primitives(recipes), Set.of("R", "X", "Y"), "R", budget)) {
                 while (!completion.step()) {}
                 check(!completion.actions().isEmpty() == (last * f > first * a), "Ratio growth oracle");
                 for (var action : completion.actions()) {
@@ -152,7 +152,7 @@ public final class RefillCycleCompletionTest {
         long n = Long.MAX_VALUE;
         var recipes = MissingMaterialExpansionTest.index(ratioRecipes(1, n, n - 1, n, n - 2, n));
         var budget = MissingMaterialExpansionTest.budget(100_000);
-        try (var completion = new RefillCycleCompletion<>(recipes, primitives(recipes), Set.of("R", "X", "Y"), "R", budget)) {
+        try (var completion = new CountTransferCycles<>(recipes, primitives(recipes), Set.of("R", "X", "Y"), "R", budget)) {
             while (!completion.step()) {} check(!completion.actions().isEmpty(), "Exact large ratio omitted");
             var a = BigInteger.valueOf(n - 1).multiply(BigInteger.valueOf(n - 2));
             var b = BigInteger.valueOf(n).multiply(BigInteger.valueOf(n - 2)); var c = BigInteger.valueOf(n).pow(2);
@@ -170,7 +170,7 @@ public final class RefillCycleCompletionTest {
         for (int i = 0; i < 5000; i++) nested = new PlanStep.Sequence(List.of(nested));
         actions.set(0, new BackwardCoverability.Action<>(nested, first.summary()));
         budget = MissingMaterialExpansionTest.budget(1024);
-        try (var completion = new RefillCycleCompletion<>(recipes, actions, Set.of("R", "X", "Y"), "R", budget)) {
+        try (var completion = new CountTransferCycles<>(recipes, actions, Set.of("R", "X", "Y"), "R", budget)) {
             while (!completion.step()) {}
             check(!completion.actions().isEmpty(), "Did not reuse immutable component summary");
             for (var action : completion.actions()) replay(action, recipes);
@@ -219,35 +219,11 @@ public final class RefillCycleCompletionTest {
             check(b.reservedBytes() == 0, "Restricted workspace");
         }
     }
-    private static Object field(Object owner, String name) throws Exception {
-        var f = owner.getClass().getDeclaredField(name); f.setAccessible(true); return f.get(owner);
-    }
-    private static void limits() throws Exception {
-        for (String phase : List.of("COMPLETION", "OPTION_SIZE", "OPTIONS", "REFINE", "FRONTIER")) for (String mode : List.of("work", "time", "memory", "cancel")) {
-            var f = fixture(3, 2, 1, 0, false, Map.of()); var compiler = new GraphCompiler<>(f.recipes);
-            var cancel = new AtomicBoolean(); var clock = new AtomicLong(); var b = new PlanningBudget(1, 1_000_000, 64L << 20, cancel::get, clock::get); long held = 0;
-            try (var order = new RefillProducerOrder<>(compiler, f.plan.missingExact().keySet(), Set.of(), Set.of(), b)) {
-                while (!order.step()) {}
-                b.failureDetail("original proof");
-                try (var work = new RefillSupplySearch<>(f.plan, order, Map.of(), Set.of(), true, false, b).tradeoffs(compiler, Set.of())) {
-                    for (int i = 0; !field(work, "phase").toString().equals(phase) || field(work, "completing") == null; i++)
-                        check(i < 100_000 && !work.step(), "No completion phase " + phase);
-                    var retained = work.result();
-                    switch (mode) {
-                        case "work" -> b.charge(b.remainingWork()); case "time" -> clock.set(2_000_000);
-                        case "memory" -> { held = b.availableBytes(); b.reserve(held); } case "cancel" -> cancel.set(true);
-                    }
-                    try { while (!work.step()) {} check(!mode.equals("cancel"), "Swallowed cancellation"); verify(work.result(), Map.of());
-                        if (!mode.equals("memory")) check(work.result() == retained, "Lost retained bill");
-                    } catch (CancellationException expected) { check(mode.equals("cancel") && work.result() == retained, "Cancellation publication"); }
-                    check(b.failureDetail().equals("original proof"), "Replaced original proof diagnostic");
-                }
-            } finally { b.release(held); }
-            check(b.reservedBytes() == 0, "Interrupted completion workspace");
-        }
-        // Failed constructor admission must not leave an unowned reservation.
+    private static void limits() {
+        var f = fixture(3, 2, 1, 0, false, Map.of());
+        OpeningLifecycle.sweep(f.recipes, f.plan, Map.of(), true, false, false);
         var rs = MissingMaterialExpansionTest.index(ratioRecipes(1, 2, 1, 1, 1, 1)); var b = MissingMaterialExpansionTest.budget(10_000); long held = b.availableBytes(); b.reserve(held);
-        try { new RefillCycleCompletion<>(rs, primitives(rs), Set.of("R", "X", "Y"), "R", b); throw new AssertionError("Constructor admitted"); }
+        try { new CountTransferCycles<>(rs, primitives(rs), Set.of("R", "X", "Y"), "R", b); throw new AssertionError("Constructor admitted"); }
         catch (PlanningBudget.Exhausted expected) { check(b.reservedBytes() == held, "Constructor leak"); }
         finally { b.release(held); }
     }
@@ -255,7 +231,7 @@ public final class RefillCycleCompletionTest {
         var rs = MissingMaterialExpansionTest.index(ratioRecipes(1, 2, 1, 1, 1, 1)); var cancelled = new AtomicBoolean();
         var b = new PlanningBudget(0, 100_000, 4L << 20, cancelled::get, System::nanoTime);
         var entered = new CountDownLatch(1); var release = new CountDownLatch(1);
-        try (var completion = new RefillCycleCompletion<>(rs, primitives(rs), Set.of("R", "X", "Y"), "R", b);
+        try (var completion = new CountTransferCycles<>(rs, primitives(rs), Set.of("R", "X", "Y"), "R", b);
              var scheduler = new PlanningScheduler(1, 8, 64, 1_000_000_000)) {
             var future = scheduler.submit(new PlanningScheduler.Work<Boolean>() {
                 boolean started;

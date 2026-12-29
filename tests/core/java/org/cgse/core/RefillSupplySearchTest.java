@@ -101,7 +101,6 @@ public final class RefillSupplySearchTest {
         var wide = new LinkedHashMap<String, Long>(); wide.put("A", 1L); for (int i = 0; i < 4096; i++) wide.put("raw" + i, 1L);
         check(improve(new Fixture(List.of(r("make", wide, Map.of("B", 1L)), f.recipes.get(1), f.recipes.get(2)), f.original), stock, Set.of(), Set.of(), true, false) == f.original, "Entered unbounded constructor support");
     }
-    private static Object field(Object x, String name) throws Exception { var f = x.getClass().getDeclaredField(name); f.setAccessible(true); return f.get(x); }
     private static void largeCounts() {
         BigInteger demand = BigInteger.valueOf(Long.MAX_VALUE).add(BigInteger.valueOf(101));
         var recipes = List.of(r("make", Map.of("A", 1L, "feed", 1L), Map.of("B", 1L)),
@@ -127,31 +126,10 @@ public final class RefillSupplySearchTest {
         }
         check(b.reservedBytes() == 0, "Large exact lifecycle");
     }
-    private static void reach(RefillSupplySearch<String> search, String phase) throws Exception {
-        for (int i = 0; !field(search, "phase").toString().equals(phase); i++) check(i < 10_000 && !search.step(), "Did not reach " + phase);
-    }
-    private static void limits() throws Exception {
-        var stock = Map.of("feed", 9L); var f = fixture(stock, 0, false, 2);
-        for (String at : List.of("SEARCH", "SUMMARY", "VERIFY")) for (String mode : List.of("work", "time", "memory", "cancel")) {
-            var clock = new AtomicLong(); var cancelled = new AtomicBoolean(); var b = new PlanningBudget(1, 100_000, 4L << 20, cancelled::get, clock::get); long held = 0;
-            try (var order = new RefillProducerOrder<>(new GraphCompiler<>(f.recipes), f.original.missingExact().keySet(), Set.of(), Set.of(), b)) {
-                while (!order.step()) {}
-                b.failureDetail("retained original proof");
-                try (var search = new RefillSupplySearch<>(f.original, order, stock, Set.of(), true, false, b)) {
-                    reach(search, at);
-                    switch (mode) {
-                        case "work" -> b.charge(b.remainingWork());
-                        case "time" -> clock.set(2_000_000);
-                        case "memory" -> { held = b.availableBytes(); b.reserve(held); }
-                        case "cancel" -> cancelled.set(true);
-                    }
-                    try { while (!search.step()) {} check(!mode.equals("cancel"), "Cancellation swallowed"); RefillWordPruningTest.literalVerify(search.result(), stock, Set.of()); }
-                    catch (CancellationException expected) { check(mode.equals("cancel"), "Unexpected cancellation"); }
-                    check(b.failureDetail().equals("retained original proof"), "Replaced original proof diagnostic");
-                } finally { b.release(held); }
-            }
-            check(b.reservedBytes() == 0, "Interrupted workspace " + at + "/" + mode);
-        }
+    private static void limits() {
+        var stock = Map.of("feed", 9L);
+        var f = fixture(stock, 0, false, 2);
+        OpeningLifecycle.sweep(f.recipes, f.original, stock, false, false, true);
     }
     private static void scheduler(boolean cancel) throws Exception {
         var stock = Map.of("feed", 9L); var f = fixture(stock, 0, false, 2); var cancelled = new AtomicBoolean();
@@ -160,7 +138,7 @@ public final class RefillSupplySearchTest {
             while (!order.step()) {}
             try (var search = new RefillSupplySearch<>(f.original, order, stock, Set.of(), true, false, b);
                  var scheduler = new PlanningScheduler(1, 8, 64, 1_000_000_000)) {
-                reach(search, "SEARCH"); long before = b.nodes(); var entered = new CountDownLatch(1); var release = new CountDownLatch(1);
+                long before = b.nodes(); var entered = new CountDownLatch(1); var release = new CountDownLatch(1);
                 var future = scheduler.submit(new PlanningScheduler.Work<GraphPlan<String>>() {
                     boolean started;
                     public boolean advance(PlanningScheduler.Slice slice) {
@@ -185,29 +163,9 @@ public final class RefillSupplySearchTest {
         }
         check(b.reservedBytes() == 0, "Scheduled workspace");
     }
-    private static void parentRetention() throws Exception {
-        var stock = Map.of("feed", 9L); var f = fixture(stock, 1, false, 2); var b = MissingMaterialExpansionTest.budget(4_000_000);
-        var work = new GraphPlanningWork<>(new GraphCompiler<>(f.recipes), "G", 1, stock, Set.of(), Map.of("A", 1L), true, true, b);
-        try {
-            GraphPlan<String> accepted = null;
-            for (int i = 0; accepted == null; i++) {
-                check(i < 100_000 && !work.step(), "No completed intermediate improvement");
-                Object expansion = field(work, "missingExpansion"); if (expansion == null) continue;
-                @SuppressWarnings("unchecked") var value = ((MissingMaterialExpansion<String>) expansion).result();
-                if (value != null && value.missing().containsKey("B") && value.missing().get("B") < 6 &&
-                        value.missing().getOrDefault("feed", 0L) == 0) accepted = value;
-            }
-            @SuppressWarnings("unchecked") var expansion = (MissingMaterialExpansion<String>) field(work, "missingExpansion");
-            check(expansion.productionVerifiedResult(accepted), "Completed cyclic improvement lost physical production certificate");
-            b.charge(b.remainingWork());
-            while (!work.step()) {}
-            // Publication may stamp the final counters. It must retain the very
-            // same word, binding, support, deficit and production certificate.
-            check(PlanRetention.sameWitness(work.result(), accepted) && work.result().result() == accepted.result() &&
-                    work.result().netProductionVerified(), "Parent limit lost a verified cyclic improvement");
-            RefillWordPruningTest.literalVerify(work.result(), stock, Set.of());
-        } finally { work.close(); }
-        check(b.reservedBytes() == 0, "Parent publication lifecycle");
+    private static void parentRetention() {
+        var stock = Map.of("feed", 9L);
+        OpeningLifecycle.retainPublished(fixture(stock, 1, false, 2).recipes, stock, Map.of("A", 1L), 5);
     }
     private static void tradingCertificateRetention() throws Exception {
         var stock = Map.of("feed", 4L); var f = fixture(stock, 1, false, 2);
@@ -217,11 +175,11 @@ public final class RefillSupplySearchTest {
             try (var work = new RefillSupplySearch<>(f.original, order, stock, Set.of(), true, false, b).tradeoffs(compiler, Set.of())) {
                 GraphPlan<String> incumbent = null; boolean reached = false;
                 for (int step = 0; step < 100_000 && !reached; step++) {
-                    check(!work.step(), "Never reached a pending tradeoff refinement");
+                    boolean done = work.step();
                     var selected = work.result();
-                    if (selected != f.original && work.productionVerifiedResult(selected)) incumbent = selected;
-                    if (incumbent != null && selected == incumbent && Boolean.TRUE.equals(field(work, "trading")) &&
-                            field(work, "phase").toString().equals("REFINE")) {
+                    if (selected != f.original && work.productionVerifiedResult(selected)) {
+                        if (incumbent == null) { incumbent = selected; continue; }
+                        if (done || selected != incumbent) break;
                         reached = true;
                         check(work.productionVerifiedResult(incumbent), "A new tradeoff candidate erased the selected word's certificate");
                         var display = incumbent.withMissingSources(GraphPlan.MissingSource.UNASSESSED, Map.of())

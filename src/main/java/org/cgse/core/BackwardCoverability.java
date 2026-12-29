@@ -47,6 +47,12 @@ final class BackwardCoverability<K> implements AutoCloseable {
     private final Map<K, Integer> positions = new HashMap<>();
     private final BitSet unbounded = new BitSet();
     private final boolean witnessOnly;
+    // A priced coordinate is a witness-only query. Every predecessor
+    // remains valid as its opening allowance shrinks. Only the initial
+    // marking and the optional startup relaxation depend on that bound.
+    private int priced = -1;
+    private BigInteger floor;
+    private Node reached, resumeNode;
     private long work, stepStarted;
     private Node active;
     private boolean retain, rejected, singlePending, promoted;
@@ -86,7 +92,8 @@ final class BackwardCoverability<K> implements AutoCloseable {
         all.removeAll(external);
         keys = List.copyOf(all);
         for (int i = 0; i < keys.size(); i++) positions.put(keys.get(i), i);
-        initial = keys.stream().map(key -> stock.getOrDefault(key, BigInteger.ZERO)).toList();
+        initial = new ArrayList<>(keys.size());
+        for (K key : keys) initial.add(stock.getOrDefault(key, BigInteger.ZERO));
         goal = keys.stream().map(key -> goals.getOrDefault(key, BigInteger.ZERO)).toList();
         if (recipes.stream().anyMatch(GraphRecipe::batchSensitiveInputs)) {
             result = Result.UNKNOWN;
@@ -105,6 +112,33 @@ final class BackwardCoverability<K> implements AutoCloseable {
         } finally {
             work += charges.add(budget, stepStarted);
         }
+    }
+
+    void priceOpening(K key, BigInteger held) {
+        if (!witnessOnly || expanded != 0 || priced >= 0) throw new IllegalStateException("Invalid opening domain");
+        priced = positions.get(key);
+        if (held.signum() < 0 || held.compareTo(initial.get(priced)) > 0)
+            throw new IllegalArgumentException("Opening below held inventory");
+        floor = held;
+        retain = true;
+    }
+
+    /** Resume only after the enclosing physical order accepted this bill.
+     * A failed schedule never narrows the space of other schedules. */
+    boolean improveOpening(BigInteger payment) {
+        if (priced < 0 || result != Result.WITNESS || payment.signum() < 0)
+            throw new IllegalStateException("Opening without witness");
+        if (payment.signum() == 0) return false;
+        var next = floor.add(payment).subtract(BigInteger.ONE);
+        if (next.compareTo(initial.get(priced)) >= 0) return false;
+        if (!resumeAfterRejection()) return false;
+        initial.set(priced, next);
+        resumeNode = reached;
+        reached = null;
+        unbounded.clear();
+        startupDone = startupVerifying = startupChanged = false;
+        startupCursor = 0;
+        return true;
     }
 
     // A cover of a relaxed marking may fail a physical constraint.
@@ -247,6 +281,12 @@ final class BackwardCoverability<K> implements AutoCloseable {
                 return startupVerifying && startupCursor == recipes.size() && finish(Result.CLOSED);
             }
             if (verifying) return verifyStep();
+            if (resumeNode != null) {
+                Node node = resumeNode;
+                resumeNode = null;
+                remember(node, true);
+                return result != null;
+            }
             if (singlePending) {
                 singlePending = false;
                 return single(actions.get(cursor - 1));
@@ -281,12 +321,27 @@ final class BackwardCoverability<K> implements AutoCloseable {
             // Long demand is represented by a calculated repetition as well as
             // the original edge. The latter remains, so this shortcut cannot
             // remove an alternative start or interleaving.
-            BigInteger times = BigInteger.ONE;
+            BigInteger times = BigInteger.ONE, ceiling = null;
             for (int k = 0; k < keys.size(); k++) {
                 charge();
                 BigInteger gain = action.summary().delta(keys.get(k));
-                if (gain.signum() > 0) times = times.max(CheckedAmounts.ceilDiv(active.required().get(k).subtract(initial.get(k)), gain));
+                if (gain.signum() > 0) {
+                    // Stop when a positive repeat reaches its startup floor.
+                    // More runs cannot reduce that debit, and may consume
+                    // feed needed for another arm or invent a return seed.
+                    BigInteger baseline = k == priced ? floor.max(action.summary().required(keys.get(k))) : initial.get(k);
+                    BigInteger want = active.required().get(k).subtract(baseline);
+                    if (want.signum() > 0) times = times.max(CheckedAmounts.ceilDiv(want, gain));
+                } else if (priced >= 0 && gain.signum() < 0 && !unbounded.get(k)) {
+                    // Both the last start and the suffix must be funded.
+                    // This limits the jump only. The unit edge stays live.
+                    BigInteger bound = initial.get(k).subtract(active.required().get(k)).divide(gain.negate())
+                            .min(initial.get(k).subtract(action.summary().required(keys.get(k)))
+                                    .divide(gain.negate()).add(BigInteger.ONE));
+                    ceiling = ceiling == null ? bound : ceiling.min(bound);
+                }
             }
+            if (ceiling != null) times = times.min(ceiling);
             if (times.compareTo(BigInteger.ONE) > 0) {
                 var repeated = action.summary().repeat(times);
                 predecessor(repeated, PlanStep.repeat(action.program(), times));
@@ -413,6 +468,7 @@ final class BackwardCoverability<K> implements AutoCloseable {
         if (leq(node.required(), initial)) {
             var path = new ArrayList<PlanStep>(node.depth());
             for (Node n = node; n.next() != null; n = n.next()) path.add(n.edge());
+            if (priced >= 0) reached = node;
             witness = new PlanStep.Sequence(path);
             finish(Result.WITNESS);
             return;
@@ -488,7 +544,7 @@ final class BackwardCoverability<K> implements AutoCloseable {
         restricted = null;
         basis.clear();
         pending.clear();
-        active = null;
+        active = reached = resumeNode = null;
         budget.release(memory);
         memory = 0;
     }

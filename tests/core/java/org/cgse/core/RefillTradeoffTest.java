@@ -204,38 +204,9 @@ public final class RefillTradeoffTest {
         var lessStock = vector(Map.of("raw", 2L), Map.of("raw", 1L), Map.of()); offer(frontier, lessStock);
         check(frontier.primary() == lessStock && frontier.result().alternatives().isEmpty(), "Retained dominated primary stock use");
     }
-    private static Object field(Object owner, String name) throws Exception {
-        var f = owner.getClass().getDeclaredField(name); f.setAccessible(true); return f.get(owner);
-    }
-    private static void limits() throws Exception {
-        for (boolean published : List.of(false, true)) for (String phase : List.of("OPTIONS", "REFINE", "FRONTIER"))
-            for (String mode : List.of("work", "time", "memory", "cancel")) {
-            var f = fixture(2, 0, true, false, false, Map.of()); var compiler = new GraphCompiler<>(f.recipes);
-            var cancelled = new AtomicBoolean(); var clock = new AtomicLong();
-            var b = new PlanningBudget(1, 1_000_000, 64L << 20, cancelled::get, clock::get); long held = 0;
-            try (var order = new RefillProducerOrder<>(compiler, f.plan.missingExact().keySet(), Set.of(), Set.of(), b)) {
-                while (!order.step()) {}
-                try (var work = new RefillSupplySearch<>(f.plan, order, Map.of(), Set.of(), true, false, b).tradeoffs(compiler, Set.of())) {
-                    for (int i = 0; !field(work, "phase").toString().equals(phase) || published && work.result().alternatives().isEmpty(); i++)
-                        check(i < 100_000 && !work.step(), "Never reached " + phase + "/published=" + published);
-                    var retained = work.result();
-                    switch (mode) {
-                        case "work" -> b.charge(b.remainingWork());
-                        case "time" -> clock.set(2_000_000);
-                        case "memory" -> { held = b.availableBytes(); b.reserve(held); }
-                        case "cancel" -> cancelled.set(true);
-                    }
-                    try {
-                        while (!work.step()) {}
-                        check(!mode.equals("cancel"), "Ignored cancellation");
-                        var result = work.result(); verify(result, Map.of(), Set.of());
-                        check(result.missingExact().equals(retained.missingExact()), "Optional cutoff changed primary bill");
-                        if (!mode.equals("memory")) check(result == retained, "Discarded completed frontier at a limit");
-                    } catch (CancellationException expected) { check(mode.equals("cancel") && work.result() == retained, "Cancellation changed publication"); }
-                }
-            } finally { b.release(held); }
-            check(b.reservedBytes() == 0, "Interrupted tradeoff workspace");
-        }
+    private static void limits() {
+        var f = fixture(2, 0, true, false, false, Map.of());
+        OpeningLifecycle.sweep(f.recipes, f.plan, Map.of(), true, true, false);
     }
     private static void scheduler(boolean cancel) throws Exception {
         var a = new LinkedHashMap<String, Long>(); var d = new LinkedHashMap<String, Long>();

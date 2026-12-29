@@ -62,7 +62,7 @@ public final class RefillLinearPrefixTest {
             recipes.put("out", r("out", m("B", spent, "feed", 1, "tool", 1), m("A", made, "tool", 1, "joint", 1)));
             recipes.put("back", r("back", m("A", used, "fuel", 1), m("B", returned)));
             var b = MissingMaterialExpansionTest.budget(100_000);
-            try (var cycling = new RefillCycleActions<>(recipes, List.of(), "B", b)) {
+            try (var cycling = new CountTransferCycles<>(recipes, Set.of("A", "B"), "B", b)) {
                 while (!cycling.step()) {}
                 check(!cycling.actions().isEmpty() == (made * returned > spent * used), "Incorrect growth selection");
                 for (var action : cycling.actions()) {
@@ -80,7 +80,7 @@ public final class RefillLinearPrefixTest {
         recipes.put("out", r("out", m("B", 1, "feed", Long.MAX_VALUE), m("A", Long.MAX_VALUE)));
         recipes.put("back", r("back", m("A", Long.MAX_VALUE - 1), m("B", 2)));
         var b = MissingMaterialExpansionTest.budget(100_000);
-        try (var cycling = new RefillCycleActions<>(recipes, List.of(), "B", b)) {
+        try (var cycling = new CountTransferCycles<>(recipes, Set.of("A", "B"), "B", b)) {
             while (!cycling.step()) {}
             check(cycling.actions().size() == 1, "Large ratio omitted");
             var summary = cycling.actions().get(0).summary(); var n = BigInteger.valueOf(Long.MAX_VALUE);
@@ -136,8 +136,11 @@ public final class RefillLinearPrefixTest {
                 }
             }
             check(macros.size() == 1, "No ratio chain");
-            try (var cycling = new RefillCycleActions<>(recipes, macros, "B", b)) {
-                while (!cycling.step()) {} check(cycling.actions().size() > macros.size(), "Did not compose chain");
+            try (var cycling = new CountTransferCycles<>(recipes, Set.of("middle", "A", "B"), "B", b)) {
+                while (!cycling.step()) {}
+                check(cycling.actions().stream().anyMatch(a -> a.summary().delta("B").signum() > 0 &&
+                        a.summary().delta("A").signum() == 0 && a.summary().delta("middle").signum() == 0),
+                        "Did not compose a balanced transfer chain");
                 for (var action : cycling.actions()) literalSummary(action, recipes);
                 // A required leftover intermediate cannot be supplied by a
                 // fully contracted zero-delta transfer; original edges remain.
@@ -152,42 +155,14 @@ public final class RefillLinearPrefixTest {
         }
         check(b.reservedBytes() == 0, "Intermediate workspace");
     }
-    private static Object field(Object owner, String name) throws Exception {
-        var field = owner.getClass().getDeclaredField(name); field.setAccessible(true); return field.get(owner);
-    }
-    private static void reach(RefillSupplySearch<String> search, String phase) throws Exception {
-        for (int i = 0; !field(search, "phase").toString().equals(phase); i++) check(i < 100_000 && !search.step(), "No phase " + phase);
-    }
     private static GraphPlan<String> original(List<GraphRecipe<String>> recipes, Map<String, Long> stock) {
         var word = new PlanStep.Sequence(List.of(new PlanStep.Batch("bridge0", 5), new PlanStep.Batch("return", 5), new PlanStep.Batch("finish", 1)));
         return RefillWordPruningTest.literalPlan(recipes, word, Map.of(), stock, Set.of());
     }
-    private static void limits() throws Exception {
-        for (String phase : List.of("COMPILE", "MACRO_SUMMARY", "CYCLES")) for (String mode : List.of("work", "time", "memory", "cancel")) {
-            var recipes = chain(3); var stock = m("feed", 9); var plan = original(recipes, stock);
-            var clock = new AtomicLong(); var cancel = new AtomicBoolean();
-            var b = new PlanningBudget(1, 100_000, 4L << 20, cancel::get, clock::get); long held = 0;
-            try (var order = new RefillProducerOrder<>(new GraphCompiler<>(recipes), plan.missingExact().keySet(), Set.of(), Set.of(), b)) {
-                while (!order.step()) {}
-                b.failureDetail("old proof");
-                try (var search = new RefillSupplySearch<>(plan, order, stock, Set.of(), true, false, b)) {
-                    reach(search, phase); var incumbent = search.result(); check(incumbent != plan, "Old search did not complete first");
-                    switch (mode) {
-                        case "work" -> b.charge(b.remainingWork());
-                        case "time" -> clock.set(2_000_000);
-                        case "memory" -> { held = b.availableBytes(); b.reserve(held); }
-                        case "cancel" -> cancel.set(true);
-                    }
-                    try {
-                        while (!search.step()) {} check(!mode.equals("cancel"), "Cancellation swallowed");
-                        check(search.result() == incumbent, "Limit discarded incumbent");
-                        RefillWordPruningTest.literalVerify(search.result(), stock, Set.of());
-                    } catch (CancellationException expected) { check(mode.equals("cancel"), "Unexpected cancellation"); }
-                    check(b.failureDetail().equals("old proof"), "Replaced original diagnostic");
-                } finally { b.release(held); }
-            }
-            check(b.reservedBytes() == 0, "Interrupted workspace " + phase + "/" + mode);
-        }
+    private static void limits() {
+        var stock = m("feed", 9);
+        var recipes = chain(3);
+        OpeningLifecycle.sweep(recipes, original(recipes, stock), stock, false, false, true);
     }
     private static void actionLimits() throws Exception {
         var recipes = new LinkedHashMap<String, GraphRecipe<String>>();
@@ -196,14 +171,8 @@ public final class RefillLinearPrefixTest {
         for (String mode : List.of("work", "time", "memory", "cancel")) {
             var clock = new AtomicLong(); var cancel = new AtomicBoolean();
             var b = new PlanningBudget(1, 100_000, 4L << 20, cancel::get, clock::get); long held = 0;
-            try (var cycling = new RefillCycleActions<>(recipes, List.of(), "B", b)) {
-                if (mode.equals("memory")) {
-                    // The following summary may use only already reserved
-                    // frames. Exhaust memory before admitting the new word.
-                    for (int i = 0; i < recipes.size(); i++) check(!cycling.step(), "Primitive setup");
-                } else {
-                    for (int i = 0; field(cycling, "summarizing") == null; i++) check(i < 100 && !cycling.step(), "No pending round-trip summary");
-                }
+            try (var cycling = new CountTransferCycles<>(recipes, Set.of("A", "B"), "B", b)) {
+                if (!mode.equals("memory")) check(!cycling.step(), "No yield before commit");
                 switch (mode) {
                     case "work" -> b.charge(b.remainingWork());
                     case "time" -> clock.set(2_000_000);
@@ -225,7 +194,7 @@ public final class RefillLinearPrefixTest {
             while (!order.step()) {}
             try (var search = new RefillSupplySearch<>(plan, order, stock, Set.of(), true, false, b);
                  var scheduler = new PlanningScheduler(1, 8, 64, 1_000_000_000)) {
-                reach(search, "CYCLES"); long before = b.nodes(); var entered = new CountDownLatch(1); var release = new CountDownLatch(1);
+                long before = b.nodes(); var entered = new CountDownLatch(1); var release = new CountDownLatch(1);
                 var future = scheduler.submit(new PlanningScheduler.Work<GraphPlan<String>>() {
                     boolean started;
                     public boolean advance(PlanningScheduler.Slice slice) {
