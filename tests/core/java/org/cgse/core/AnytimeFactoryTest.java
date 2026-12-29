@@ -13,9 +13,9 @@ public final class AnytimeFactoryTest {
         return new GraphRecipe<>("make", "make", List.of(new GraphRecipe.Slot<>(resource, 1)), Map.of("G", 1L));
     }
 
-    private static void run(Case test, boolean next) throws Exception {
+    private static void run(Case test) {
         var b = new PlanningBudget(0, 1_000_000, 4_000_000, 8192, 64 * MIB,
-                () -> false, System::nanoTime, next);
+                () -> false, System::nanoTime);
         var firstRule = make(test == Case.NEW_BINDING ? "other" : "raw");
         var secondRule = test == Case.NEW_BINDING ? make("raw") : firstRule;
         var firstCompiler = new GraphCompiler<>(List.of(firstRule));
@@ -36,7 +36,7 @@ public final class AnytimeFactoryTest {
             return child;
         });
         var tracker = new Tracker(owner.updates(), b);
-        String label = test + "/next=" + next;
+        String label = test.toString();
         try {
             int turns = 0;
             boolean done;
@@ -77,9 +77,9 @@ public final class AnytimeFactoryTest {
         }
     }
 
-    public static void main(String[] args) throws Exception {
+    public static void main(String[] args) {
         var tests = args.length == 0 ? List.of(Case.FIXED_REQUEST, Case.NEW_STOCK, Case.NEW_BINDING)
                 : Arrays.stream(args).map(Case::valueOf).toList();
-        for (var test : tests) for (boolean next : List.of(false, true)) run(test, next);
+        for (var test : tests) run(test);
     }
 }

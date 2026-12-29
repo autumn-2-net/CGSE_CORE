@@ -74,7 +74,7 @@ public final class NextPreviewPriorityTest {
 
     private static void paid(List<CapturedCatalog.Entry<String>> entries, int amount, Map<String, Long> stock,
                              GraphMode mode, boolean preview, long work) {
-        var b = new PlanningBudget(0, work, work, 8192, MEMORY, () -> false, System::nanoTime, true);
+        var b = new PlanningBudget(0, work, work, 8192, MEMORY, () -> false, System::nanoTime);
         try (var w = new CapturedCatalog<>(entries).begin("T", amount, stock, false, true, b)
                 .graphMode(mode).conditionalPreviews(preview)) {
             while (!w.step()) {}
@@ -98,15 +98,14 @@ public final class NextPreviewPriorityTest {
     // execution now pays for P directly, including the configured D.
     private static void configuredPaid() {
         var stock = Map.of("A", 1L, "D", 1L);
-        var b = new PlanningBudget(0, WORK, WORK, 8192, MEMORY, () -> false, System::nanoTime, true);
+        var b = new PlanningBudget(0, WORK, WORK, 8192, MEMORY, () -> false, System::nanoTime);
         try (var w = new CapturedCatalog<>(configured(false)).begin("T", 1, stock, false, true, b)
                 .graphMode(GraphMode.FULL).conditionalPreviews(true)) {
             boolean finished;
             do {
                 finished = w.step();
                 var observed = w.latest();
-                if (observed.originalInfeasible() || observed.plan() != null && !observed.plan().feasible() ||
-                        b.diagnostics().contains("retained verified preview"))
+                if (observed.originalInfeasible() || observed.plan() != null && !observed.plan().feasible())
                     throw new AssertionError("offered credit despite available D " + b.diagnostics());
             } while (!finished);
             var p = w.result().plan();
@@ -125,14 +124,18 @@ public final class NextPreviewPriorityTest {
 
     private static void handoff(PlanningBudget.Limit limit, boolean cancel) {
         var cancelled = new AtomicBoolean();
-        var b = new PlanningBudget(0, WORK, WORK, 8192, MEMORY, cancelled::get, System::nanoTime, true);
+        var b = new PlanningBudget(0, WORK, WORK, 8192, MEMORY, cancelled::get, System::nanoTime);
         var stock = limit == null ? Map.of("A", 1L) : Map.of("A", 1L, "D", 1L, "T", 2L);
-        var entries = limit == null ? configured(false) : CapturedSavedBillHandoffTest.turnover(false);
+        var entries = limit == null ? configured(false) : AnytimeCaptureChecks.turnover(false);
         try (var w = new CapturedCatalog<>(entries).begin("T", limit == null ? 1 : 2, stock, false, true, b)
                 .graphMode(GraphMode.FULL).conditionalPreviews(true)) {
-            while (!b.diagnostics().contains("retained verified preview")) {
-                if (w.step()) throw new AssertionError(b.diagnostics());
+            while (w.latest().plan() == null) {
+                if (w.step() && w.latest().plan() == null) throw new AssertionError(b.diagnostics());
             }
+            var first = w.latest().plan();
+            if (first.feasible() || first.missingExact().isEmpty())
+                throw new AssertionError("missing paid handoff");
+            AnytimeCaptureChecks.replay(first, stock, "T", limit == null ? 1 : 2);
             if (limit == null) {
                 while (!w.step()) {}
             } else {
@@ -154,6 +157,7 @@ public final class NextPreviewPriorityTest {
                     p.missingExact().size() != 1 || !Set.of("Z", "Y").containsAll(p.missingExact().keySet()) ||
                     !p.missingExact().equals(p.initialExact()) || !p.missingExact().containsValue(BigInteger.ONE))
                 throw new AssertionError(p.result() + " " + p.missingExact());
+            AnytimeCaptureChecks.replay(p, stock, "T", limit == null ? 1 : 2);
             NextBindingSessionTest.evidence(w, GraphMode.FULL, complete, complete);
         } finally {
             if (b.reservedBytes() != 0) throw new AssertionError("handoff reservation leak");

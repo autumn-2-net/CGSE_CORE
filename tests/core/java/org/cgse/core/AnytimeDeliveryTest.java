@@ -12,8 +12,20 @@ import static org.cgse.core.AnytimeCaptureChecks.*;
 public final class AnytimeDeliveryTest {
     private enum Cut { COMPLETE, SEARCH, LAST_ROW, EXACT_CAP, CANCEL }
 
-    @SuppressWarnings("unchecked")
-    private static void run(GraphMode mode, boolean funded, boolean reverse, Cut cut) throws Exception {
+    /** The last charged prefix is observable independently of the
+     * owner's representation of partially registered coverage. */
+    private static long charged(GraphMode mode, boolean funded, boolean reverse) {
+        var stock = funded ? Map.of("spare", 1L, "raw", 1L) : Map.of("spare", 1L);
+        var b = budget(1_000_000);
+        try (var w = new CapturedCatalog<>(chain(reverse), false).begin("G", 1, stock, false, true, b)
+                .graphMode(mode).catalysts(CatalystPolicy.MINIMAL).conditionalPreviews(true)) {
+            while (!w.step()) {}
+            chainPlan(w.result().plan(), stock, reverse);
+            return b.threadTicks();
+        } finally { clean(b); }
+    }
+
+    private static void run(GraphMode mode, boolean funded, boolean reverse, Cut cut) {
         var stock = funded ? Map.of("spare", 1L, "raw", 1L) : Map.of("spare", 1L);
         var b = budget(1_000_000);
         var work = new CapturedCatalog<>(chain(reverse), false).begin("G", 1, stock, false, true, b)
@@ -24,20 +36,17 @@ public final class AnytimeDeliveryTest {
         View paid = null;
         boolean reached = false;
         try (work) {
-            Object symbolic = null;
+            long edge = charged(mode, funded, reverse);
             for (int i = 0; i < GUARD; i++) {
                 require(!work.step(), name + " did not yield for binding registration");
                 tracker.restricted();
-                symbolic = field(work, "symbolic");
-                var word = (GraphPlan<String>) field(symbolic, "verified");
-                if (word == null || !"DELIVER".equals(String.valueOf(field(symbolic, "stage")))) continue;
+                if (tracker.previous.plan() == null || b.threadTicks() < edge) continue;
                 reached = true;
-                chainPlan(word, stock, reverse);
                 paid = tracker.previous;
                 chainPlan(paid.plan(), stock, reverse);
                 break;
             }
-            require(reached, name + " did not reach DELIVER");
+            require(reached, name + " did not publish the final paid prefix");
             require(!work.originalProofComplete(), name + " support acquired negative authority");
             if (cut == Cut.CANCEL) {
                 b.cancel();
@@ -66,13 +75,14 @@ public final class AnytimeDeliveryTest {
             } else {
                 PlanningBudget.Exhausted stop;
                 if (cut == Cut.LAST_ROW) {
-                    require(!work.step(), name + " did not yield after one coverage row");
-                    require(((List<?>) field(symbolic, "scopes")).size() == 1, name + " expected one row");
+                    long before = b.threadTicks();
+                    work.step();
+                    require(before == b.threadTicks(), name + " charged registration");
                     tracker.restricted();
                     b.compilationCharge(b.remainingCompilationWork());
                     try {
-                        // A competing task consumes the next unit after the first
-                        // coverage row. Delivery still owes both bindings.
+                        // A competing task consumes the next unit during or
+                        // just after registration. Delivery still owes both bindings.
                         b.compilationCheck();
                         throw new AssertionError(name + " competing task escaped compilation cap");
                     } catch (PlanningBudget.Exhausted exhausted) {
@@ -112,7 +122,7 @@ public final class AnytimeDeliveryTest {
                 + " search=" + b.searchWork() + " compile=" + b.compilationWork());
     }
 
-    public static void main(String[] args) throws Exception {
+    public static void main(String[] args) {
         for (var mode : GraphMode.values()) for (boolean funded : List.of(false, true))
             for (var cut : Cut.values()) run(mode, funded, cut == Cut.LAST_ROW || cut == Cut.EXACT_CAP, cut);
     }

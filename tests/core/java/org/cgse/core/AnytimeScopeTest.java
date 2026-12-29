@@ -14,7 +14,7 @@ public final class AnytimeScopeTest {
         return new GraphRecipe<>(id, "producer-" + id, List.of(new GraphRecipe.Slot<>(resource, 1)), Map.of("G", 1L));
     }
 
-    private static void graph(GraphMode mode, boolean funded) throws Exception {
+    private static void graph(GraphMode mode, boolean funded) {
         var b = budget(1_000_000);
         var rules = List.of(direct("a", "rawA"), direct("b", "rawB"));
         var stock = funded ? Map.of("rawA", 1L) : Map.<String, Long>of();
@@ -50,7 +50,7 @@ public final class AnytimeScopeTest {
         }
     }
 
-    private static void disabled(GraphMode mode) throws Exception {
+    private static void disabled(GraphMode mode) {
         var b = budget(1_000_000);
         var capture = new CapturedCatalog<>(chain(false), false);
         try (var work = capture.begin("G", 1, Map.of("spare", 1L), false, true, b)
@@ -107,19 +107,7 @@ public final class AnytimeScopeTest {
 
     private enum Exit { COMPLETE, LIMIT, CANCEL, FALLBACK }
 
-    // The primary adapter is an anonymous Work. Discover its captured owner by type, not a generated field name.
-    private static Object child(RequestPlanningWork<String> request) throws Exception {
-        var current = field(request, "current");
-        if (current == null) return null;
-        for (var f : current.getClass().getDeclaredFields()) {
-            if (!CapturedCatalog.Work.class.isAssignableFrom(f.getType())) continue;
-            f.setAccessible(true);
-            return f.get(current);
-        }
-        return null;
-    }
-
-    private static void request(GraphMode mode, boolean funded, Exit exit) throws Exception {
+    private static void request(GraphMode mode, boolean funded, Exit exit) {
         var b = budget(1_000_000);
         var reports = new AtomicInteger();
         var stock = funded ? Map.of("spare", 1L, "raw", 1L) : Map.of("spare", 1L);
@@ -154,8 +142,7 @@ public final class AnytimeScopeTest {
                     if (tracker.previous.plan() != null)
                         chainPlan(tracker.previous.plan(), stock, false);
                     if (done) { p = q.result(); break; }
-                    var symbolic = field(child(q), "symbolic");
-                    if (field(symbolic, "verified") == null) continue;
+                    if (tracker.previous.plan() == null) continue;
                     ready = true;
                     chainPlan(tracker.previous.plan(), stock, false);
                     if (exit == Exit.COMPLETE) continue;
@@ -200,7 +187,7 @@ public final class AnytimeScopeTest {
         }
     }
 
-    public static void main(String[] args) throws Exception {
+    public static void main(String[] args) {
         for (boolean foreign : List.of(false, true)) bindings(foreign);
         for (var mode : GraphMode.values()) {
             disabled(mode);

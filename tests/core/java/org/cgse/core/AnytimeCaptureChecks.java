@@ -3,7 +3,6 @@
 
 package org.cgse.core;
 
-import java.lang.reflect.*;
 import java.math.BigInteger;
 import java.util.*;
 import static org.cgse.core.CapturedRecipe.*;
@@ -19,7 +18,7 @@ final class AnytimeCaptureChecks {
 
     static PlanningBudget budget(long search) {
         return new PlanningBudget(0, search, 4_000_000, 8192, 64 * MIB,
-                () -> false, System::nanoTime, true);
+                () -> false, System::nanoTime);
     }
 
     static Input<String> slot(String... keys) {
@@ -38,12 +37,24 @@ final class AnytimeCaptureChecks {
                 row("finish", "G", slot("P")));
     }
 
-    // Observe lifecycle boundaries only. Do not write solver fields or drive a child in isolation.
-    static Object field(Object value, String name) throws ReflectiveOperationException {
-        if (value == null) return null;
-        var f = value.getClass().getDeclaredField(name);
-        f.setAccessible(true);
-        return f.get(value);
+    private static Input<String> substitution(String... keys) {
+        return new Input<>(1, Arrays.stream(keys).map(k -> new Candidate<>(new Amount<>(k, 1), null, false)).toList());
+    }
+    private static CapturedCatalog.Entry<String> entry(String id, List<Input<String>> inputs, String output) {
+        return new CapturedCatalog.Entry<>(id, id,
+                new CapturedRecipe<>(inputs, List.of(new Amount<>(output, 2)), false, false));
+    }
+    // The original A,D -> T is now paid immediately. Here the count
+    // proposal asks for two net units and first finds a bill via Q. One
+    // P produces both required outputs with a positive gain of one and
+    // leaves a T seed in stock. Its gain per output is indispensable.
+    static List<CapturedCatalog.Entry<String>> turnover(boolean tail) {
+        var d = new Input<>(1, List.of(new Candidate<>(new Amount<>("D", 1), null, true, false)));
+        var rows = new ArrayList<CapturedCatalog.Entry<String>>();
+        rows.add(entry("P", List.of(substitution("A", "B"), d, substitution("T")), "T"));
+        rows.add(entry("Q", List.of(substitution("Z", "Y")), "T"));
+        if (tail) rows.add(entry("R", List.of(substitution("T")), "out"));
+        return rows;
     }
 
     static void replay(GraphPlan<String> p, Map<String, Long> stock) {
@@ -61,6 +72,7 @@ final class AnytimeCaptureChecks {
                 p.result() == GraphPlan.Result.MISSING_SEED)), "not a usable word " + p.result());
         require(p.feasible() == p.missingExact().isEmpty(), "unfunded execution");
         var funded = p.feasible() ? p : p.fundedForVerification();
+        PlanVerifier.verify(funded);
         PlanVerifier.verifyRuntimeInventory(funded);
         var opening = PlanVerifier.initialExact(p.steps(), p.recipes(), p.target(), p.amount(), p.seeds());
         require(opening.equals(p.initialExact()), "unexpected funding " + p.initialExact() + " / " + opening);

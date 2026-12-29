@@ -55,7 +55,7 @@ public final class AnytimeRecoveryTest {
                 recipe.outputs().equals(Map.of("G", 1L)) && recipe.slots().equals(List.of(
                         new GraphRecipe.Slot<>("raw", 1L, 0), new GraphRecipe.Slot<>("spare", 1L, 1))),
                 "old or foreign binding retained " + recipe.slots() + " reverse=" + reverse);
-        require(p.alternatives().isEmpty() && p.seedOptimality() == null, "borrowed trial evidence");
+        require(p.seedOptimality() == null, "borrowed trial proof");
     }
 
     // The control observes the first completed original-stock ledger. Varying
@@ -74,7 +74,7 @@ public final class AnytimeRecoveryTest {
             case ACCEPT_SECOND -> control.compilation() - 1;
             default -> 4_000_000;
         };
-        var b = new PlanningBudget(0, 2000, compile, 8192, 64 * MIB, () -> false, System::nanoTime, true);
+        var b = new PlanningBudget(0, 2000, compile, 8192, 64 * MIB, () -> false, System::nanoTime);
         var scope = new CapturedCatalog<>(rows);
         String label = cut + "/reverse=" + reverse;
         Handoff first = null;
@@ -118,7 +118,16 @@ public final class AnytimeRecoveryTest {
                     first = new Handoff(b.searchWork(), b.compilationWork(), visit);
                     require(!done && channel.latest().revision() > prior.revision() && !channel.latest().originalInfeasible(),
                             label + " missing initial transfer or transferred a foreign proof");
-                    recovered(channel.latest().plan(), stock, reverse);
+                    var head = channel.latest().plan();
+                    recovered(head, stock, reverse);
+                    // The channel may retain the original checked invoice.
+                    // A separate loan-only trial option has no such authority.
+                    for (var other : head.alternatives()) {
+                        replay(other, stock);
+                        require(PlanRetention.sameWitness(other, old) && other.seedOptimality() == null,
+                                label + " foreign trial option");
+                    }
+                    require(retry.result().alternatives().isEmpty(), label + " nested trial archive");
                     if (cut == Cut.SOURCES) {
                         searchCut(b);
                         var cost = Cost.of(b);

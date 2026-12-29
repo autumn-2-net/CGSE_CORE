@@ -4,11 +4,12 @@
 package org.cgse.core;
 
 import java.util.*;
+import java.util.concurrent.CancellationException;
 import static org.cgse.core.AnytimeCaptureChecks.*;
 
 /** A saved bill survives a new trial. Only a guarded, funded word can improve it. */
 public final class AnytimePromotionTest {
-    private enum Cut { SAVED, WAITING_FOR_STARTUP, FUNDED, COMPLETE }
+    private enum Cut { SAVED, BEFORE_UPGRADE, FUNDED, COMPLETE, CANCEL }
 
     private static void sameWord(GraphPlan<String> snapshot, GraphPlan<String> selected, Map<String, Long> stock) {
         replay(snapshot, stock, "T", 2);
@@ -23,74 +24,103 @@ public final class AnytimePromotionTest {
         require(snapshot.seedOptimality() == null, "restricted optimality claim");
     }
 
-    @SuppressWarnings("unchecked")
-    private static void run(Cut cut, boolean preserve) throws Exception {
-        var catalog = new CapturedCatalog<>(CapturedSavedBillHandoffTest.turnover(false));
+    // Measure the last prefix before promotion independently of how the
+    // support trial, binding recovery and startup check split their steps.
+    private static long run(Cut cut, boolean preserve, long edge) {
+        var catalog = new CapturedCatalog<>(turnover(false));
         var stock = Map.of("A", 1L, "D", 1L, "T", 2L);
         var b = budget(4_000_000);
         var w = catalog.begin("T", 2, stock, preserve, true, b).conditionalPreviews(true);
         var tracker = new Tracker(w.updates(), b, 2);
-        View frozen = null;
-        GraphPlan<String> saved = null;
-        boolean edge = false;
+        View saved = null;
+        long prior = -1;
         try (w) {
             CapturedCatalog.Result<String> answer = null;
             for (int i = 0; i < GUARD; i++) {
+                long before = b.threadTicks();
                 boolean done = w.step();
                 tracker.restricted();
-                var symbolic = field(w, "symbolic");
-                if (saved == null && field(symbolic, "savedPreview") != null) {
-                    saved = (GraphPlan<String>) field(symbolic, "savedPreview");
-                    require(saved.conditionalPreview(), "first receipt not conditional");
-                    replay(saved, stock, "T", 2);
-                    frozen = tracker.previous;
-                    sameWord(frozen.plan(), saved, stock);
+                var plan = tracker.previous.plan();
+                if (plan == null) continue;
+                if (saved == null) {
+                    require(plan.conditionalPreview(), "missing initial conditional receipt");
+                    replay(plan, stock, "T", 2);
+                    saved = tracker.previous;
                 }
-                if (done) { answer = w.result(); break; }
-                if (saved == null) continue;
-                var pending = (GraphPlan<String>) field(w, "startupPlan");
-                var accepted = (GraphPlan<String>) field(symbolic, "verified");
-                boolean guarded = pending != null && pending.feasible() &&
-                        !Boolean.TRUE.equals(field(w, "startupPrimaryVerified"));
-                if (guarded) sameWord(tracker.previous.plan(), saved, stock);
-                boolean cutNow = switch (cut) {
-                    case SAVED -> field(w, "solving") != null;
-                    case WAITING_FOR_STARTUP -> guarded;
-                    case FUNDED -> accepted != null && accepted.feasible();
-                    case COMPLETE -> false;
-                };
-                if (!cutNow) continue;
-                edge = true;
-                var stop = searchCut(b);
-                long s = b.searchWork(), c = b.compilationWork();
-                answer = w.limited(stop);
-                require(s == b.searchWork() && c == b.compilationWork(), "continued after budget stop");
-                break;
+                if (!plan.feasible()) sameWord(plan, saved.plan(), stock);
+                else {
+                    if (prior < 0) prior = before;
+                    require(tracker.previous.revision() > saved.revision(), "upgrade without revision");
+                    require(!preserve || plan.seeds().getOrDefault("T", 0L) >= 1,
+                            "promoted before preserving the circulating target");
+                    replay(plan, stock, "T", 2);
+                }
+                if (done) {
+                    require(cut == Cut.COMPLETE, "missed " + cut);
+                    answer = w.result();
+                    break;
+                }
+                if (cut == Cut.CANCEL) {
+                    b.cancel();
+                    try {
+                        w.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT));
+                        throw new AssertionError("cancel suppressed");
+                    } catch (CancellationException expected) {
+                        saved.unchanged();
+                        return -1;
+                    }
+                }
+                if (cut == Cut.SAVED || cut == Cut.BEFORE_UPGRADE && b.threadTicks() >= edge ||
+                        cut == Cut.FUNDED && plan.feasible()) {
+                    var stop = searchCut(b);
+                    long s = b.searchWork(), c = b.compilationWork();
+                    answer = w.limited(stop);
+                    require(s == b.searchWork() && c == b.compilationWork(), "continued after budget stop");
+                    break;
+                }
             }
-            require(saved != null && answer != null && edge == (cut != Cut.COMPLETE), "missing " + cut + " boundary");
+            require(saved != null && answer != null, "missing " + cut + " boundary");
             var result = answer.plan();
             require(!answer.coverage().complete() && !w.originalProofComplete(), "promoted a support proof");
             boolean funded = cut == Cut.FUNDED || cut == Cut.COMPLETE;
             require(result.feasible() == funded, "premature upgrade or lost funded result " + cut);
-            if (!funded) sameWord(result, saved, stock);
+            if (!funded) sameWord(result, saved.plan(), stock);
             else replay(result, stock, "T", 2);
             tracker.restricted();
             sameWord(tracker.previous.plan(), result, stock);
-            if (funded) require(tracker.previous.revision() > frozen.revision(), "no revision for funded upgrade");
-            frozen.unchanged();
-            sameWord(frozen.plan(), saved, stock);
-            System.out.println("OK promotion " + cut + " preserve=" + preserve + " " + result.result()
-                    + " " + result.missingExact());
+            var verdict = CapturedProof.verify(w.certificate(1_000_000, 16 * MIB), 1_000_000, 16 * MIB);
+            require(verdict.coverage() == CountProof.Verdict.VERIFIED &&
+                    (!funded || verdict.execution() == CountProof.Verdict.VERIFIED), "wrong owner " + verdict);
         } finally {
             clean(b);
             tracker.stable();
         }
-        frozen.unchanged();
-        sameWord(frozen.plan(), saved, stock);
+        saved.unchanged();
+        replay(saved.plan(), stock, "T", 2);
+        return prior;
     }
 
-    public static void main(String[] args) throws Exception {
-        for (boolean preserve : List.of(false, true)) for (var cut : Cut.values())
-            if (preserve || cut != Cut.WAITING_FOR_STARTUP) run(cut, preserve);
+    private static void downstream(boolean preserve) {
+        var stock = Map.of("A", 1L, "D", 1L, "T", 2L);
+        var b = budget(4_000_000);
+        try (var work = new CapturedCatalog<>(turnover(true)).begin("out", 2, stock, preserve, true, b)
+                .conditionalPreviews(true)) {
+            while (!work.step()) {}
+            var plan = work.result().plan();
+            require(plan.feasible(), "reused intermediate offered paid output");
+            replay(plan, stock, "out", 2);
+        } finally { clean(b); }
+    }
+
+    public static void main(String[] args) {
+        for (boolean preserve : List.of(false, true)) {
+            downstream(preserve);
+            var edge = run(Cut.COMPLETE, preserve, -1);
+            require(edge > 0, "no promotion");
+            run(Cut.SAVED, preserve, edge);
+            if (preserve) run(Cut.BEFORE_UPGRADE, true, edge);
+            run(Cut.FUNDED, preserve, edge);
+            run(Cut.CANCEL, preserve, edge);
+        }
     }
 }

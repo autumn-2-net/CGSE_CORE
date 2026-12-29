@@ -50,7 +50,7 @@ public final class ApiSymbolicReceiptTest {
         var reusable=new Input<>(1,List.of(new Candidate<>(new Amount<>("D",1),null,true,false)));
         boolean direct=mode.endsWith("Direct");
         long amount=saved ? 2L : 1L;
-        var catalog=new CapturedCatalog<>(saved ? CapturedSavedBillHandoffTest.turnover(false) : direct ? List.of(row("P",slot("A","B"),reusable),row("Q",slot("Z","Y"))) :
+        var catalog=new CapturedCatalog<>(saved ? AnytimeCaptureChecks.turnover(false) : direct ? List.of(row("P",slot("A","B"),reusable),row("Q",slot("Z","Y"))) :
                 List.of(row("P",slot("A","B"))));
         Map<String,Long> stock=saved ? Map.of("A",1L,"D",1L,"T",2L) : direct ? Map.of("A",1L,"D",1L) : bill ? Map.of() : Map.of("B",1L);
         try {
