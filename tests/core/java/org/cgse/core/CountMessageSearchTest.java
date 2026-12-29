@@ -91,6 +91,31 @@ public final class CountMessageSearchTest {
         check(budget.reservedBytes() == 0, "Admission refusal leaked");
     }
 
+    private static void fixedFaces() throws Exception {
+        for (int sign : new int[]{1, -1}) {
+            var fixed = BigInteger.ONE.shiftLeft(170).multiply(BigInteger.valueOf(sign));
+            var low = new BigInteger[]{fixed, BigInteger.ZERO, BigInteger.ZERO};
+            var high = new BigInteger[]{fixed, BigInteger.valueOf(4), BigInteger.valueOf(3)};
+            // Different coefficients on a fixed column. Only after
+            // substitution and flooring do these imply 3*x + 5*y = 11.
+            var rows = new ArrayList<ExactLinearProgram.Constraint>();
+            rows.add(new ExactLinearProgram.Constraint(Map.of(0, BigInteger.TWO, 1, BigInteger.valueOf(6),
+                    2, BigInteger.TEN), fixed.shiftLeft(1).add(BigInteger.valueOf(23))));
+            rows.add(new ExactLinearProgram.Constraint(Map.of(0, BigInteger.ONE, 1, BigInteger.valueOf(-9),
+                    2, BigInteger.valueOf(-15)), fixed.subtract(BigInteger.valueOf(31))));
+            rows.add(new ExactLinearProgram.Constraint(Map.of(0, BigInteger.ONE), fixed));
+            check(Arrays.equals(solve(new Model(rows, low, high), 1, true),
+                    new BigInteger[]{fixed, BigInteger.TWO, BigInteger.ONE}), "Fixed offset lost the equality");
+            // Remove the pure bound before letting the formerly fixed
+            // column vary. These two inequalities are no longer a pair.
+            var wider = low.clone();
+            wider[0] = fixed.subtract(BigInteger.ONE);
+            refused(new Model(rows.subList(0, 2), wider, high));
+            rows.add(new ExactLinearProgram.Constraint(Map.of(0, BigInteger.ONE), fixed.subtract(BigInteger.ONE)));
+            refused(new Model(rows, low, high));
+        }
+    }
+
     private static void limits() throws Exception {
         Model m = model(0, false);
         var hi = m.high.clone(); hi[0] = m.low[0].add(BigInteger.valueOf(32)); refused(new Model(m.rows, m.low, hi));
@@ -380,6 +405,7 @@ public final class CountMessageSearchTest {
         long small = firstFit(m.rows, m.low, m.high) + 256;
         check(Arrays.equals(solve(m, 1, true, small), solve(m, 32768, false, small)), "Decimation changed with handoff/slices");
         check(Arrays.equals(solve(m, 1, true), solve(m, 32768, false)), "Joint rounding changed with handoff/slices");
+        fixedFaces();
         limits();
         infeasibleIsOnlyNoWitness();
         inconsistentTriangle((1L << 20) + (28L << 10));

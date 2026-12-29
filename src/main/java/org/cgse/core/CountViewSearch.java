@@ -392,6 +392,12 @@ final class CountViewSearch implements AutoCloseable {
         var search = new Search(view, engine);
         search.specialist = frontier;
         searches.add(search);
+        // A priced face is already evidence of coupling. Finite row
+        // support can compete with face elimination on the same box
+        // before reduction. A successful offer keeps its one family
+        // ticket when normalized and substituted views arrive.
+        if (engine == Engine.TIGHT_FACE && shape.messageRows() && budget.proofJournal() == null)
+            tryEquality(view, Engine.EQUALITY_MESSAGE);
         return true;
     }
 

@@ -226,21 +226,32 @@ final class CountMessageSearch implements CountContinuation {
         boolean weighted = false, equality = false;
         for (var row : original) {
             budget.check();
-            if (row.terms().isEmpty()) {
-                if (row.upper().signum() < 0) return false;
-                continue;
-            }
+            // Opposite faces need not look opposite until known terms
+            // have been paid. Pair them in the free coordinates, keeping
+            // the original box and rows for candidate verification.
+            var limit = row.upper();
+            Map<Integer, BigInteger> residual = null;
             BigInteger divisor = BigInteger.ZERO;
             for (var t : row.terms().entrySet()) {
                 budget.check();
                 if (t.getKey() < 0 || t.getKey() >= lower.length || t.getValue().signum() == 0) return false;
                 budget.operation(PlanningBudget.Operation.INTEGER, t.getValue().bitLength());
                 weighted |= t.getValue().abs().compareTo(BigInteger.ONE) > 0;
-                divisor = divisor.gcd(t.getValue());
+                int i = t.getKey();
+                if (widths[i] == 0) {
+                    if (residual == null) residual = new LinkedHashMap<>(row.terms());
+                    residual.remove(i);
+                    budget.operation(PlanningBudget.Operation.INTEGER,
+                            Math.max(lower[i].bitLength(), limit.bitLength()));
+                    limit = limit.subtract(t.getValue().multiply(lower[i]));
+                } else divisor = divisor.gcd(t.getValue());
             }
             budget.charge(row.terms().size());
-            var terms = row.terms();
-            var limit = row.upper();
+            var terms = residual == null ? row.terms() : residual;
+            if (terms.isEmpty()) {
+                if (limit.signum() < 0) return false;
+                continue;
+            }
             if (!divisor.equals(BigInteger.ONE)) {
                 var reduced = new LinkedHashMap<Integer, BigInteger>();
                 for (var t : terms.entrySet()) reduced.put(t.getKey(), t.getValue().divide(divisor));
@@ -250,7 +261,7 @@ final class CountMessageSearch implements CountContinuation {
             }
             bounds.merge(terms, limit, BigInteger::min);
             // Decline a pure inequality view before allocating any bitsets.
-            if (!equality && terms.size() >= 2)
+            if (!equality)
                 equality = limit.negate().equals(bounds.get(opposite(terms)));
         }
         if (!weighted || !equality) return false;
@@ -394,13 +405,26 @@ final class CountMessageSearch implements CountContinuation {
     private void propagate() {
         if (cursor == factors.length) {
             cursor = 0;
-            if (changed) { changed = false; return; }
-            beginCollect(false); return;
+            if (determined()) propose(false);
+            else if (changed) changed = false;
+            else beginCollect(false);
+            return;
         }
         Factor f = factors[cursor++];
         int result = f.paths.filter(masks, scratch, budget);
         if (result < 0) reject();
         else if (result > 0) changed = true;
+    }
+
+    // Exact supports can determine the point before the first
+    // numerical sweep. Even a relaxed row must still pass verify().
+    private boolean determined() {
+        for (int i = 0; i < masks.length; i++) {
+            budget.check();
+            if (Integer.bitCount(masks[i]) != 1) return false;
+            values[i] = Integer.numberOfTrailingZeros(masks[i]);
+        }
+        return true;
     }
 
     private void beginCollect(boolean after) {
