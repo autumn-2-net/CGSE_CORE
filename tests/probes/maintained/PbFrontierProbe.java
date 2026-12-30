@@ -5,7 +5,6 @@ package org.cgse.core;
 
 import java.math.BigInteger;
 import java.util.*;
-import java.lang.reflect.*;
 
 public class PbFrontierProbe {
     static long checks;
@@ -28,6 +27,13 @@ public class PbFrontierProbe {
                 return false;
         }
         return true;
+    }
+    static boolean feasible(List<ExactLinearProgram.Constraint> rows, BigInteger[] lo, BigInteger[] hi,
+                            BigInteger[] point) {
+        if (point.length != lo.length) return false;
+        for (int i = 0; i < lo.length; i++)
+            if (point[i].compareTo(lo[i]) < 0 || point[i].compareTo(hi[i]) > 0) return false;
+        return holds(rows, point);
     }
     static boolean oracle(List<ExactLinearProgram.Constraint> rows, BigInteger[] lo, BigInteger[] hi) {
         for (int mask = 0; mask < (1 << lo.length); mask++) {
@@ -78,7 +84,7 @@ public class PbFrontierProbe {
             before.proofJournal(oldJournal);
             after.proofJournal(journal);
             try (var old = new BaselineCountCdcl(rows, lo, hi, before, 8_000_000);
-                    var now = new CountCdcl(rows, lo, hi, after, 8_000_000)) {
+                    var now = new CountCdcl(rows, lo, hi, after)) {
                 while (!old.step()) {
                 }
                 while (!now.step()) {
@@ -86,13 +92,13 @@ public class PbFrontierProbe {
                 BigInteger[] a = old.counts(), b = now.counts();
                 ok((a == null) == (b == null), "existence changed");
                 if (a != null)
-                    ok(holds(rows, a), "baseline witness violates original");
+                    ok(feasible(rows, lo, hi, a), "baseline witness violates original");
                 ok(old.infeasible() == now.infeasible(), "status changed");
                 ok((b != null) == possible, "oracle SAT mismatch");
                 ok(now.infeasible() == !possible, "oracle UNSAT mismatch");
                 if (b != null) {
                     sat++;
-                    ok(holds(rows, b), "witness violates original");
+                    ok(feasible(rows, lo, hi, b), "witness violates original");
                 } else
                     unsat++;
                 // Every learned no-good must exclude only infeasible points, whatever the branch order.
@@ -107,6 +113,7 @@ public class PbFrontierProbe {
                     }
                 }
             }
+            ok(!oldJournal.truncated() && !journal.truncated(), "random model journal incomplete");
             for (var p : oldJournal.entries())
                 ok(CountProof.verify(p, 8_000_000) == CountProof.Verdict.VERIFIED, "invalid baseline clause");
             for (var p : oldJournal.derivations())
@@ -127,93 +134,96 @@ public class PbFrontierProbe {
         System.out.println("random={\"cases\":4000,\"sat\":" + sat + ",\"unsat\":" + unsat + ",\"proofs\":" + proofs
                 + ",\"weighted\":" + weighted + ",\"beforeWork\":" + oldWork + ",\"afterWork\":" + newWork + "}");
     }
-    static class Harness implements AutoCloseable {
-        final Object solver;
-        final PlanningBudget budget;
-        final Field values, trail, level;
-        final Method compile, assign, propagate, backtrack, reason;
-        final Object row;
-        Harness(boolean baseline, int n) throws Exception {
-            budget = budget();
-            Class<?> type = baseline ? BaselineCountCdcl.class : CountCdcl.class;
-            BigInteger[] lo = new BigInteger[n], hi = new BigInteger[n];
+    // In the historical weighted row all heavy columns must be zero. Fixing
+    // a prefix of the light columns to one leaves a full box on the suffix.
+    // Intersect each forbidden conjunction with that box to check its reason.
+    private static void checkClause(CountConflict conflict, int n, int prefix) {
+        var low = new BigInteger[n];
+        var high = new BigInteger[n];
+        for (int i = 0; i < n; i++) {
+            low[i] = z(i >= n / 2 && i < n / 2 + prefix ? 1 : 0);
+            high[i] = z(i >= n / 2 ? 1 : 0);
+        }
+        for (var bound : conflict.assumptions()) {
+            ok(bound.terms().size() == 1, "expected endpoint literal");
+            var literal = bound.terms().entrySet().iterator().next();
+            ok(literal.getValue().abs().equals(z(1)), "non-unit literal");
+            int id = literal.getKey();
+            if (literal.getValue().signum() > 0) high[id] = high[id].min(bound.upper());
+            else low[id] = low[id].max(bound.upper().negate());
+            if (low[id].compareTo(high[id]) > 0) return;
+        }
+        throw new AssertionError("learned clause excludes feasible prefix extension");
+    }
+
+    private static List<ExactLinearProgram.Constraint> prefixRows(int n, int prefix) {
+        var terms = new LinkedHashMap<Integer, BigInteger>();
+        for (int i = 0; i < n; i++) terms.put(i, z(i < n / 2 ? 10000 : 1));
+        var rows = new ArrayList<ExactLinearProgram.Constraint>();
+        rows.add(new ExactLinearProgram.Constraint(terms, z(n / 2)));
+        for (int i = 0; i < prefix; i++) {
+            int light = n / 2 + i;
+            int next = n / 2 + (i + 1) % (n / 2);
+            // Either value of the next column implies light=1. A trial at
+            // light=0 needs both implications to discover the contradiction.
+            rows.add(new ExactLinearProgram.Constraint(Map.of(light, z(-1), next, z(1)), z(0)));
+            rows.add(new ExactLinearProgram.Constraint(Map.of(light, z(-1), next, z(-1)), z(-1)));
+            // Pair with heavy columns (already zero) to supply competing
+            // polarity hints without restricting any valid assignment.
+            for (int j = 0; j < 3; j++)
+                rows.add(new ExactLinearProgram.Constraint(Map.of(light, z(1), (i + j) % (n / 2), z(1)), z(1)));
+        }
+        return rows;
+    }
+
+    static void incremental() {
+        long oldWork = 0, newWork = 0, checkedClauses = 0;
+        for (int n : new int[]{64, 128, 256}) {
+            var lo = new BigInteger[n];
+            var hi = new BigInteger[n];
             Arrays.fill(lo, z(0));
             Arrays.fill(hi, z(1));
-            Map<Integer, BigInteger> terms = new LinkedHashMap<>();
-            for (int i = 0; i < n; i++) terms.put(i, z(i < n / 2 ? 10000 : 1));
-            var input = new ExactLinearProgram.Constraint(terms, z(n / 2));
-            var constructor = type.getDeclaredConstructor(
-                    List.class, BigInteger[].class, BigInteger[].class, PlanningBudget.class, long.class);
-            constructor.setAccessible(true);
-            solver = constructor.newInstance(List.of(input), lo, hi, budget, 8_000_000L);
-            compile = type.getDeclaredMethod("compile", ExactLinearProgram.Constraint.class, int.class);
-            compile.setAccessible(true);
-            compile.invoke(solver, input, 0);
-            Field rows = type.getDeclaredField("rows");
-            rows.setAccessible(true);
-            row = ((List<?>) rows.get(solver)).get(0);
-            assign = type.getDeclaredMethod("assign", int.class, int[].class);
-            assign.setAccessible(true);
-            propagate = type.getDeclaredMethod("propagate", row.getClass());
-            propagate.setAccessible(true);
-            backtrack = type.getDeclaredMethod("backtrack", int.class);
-            backtrack.setAccessible(true);
-            reason = type.getDeclaredMethod("reason", int.class);
-            reason.setAccessible(true);
-            values = type.getDeclaredField("values");
-            values.setAccessible(true);
-            trail = type.getDeclaredField("trail");
-            trail.setAccessible(true);
-            level = type.getDeclaredField("level");
-            level.setAccessible(true);
-            propagate.invoke(solver, row);
-        }
-        void point(int variable) throws Exception {
-            level.setInt(solver, 1);
-            assign.invoke(solver, 2 * variable + 1, null);
-            propagate.invoke(solver, row);
-        }
-        void undo() throws Exception {
-            backtrack.invoke(solver, 0);
-            propagate.invoke(solver, row);
-        }
-        @Override
-        public void close() throws Exception {
-            ((AutoCloseable) solver).close();
-            ok(budget.reservedBytes() == 0, "harness leak");
-        }
-    }
-    static void incremental() throws Exception {
-        long oldWork = 0, newWork = 0;
-        for (int n : new int[] {64, 128, 256})
-            try (var before = new Harness(true, n); var after = new Harness(false, n)) {
-                for (int round = 0; round < 32; round++) {
-                    int steps = n / 2 - (round % 11);
-                    for (int k = n / 2; k < n / 2 + steps; k++) {
-                        before.point(k);
-                        after.point(k);
-                        ok(Arrays.equals((int[]) before.values.get(before.solver),
-                                   (int[]) after.values.get(after.solver)),
-                                "incremental assignments mismatch");
-                        ok(before.trail.get(before.solver).equals(after.trail.get(after.solver)),
-                                "incremental trail mismatch");
+            for (int round = 0; round < 32; round++) {
+                int prefix = n / 2 - round % 11;
+                var rows = prefixRows(n, prefix);
+                var before = budget();
+                var after = budget();
+                var oldJournal = new CountProof.Journal(32L << 20);
+                var journal = new CountProof.Journal(32L << 20);
+                before.proofJournal(oldJournal);
+                after.proofJournal(journal);
+                try (var old = new BaselineCountCdcl(rows, lo, hi, before, 8_000_000);
+                     var now = new CountCdcl(rows, lo, hi, after)) {
+                    while (!old.step()) {}
+                    while (!now.step()) {}
+                    ok(!old.infeasible() && !now.infeasible(), "prefix rejected");
+                    ok(old.counts() != null && now.counts() != null, "lost prefix witness");
+                    for (var point : List.of(old.counts(), now.counts())) {
+                        ok(feasible(rows, lo, hi, point), "invalid weighted solution");
+                        for (int i = 0; i < n / 2; i++) ok(point[i].equals(z(0)), "heavy column escaped");
+                        for (int i = n / 2; i < n / 2 + prefix; i++) ok(point[i].equals(z(1)), "lost prefix");
                     }
-                    for (int k = 0; k < n; k++)
-                        ok(Arrays.equals((int[]) before.reason.invoke(before.solver, k),
-                                   (int[]) after.reason.invoke(after.solver, k)),
-                                "lazy reason changed");
-                    before.undo();
-                    after.undo();
-                    ok(Arrays.equals(
-                               (int[]) before.values.get(before.solver), (int[]) after.values.get(after.solver)),
-                            "undo lost propagation");
+                    for (var conflict : now.learnedConflicts()) {
+                        checkClause(conflict, n, prefix);
+                        checkedClauses++;
+                    }
                 }
-                oldWork += before.budget.nodes();
-                newWork += after.budget.nodes();
+                for (var log : List.of(oldJournal, journal)) {
+                    ok(!log.truncated(), "weighted journal incomplete");
+                    for (var p : log.entries())
+                        ok(CountProof.verify(p, 8_000_000) == CountProof.Verdict.VERIFIED, "prefix clause proof");
+                    for (var p : log.derivations())
+                        ok(CountProof.verify(p, 8_000_000) == CountProof.Verdict.VERIFIED, "prefix PB proof");
+                }
+                ok(before.reservedBytes() == 0 && after.reservedBytes() == 0, "prefix leak");
+                oldWork += before.nodes();
+                newWork += after.nodes();
             }
-        System.out.println("incremental={\"beforeWork\":" + oldWork + ",\"afterWork\":" + newWork + "}");
+        }
+        System.out.printf("prefixes=96 clauses=%d beforeWork=%d afterWork=%d%n", checkedClauses, oldWork, newWork);
     }
-    public static void main(String[] args) throws Exception {
+
+    public static void main(String[] args) {
         incremental();
         randomModels();
         System.out.println("PASS checks=" + checks);
