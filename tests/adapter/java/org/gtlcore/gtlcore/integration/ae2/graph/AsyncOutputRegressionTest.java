@@ -28,21 +28,28 @@ public final class AsyncOutputRegressionTest {
         var ref = new WeakReference<>(accumulator);
         var pending = new ConcurrentLinkedQueue<Object2LongOpenHashMap<AEKey>>();
         var requested = new AtomicBoolean();
-        var executorMethod = AEWriteService.class.getDeclaredMethod("executor");
-        executorMethod.setAccessible(true);
-        var executor = (ThreadPoolExecutor) executorMethod.invoke(service);
+        // A stalled drain on another machine occupies the writer. Saving this
+        // machine must not wait for it, even with a flush timeout of zero.
+        var other = new AEAccumulator();
+        var marker = AEItemKey.of(Items.PAPER);
+        other.add(marker, 1);
         var entered = new CountDownLatch(1);
         var release = new CountDownLatch(1);
-        executor.execute(() -> {
-            entered.countDown();
-            try {
-                release.await(10, TimeUnit.SECONDS);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
+        var delayed = new ConcurrentLinkedQueue<Object2LongOpenHashMap<AEKey>>() {
+            @Override public boolean add(Object2LongOpenHashMap<AEKey> batch) {
+                entered.countDown();
+                try {
+                    if (!release.await(10, TimeUnit.SECONDS)) return false;
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return false;
+                }
+                return super.add(batch);
             }
-        });
-        check(entered.await(5, TimeUnit.SECONDS), "Fixture could not block writer");
+        };
         try {
+            service.prepareDrainedData(new WeakReference<>(other), delayed, new AtomicBoolean(true));
+            check(entered.await(5, TimeUnit.SECONDS), "Fixture could not block writer");
             var product = Items.DIAMOND.getDefaultInstance();
             product.setCount(37);
             var tag = new CompoundTag();
@@ -54,6 +61,7 @@ public final class AsyncOutputRegressionTest {
             service.submitIngredientLeft(ref, left);
             left.clear();
             input.getItems()[0].setCount(1);
+            requested.set(true);
             service.prepareDrainedData(ref, pending, requested);
             check(service.flushBlocking(ref, pending, requested, 0), "Save still depends on writer progress");
             check(total(pending, key) == 37, "Accepted item quantity/NBT omitted or resampled");
@@ -65,11 +73,14 @@ public final class AsyncOutputRegressionTest {
             service.flushBlocking(ref, pending, requested, 0);
             check(total(pending, AEFluidKey.of(Fluids.WATER, fluidTag)) == 3_000_000_000L, "Fluid NBT or long quantity lost");
             check(total(pending, AEFluidKey.of(Fluids.WATER)) == 0, "Tagged fluid converted to untagged fluid");
+            check(requested.get() && delayed.isEmpty(), "Flush waited for or retired a queued drain");
             pending.clear();
         } finally {
             release.countDown();
+            service.close();
+            java.lang.ref.Reference.reachabilityFence(other);
         }
-        service.close();
+        check(!requested.get() && total(delayed, marker) == 1, "The queued drains failed to settle on shutdown");
         check(total(pending, AEItemKey.of(Items.DIAMOND)) == 0 && pending.isEmpty(), "Delayed drain duplicated saved material");
 
         // Concurrent producers, drain callbacks and saves must account for every unit exactly once.

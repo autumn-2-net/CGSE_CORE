@@ -151,7 +151,7 @@ public final class GraphAeIntegrationTest {
         ItemStack encoded = new ItemStack(Items.PAPER);
         encoded.setTag(patternTag);
         IPatternDetails actualPattern = new AEProcessingPattern(AEItemKey.of(encoded));
-        GraphFallbackIntegrationTest.run(input, output, actualPattern);
+        GraphFallbackIntegrationTest.run(input, output);
         GraphBudgetConfigTest.run(input, output);
         GraphPlanReuseIntegrationTest.run(input, output);
         GraphConfirmationResumeTest.run(output);

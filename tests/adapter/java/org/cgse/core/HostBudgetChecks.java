@@ -18,6 +18,22 @@ public final class HostBudgetChecks {
         rejected(budget::check, "search_work", search);
     }
 
+    public static void refuseSearch(PlanningBudget budget) {
+        try {
+            budget.charge(budget.remainingWork() + 1);
+            throw new AssertionError("Primary account did not refuse search");
+        } catch (PlanningBudget.Exhausted stop) {
+            if (stop.limit() != PlanningBudget.Limit.SEARCH_LIMIT || !budget.workRejected())
+                throw new AssertionError("Wrong primary limit", stop);
+        }
+    }
+
+    public static void assertLimits(PlanningBudget budget, long search, long compilation, long memory) {
+        if (budget.metrics().workLimitPerAccount() != search || budget.memoryLimitBytes() != memory ||
+                budget.remainingCompilationWork() + budget.compilationWork() != compilation)
+            throw new AssertionError("Recovery changed the configured work or memory limits");
+    }
+
     private static void rejected(Runnable action, String name, long limit) {
         try {
             action.run();

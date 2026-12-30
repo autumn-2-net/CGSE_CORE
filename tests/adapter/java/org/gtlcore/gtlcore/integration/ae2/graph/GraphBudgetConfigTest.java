@@ -2,27 +2,19 @@ package org.gtlcore.gtlcore.integration.ae2.graph;
 
 import org.gtlcore.gtlcore.config.ConfigHolder;
 import org.cgse.core.*;
-import appeng.api.networking.crafting.CalculationStrategy;
 import appeng.api.networking.crafting.ICraftingPlan;
 import appeng.api.stacks.AEKey;
-import appeng.api.stacks.AEItemKey;
-import appeng.api.stacks.GenericStack;
-import appeng.crafting.pattern.AEProcessingPattern;
-import net.minecraft.nbt.CompoundTag;
-import net.minecraft.nbt.ListTag;
-import net.minecraft.world.item.Items;
 import dev.toma.configuration.config.format.ConfigFormats;
 import dev.toma.configuration.config.format.YamlFormat;
 
-import java.lang.reflect.InvocationTargetException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
+
+import static org.gtlcore.gtlcore.config.ConfigMigrationChecks.migrate;
 
 /** Current nested YAML, legacy category migration and the actual host request budget wiring. */
 final class GraphBudgetConfigTest {
@@ -41,15 +33,6 @@ final class GraphBudgetConfigTest {
             routedFallback(input, output, 10_000);
             System.out.println("Graph budget configuration: YAML migration/priority/defaults/ranges, independent accounts, INT_MAX parallel expansion and routed fallback passed");
         } finally { ConfigHolder.INSTANCE = previous; }
-    }
-
-    private static String migrate(String yaml) throws Exception {
-        var type = Class.forName("org.gtlcore.gtlcore.config.ConfigCategoryMigration");
-        var method = type.getDeclaredMethod("migrateContent", String.class);
-        method.setAccessible(true);
-        String migrated = (String) method.invoke(null, yaml);
-        check(migrated.equals(method.invoke(null, migrated)), "Configuration migration is not idempotent");
-        return migrated;
     }
 
     private static ConfigHolder load(String name, String yaml) throws Exception {
@@ -93,9 +76,9 @@ final class GraphBudgetConfigTest {
                 "Advanced opt-out must leave short templates enabled");
         check(mixed.ae.ae2GraphIntelligentScheduling, "Existing YAML did not enable intelligent scheduling by default");
         check(mixed.ae.ae2JitGraph && mixed.ae.ae2JitGraphTemplates,
-                "Existing YAML did not receive the NEXT defaults");
+                "Existing YAML did not receive the JIT defaults");
         check(mixed.interaction.ae2CgseNextProgressMs == 500 && mixed.interaction.ae2CgseNextRateDelayMs == 500,
-                "NEXT progress defaults changed");
+                "Progress display defaults changed");
         var sync = load("sync-jit", migrate("ae2JitGraphTemplates: false\n"));
         check(sync.ae.ae2JitGraph && !sync.ae.ae2JitGraphTemplates,
                 "Migrating the flat template opt-out must keep synchronous JIT enabled");
@@ -104,7 +87,7 @@ final class GraphBudgetConfigTest {
                 "The template opt-out did not survive a YAML round trip");
         var nested = load("nested-sync", migrate("ae2JitGraphTemplates: true\nae:\n  ae2JitGraphTemplates: false\n"));
         check(!nested.ae.ae2JitGraphTemplates, "A flat value overrode the explicit AE template opt-out");
-        var executorOff = load("next-only", migrate("ae2JitGraph: false\n"));
+        var executorOff = load("executor-off", migrate("ae2JitGraph: false\n"));
         check(!executorOff.ae.ae2JitGraph, "Cannot disable only the executor");
         retiredPlannerSettings();
         check(mixed.ae.ae2GraphPlannerMaxSteps == 91000 && mixed.ae.ae2GraphPlannerThreads == 3 &&
@@ -246,81 +229,46 @@ final class GraphBudgetConfigTest {
         finally { budget.closeMemory(); }
     }
 
-    @SuppressWarnings("unchecked")
     private static void routedFallback(AEKey input, AEKey output, int fallbackWork) throws Exception {
         ConfigHolder.INSTANCE = new ConfigHolder();
         ConfigHolder.INSTANCE.diagnostics.ae2GraphDiagnosticLogging = false;
         ConfigHolder.INSTANCE.ae.ae2JitGraph = fallbackWork == 1;
-        ConfigHolder.INSTANCE.ae.ae2GraphFallbackTimeoutMs = 0;
+        ConfigHolder.INSTANCE.ae.ae2GraphFallbackTimeoutMs = 1;
         ConfigHolder.INSTANCE.ae.ae2GraphFallbackMaxSteps = fallbackWork;
-        var tag = new CompoundTag(); var inputs = new ListTag(); var outputs = new ListTag();
-        inputs.add(GenericStack.writeTag(new GenericStack(input, 1)));
-        outputs.add(GenericStack.writeTag(new GenericStack(output, 1)));
-        tag.put("in", inputs); tag.put("out", outputs);
-        var binding = new AEProcessingPattern(AEItemKey.of(Items.PAPER, tag));
+        var binding = RoutedRequest.pattern(input, 1, output, 1);
         long configuredWork = 10_000;
-        var budget = new PlanningBudget(0, configuredWork, configuredWork, 8192, 64L << 20, () -> false, System::nanoTime);
-        var recipe = new GraphRecipe<AEKey>("make", "binding", List.of(new GraphRecipe.Slot<>(input, 1)), Map.of(output, 1L));
-        var catalog = new CapturedPatternCatalog(List.of(), 1);
-        var prepared = CapturedPatternCatalog.class.getDeclaredField("prepared"); prepared.setAccessible(true);
-        prepared.set(catalog, new CapturedPatternCatalog.Prepared(new GraphCompiler<>(List.of(recipe)), Map.of("binding", binding), null));
-        var structure = new GtlPatternCatalog.Structure(catalog, Set.of(input, output), Set.of(), Set.of(), false, Map.of(), 0);
-        var snapshot = new GtlPatternCatalog.Snapshot(structure, Map.of(input, 2L), Set.of(), 0, false);
-        var type = Class.forName(CraftingEngineRouter.class.getName() + "$RequestWork");
-        var constructor = type.getDeclaredConstructors()[0]; constructor.setAccessible(true);
-        var work = (PlanningScheduler.Work<ICraftingPlan>) constructor.newInstance(null,
-                CompletableFuture.completedFuture(snapshot), output, 1L, CalculationStrategy.REPORT_MISSING_ITEMS,
-                budget, null, true, new GraphPlanningRequest(budget), null);
-        // Retired per-fallback settings cannot alter either primary configuration.
-        ConfigHolder.INSTANCE.ae.ae2GraphFallbackMaxSteps = fallbackWork == 1 ? 10_000 : 1;
-        ConfigHolder.INSTANCE.ae.ae2JitGraph = fallbackWork != 1;
+        var clock = new AtomicLong();
+        var memory = new PlanningMemory(64L << 20);
+        var budget = new PlanningBudget(0, configuredWork, configuredWork, 8192, 64L << 20, () -> false, clock::get)
+                .memory(memory);
+        var capture = RoutedRequest.capture(binding, Map.of(input, 2L), false, budget);
+        long captured = budget.reservedBytes();
         var armed = new java.util.concurrent.atomic.AtomicBoolean();
         var fresh = new java.util.concurrent.atomic.AtomicReference<PlanningBudget>();
         var retiredWork = new java.util.concurrent.atomic.AtomicLong(-1);
-        var observing = new PlanningScheduler.Work<ICraftingPlan>() {
-            public boolean advance(PlanningScheduler.Slice slice) {
-                try {
-                    var field = type.getDeclaredField("planning"); field.setAccessible(true);
-                    var planning = (RequestPlanningWork<?>) field.get(work);
-                    if (planning != null && armed.compareAndSet(false, true)) {
-                        // Exhaust only after real host preparation. Enter the
-                        // same advance before yielding so the inner coordinator
-                        // owns the handoff, rather than a synchronous limited().
-                        var method = PlanningBudget.class.getDeclaredMethod("charge", long.class); method.setAccessible(true);
-                        try { method.invoke(budget, configuredWork + 1); throw new AssertionError("Parent account was not exhausted"); }
-                        catch (InvocationTargetException expected) {
-                            check(expected.getCause() instanceof PlanningBudget.Exhausted exhausted &&
-                                    exhausted.limit() == PlanningBudget.Limit.SEARCH_LIMIT, "Wrong primary limit");
-                        }
-                    }
-                    boolean done = work.advance(slice);
-                    var active = work.activeBudget();
-                    if (active != null && active != budget && fresh.compareAndSet(null, active)) {
-                        check(armed.get() && active.searchWork() < configuredWork, "Recovery inherited spent work");
-                        var maximum = PlanningBudget.class.getDeclaredField("maxNodes"); maximum.setAccessible(true);
-                        var bytes = PlanningBudget.class.getDeclaredField("maxBytes"); bytes.setAccessible(true);
-                        check(maximum.getLong(active) == configuredWork && maximum.getLong(budget) == configuredWork,
-                                "Recovery changed the configured primary work cap");
-                        check(bytes.getLong(active) == bytes.getLong(budget), "Recovery changed configured memory");
-                        var compilation = PlanningBudget.class.getDeclaredField("maxCompilationNodes"); compilation.setAccessible(true);
-                        var timeout = PlanningBudget.class.getDeclaredField("timeoutNanos"); timeout.setAccessible(true);
-                        check(compilation.getLong(active) == compilation.getLong(budget) && timeout.getLong(active) == timeout.getLong(budget),
-                                "Recovery changed configured compilation or time cap");
-                        retiredWork.set(budget.searchWork());
-                    }
-                    return done;
-                } catch (ReflectiveOperationException failure) { throw new AssertionError(failure); }
+        var observing = new RoutedRequest(capture, output, 1, budget) {
+            @Override public boolean advance(PlanningScheduler.Slice slice) {
+                if (request.dependencies().contains(input) && armed.compareAndSet(false, true))
+                    HostBudgetChecks.refuseSearch(budget);
+                boolean done = super.advance(slice);
+                var active = activeBudget();
+                if (active != budget && fresh.compareAndSet(null, active)) {
+                    check(armed.get() && active.searchWork() < configuredWork, "Recovery inherited spent work");
+                    HostBudgetChecks.assertLimits(active, configuredWork, configuredWork, 64L << 20);
+                    // The initial timeout is disabled. A short fallback timeout must not
+                    // reappear on the new account even after several simulated minutes.
+                    active.start();
+                    clock.addAndGet(TimeUnit.MINUTES.toNanos(5));
+                    active.checkpoint();
+                    retiredWork.set(budget.searchWork());
+                }
+                return done;
             }
-            // This must delegate through the actual host wrapper: omitting its
-            // activeBudget override would resume the cancelled primary account.
-            public PlanningBudget activeBudget() { return work.activeBudget(); }
-            public CompletableFuture<?> waitingFor() { return work.waitingFor(); }
-            public ICraftingPlan result() { return work.result(); }
-            public ICraftingPlan limited(PlanningBudget.Exhausted limit) { return work.limited(limit); }
-            public void close() { work.close(); }
         };
         // Step one admission at a time. A short request can otherwise return
         // its verified word during the same advance that creates the planner.
+        ConfigHolder.INSTANCE.ae.ae2GraphFallbackMaxSteps = fallbackWork == 1 ? 10_000 : 1;
+        ConfigHolder.INSTANCE.ae.ae2JitGraph = fallbackWork != 1;
         try (var scheduler = new PlanningScheduler(1, 2, 1, 2_000_000)) {
             var result = (AeGraphPlan) scheduler.submit(observing, budget).get(10, TimeUnit.SECONDS);
             check(armed.get() && fresh.get() != null && result.fallback() && !result.simulation(),
@@ -328,14 +276,16 @@ final class GraphBudgetConfigTest {
             check(result.useJit() == (fallbackWork == 1), "An admitted request changed executor while solving");
             check(budget.searchWork() == retiredWork.get() && fresh.get().searchWork() > 0,
                     "Recovery work was charged to the retired primary account");
-            check(result.graph().amount() == 1 && result.graph().patternTimes().equals(Map.of("make", 1L)),
+            check(result.graph().amount() == 1 && result.patternTimes().size() == 1 && result.patternTimes().get(binding) == 1,
                     "Recovery changed the original request or physical binding");
             PlanVerifier.verify(result.graph());
             for (var entry : result.graph().initialExact().entrySet())
                 check(entry.getValue().compareTo(java.math.BigInteger.valueOf(entry.getKey().equals(input) ? 2L : 0L)) <= 0,
                         "Recovery spent unavailable stock");
         }
-        check(budget.reservedBytes() == 0 && fresh.get().reservedBytes() == 0, "Routed recovery leaked account ownership");
+        check(captured > 0 && budget.reservedBytes() == captured && fresh.get().reservedBytes() == 0 && memory.used() == 0,
+                "Routed recovery leaked account ownership " + budget.reservedBytes() + "/" + captured +
+                        " fallback=" + fresh.get().reservedBytes() + " global=" + memory.used());
     }
 
     private static void expectLimit(Runnable work, String detail) {
