@@ -87,6 +87,7 @@ final class CapturedFlowAllocation<K> implements AutoCloseable {
     private List<Integer> reversible = List.of();
     private CapturedFlowAllocation<K> supplied;
     private final Map<K, Integer> supplies = new LinkedHashMap<>();
+    private boolean stockedCredit;
     private final Map<K, BigInteger> gaps = new LinkedHashMap<>();
     private Map<K, BigInteger> advance = Map.of();
     private BigInteger[] provisional;
@@ -678,7 +679,7 @@ final class CapturedFlowAllocation<K> implements AutoCloseable {
                 provisional = null;
             } else if (counts == null || !reserve(96L * counts.length)) {
                 counts = null; done = true; return true;
-            } else if (!retryPreviousBill && supplying && !supplies.isEmpty()) {
+            } else if (!retryPreviousBill && supplying && chargedCredit()) {
                 if (pooledModel && restricted == null && budget.tryReserve(CreditFloor.BYTES)) {
                     memory += CreditFloor.BYTES;
                     floor = new CreditFloor();
@@ -745,6 +746,9 @@ final class CapturedFlowAllocation<K> implements AutoCloseable {
             // Credits are appended during row finalization, after guards
             // and with matching disabled. They form the entire suffix.
             else if (provisional != null) search.lowFirstRange(variables - supplies.size(), variables);
+            // Try to allocate existing raw stock before buying more. With no
+            // usable raw stock, let ordinary activity pick the purchase path.
+            else if (stockedCredit) search.preferFree(variables - supplies.size(), variables);
             if (!guards.isEmpty() && !bindingHints) {
                 int learned = 0;
                 for (var guard : guards) if (search.learn(guard)) learned++;
@@ -789,13 +793,15 @@ final class CapturedFlowAllocation<K> implements AutoCloseable {
             }
             var row = resourceRows.next(); K key = row.getKey();
             if (external.contains(key) && !key.equals(target)) return;
+            BigInteger balance = available(key);
             if (supplying && !target.equals(key) && !producers.containsKey(key)) {
                 int supply = variable();
                 if (supply < 0 || !reserve(384)) return;
                 supplies.put(key, supply);
+                stockedCredit |= balance.signum() > 0;
                 term(key, supply, BigInteger.ONE.negate());
             }
-            addRow(row.getValue(), available(key));
+            addRow(row.getValue(), balance);
         } else if (entry < 0) {
             if (pending.isEmpty()) {
                 resource(target);
@@ -1188,6 +1194,16 @@ final class CapturedFlowAllocation<K> implements AutoCloseable {
             BigInteger value = provisional[e.getValue()];
             if (value.signum() > 0) earlierCredit.put(e.getKey(), value);
         }
+    }
+
+    // A zero credit vector is already minimal. Rebuilding the same
+    // integer model cannot lower it. Startup and delivery are still due.
+    private boolean chargedCredit() {
+        for (int column : supplies.values()) {
+            budget.compilationScan();
+            if (counts[column].signum() != 0) return true;
+        }
+        return false;
     }
 
     private void minimizeCredits() {

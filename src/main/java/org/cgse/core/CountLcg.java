@@ -263,6 +263,7 @@ final class CountLcg implements AutoCloseable {
     private CountProof.Certificate differenceProof;
     private boolean lockBranching;
     private int lowFirstStart, lowFirstColumns;
+    private int zeroCursor, zeroEnd;
     private boolean flowBranching;
     private int deficitRow = -1;
     private List<Integer> zeroPreferences = List.of();
@@ -404,6 +405,15 @@ final class CountLcg implements AutoCloseable {
      * assigning substitutions. These are reversible decisions, never cuts. */
     void preferZeroOnStall(List<Integer> columns) {
         zeroPreferences = columns;
+    }
+
+    /** Probe omitting new payments once each. Positive credit remains
+     * in the ordinary search after conflict, restart or backtracking. */
+    void preferFree(int start, int end) {
+        if (complete) return;
+        if (start < 0 || end < start || end > low.length) throw new IllegalArgumentException("Invalid credit range");
+        zeroCursor = start;
+        zeroEnd = end;
     }
 
     /** Search finite prefix domains from below before applying activity or rounding hints. */
@@ -934,6 +944,18 @@ final class CountLcg implements AutoCloseable {
     // a propagating cycle must observe the same outstanding priorities as
     // a decision after a fixed point. Neither is an optimality proof.
     private boolean splitPriority() {
+        // A monotone cursor makes the initial pass linear even when every
+        // unbounded credit can be omitted. Never push a positive lower
+        // bound upwards one unit at a time.
+        while (zeroCursor < zeroEnd) {
+            charge();
+            int id = zeroCursor++;
+            if (low[id].signum() != 0 || high[id] != null && high[id].signum() == 0) continue;
+            level++;
+            decisions++;
+            tighten(new Literal(id, false, BigInteger.ZERO), null);
+            return true;
+        }
         for (int i = lowFirstStart; i < lowFirstColumns; i++) {
             charge();
             if (high[i] == null || low[i].equals(high[i])) continue;
