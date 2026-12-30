@@ -15,7 +15,7 @@ final class CountPackingSchedule {
      * spend every edit on LP rounding alone. Keep those choices free;
      * charge other changes by their one-based position in each price list.
      * This restriction guides discovery only. It cannot justify a cut. */
-    enum Radius { SINGLE, COMPANION, WIDE }
+    enum Radius { LOCAL, SINGLE, COMPANION, WIDE }
 
     record Ranked(int radius, int points, int free, boolean interlaced, boolean fold) {
         Ranked interlace() { return new Ranked(radius, points, free, true, false); }
@@ -41,14 +41,20 @@ final class CountPackingSchedule {
         final int half = Long.SIZE / 2;
         int free = (fractional + 1) / 2;
         if (!canRank(columns, fractional)) return null;
-        long limit = CountPackingCells.POINT_LIMIT;
+        // Size the first index against the competing four-edit table.
+        // Broader exchanges retain their own incremental cursors. No
+        // unvisited assignments are excluded from the original model.
+        long limit = switch (scan) {
+            case LOCAL, SINGLE -> CountPackingExchange.combinations(half, 4, 0, budget);
+            default -> CountPackingCells.POINT_LIMIT;
+        };
         // First include each singleton, then a companion at the lowest
         // paid rank, then any pair. Higher-order low ranks participate in
         // every pass. Only legal witnesses, never bounds, leave this scan.
         int maximum = switch (scan) {
             case SINGLE -> half;
             case COMPANION -> half + free + 1;
-            case WIDE -> 2 * half - 1;
+            case WIDE, LOCAL -> 2 * half - 1;
         };
         if ((1L << free) > limit) return null;
         long bytes = 64L + 8L * (maximum + 1);
@@ -69,7 +75,8 @@ final class CountPackingSchedule {
             while (radius < end && points + byCost[radius + 1] <= limit)
                 points += (int) byCost[++radius];
             budget.operations(PlanningBudget.Operation.SCAN, 0, radius + 1);
-            return radius > free ? new Ranked(radius, points, free, false, scan != Radius.WIDE) : null;
+            boolean fold = scan == Radius.SINGLE && radius == half || scan == Radius.COMPANION;
+            return radius > free ? new Ranked(radius, points, free, false, fold) : null;
         } finally {
             budget.release(bytes);
         }

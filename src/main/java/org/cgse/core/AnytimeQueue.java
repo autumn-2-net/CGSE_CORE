@@ -61,8 +61,10 @@ final class AnytimeQueue {
     synchronized Ticket select() {
         Ticket best = null;
         long other = Long.MAX_VALUE;
+        int ready = 0;
         for (Ticket t : tasks) {
             if (!t.ready || t.leased) continue;
+            ready++;
             if (best == null || t.precedes(best)) {
                 if (best != null) other = best.service;
                 best = t;
@@ -71,7 +73,7 @@ final class AnytimeQueue {
         if (best == null) return null;
         floor = Math.max(floor, best.service);
         best.leased = true;
-        best.contested = other != Long.MAX_VALUE;
+        best.peers = ready - 1;
         // Catch up to the next live peer. At equality give one observed
         // unit of service, initially a single operation. Always yield at a
         // continuation boundary, never abort a cursor to enforce fairness.
@@ -82,7 +84,8 @@ final class AnytimeQueue {
     final class Ticket {
         private final Object key;
         private long service = floor, order = sequence++, cost = 1, quantum, breadth = 1;
-        private boolean ready = true, contested, leased, active, done, progress;
+        private boolean ready = true, leased, active, done, progress;
+        private int peers;
 
         private Ticket(Object key) { this.key = key; }
 
@@ -161,7 +164,8 @@ final class AnytimeQueue {
         private final long start = budget.serviceTicks();
         private final Turn outer;
         private boolean progress, closed;
-        private long participants = 1;
+        private long participants = 1, credit;
+        private boolean focused;
 
         private Turn(Ticket ticket, long quantum, Route remote) {
             this.ticket = ticket;
@@ -174,7 +178,7 @@ final class AnytimeQueue {
                 long left = Long.compareUnsigned(elapsed, outer.quantum) >= 0 ? 0 : outer.quantum - elapsed;
                 // A sole child has no peer to yield to. Inherit the
                 // existing owner's remaining visit without restarting it.
-                this.quantum = remote == null && !ticket.contested ? left : Math.min(quantum, left);
+                this.quantum = remote == null && ticket.peers == 0 ? left : Math.min(quantum, left);
             }
         }
 
@@ -190,6 +194,11 @@ final class AnytimeQueue {
         }
 
         void progress() { progress = true; }
+
+        // A bounded setup or first probe gets a single vote across the
+        // competing path. This mark expires with the turn. It cannot
+        // extend the slice, discount another worker or fund later retries.
+        void focus() { focused = true; }
 
         @Override
         public void close() {
@@ -225,7 +234,21 @@ final class AnytimeQueue {
                 // Logarithmic weight rewards independent leaves but limits the
                 // influence of speculative fan-out. No discount to the worker's
                 // quantum, remote work, or the global budget. Round up for progress.
-                long service = 1 + (paid - 1) / (Long.SIZE - Long.numberOfLeadingZeros(participants));
+                long service;
+                if (focused) {
+                    // Offset dilution only on this path. Pass the saved
+                    // service up once, so siblings retain their full cost.
+                    // Successive ceiling divisions avoid a fan-out product.
+                    service = paid;
+                    for (var t = this; t != null && t.remote == null && service > 1; t = t.outer)
+                        service = 1 + (service - 1) / (1L + t.ticket.peers);
+                    credit = paid - service;
+                } else {
+                    long net = paid - Math.min(credit, paid - 1);
+                    service = 1 + (net - 1) / (Long.SIZE - Long.numberOfLeadingZeros(participants));
+                }
+                if (outer != null && outer.remote == null)
+                    outer.credit += Math.min(credit, Long.MAX_VALUE - outer.credit);
                 ticket.service += Math.min(service, Long.MAX_VALUE - ticket.service);
                 ticket.order = sequence++;
                 ticket.progress = progress && used > 0;

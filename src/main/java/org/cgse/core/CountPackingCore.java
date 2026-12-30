@@ -73,6 +73,7 @@ final class CountPackingCore implements CountContinuation {
             try (var turn = next.begin()) {
                 var frontier = (Frontier) next.key();
                 nodes++;
+                if (frontier.priced()) turn.focus();
                 if (frontier.step()) next.finish();
             }
             return complete = counts != null || explored;
@@ -151,6 +152,8 @@ final class CountPackingCore implements CountContinuation {
         WIDE, RELAXATION, CENTER, SLACK, DISTANT, DISTANCE
     }
 
+    boolean pricing() { return ranked == null; }
+
     private void start() {
         // Pay for substituting the LP rounding in every row once.
         int rows = matrix.length + 1 + (aggregate == null ? 0 : 1);
@@ -161,8 +164,8 @@ final class CountPackingCore implements CountContinuation {
             budget.wordOperations(columns.length, columns.length);
             for (int j = 0; j < columns.length; j++) if (seed[j]) slack[r] -= coefficient(r, j);
         }
-        // Explore the cheapest table first. Its radius covers each
-        // singleton edit once. No paid work is discarded at a yield.
+        // Start with a compact table. If its radius cannot cover all
+        // single edits, broader searches also start immediately.
         if (CountPackingSchedule.canRank(columns.length, fractional)) {
             probing = true;
             lane(Trial.PAIRS);
@@ -211,6 +214,8 @@ final class CountPackingCore implements CountContinuation {
         private long preferred;
 
         Frontier(Trial[] trials) { this.trials = trials; }
+
+        boolean priced() { return trials[current] == Trial.PAIRS || trials[current] == Trial.CENTER; }
 
         boolean step() {
             if (free == null) {
@@ -300,8 +305,7 @@ final class CountPackingCore implements CountContinuation {
             // If even singleton exchanges need more indexed states than
             // four unrestricted changes, compete with the wider lanes
             // from the start rather than waiting for this table to fill.
-            if (probing && window.points() > CountPackingExchange.combinations(size / 2, 4, 0, budget))
-                startBroad();
+            if (probing && window.radius() < size / 2) startBroad();
             if (trial == Trial.INTERLACE) window = window.interlace();
             free = Arrays.copyOf(ranked, size);
             int split = size / 2;
@@ -415,7 +419,7 @@ final class CountPackingCore implements CountContinuation {
         }
 
         private boolean centerWindow(int freedom) {
-            var window = CountPackingSchedule.ranked(size, freedom, budget);
+            var window = CountPackingSchedule.ranked(size, freedom, budget, Radius.LOCAL);
             if (window == null) return false;
             preferred = center.arrange(window, free);
             long mask = (1L << window.free()) - 1;

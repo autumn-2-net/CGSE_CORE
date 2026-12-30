@@ -16,6 +16,7 @@ public final class AnytimeQueueTest {
         for (int n : new int[]{1, 2, 3, 7, 8, 9, 15, 16, 17, 127, 128, 129, 1023, 1024, 1025, 4096, 16384})
             if (!reference.startsWith(schedule(n))) throw new AssertionError("budget changed prefix " + n);
         sharedService();
+        initialProbe();
         exclusivity();
         nested();
         donated();
@@ -26,6 +27,41 @@ public final class AnytimeQueueTest {
         }
         partition();
         cancellation();
+    }
+
+    // The initial probe must make progress under contention. It cannot
+    // buy work, keep priority after yielding, or starve a competing task.
+    private static void initialProbe() {
+        var budget = new PlanningBudget(0, 1024, () -> false);
+        var queue = new AnytimeQueue(budget);
+        var family = queue.add("setup");
+        queue.add("independent");
+        var nested = new AnytimeQueue(budget);
+        var probe = nested.add("probe");
+        nested.add("search");
+        int setups = 0, other = 0, siblings = 0, after = 0;
+        for (int i = 0; i < 256; i++) {
+            var selected = queue.select();
+            try (var parent = selected.begin()) {
+                if (selected == family) {
+                    var task = nested.select();
+                    try (var cursor = task.begin()) {
+                        if (task == probe && i < 128) {
+                            cursor.focus();
+                            setups++;
+                        } else if (i < 128) siblings++;
+                        else if (task == probe) after++;
+                        else after--;
+                        budget.charge(4);
+                    }
+                } else {
+                    if (i < 128) other++;
+                    budget.charge(4);
+                }
+            }
+        }
+        if (budget.searchWork() != 1024 || setups <= siblings || siblings == 0 || other == 0 || Math.abs(after) > 1)
+            throw new AssertionError("Lost service or retained priority " + setups + "/" + siblings + "/" + other + "/" + after);
     }
 
     private static String schedule(int limit) {
