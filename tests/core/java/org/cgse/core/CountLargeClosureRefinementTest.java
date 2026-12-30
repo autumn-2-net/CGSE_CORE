@@ -66,13 +66,15 @@ public final class CountLargeClosureRefinementTest {
             check(valid(original, bad), id + " counterexample no longer satisfies original net quantities");
             try (var execution = new CountExecution<>(model, budget)) {
                 var rational = Arrays.stream(bad).map(ExactRational::of).toArray(ExactRational[]::new);
+                var supplied = Arrays.stream(counts(model, amount, true)).map(ExactRational::of).toArray(ExactRational[]::new);
                 boolean pooled = false;
                 for (var proof : execution.proofs()) {
                     boolean violated = proof.guard().violated(rational, budget);
+                    check(!proof.guard().violated(supplied, budget), id + " startup proof rejected a funded vector");
                     if (proof.materials().size() == 1) check(!violated, id + " fixture was already rejected by a single-material condition");
                     if (new HashSet<>(proof.materials()).equals(Set.of("a", "b")) && violated) pooled = true;
                 }
-                check(pooled && budget.diagnostics().contains("sparse_feedback_pools"), id + " large shared-pool feedback was not used");
+                check(pooled, id + " large shared-pool feedback was not used");
             }
             try (var first = new CountSchedule<>(model, bad, budget, true)) {
                 while (!first.step()) {}

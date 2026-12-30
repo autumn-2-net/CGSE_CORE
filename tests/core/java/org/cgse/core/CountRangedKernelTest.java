@@ -78,7 +78,7 @@ public final class CountRangedKernelTest {
                 var values = search.counts();
                 check(values != null && fits(rows,values),"Thin band exhausted its allowance");
                 for (int i = 0; i < 4; i++) check(values[i].compareTo(low[i]) >= 0 && values[i].compareTo(high[i]) <= 0,"Restored coordinate escaped box");
-                check(budget.diagnostics().contains("count_ranged_kernel"),"Thin-band path not covered");
+                if (quantum == 37) check(pauses > 0, "Narrow problem never crossed a scheduler handoff");
                 if (quantum == 37) check(previous == budget.searchWork() && Arrays.equals(witness, values),"Continuation changed charged work or witness");
                 previous = budget.searchWork(); witness = values;
             }

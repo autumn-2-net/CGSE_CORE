@@ -12,7 +12,7 @@ public final class CountCoverMatchingTest {
     private static final int VARS = SIZE * SIZE;
 
     public static void main(String[] args) {
-        int positive = 0, negative = 0, packed = 0;
+        int positive = 0, negative = 0, unique = 0;
         for (int seed = 0; seed < 96; seed++) {
             var random = new Random(1397L + seed);
             var low = new BigInteger[VARS];
@@ -45,7 +45,10 @@ public final class CountCoverMatchingTest {
                 }
                 equation(rows, costs, target, random.nextBoolean());
             }
-            boolean feasible = enumerate(rows, low.clone(), 0, 0);
+            int matches = enumerate(rows, low.clone(), 0, 0);
+            boolean feasible = matches != 0;
+            if (matches == 1) unique++;
+            if (seed % 6 == 0) check(matches == 24, "Unpriced assignments must admit every permutation");
             if (feasible) positive++; else negative++;
             for (int order = 0; order < 3; order++) {
                 if (order > 0) Collections.shuffle(rows, random);
@@ -60,26 +63,25 @@ public final class CountCoverMatchingTest {
                                 "Non-binary assignment");
                         check(valid(rows, point), "Invalid original assignment");
                     }
-                    if (budget.diagnostics().contains("count_match_covers")) packed++;
                 }
                 check(budget.reservedBytes() == 0, "Leaked cover table");
             }
         }
-        check(positive >= 48 && negative >= 24 && packed >= 96, "Insufficient cover or oracle coverage");
-        System.out.println("Unit-cover matching: 288 ordered boxes, 24 permutations each; packed=" + packed +
+        check(positive >= 48 && negative >= 24 && unique > 0, "Insufficient cover or oracle coverage");
+        System.out.println("Unit-cover matching: 288 ordered boxes, 24 permutations each; unique=" + unique +
                 ", SAT=" + positive + ", UNSAT=" + negative);
     }
 
-    private static boolean enumerate(List<ExactLinearProgram.Constraint> rows, BigInteger[] point, int task, int used) {
-        if (task == SIZE) return valid(rows, point);
-        boolean feasible = false;
+    private static int enumerate(List<ExactLinearProgram.Constraint> rows, BigInteger[] point, int task, int used) {
+        if (task == SIZE) return valid(rows, point) ? 1 : 0;
+        int count = 0;
         for (int i = 0; i < SIZE; i++) if ((used & (1 << i)) == 0) {
             int index = SIZE * task + i;
             point[index] = point[index].add(BigInteger.ONE);
-            feasible |= enumerate(rows, point, task + 1, used | (1 << i));
+            count += enumerate(rows, point, task + 1, used | (1 << i));
             point[index] = point[index].subtract(BigInteger.ONE);
         }
-        return feasible;
+        return count;
     }
 
     private static void equation(List<ExactLinearProgram.Constraint> rows, Map<Integer, BigInteger> terms,

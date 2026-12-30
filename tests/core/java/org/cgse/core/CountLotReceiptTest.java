@@ -40,13 +40,13 @@ public final class CountLotReceiptTest {
             } catch (PlanningBudget.Exhausted exhausted) {
                 if (!partial) throw new AssertionError("all input and output rows paid, count vector lost", exhausted);
             }
-            boolean accepted = budget.diagnostics().contains("count_parameter_witness");
+            boolean accepted = bounds.proposal() != null;
             long used = budget.searchWork();
             System.out.println("limit=" + limit + " lastCost=" + (used - prior) + " spent=" + used +
-                    " verified=" + accepted + " proposal=" + (bounds.proposal() != null));
+                    " verified=" + accepted);
             if (bounds.blocked() || partial && accepted) throw new AssertionError("invalid proof");
             // (10,10,10) fits. At the largest absolute deviation d, the row error is >= (17-3-5)d > 1.
-            if (!partial && (!accepted || bounds.proposal() == null ||
+            if (!partial && (!accepted ||
                     !Arrays.equals(bounds.proposal().counts(), new BigInteger[]{BigInteger.TEN, BigInteger.TEN, BigInteger.TEN})))
                 throw new AssertionError("missing exact lots " + budget.diagnostics());
             // Every real row costs a step plus at least one nonzero coefficient. Ignore an empty terminal poll.

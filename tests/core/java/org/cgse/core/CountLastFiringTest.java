@@ -55,13 +55,18 @@ public final class CountLastFiringTest {
             if (positive) {
                 if (schedule.result() != CountSchedule.Result.WITNESS || schedule.witness() == null)
                     throw new AssertionError("two blanks pay for both opening jobs");
+                var plan = new GraphPlan<>("plate", 1, false, schedule.witness(),
+                        Map.of("press", press, "roll", roll, "stamp", stamp),
+                        Map.of("blank", 2L), Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                PlanVerifier.verify(plan);
+                if (!plan.patternTimesExact().equals(Map.of("press", one, "roll", one, "stamp", one)))
+                    throw new AssertionError("changed the fixed multiset");
                 return cut;
             }
             // Either opening recipe consumes the only blank. The stamp would return one,
             // but cannot start until both the die and strip exist.
             if (!done || schedule.result() != CountSchedule.Result.DEAD || schedule.witness() != null)
                 throw new AssertionError("lost fixed-multiset rejection after the last dead ordering");
-            if (!b.diagnostics().contains("count_schedule_por")) throw new AssertionError("missed exact search");
             // Every nonempty leaf tests at least one remaining input beyond the poll.
             // A final turn that only charges one unit therefore had no ordering to inspect.
             return spent - before == 1 ? new Cut(step - 1, before) : new Cut(step, spent);

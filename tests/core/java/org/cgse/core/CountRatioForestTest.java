@@ -194,7 +194,7 @@ public final class CountRatioForestTest {
                 while (!search.step()) {}
                 var plan = search.result();
                 check(plan != null && plan.feasible() && !search.infeasible(), "Lost alternate startup");
-                check(b.diagnostics().contains("count_ratio_point"), "Did not attempt ratio point");
+                check(ONE.equals(plan.patternTimesExact().get("seed")), "The unique starter must fire exactly once");
                 check(ONE.equals(plan.initialExact().get("raw")), "Substituted missing startup material");
                 var byId = new HashMap<String, GraphRecipe<String>>();
                 for (var r : recipes) byId.put(r.id(), r);

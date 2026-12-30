@@ -58,14 +58,21 @@ public final class CountCyclicStartupCompletionTest {
             }
             check(budget.reservedBytes() == 0 && budget.peakBytes() <= bytes, "Startup retry escaped its memory account");
         }
-        for (int extraSteps : new int[]{0, 1, 10}) {
+        int pending = 0;
+        var control = new PlanningBudget(0, 16_000_000, 64L << 20, () -> false, System::nanoTime);
+        try (var search = new CountCyclicStockSearch<>(compiler, "G", 32, stock, Set.of(), Map.of(), Set.of(),
+                true, true, control, System.nanoTime())) {
+            while (!search.step()) pending++;
+            check(search.result() != null, "Missing startup control");
+            verify(search.result(), stock);
+        }
+        check(control.reservedBytes() == 0 && pending > 0, "No resumable startup work");
+        for (int cut : new int[]{1, pending / 2, pending}) {
             var cancel = new java.util.concurrent.atomic.AtomicBoolean();
             var budget = new PlanningBudget(0, 16_000_000, 64L << 20, cancel::get, System::nanoTime);
             try (var search = new CountCyclicStockSearch<>(compiler, "G", 32, stock, Set.of(), Map.of(), Set.of(),
                     true, true, budget, System.nanoTime())) {
-                while (!budget.diagnostics().contains("count_cyclic_startup"))
-                    check(!search.step(), "Cancellation control missed the startup retry");
-                for (int i = 0; i < extraSteps; i++) check(!search.step(), "Cancellation control ended early");
+                for (int i = 0; i < cut; i++) check(!search.step(), "Cancellation replay ended early");
                 cancel.set(true);
                 try { search.step(); throw new AssertionError("Startup retry swallowed cancellation"); }
                 catch (java.util.concurrent.CancellationException expected) { checks++; }
