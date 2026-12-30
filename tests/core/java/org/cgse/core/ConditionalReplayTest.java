@@ -69,10 +69,28 @@ public final class ConditionalReplayTest {
             }
             if (answer == null || !PlanRetention.sameWitness(answer, published.get(published.size() - 1)))
                 throw new AssertionError("Lost issued payment");
-            for (var receipt : published) checkInvoice(receipt, stock);
-        }
-        Map<String,Long> improved = trial ? Map.of("ore",1L) : Map.of("R",1L);
-        if (answer.feasible() || !answer.missing().equals(improved) &&
+            // T needs one C, which needs one B. The only primary
+            // producer of B spends one ore and returns the borrowed A.
+            // Hence these are exactly the three minimal external cuts.
+            // Each is physical, and no one of them covers another.
+            var cuts = Set.of(Map.of("ore", 1L), Map.of("B", 1L), Map.of("C", 1L));
+            var previous = new HashSet<Map<String, Long>>();
+            for (var receipt : published) {
+                var retained = new HashSet<Map<String, Long>>();
+                for (var p : OpeningLifecycle.options(receipt)) {
+                    checkInvoice(p, stock);
+                    if (p.feasible() || p.amount() != 1 || !"T".equals(p.target()) || !cuts.contains(p.missing()) ||
+                            SequenceSummary.of(p.steps(), p.recipes()).delta("T").signum() <= 0)
+                        throw new AssertionError("mispriced purchase " + p.missing());
+                    retained.add(p.missing());
+                }
+                if (!retained.containsAll(previous)) throw new AssertionError("lost an incomparable invoice");
+                previous = retained;
+            }
+            if (!previous.contains(answer.missing()) || stop < 0 &&
+                    (!previous.equals(cuts) || !answer.missing().equals(Map.of("ore", 1L))))
+                throw new AssertionError("missing a choice or wrong raw primary " + answer.missing());
+        } else if (answer.feasible() || !answer.missing().equals(Map.of("R", 1L)) &&
                 !(stop >= 0 && answer.missing().equals(held.missing()))) throw new AssertionError("wrong primary");
         checkInvoice(answer, stock);
         return steps;
