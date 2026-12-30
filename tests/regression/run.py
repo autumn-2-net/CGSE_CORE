@@ -113,9 +113,14 @@ def main():
     sources = sorted((ROOT / 'src/main/java/org/cgse/core').glob('*.java'))
     sources += sorted((BASE / 'java').glob('*.java'))
     sources.append(ROOT / 'tests/shared/java/org/cgse/core/PrimitivePlanOracle.java')
+    # The pipeline oracles share the corpus embedding and the core Hall
+    # fixtures. Let javac follow those fixtures' own helper dependencies.
+    sources.append(ROOT / 'tests/corpus/java/CountModelReplay.java')
     argfile = out / 'sources.args'
     argfile.write_text('\n'.join('"' + f.as_posix() + '"' for f in sources), encoding='utf-8')
-    subprocess.run([java('javac'), '--release', '17', '-encoding', 'UTF-8', '-d', str(classes), '@' + str(argfile)], check=True)
+    subprocess.run([java('javac'), '--release', '17', '-encoding', 'UTF-8',
+                    '-sourcepath', str(ROOT / 'tests/core/java'),
+                    '-d', str(classes), '@' + str(argfile)], check=True)
     pending = []
 
     def run(name, arguments=()):

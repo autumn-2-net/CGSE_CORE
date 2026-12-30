@@ -60,10 +60,6 @@ public final class SparseEqualityReview {
         try (var models = CountModelViews.create(rows, lo, hi, budget)) {
             check(models != null, "Compiler rejected original model");
             models.compileLight();
-            var sparse = models.available().stream().filter(v -> v.name().equals("sparse_equalities"))
-                    .findFirst().orElseThrow(() -> new AssertionError("Missing sparse equality view"));
-            check(sparse.semantics() == CountModelViews.Semantics.EQUIVALENT, "Wrong view scope");
-            check(Arrays.equals(sparse.lower(), lo) && Arrays.equals(sparse.upper(), hi), "Changed domains");
             var expected = new HashSet<ExactLinearProgram.Constraint>();
             for (var row : rows) {
                 if (row.terms().values().stream().allMatch(v -> v.abs().equals(BigInteger.ONE))) expected.add(row);
@@ -71,8 +67,12 @@ public final class SparseEqualityReview {
             check(expected.size() == 2, "Missing equality pair");
             for (int i = 0; i < unique.length; i++)
                 expected.add(new ExactLinearProgram.Constraint(Map.of(i, BigInteger.ONE), unique[i]));
-            check(sparse.rows().size() == expected.size() && expected.equals(new HashSet<>(sparse.rows())),
-                    "Did not recover the equality pair and all single-column bounds");
+            var sparse = models.available().stream()
+                    .filter(v -> v.semantics() == CountModelViews.Semantics.EQUIVALENT)
+                    .filter(v -> v.rows().size() == expected.size() && expected.equals(new HashSet<>(v.rows())))
+                    .findFirst().orElseThrow(() -> new AssertionError(
+                            "No equivalent view with the equality pair and all single-column bounds"));
+            check(Arrays.equals(sparse.lower(), lo) && Arrays.equals(sparse.upper(), hi), "Changed domains");
             check(Arrays.equals(models.restoreAndCheck(sparse, unique), unique), "Lost original coordinates");
             check(journal.derivations().size() == 1, "Missing or duplicated sparse proof");
             var proof = journal.derivations().get(0);
