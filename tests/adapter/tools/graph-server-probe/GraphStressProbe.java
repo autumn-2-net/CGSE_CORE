@@ -18,7 +18,6 @@ import appeng.api.stacks.GenericStack;
 import appeng.api.stacks.KeyCounter;
 import appeng.crafting.CraftingCalculation;
 import appeng.me.service.CraftingService;
-import appeng.me.service.helpers.NetworkCraftingProviders;
 
 import java.lang.reflect.Proxy;
 import java.util.List;
@@ -33,7 +32,7 @@ public final class GraphStressProbe {
         Thread thread = new Thread(r, "Graph-Stress-MAX_FAST"); thread.setDaemon(true); return thread;
     });
     private static IGridNode mounted;
-    private static NetworkCraftingProviders registry;
+    private static CraftingService crafting;
     private static List<IPatternDetails> fixture = List.of();
     private static GenericStack initial;
     private static appeng.api.networking.storage.IStorageService fixtureStorage;
@@ -128,15 +127,14 @@ public final class GraphStressProbe {
                     case "toString" -> "Isolated stress fixture provider";
                     default -> null;
                 });
-        var field = CraftingService.class.getDeclaredField("craftingProviders"); field.setAccessible(true);
-        registry = (NetworkCraftingProviders) field.get(grid.getCraftingService());
-        registry.addProvider(mounted);
+        crafting = (CraftingService) grid.getCraftingService();
+        crafting.refreshNodeCraftingProvider(mounted);
         System.out.println("[Graph Stress] fixture_registered patterns=" + patterns.size() + " unrelated_stock_variants=" + unrelatedVariants);
     }
 
     public static void remove() {
-        if (registry != null && mounted != null) registry.removeProvider(mounted);
-        registry = null; mounted = null;
+        if (crafting != null && mounted != null) crafting.removeNode(mounted);
+        crafting = null; mounted = null;
         if (fixtureStorage != null && stockProvider != null) fixtureStorage.removeGlobalStorageProvider(stockProvider);
         fixtureStorage = null; stockProvider = null;
     }

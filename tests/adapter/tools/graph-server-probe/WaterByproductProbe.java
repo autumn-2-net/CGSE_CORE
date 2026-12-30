@@ -15,7 +15,6 @@ import appeng.api.storage.MEStorage;
 import appeng.api.storage.IStorageProvider;
 import appeng.me.cluster.implementations.CraftingCPUCluster;
 import appeng.me.service.CraftingService;
-import appeng.me.service.helpers.NetworkCraftingProviders;
 import java.lang.reflect.Proxy;
 import java.util.*;
 import java.util.concurrent.TimeUnit;
@@ -35,7 +34,7 @@ public final class WaterByproductProbe {
     private static IActionSource source;
     private static AEKey raw, intermediate, product, unused, water;
     private static IGridNode node;
-    private static NetworkCraftingProviders providers;
+    private static CraftingService crafting;
     private static IStorageProvider storageProvider;
     private static GraphPlanningRequest request;
     private static java.util.concurrent.CompletableFuture<GraphStressProbe.Sample> baseline;
@@ -65,8 +64,7 @@ public final class WaterByproductProbe {
         for(long amount:new long[]{9,100_000_000}) cases.add(new Case("unneeded-water-recipe",1000,amount,true,amount==9,true));
         cases.add(new Case("replan",2000,9,false,true,false));
         cases.add(new Case("pipeline",1000,9,false,true,false));
-        var field=CraftingService.class.getDeclaredField("craftingProviders"); field.setAccessible(true);
-        providers=(NetworkCraftingProviders)field.get(grid.getCraftingService());
+        crafting = (CraftingService) grid.getCraftingService();
         var storage=new MEStorage() {
             public net.minecraft.network.chat.Component getDescription() { return raw.getDisplayName(); }
             public void getAvailableStacks(KeyCounter out) { held.forEach(out::add); }
@@ -91,7 +89,7 @@ public final class WaterByproductProbe {
     }
 
     private static void next() {
-        if(node!=null) { providers.removeProvider(node); node=null; }
+        if(node!=null) { crafting.removeNode(node); node=null; }
         current=cases.poll();
         if(current==null) {
             grid.getStorageService().removeGlobalStorageProvider(storageProvider);
@@ -158,7 +156,7 @@ public final class WaterByproductProbe {
             case "equals" -> p==a[0];
             default -> null;
         });
-        providers.addProvider(node);
+        crafting.refreshNodeCraftingProvider(node);
         // Re-mount finite storage to publish this case's fresh stock through AE's cache.
         grid.getStorageService().refreshGlobalStorageProvider(storageProvider);
         state=1; ticks=0;
@@ -229,10 +227,10 @@ public final class WaterByproductProbe {
                 iterator.remove();
             }
             if(current.name().equals("replan")&&!providerChanged&&dispatched.size()>1) {
-                providers.removeProvider(node);
+                crafting.removeNode(node);
                 patterns=List.of(patterns.get(0),pattern(new GenericStack[]{new GenericStack(intermediate,1)},
                         new GenericStack[]{new GenericStack(product,1),new GenericStack(water,3000)}));
-                providers.addProvider(node);
+                crafting.refreshNodeCraftingProvider(node);
                 providerChanged=true;
                 System.out.println("[Water Graph] changed effective downstream output after upstream and downstream work was accepted; replan required");
             }

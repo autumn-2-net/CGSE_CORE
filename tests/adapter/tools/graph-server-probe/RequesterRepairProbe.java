@@ -9,16 +9,16 @@ import appeng.api.networking.security.IActionSource;
 import appeng.api.stacks.*;
 import appeng.api.storage.*;
 import appeng.me.service.CraftingService;
-import appeng.me.service.helpers.NetworkCraftingProviders;
 import appeng.util.SettingsFrom;
 import com.almostreliable.merequester.requester.RequesterBlockEntity;
 import com.almostreliable.merequester.requester.Requests;
 import com.almostreliable.merequester.requester.StorageManager;
+import com.almostreliable.merequester.requester.status.RequestStatus;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.world.level.Level;
 import org.gtlcore.gtlcore.integration.ae2.graph.CraftingEngineRouter;
 
-import java.lang.reflect.*;
+import java.lang.reflect.Proxy;
 import java.util.*;
 
 /** Local-only fixture: real requester block, AE ticks, calculation, CPU, links and storage watchers. */
@@ -38,7 +38,7 @@ public final class RequesterRepairProbe implements ICraftingProvider {
     IGridConnection connection;
     IGridNode provider;
     IStorageProvider store;
-    NetworkCraftingProviders registry;
+    CraftingService crafting;
     int ticks, phase, since, pushes, nativeTicks, updates, bindings;
     int baselinePushes, blockedPushes, blockedNativeTicks, blockedUpdates;
     long consumed;
@@ -105,8 +105,8 @@ public final class RequesterRepairProbe implements ICraftingProvider {
         if (test == null || test.requester != host) return;
         try {
             test.nativeTicks++;
-            Object state = ((Object[]) field(host, "requestStatus"))[0];
-            if (state.getClass().getSimpleName().equals("PlanState")) test.seenPlans.add(state);
+            var state = RequesterObservation.first(host);
+            if (state.type() == RequestStatus.PLAN) test.seenPlans.add(state);
             // Model a fast downstream machine immediately after the native requester tick.
             // This removes real ME stock; no requester field or state is modified.
             if (test.consumeImmediately && test.pending() > 0 && test.amount(test.a) > 0) {
@@ -283,7 +283,7 @@ public final class RequesterRepairProbe implements ICraftingProvider {
         tag.m_128356_("known_amount", 100);
         tag.m_128356_("pending_amount", 64);
         storage.deserialize(tag);
-        check(storage.getBufferAmount() == 128 && (long)field(storage,"pendingAmount") == 0, "NBT must retain buffer, drop stale pending");
+        check(storage.getBufferAmount() == 128 && RequesterObservation.pending(storage) == 0, "NBT must retain buffer, drop stale pending");
         var accounting = (org.gtlcore.gtlcore.integration.ae2.requester.RequesterStorageAccounting) storage;
         var service = grid.getStorageService();
         accounting.gtlcore$updateSnapshot(service, 10, a, 0);
@@ -295,7 +295,7 @@ public final class RequesterRepairProbe implements ICraftingProvider {
         }
         accounting.gtlcore$prepareExport(service, 10, a);
         storage.compute(64); accounting.gtlcore$finishExport(a);
-        check((long)field(storage,"pendingAmount") == 128, "Same-generation exports did not accumulate");
+        check(RequesterObservation.pending(storage) == 128, "Same-generation exports did not accumulate");
         accounting.gtlcore$updateSnapshot(service, 11, a, 0);
         check(!accounting.gtlcore$hasStock(1), "Unchanged new sample did not clear pending");
         accounting.gtlcore$updateSnapshot(service, 11, a, Long.MAX_VALUE - 1);
@@ -304,7 +304,7 @@ public final class RequesterRepairProbe implements ICraftingProvider {
         check(accounting.gtlcore$hasStock(Long.MAX_VALUE), "Known + pending overflow");
         accounting.gtlcore$prepareExport(service, 11, a);
         storage.compute(Long.MAX_VALUE); accounting.gtlcore$finishExport(a);
-        check((long)field(storage,"pendingAmount") == Long.MAX_VALUE, "Pending overflow not saturated");
+        check(RequesterObservation.pending(storage) == Long.MAX_VALUE, "Pending overflow not saturated");
         accounting.gtlcore$updateSnapshot(service, 11, b, 0);
         check(!accounting.gtlcore$hasStock(1), "A pending counted as B");
         log("CONTRACTS same_sample=100 newer_unchanged=true nbt_buffer=true long_overflow=true changed_key=true");
@@ -344,8 +344,8 @@ public final class RequesterRepairProbe implements ICraftingProvider {
             case "toString" -> "Requester stall recipe fixture";
             default -> null;
         });
-        registry = (NetworkCraftingProviders) field(grid.getCraftingService(), "craftingProviders");
-        registry.addProvider(provider);
+        crafting = (CraftingService) grid.getCraftingService();
+        crafting.refreshNodeCraftingProvider(provider);
         installed = true;
     }
 
@@ -353,7 +353,7 @@ public final class RequesterRepairProbe implements ICraftingProvider {
         requester.getRequests().get(0).updateState(false);
         if (connection != null) connection.destroy();
         if (installed) {
-            registry.removeProvider(provider);
+            crafting.removeNode(provider);
             grid.getStorageService().removeGlobalStorageProvider(store);
         }
     }
@@ -371,16 +371,11 @@ public final class RequesterRepairProbe implements ICraftingProvider {
     MEStorage inventory() { return grid.getStorageService().getInventory(); }
     long amount(AEKey key) { return stock.getOrDefault(key, 0L); }
     long known() { return requester.getStorageManager().get(0).getKnownAmount(); }
-    long pending() throws Exception { return (long) field(requester.getStorageManager().get(0), "pendingAmount"); }
-    boolean idle() throws Exception { return ((Object[]) field(requester, "requestStatus"))[0].getClass().getSimpleName().equals("IdleState"); }
+    long pending() { return RequesterObservation.pending(requester.getStorageManager().get(0)); }
+    boolean idle() throws Exception { return RequesterObservation.first(requester).type() == RequestStatus.IDLE; }
     String state() throws Exception {
         return "phase=" + phase + " known=" + known() + " pending=" + pending() + " actual=" + amount(target()) +
-                " status=" + ((Object[])field(requester, "requestStatus"))[0].getClass().getSimpleName() + " bindings=" + bindings;
-    }
-    static Object field(Object object, String name) throws Exception {
-        var f = object.getClass().getDeclaredField(name);
-        f.setAccessible(true);
-        return f.get(object);
+                " status=" + RequesterObservation.first(requester).type() + " bindings=" + bindings;
     }
     record Flight(int due, AEKey key, long amount) {}
 }

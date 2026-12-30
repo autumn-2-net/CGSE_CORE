@@ -13,7 +13,6 @@ import appeng.api.networking.security.IActionSource;
 import appeng.api.stacks.*;
 import appeng.me.cluster.implementations.CraftingCPUCluster;
 import appeng.me.service.CraftingService;
-import appeng.me.service.helpers.NetworkCraftingProviders;
 import java.lang.reflect.Proxy;
 import java.util.List;
 import java.util.concurrent.Future;
@@ -23,7 +22,7 @@ public final class AsyncGraphProbe {
     private static IGrid grid;
     private static IGridNode node;
     private static appeng.api.storage.IStorageProvider storageProvider;
-    private static NetworkCraftingProviders providers;
+    private static CraftingService crafting;
     private static MEExtendedAsyncOutputPartMachine hatch;
     private static CraftingCPUCluster cpu;
     private static AEItemKey raw, output;
@@ -80,8 +79,7 @@ public final class AsyncGraphProbe {
             case "equals" -> p==a[0];
             default -> null;
         });
-        var field=CraftingService.class.getDeclaredField("craftingProviders"); field.setAccessible(true);
-        providers=(NetworkCraftingProviders)field.get(grid.getCraftingService()); providers.addProvider(node);
+        crafting = (CraftingService) grid.getCraftingService(); crafting.refreshNodeCraftingProvider(node);
         planning=grid.getCraftingService().beginCraftingCalculation(level,()->source,output,100,CalculationStrategy.REPORT_MISSING_ITEMS);
         state=1;
     }
@@ -115,7 +113,7 @@ public final class AsyncGraphProbe {
                 if(rawStock+outputStock!=1000||outputStock!=dispatched||(!cancel&&outputStock!=100))
                     throw new AssertionError("Conservation failed raw="+rawStock+" output="+outputStock+" dispatched="+dispatched);
                 System.out.println("[Async Graph] PASS cancel="+cancel+" raw="+rawStock+" output="+outputStock+" dispatched="+dispatched+" ticks="+ticks+" full_storage_then_partial=7 nbt_roundtrip=true");
-                providers.removeProvider(node); grid.getStorageService().removeGlobalStorageProvider(storageProvider); state=0;
+                crafting.removeNode(node); grid.getStorageService().removeGlobalStorageProvider(storageProvider); state=0;
             }
         }
     }

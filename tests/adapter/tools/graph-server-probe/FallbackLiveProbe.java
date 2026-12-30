@@ -11,7 +11,6 @@ import appeng.api.networking.security.IActionSource;
 import appeng.api.storage.*;
 import appeng.api.stacks.*;
 import appeng.me.service.CraftingService;
-import appeng.me.service.helpers.NetworkCraftingProviders;
 import appeng.menu.me.crafting.CraftingPlanSummary;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.world.level.Level;
@@ -24,7 +23,7 @@ public final class FallbackLiveProbe implements ICraftingProvider {
     static FallbackLiveProbe active;
     final IGrid network; final Level world; final IActionSource action;
     final Map<AEKey,Long> stock=new LinkedHashMap<>(); final List<IPatternDetails> patterns=new ArrayList<>();
-    final NetworkCraftingProviders providers; final IGridNode node; final IStorageProvider store;
+    final CraftingService crafting; final IGridNode node; final IStorageProvider store;
     final AEKey target; final long amount;
     final AECraftingEngine oldEngine; final boolean oldFallback,oldByproducts; final int oldSteps,oldTimeout;
     Future<ICraftingPlan> future; int phase,ticks;
@@ -43,7 +42,7 @@ public final class FallbackLiveProbe implements ICraftingProvider {
             check(pattern!=null,"encoded pattern missing"); patterns.add(pattern);
         }
         target=key.apply(fixture.get("target").getAsString()); amount=fixture.get("amount").getAsLong();
-        var field=CraftingService.class.getDeclaredField("craftingProviders"); field.setAccessible(true); providers=(NetworkCraftingProviders)field.get(grid.getCraftingService());
+        crafting = (CraftingService) grid.getCraftingService();
         node=(IGridNode)Proxy.newProxyInstance(getClass().getClassLoader(),new Class[]{IGridNode.class},(p,m,x)->switch(m.getName()) {
             case "getService" -> x[0]==ICraftingProvider.class?this:null;
             case "getGrid" -> network;
@@ -60,7 +59,7 @@ public final class FallbackLiveProbe implements ICraftingProvider {
         oldFallback=c.ae2GraphFallback; oldByproducts=c.ae2GraphDiscoverByproducts;
         c.ae2CraftingEngine=AECraftingEngine.GRAPH; c.ae2GraphPlannerMaxSteps=100_000; c.ae2GraphPlannerTimeoutMs=10_000;
         c.ae2GraphDiscoverByproducts=true; c.ae2GraphFallback=false;
-        network.getStorageService().addGlobalStorageProvider(store); providers.addProvider(node);
+        network.getStorageService().addGlobalStorageProvider(store); crafting.refreshNodeCraftingProvider(node);
         future=calculate();
     }
     Future<ICraftingPlan> calculate(){return network.getCraftingService().beginCraftingCalculation(world,()->action,target,amount,CalculationStrategy.REPORT_MISSING_ITEMS);}
@@ -90,7 +89,7 @@ public final class FallbackLiveProbe implements ICraftingProvider {
         System.out.println("[Fallback Live] PASS enabled real snapshot/router/packet missing_keys="+p.missingExact().size()+" recipes="+p.recipes().size()+" feasible_claim=false");
         return true;
     }
-    void close(){if(future!=null&&!future.isDone())future.cancel(false); providers.removeProvider(node); network.getStorageService().removeGlobalStorageProvider(store); var c=ConfigHolder.INSTANCE.ae; c.ae2CraftingEngine=oldEngine; c.ae2GraphPlannerMaxSteps=oldSteps; c.ae2GraphPlannerTimeoutMs=oldTimeout; c.ae2GraphFallback=oldFallback; c.ae2GraphDiscoverByproducts=oldByproducts;}
+    void close(){if(future!=null&&!future.isDone())future.cancel(false); crafting.removeNode(node); network.getStorageService().removeGlobalStorageProvider(store); var c=ConfigHolder.INSTANCE.ae; c.ae2CraftingEngine=oldEngine; c.ae2GraphPlannerMaxSteps=oldSteps; c.ae2GraphPlannerTimeoutMs=oldTimeout; c.ae2GraphFallback=oldFallback; c.ae2GraphDiscoverByproducts=oldByproducts;}
     public List<IPatternDetails> getAvailablePatterns(){return patterns;}
     public boolean isBusy(){return false;}
     public boolean pushPattern(IPatternDetails pattern,KeyCounter[] inputs){throw new AssertionError("read-only preview dispatched pattern");}

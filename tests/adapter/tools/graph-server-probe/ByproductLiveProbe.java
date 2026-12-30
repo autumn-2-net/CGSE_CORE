@@ -51,16 +51,22 @@ public final class ByproductLiveProbe {
             ConfigHolder.INSTANCE.ae.ae2GraphDiscoverByproducts = false;
             check(capture(catalog, level).structure().catalog().size() == 0, "enabled cache leaked across toggle");
             ConfigHolder.INSTANCE.ae.ae2GraphDiscoverByproducts = true;
-            fixture.registry.removeProvider(fixture.mounted);
+            service.removeNode(fixture.mounted);
             check(capture(catalog, level).structure().catalog().size() == 0, "removed side source cached");
-            fixture.registry.addProvider(fixture.mounted);
+            service.refreshNodeCraftingProvider(fixture.mounted);
             check(capture(catalog, level).structure().catalog().size() == 1, "readded side source absent");
-            var pending = new GtlPatternCatalog().begin(fixture.grid, service, level, array.getActionSource(), fixture.target, budget());
-            pending.step();
-            fixture.registry.removeProvider(fixture.mounted);
-            fixture.registry.addProvider(fixture.mounted);
-            while (!pending.step()) {}
-            check(pending.result().structure().catalog().size() == 1, "sliced index failed across provider revision");
+            var budget = budget();
+            try {
+                var pending = new GtlPatternCatalog().begin(fixture.grid, service, level, array.getActionSource(), fixture.target, budget);
+                try {
+                    pending.step();
+                    service.refreshNodeCraftingProvider(fixture.mounted);
+                    while (!pending.step()) {}
+                    check(pending.result().structure().catalog().size() == 1, "sliced index failed across provider revision");
+                } finally {
+                    if ((Object) pending instanceof AutoCloseable task) task.close();
+                }
+            } finally { budget.closeMemory(); }
             check(service.getCraftingFor(fixture.target).isEmpty(), "legacy index was changed");
             PlanningUiProbe.run((net.minecraft.server.level.ServerLevel) level, fixture);
             turnedOff = false;
@@ -78,7 +84,9 @@ public final class ByproductLiveProbe {
     }
 
     static GtlPatternCatalog.Snapshot capture(GtlPatternCatalog c, Level level) {
-        return c.capture(fixture.grid, (CraftingService) fixture.grid.getCraftingService(), level, fixture.array.getActionSource(), fixture.target, budget());
+        var budget = budget();
+        try { return c.capture(fixture.grid, fixture.crafting, level, fixture.array.getActionSource(), fixture.target, budget); }
+        finally { budget.closeMemory(); }
     }
 
     public static void tick() {

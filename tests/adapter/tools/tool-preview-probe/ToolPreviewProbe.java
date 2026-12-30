@@ -137,14 +137,21 @@ public final class ToolPreviewProbe {
 
     static CapturedPattern capture(IPatternDetails pattern, Map<AEKey, Long> stock, ServerLevel level) throws Exception {
         var type = Class.forName("org.gtlcore.gtlcore.integration.ae2.graph.GtlPatternCatalog$CandidateCapture");
-        var constructor = type.getDeclaredConstructors()[0]; constructor.setAccessible(true);
+        // The native per-pattern compiler is package-private. Its capture overloads
+        // accept different inventory contexts and have no specified reflection order.
+        var constructor = type.getDeclaredConstructor(IPatternDetails.class, PatternFingerprint.Values.class,
+                KeyCounter.class, net.minecraft.world.level.Level.class, PlanningBudget.class);
+        constructor.setAccessible(true);
         var pool = new KeyCounter(); stock.forEach(pool::add);
-        var capture = constructor.newInstance(pattern, PatternFingerprint.capture(pattern), pool, level, new PlanningBudget(0, 40_000_000, () -> false));
-        var step = type.getDeclaredMethod("step"); step.setAccessible(true);
-        int slices = 0;
-        while (!(Boolean)step.invoke(capture)) check(++slices < 20000, "Bounded native capture");
-        var result = type.getDeclaredMethod("result"); result.setAccessible(true);
-        return (CapturedPattern)result.invoke(capture);
+        var budget = new PlanningBudget(0, 40_000_000, () -> false);
+        try {
+            var capture = constructor.newInstance(pattern, PatternFingerprint.capture(pattern), pool, level, budget);
+            var step = type.getDeclaredMethod("step"); step.setAccessible(true);
+            int slices = 0;
+            while (!(Boolean) step.invoke(capture)) check(++slices < 20000, "Bounded native capture");
+            var result = type.getDeclaredMethod("result"); result.setAccessible(true);
+            return (CapturedPattern) result.invoke(capture);
+        } finally { budget.closeMemory(); }
     }
 
     static void grouping(ServerLevel level, IPatternDetails pattern, ItemStack iron, AEKey product) throws Exception {

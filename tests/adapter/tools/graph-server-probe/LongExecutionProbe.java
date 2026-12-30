@@ -25,7 +25,6 @@ import appeng.api.stacks.*;
 import appeng.api.storage.*;
 import appeng.helpers.patternprovider.PatternProviderTarget;
 import appeng.me.service.CraftingService;
-import appeng.me.service.helpers.NetworkCraftingProviders;
 import com.google.common.collect.ImmutableSet;
 
 import java.lang.reflect.*;
@@ -116,7 +115,7 @@ public final class LongExecutionProbe {
         BigInteger delivered = BigInteger.ZERO;
         Future<ICraftingPlan> future;
         ICraftingLink link;
-        NetworkCraftingProviders registry;
+        CraftingService crafting;
         IGridNode mounted;
         IStorageProvider store;
         int ticks, pushes, reloads;
@@ -186,14 +185,12 @@ public final class LongExecutionProbe {
                 case "toString" -> "Long execution fixture " + mode;
                 default -> null;
             });
-            var field = CraftingService.class.getDeclaredField("craftingProviders");
-            field.setAccessible(true);
-            registry = (NetworkCraftingProviders) field.get(grid.getCraftingService());
-            registry.addProvider(mounted);
+            crafting = (CraftingService) grid.getCraftingService();
+            crafting.refreshNodeCraftingProvider(mounted);
         }
 
         void remove() {
-            registry.removeProvider(mounted);
+            crafting.removeNode(mounted);
             grid.getStorageService().removeGlobalStorageProvider(store);
         }
 

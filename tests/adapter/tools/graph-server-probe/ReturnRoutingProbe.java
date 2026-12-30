@@ -23,7 +23,6 @@ import appeng.api.storage.*;
 import appeng.helpers.patternprovider.PatternProviderTarget;
 import appeng.me.cluster.implementations.CraftingCPUCluster;
 import appeng.me.service.CraftingService;
-import appeng.me.service.helpers.NetworkCraftingProviders;
 import com.google.common.collect.ImmutableSet;
 
 import java.lang.reflect.*;
@@ -42,7 +41,7 @@ public final class ReturnRoutingProbe implements ICraftingProvider, IPatternProv
     final List<Order> orders = new ArrayList<>();
     final Random random = new Random(25092026);
     final AEKey raw, hammer, plate, target;
-    NetworkCraftingProviders registry;
+    CraftingService crafting;
     IGridNode mounted;
     IStorageProvider store;
     int ticks, pushes, reloads, completed, normalCpuOrders, synchronousReturns, catalogRefreshes;
@@ -141,14 +140,12 @@ public final class ReturnRoutingProbe implements ICraftingProvider, IPatternProv
             case "toString" -> "Return routing fixture";
             default -> null;
         });
-        var field = CraftingService.class.getDeclaredField("craftingProviders");
-        field.setAccessible(true);
-        registry = (NetworkCraftingProviders) field.get(grid.getCraftingService());
-        registry.addProvider(mounted);
+        crafting = (CraftingService) grid.getCraftingService();
+        crafting.refreshNodeCraftingProvider(mounted);
     }
 
     void remove() {
-        registry.removeProvider(mounted);
+        crafting.removeNode(mounted);
         grid.getStorageService().removeGlobalStorageProvider(store);
     }
 
@@ -174,8 +171,8 @@ public final class ReturnRoutingProbe implements ICraftingProvider, IPatternProv
             if (cpu instanceof CraftingCPUCluster) normalCpuOrders++;
         }
         if (ticks % 11 == 0) {
-            registry.removeProvider(mounted);
-            registry.addProvider(mounted);
+            crafting.removeNode(mounted);
+            crafting.refreshNodeCraftingProvider(mounted);
             catalogRefreshes++;
         }
         Collections.shuffle(flights, random);

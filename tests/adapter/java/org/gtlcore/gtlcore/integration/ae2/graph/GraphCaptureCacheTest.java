@@ -181,6 +181,7 @@ final class GraphCaptureCacheTest {
             ConfigHolder.INSTANCE = new ConfigHolder();
             var fixture = new GraphCaptureCacheTest(List.of(pattern), Set.of());
             fixture.refresh(PatternFingerprint.of(pattern));
+            fixture.inFlightInvalidation(PatternFingerprint.of(pattern));
             fixture.pressure();
         } finally { ConfigHolder.INSTANCE = previous; }
     }
@@ -223,6 +224,30 @@ final class GraphCaptureCacheTest {
                 if (!direct.sameSources(fresh) || fresh.sameSources(direct))
                     throw new AssertionError("Source review must accept a fresh equivalent, never a stale observation");
             }
+        }
+    }
+
+    private void inFlightInvalidation(String binding) {
+        ConfigHolder.INSTANCE.ae.ae2GraphDiscoverByproducts = false;
+        for (boolean warm : List.of(false, true)) for (boolean overlap : List.of(false, true)) {
+            if (!warm) owner.invalidateBinding(binding);
+            var budget = new PlanningBudget(0, 1_000_000, () -> false);
+            try (var pending = owner.begin(grid, service, world, null, target, budget)) {
+                owner.invalidateBinding(binding);
+                // Another request may already have replaced the cache before the old reader finishes.
+                var replacement = overlap ? capture(false, Set.of(), false) : null;
+                while (!pending.step()) {}
+                var stale = pending.result();
+                if (stale.cacheHit() != warm || !stale.sourcesNeedReview(grid, service))
+                    throw new AssertionError("Reader crossing invalidation must finish subject to review");
+                var current = capture(false, Set.of(), overlap);
+                if (!stale.sameSources(current) || current.sameSources(stale) ||
+                        current.structure().catalog() == stale.structure().catalog() ||
+                        replacement != null && replacement.structure().catalog() != current.structure().catalog())
+                    throw new AssertionError("Late reader overwrote or invalidated the new source snapshot");
+                if (capture(false, Set.of(), true).structure().catalog() != current.structure().catalog())
+                    throw new AssertionError("Freshly reviewed catalog was not reusable");
+            } finally { budget.closeMemory(); }
         }
     }
 

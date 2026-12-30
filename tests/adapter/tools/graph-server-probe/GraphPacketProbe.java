@@ -23,7 +23,6 @@ import appeng.api.networking.IGrid;
 import appeng.api.networking.IGridNode;
 import appeng.api.networking.security.IActionSource;
 import appeng.me.service.CraftingService;
-import appeng.me.service.helpers.NetworkCraftingProviders;
 import appeng.menu.me.crafting.CraftingPlanSummary;
 import appeng.menu.me.crafting.CraftingPlanSummaryEntry;
 import com.electronwill.nightconfig.core.CommentedConfig;
@@ -99,20 +98,37 @@ public final class GraphPacketProbe {
         check(tracker.gtlcore$graphProviderGeneration() == version, "Fault unexpectedly posted provider event");
         var after = new KeyCounter(); grid.getStorageService().getInventory().getAvailableStacks(after);
         check(countersEqual(stock, after), "Rejected preflight transferred inventory");
+        // Submission invalidates the live service's catalog. It has no AE service accessor.
         java.lang.reflect.Field catalogField = null;
         for (var field : service.getClass().getDeclaredFields()) if (field.getType() == GtlPatternCatalog.class) catalogField = field;
         check(catalogField != null, "Missing service catalog"); catalogField.setAccessible(true);
         var catalog = (GtlPatternCatalog) catalogField.get(service);
-        var retry = catalog.capture(grid, service, level, source, plan.graph().target(), new PlanningBudget(0, 1_000_000, () -> false));
+        var target = plan.graph().target();
+        var retry = snapshot(catalog, grid, service, level, source, target);
         check(!retry.cacheHit(), "Rejected binding still reused by next calculation");
-        var pending = catalog.begin(grid, service, level, source, plan.graph().target(), new PlanningBudget(0, 1_000_000, () -> false));
-        catalog.invalidateBinding(recipe.binding());
+        var budget = new PlanningBudget(0, 1_000_000, () -> false);
         try {
-            while (!pending.step()) {}
-            throw new AssertionError("Invalidated in-progress snapshot republished stale catalog");
-        } catch (IllegalStateException expected) {
-            check(expected.getMessage().equals("GRAPH_BINDING_INVALIDATED_DURING_SNAPSHOT"), "Wrong invalidation failure");
-        }
+            var pending = catalog.begin(grid, service, level, source, target, budget);
+            try {
+                catalog.invalidateBinding(recipe.binding());
+                while (!pending.step()) {}
+                // In-flight readers may finish on their immutable input; only the next capture tests reuse.
+                check(pending.result().structure().resources().equals(retry.structure().resources()),
+                        "In-flight reader lost its recipe dependencies");
+            } catch (IllegalStateException failure) {
+                // Before immutable snapshots, the published host rejected the in-flight reader.
+                if ((Object) pending instanceof AutoCloseable ||
+                        !"GRAPH_BINDING_INVALIDATED_DURING_SNAPSHOT".equals(failure.getMessage())) throw failure;
+            } finally {
+                if ((Object) pending instanceof AutoCloseable task) task.close();
+            }
+        } finally { budget.closeMemory(); }
+        var fresh = snapshot(catalog, grid, service, level, source, target);
+        check(!fresh.cacheHit() && fresh.structure().catalog() != retry.structure().catalog(),
+                "Invalidated in-progress snapshot republished stale catalog");
+        var warm = snapshot(catalog, grid, service, level, source, target);
+        check(warm.cacheHit() && warm.structure().catalog() == fresh.structure().catalog(),
+                "Replacement catalog was not reusable");
         System.out.println("[Graph Reuse] PASS: unannounced pattern mutation rejected, no inventory transfer, retry evicts catalog, pending snapshot cannot republish it");
     }
 
@@ -208,22 +224,18 @@ public final class GraphPacketProbe {
     public static void catalog(IGrid grid, Level level, IActionSource source, IGridNode provider, AEKey target) throws Exception {
         var service = (CraftingService) grid.getCraftingService();
         var catalog = new GtlPatternCatalog();
-        var first = catalog.capture(grid, service, level, source, target, new PlanningBudget(0, 1_000_000, () -> false));
+        var first = snapshot(catalog, grid, service, level, source, target);
         var originalResources = new java.util.LinkedHashSet<>(first.structure().resources());
         var originalDependencies = new HashMap<>(first.structure().dependencies());
         var originalStock = new HashMap<>(first.stock());
-        var warm = catalog.capture(grid, service, level, source, target, new PlanningBudget(0, 1_000_000, () -> false));
-        check(warm.cacheHit() && catalogIdentity(first.structure()) == catalogIdentity(warm.structure()), "Warm structure was not shared");
-        var field = CraftingService.class.getDeclaredField("craftingProviders");
-        field.setAccessible(true);
-        var providers = (NetworkCraftingProviders) field.get(service);
+        var warm = snapshot(catalog, grid, service, level, source, target);
+        check(warm.cacheHit() && first.structure().catalog() == warm.structure().catalog(), "Warm structure was not shared");
         var tracker = (GraphRequestTracker) service;
         long revision = tracker.gtlcore$graphProviderGeneration();
-        providers.removeProvider(provider);
-        providers.addProvider(provider);
+        service.refreshNodeCraftingProvider(provider);
         check(tracker.gtlcore$graphProviderGeneration() == revision + 2, "Two same-tick provider edits lost a revision");
-        var after = catalog.capture(grid, service, level, source, target, new PlanningBudget(0, 1_000_000, () -> false));
-        check(after.cacheHit() && catalogIdentity(after.structure()) == catalogIdentity(first.structure()), "Unchanged dependencies discarded compiled graph");
+        var after = snapshot(catalog, grid, service, level, source, target);
+        check(after.cacheHit() && after.structure().catalog() == first.structure().catalog(), "Unchanged dependencies discarded compiled graph");
         check(first.stock().equals(after.stock()), "Structure reuse changed stock snapshot");
         check(originalResources.equals(first.structure().resources()) && originalResources.equals(after.structure().resources()) &&
                 originalDependencies.equals(first.structure().dependencies()) && originalStock.equals(first.stock()),
@@ -243,9 +255,11 @@ public final class GraphPacketProbe {
         System.out.println("[Graph Probe] PASS: actual provider remove/add in one tick advances twice; dependency-identical structure cache retained");
     }
 
-    private static Object catalogIdentity(Object structure) throws Exception {
-        try { return structure.getClass().getMethod("catalog").invoke(structure); }
-        catch (NoSuchMethodException oldBuild) { return structure.getClass().getMethod("compiler").invoke(structure); }
+    private static GtlPatternCatalog.Snapshot snapshot(GtlPatternCatalog catalog, IGrid grid,
+                                                       CraftingService service, Level level, IActionSource source, AEKey target) {
+        var budget = new PlanningBudget(0, 1_000_000, () -> false);
+        try { return catalog.capture(grid, service, level, source, target, budget); }
+        finally { budget.closeMemory(); }
     }
 
     /** Real addon expansion, not a hand-written replacement for wildcard semantics. */

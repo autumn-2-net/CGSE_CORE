@@ -12,7 +12,6 @@ import appeng.api.storage.*;
 import appeng.api.stacks.*;
 import appeng.crafting.CraftingCalculation;
 import appeng.me.service.CraftingService;
-import appeng.me.service.helpers.NetworkCraftingProviders;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.world.level.Level;
 import java.util.*;
@@ -35,7 +34,7 @@ public final class EnginePerfProbe implements ICraftingProvider {
     private Fixture fixture;
     private int caseIndex, sampleIndex, engineIndex;
     private CompletableFuture<Sample> pending;
-    private NetworkCraftingProviders providers;
+    private CraftingService crafting;
     private IGridNode node;
     private IStorageProvider store;
     private GtlPatternCatalog fallbackCatalog = new GtlPatternCatalog();
@@ -152,7 +151,7 @@ public final class EnginePerfProbe implements ICraftingProvider {
             IPatternDetails pattern=PatternDetailsHelper.decodePattern(PatternDetailsHelper.encodeProcessingPattern(in,out),level);
             if(pattern==null)throw new AssertionError("Pattern decode failed"); patterns.add(pattern); originals.put(pattern,recipe);
         }
-        var field=CraftingService.class.getDeclaredField("craftingProviders");field.setAccessible(true);providers=(NetworkCraftingProviders)field.get(grid.getCraftingService());
+        crafting = (CraftingService) grid.getCraftingService();
         node=(IGridNode)Proxy.newProxyInstance(getClass().getClassLoader(),new Class<?>[]{IGridNode.class},(p,method,args)->switch(method.getName()){
             case "getService" -> args[0]==ICraftingProvider.class?this:null;
             case "getGrid" -> grid; case "hashCode" -> System.identityHashCode(p);case "equals" -> p==args[0];default -> null;
@@ -162,7 +161,7 @@ public final class EnginePerfProbe implements ICraftingProvider {
             public void getAvailableStacks(KeyCounter out){stock.forEach(out::add);}
             public long extract(AEKey k,long n,Actionable mode,IActionSource src){if(mode!=Actionable.SIMULATE)throw new AssertionError("Benchmark mutated stock");return Math.min(n,stock.getOrDefault(k,0L));}
         });
-        grid.getStorageService().addGlobalStorageProvider(store);providers.addProvider(node);
+        grid.getStorageService().addGlobalStorageProvider(store);crafting.refreshNodeCraftingProvider(node);
         System.out.println("[Engine Perf] CASE name="+f.name+" patterns="+patterns.size()+" amount="+f.amount+" truth="+f.truth+" byproducts="+f.byproducts);
     }
     private boolean advance() throws Exception {
@@ -311,7 +310,7 @@ public final class EnginePerfProbe implements ICraftingProvider {
         if(step instanceof PlanStep.Repeat r)return repeat(summary(r.body(),p),BigInteger.valueOf(r.times()));
         Summary s=new Summary(Map.of(),Map.of());for(var child:((PlanStep.Sequence)step).children())s=compose(s,summary(child,p));return s;
     }
-    private void remove(){if(providers!=null&&node!=null)providers.removeProvider(node);if(store!=null)grid.getStorageService().removeGlobalStorageProvider(store);providers=null;node=null;store=null;}
+    private void remove(){if(crafting!=null&&node!=null)crafting.removeNode(node);if(store!=null)grid.getStorageService().removeGlobalStorageProvider(store);crafting=null;node=null;store=null;}
     private void close() {
         remove();
         fallbackScheduler.close();
