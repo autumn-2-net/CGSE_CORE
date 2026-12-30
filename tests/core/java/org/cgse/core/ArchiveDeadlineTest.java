@@ -16,18 +16,10 @@ public final class ArchiveDeadlineTest {
     private static final Set<Map<String,Long>> EXPECTED = Set.of(Map.of("B",5L),
             Map.of("B",4L,"ore",1L),Map.of("B",1L,"ore",4L));
 
-    private static Set<Map<String,Long>> at(long cut,boolean next) {
+    private static Set<Map<String,Long>> at(int cut, Set<Integer> events) {
         boolean[] elapsed={false};
-        boolean[] view={false};
         var b=new PlanningBudget(1000,2_000_000,2_000_000,8192,64L<<20,
-                ()->false,()->{
-                    if (!elapsed[0]) return 0L;
-                    for (var frame : Thread.currentThread().getStackTrace()) {
-                        if(frame.getClassName().equals(RefillBoundaryDiagnostics.class.getName()) ||
-                                frame.getClassName().startsWith(RefillBoundaryDiagnostics.class.getName()+"$")) view[0]=true;
-                    }
-                    return 2_000_000_000L;
-                },next);
+                () -> false, () -> elapsed[0] ? 2_000_000_000L : 0L);
         var w=new GraphPlanningWork<>(new GraphCompiler<>(CATALOG),"G",1,Map.of(),false,true,b)
                 .catalysts(CatalystPolicy.MINIMAL);
         try {
@@ -35,7 +27,21 @@ public final class ArchiveDeadlineTest {
             boolean stopped=false;
             long expiredAt = -1;
             try {
-                while(!w.step()) if (!elapsed[0] && b.nodes()>=cut) { expiredAt = b.nodes(); elapsed[0]=true; }
+                int step = 0;
+                long revision = -1;
+                while (!w.step()) {
+                    step++;
+                    var published = w.latest();
+                    if (published.plan() != null && revision != published.revision()) {
+                        revision = published.revision();
+                        events.add(step);
+                    }
+                    if (step == cut) {
+                        expiredAt = b.nodes();
+                        elapsed[0] = true;
+                    }
+                }
+                if (cut == 0) events.add(step);
                 p=w.result();
             } catch(PlanningBudget.Exhausted ex) {
                 if(ex.limit()!=PlanningBudget.Limit.TIMEOUT || !elapsed[0]) throw ex;
@@ -46,9 +52,11 @@ public final class ArchiveDeadlineTest {
             }
             if (elapsed[0] && b.lastObservedLimit()==PlanningBudget.Limit.TIMEOUT
                     && w.domainStop()==PlanningBudget.Limit.TIMEOUT) stopped=true;
-            if(elapsed[0] && !stopped && !(view[0] && w.domainStop()==null &&
-                    b.lastObservedLimit()==PlanningBudget.Limit.TIMEOUT && expiredAt==b.nodes()))
-                throw new AssertionError("Unobserved deadline "+cut+" "+w.domainStop()+" "+view[0]+" "+expiredAt+" "+b.nodes());
+            // A deadline during optional labeling may complete the
+            // request normally. It cannot pay for any further search.
+            if (cut > 0 && (!elapsed[0] || expiredAt != b.nodes() ||
+                    b.lastObservedLimit() != PlanningBudget.Limit.TIMEOUT ||
+                    !stopped && w.domainStop() != null)) throw new AssertionError("missed deadline " + cut);
             if(w.result()!=p || !w.step() || w.result()!=p) throw new AssertionError("Receipt changed");
             var rows=new ArrayList<GraphPlan<String>>();
             rows.add(p); rows.addAll(p.alternatives());
@@ -71,12 +79,12 @@ public final class ArchiveDeadlineTest {
         }
     }
 
-    private static void scope(boolean next) {
+    private static void scope() {
         // Stock B5 is sufficient for the full model. A reduced view with only finish cannot use it.
         for (boolean restricted : new boolean[]{false,true}) {
             var c=restricted?new GraphCompiler<>(List.of(CATALOG.get(2)),GraphMode.ACYCLIC,CATALOG):
                     new GraphCompiler<>(CATALOG);
-            var b=new PlanningBudget(0,2_000_000,2_000_000,8192,64L<<20,()->false,System::nanoTime,next);
+            var b=new PlanningBudget(0,2_000_000,2_000_000,8192,64L<<20,()->false,System::nanoTime);
             var w=new GraphPlanningWork<>(c,"G",1,Map.of("B",5L),Set.of(),Map.of(),false,true,b,
                     restricted?GraphMode.ACYCLIC:GraphMode.FULL).catalysts(CatalystPolicy.MINIMAL);
             try {
@@ -95,12 +103,14 @@ public final class ArchiveDeadlineTest {
         }
     }
 
-    private static void cancel(boolean next) {
-        var b=new PlanningBudget(0,2_000_000,2_000_000,8192,64L<<20,()->false,System::nanoTime,next);
+    private static void cancel() {
+        var b=new PlanningBudget(0,2_000_000,2_000_000,8192,64L<<20,()->false,System::nanoTime);
         var w=new GraphPlanningWork<>(new GraphCompiler<>(CATALOG),"G",1,Map.of(),false,true,b)
                 .catalysts(CatalystPolicy.MINIMAL);
         try {
-            while(!w.step() && b.nodes()<(next?9562:9551)) {}
+            while (w.latest().plan() == null && !w.step()) {}
+            if (w.latest().plan() == null) throw new AssertionError("no verified bill");
+            PlanVerifier.verify(w.latest().plan().fundedForVerification());
             b.cancel();
             try { w.step(); throw new AssertionError("Cancelled request returned a paid bill"); }
             catch (java.util.concurrent.CancellationException expected) {
@@ -108,26 +118,35 @@ public final class ArchiveDeadlineTest {
         } finally { w.close(); if(b.reservedBytes()!=0) throw new AssertionError("cancel leak"); }
     }
 
-    private static void run(String mode) {
-        boolean next=mode.endsWith("Next");
-        if(mode.startsWith("scope")) { scope(next); return; }
-        if(mode.startsWith("cancel")) { cancel(next); return; }
-        long offset=next?11:0;
-        var previous=new LinkedHashSet<Map<String,Long>>();
-        var lost=new ArrayList<String>();
-        for(long edge:new long[]{2444,2560,2610,3100,4200,4450,9402,9542,9551,9599,9754,2_000_000}) {
-            var now=at(edge+offset,next);
-            for(var old:previous) {
-                boolean covered=now.stream().anyMatch(bill -> bill.entrySet().stream().allMatch(e->
-                        e.getValue()<=old.getOrDefault(e.getKey(),0L)));
-                if(!covered) lost.add("cut "+(edge+offset)+" lost "+old);
-            }
-            previous.addAll(now);
+    public static void main(String[] args) {
+        scope();
+        cancel();
+        var events = new TreeSet<Integer>();
+        var complete = at(0, events);
+        if (events.size() < 2 || !complete.containsAll(EXPECTED))
+            throw new AssertionError("no intermediate publication");
+        var cuts = new TreeSet<Integer>(events);
+        int previous = events.first();
+        for (int event : events) {
+            cuts.add(previous + (event - previous) / 2);
+            if (previous < event) cuts.add(event - 1);
+            previous = event;
         }
-        if(!lost.isEmpty()) throw new AssertionError(lost);
+        var seen = new HashSet<Map<String, Long>>();
+        for (int cut : cuts) {
+            var now = at(cut, new TreeSet<>());
+            covers(seen, now, cut);
+            seen.addAll(now);
+        }
+        covers(seen, complete, 0);
     }
 
-    public static void main(String[] args) {
-        for(String mode:args.length==0?"scope scopeNext cancel cancelNext graph graphNext".split(" "):args) run(mode);
+    private static void covers(Set<Map<String, Long>> earlier, Set<Map<String, Long>> later, int cut) {
+        if (later.isEmpty()) throw new AssertionError("lost every choice " + cut);
+        for (var old : earlier) {
+            boolean covered = later.stream().anyMatch(bill -> bill.entrySet().stream().allMatch(e ->
+                    e.getValue() <= old.getOrDefault(e.getKey(), 0L)));
+            if (!covered) throw new AssertionError("cut " + cut + " lost " + old);
+        }
     }
 }

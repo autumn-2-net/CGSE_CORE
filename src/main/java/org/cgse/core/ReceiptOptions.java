@@ -139,24 +139,29 @@ final class ReceiptOptions<K> extends AbstractList<GraphPlan<K>> implements Rand
 
     @Override public int size() { return count; }
 
-    // A single index descent for a provisional union. A hit is only a
-    // possible equal vector. Collisions and unindexed maps are resolved
-    // by the normal incremental Pareto sweep, never by dropping a word.
-    int similar(GraphPlan<?> plan) {
+    // Signatures can exclude a subtree. The two matching bits can also
+    // come from different leaves. A false hit on the left must not hide
+    // a later equal receipt. Probe on the balanced rope, with no flat index.
+    int matching(GraphPlan<?> plan, PlanningBudget budget, java.util.function.IntPredicate match) {
         if (!(plan.missingExact() instanceof ReceiptAmounts<?, ?> bill)) return -1;
-        long amount = bill.amountBit(), keys = bill.supportBit();
-        var node = this;
-        int index = 0;
-        while ((node.amountBits & amount) != 0 && (node.supportBits & keys) != 0) {
-            if (node.value != null) return index;
-            if ((node.left.amountBits & amount) != 0 && (node.left.supportBits & keys) != 0) {
-                node = node.left;
-            } else {
-                index += node.left.count;
-                node = node.right;
-            }
+        try {
+            return matching(0, bill.amountBit(), bill.supportBit(), budget, match);
+        } catch (PlanningBudget.Exhausted interrupted) {
+            return -1; // the provisional union must keep the unchecked word
         }
-        return -1;
+    }
+
+    private int matching(int offset, long amount, long keys, PlanningBudget budget,
+            java.util.function.IntPredicate match) {
+        if ((amountBits & amount) == 0 || (supportBits & keys) == 0) return -1;
+        if (value != null) return match.test(offset) ? offset : -1;
+        if ((left.amountBits & amount) != 0 && (left.supportBits & keys) != 0) {
+            int found = left.matching(offset, amount, keys, budget, match);
+            if (found >= 0 || budget.yieldRequested()) return found;
+            if ((right.amountBits & amount) == 0 || (right.supportBits & keys) == 0) return -1;
+            budget.dispatch();
+        }
+        return right.matching(offset + left.count, amount, keys, budget, match);
     }
 
     /**

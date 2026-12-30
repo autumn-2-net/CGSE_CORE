@@ -84,8 +84,8 @@ final class RefillPublication<K> implements AutoCloseable {
         if (last < 0) return -1;
         if (matches(options.get(last), plan, budget)) return last;
         if (last > 0 && matches(options.get(0), plan, budget)) return 0;
-        int at = last > 1 ? options.similar(plan) : -1;
-        return at > 0 && at < last && matches(options.get(at), plan, budget) ? at : -1;
+        return last <= 1 ? -1 : options.matching(plan, budget,
+                at -> at > 0 && at < last && matches(options.get(at), plan, budget));
     }
 
     private static boolean matches(GraphPlan<?> a, GraphPlan<?> b, PlanningBudget budget) {
