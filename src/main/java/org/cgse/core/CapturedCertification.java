@@ -129,6 +129,20 @@ final class CapturedCertification<K> implements AutoCloseable {
 
     CapturedBounds.Facts<K> paid() { return paid; }
 
+    // The entire stock model is already indexed, before attachment to a
+    // specific word. An optimistic closure that still fails after removing
+    // one purchased unit proves tightness for this exact one-key bill.
+    private Map<K, BigInteger> tightBill;
+    boolean tightSingle(Map<K, BigInteger> payment) {
+        if (!early || rules.size() != sourceSize || !paid.has(ORIGINAL_INFEASIBLE) ||
+                payment.size() != 1) return false;
+        var key = payment.keySet().iterator().next();
+        if (order.target().equals(key) || order.external().contains(key) ||
+                !bounds.blocked(payment, key, null)) return false;
+        tightBill = payment;
+        return true;
+    }
+
     Set<K> startupKeys() {
         return checkedStartup && protectedKeys != null && bounds.requiredSeedsCovered(word.seeds()) ? protectedKeys : null;
     }
@@ -143,6 +157,7 @@ final class CapturedCertification<K> implements AutoCloseable {
         early = false;
         bind(verified);
         if (bill.isEmpty()) { phase = Phase.DONE; return; }
+        if (tightBill != null && tightBill.equals(bill)) tight.addAll(bill.keySet());
         keys = bill.keySet().iterator();
         phase = price.present() ? Phase.INVOICE : Phase.TYPES;
     }

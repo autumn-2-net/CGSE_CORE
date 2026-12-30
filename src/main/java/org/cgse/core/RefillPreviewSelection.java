@@ -179,14 +179,19 @@ final class RefillPreviewSelection<K> extends RefillComparison<K> {
         }
 
         GraphPlan<K> result() {
-            if (best < 0) return original;
-            var others = ReceiptOptions.copy(original.alternatives());
-            var rotated = others.range(0, best).append(RefillFrontier.flat(original))
-                    .concat(others.range(best + 1, others.size()));
-            var display = original.alternativesCompared() ? selected.comparedAlternatives(rotated)
-                    : selected.withAlternatives(rotated);
-            return original.alternativesLimited() ? display.withLimitedAlternatives() : display;
+            return promote(original, best);
         }
+    }
+
+    static <K> GraphPlan<K> promote(GraphPlan<K> original, int best) {
+        if (best < 0) return original;
+        var others = ReceiptOptions.copy(original.alternatives());
+        var selected = others.get(best);
+        var rotated = others.range(0, best).append(RefillFrontier.flat(original))
+                .concat(others.range(best + 1, others.size()));
+        var display = original.alternativesCompared() ? selected.comparedAlternatives(rotated)
+                : selected.withAlternatives(rotated);
+        return original.alternativesLimited() ? display.withLimitedAlternatives() : display;
     }
 
     RefillPreviewSelection(GraphPlan<K> retained, GraphPlan<K> proposed, PlanningBudget budget) {

@@ -539,7 +539,10 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         if (waves != null || phase == 4 || phase == 8 || phase == 10 ||
                 phase == 3 && candidate.feasible()) return stepSource(slice, costs);
         boolean pricing = positiveRefill != null && positiveRefillVerified == null;
-        boolean refining = phase == 17 || inventoryBlocked();
+        // The capture may have proved a shortage since this support opened.
+        // Park its stock-only turns while pricing, without importing a claim
+        // into the child's evidence or skipping any completed join above.
+        boolean refining = phase == 17 || inventoryBlocked() || pricingDomain() && capturedShortage();
         boolean funding = supplySearch != null && (phase == 31 || phase == 32);
         if (refining && !pricing && (!funding || balance == null)) return stepSource(slice, costs);
         boolean waitingStock = stockViewDelayed || stockView != null && phase != 19;
@@ -549,7 +552,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         // its ordinary ticket in both cases, without changing the phase.
         if (!refining && pricingDomain() && !waitingStock && stockResumePhase < 0 &&
                 quantities == null && quantityBlocked == null && !countAttempted &&
-                (balance == null || PlanRetention.preview(latest().plan())) && !capturedShortage()) {
+                (balance == null || PlanRetention.preview(latest().plan()))) {
             beginQuantity();
             quantityDeferred = true;
         }
@@ -1173,6 +1176,27 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         return true;
     }
 
+    // A paid direct source missing a first-batch raw input cannot start
+    // from stock. Give the next target binding first refusal before building
+    // a whole-catalog balance. The bill remains live and the new binding
+    // still gets the ordinary joint searches on failure.
+    private void redirectUnfundedSource() {
+        if (!forceCraft || firstSupply != null || stockSupplyActive() || graph.recipes().size() != 1 ||
+                !choices.isEmpty() || !pending.isEmpty() || compiler.producers(target).size() < 2 ||
+                inventoryBlocked() || capturedShortage()) return;
+        var key = candidate.missingExact().keySet().iterator().next();
+        var recipe = graph.selected().get(target);
+        if (recipe == null || external.contains(key) || !compiler.producers(key).isEmpty() ||
+                recipe.inputs().getOrDefault(key, 0L) <= stock.getOrDefault(key, 0L)) return;
+        queueNextSource(target, true);
+        if (!pending.isEmpty()) {
+            // The predecessor stays in seen. It never qualified for the
+            // first stock attempt, so retain that admission for its sibling.
+            sourceAttempts = 0;
+            phase = 0;
+        }
+    }
+
     private boolean priceSourceBranch() {
         if (sourceBill != null) {
             if (!sourceBill.checkOpening(candidate)) return false;
@@ -1182,6 +1206,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
             if (accepted) {
                 if (firstSupply != null) firstSupply.afterOffer(candidate);
                 retainPositiveRefill(PlanRetention.terminalResult(candidate));
+                redirectUnfundedSource();
                 return false;
             }
             dropSupply();
@@ -1882,7 +1907,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
     private boolean offeredOpening;
 
     private void stepSupplySearch() {
-        if (completeDomain() && originalProofComplete()) supplySearch.originalClosed();
+        if ((completeDomain() && originalProofComplete()) || capturedShortage()) supplySearch.originalClosed();
         if (!supplySearch.step() && (missingPreview || !supplySearch.blocked())) {
             // The price and balance passes can outlive the first fully
             // checked bill. Publish that word now, without claiming that

@@ -1043,6 +1043,7 @@ public final class CapturedCatalog<K> {
             private CapturedRecipeDomain<K>.Endpoints endpoints;
             private RefillPublication<K> merged;
             private RefillPreviewSelection.Display<K> display;
+            private int challenge = -1;
             private GraphPlan<K> repriced;
             private CapturedBounds.Floor<K> priceFloor;
 
@@ -1295,6 +1296,19 @@ public final class CapturedCatalog<K> {
                 if (merged != null) {
                     if (!merged.step()) return null;
                     var archive = merged.result();
+                    // An early stock closure need not have a price vector.
+                    // Prefer a provably minimal terminal purchase among paid
+                    // single-key receipts without comparing unlike quantities.
+                    if (stockCheck != null && !archive.alternatives().isEmpty() &&
+                            archive.missingExact().size() == 1 && challenge < archive.alternatives().size()) {
+                        var option = challenge < 0 ? archive : archive.alternatives().get(challenge);
+                        if (option.missingExact().size() == 1 &&
+                                !producers.containsKey(option.missingExact().keySet().iterator().next()) &&
+                                stockCheck.tightSingle(option.missingExact())) {
+                            completeMerge(RefillPreviewSelection.promote(archive, challenge));
+                        } else challenge++;
+                        return null;
+                    }
                     if (display == null && publication != null && publication.facts().floor() != null &&
                             !certified(CapturedProof.Claim.SEED_TYPES) && !certified(CapturedProof.Claim.SEED_PARETO) &&
                             !archive.alternatives().isEmpty() && archive.missingExact().size() > 1) {
@@ -1829,6 +1843,11 @@ public final class CapturedCatalog<K> {
             private void completeMerge() {
                 var plan = display == null ? merged.result() : display.result();
                 if (plan != merged.result()) repriced = plan;
+                completeMerge(plan);
+            }
+
+            private void completeMerge(GraphPlan<K> plan) {
+                challenge = -1;
                 display = null;
                 merged.close();
                 merged = null;
