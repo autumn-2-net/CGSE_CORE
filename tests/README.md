@@ -507,12 +507,19 @@ source bindings and checks linear notification work for up to 8,192 consumers.
 Its physical runtime cases cover one/four tools, partial dispatch, separate and
 synchronous receipts, older returns during rejection, and saved ownership.
 
-The `Historical*Test` programs provide 34 maintained regressions. The migration
-index maps 47 archived sources, including two reference helpers and aliases
-whose distinct generator/branching variants are explicitly retained. They run in `standard` and can also be selected with
-`--suite core --case '^Historical'`. `provenance/migrated-probes.json` records each
-original program, its source-artifact hash, the unchanged portable source hash
-(LF-normalized), its replacement and the exact contract changes.
+`provenance/migrated-probes.json` records each original program, its
+source-artifact hash, the unchanged portable source hash (LF-normalized), its
+replacement and the contract changes. The current 169 mappings cover 125 main
+programs through 76 shared core or oracle tests, 42 separately compiled mains
+and two reference helpers. `standard` runs the shared tests. The filter
+`--suite core --case '^Historical'` selects only the core subset with that prefix.
+
+With the default classpath and no case filter, `--suite all` selects 266
+historical IDs. Its probe phase compiles 97 original mains and the 42 maintained
+mains in isolated directories. It reuses the results of shared tests and checks
+the two compiled helpers. Another 336 mains require their historical campaign
+or a migration and three require external dependencies. Their `NOT_RUN` rows
+remain visible. These counts describe discovery, regardless of outcome.
 
 `HistoricalCompilerReuseTest` retains 2,048 cold/warm comparisons, 4,096 changed
 stock/exclusion scopes and 256 recipe mutations using current ownership APIs.
@@ -537,12 +544,20 @@ including its original arguments/dependencies and obsolete assertions. Explicit
 `--argument` and `--compile-only` also select the original source. A shared
 replacement executes once per invocation; alias result rows name the actual check.
 
-Probes under probes/maintained retain their isolated historical helper classes.
-The migration manifest identifies the archived file by digest and records the
-contract for each updated check. The default run compiles these checks into the
-same isolated destinations as the originals. Replay certificates and inventory
-balances decide correctness. Exact branch order, cache object identity and the
-timing of optional diagnostic copies belong to the original implementation.
+An isolated main under `probes/maintained` supplies its own inputs. A migration
+marked `provides_helper` also supplies its class to probes that import it, even
+when a case filter selects only the consumer. Selecting original sources restores
+their original helpers. To run a maintained version whose original needed
+campaign arguments, use the archived ID with `--include-historical` and omit
+`--argument`. The following check exercises the full source set in three orders.
+
+```text
+python tests/run.py --suite probes --include-historical --case '^StartupCountProbe-'
+```
+
+Replay certificates and inventory balances decide correctness. Exact branch
+order, cache object identity and the timing of optional diagnostic copies
+belong to the original implementation.
 A forced request can be valid with net gain below the request when the recipe
 physically produces the required amount and uses an initial seed. The routing
 test also rejects an actual one-unit gross shortfall.
