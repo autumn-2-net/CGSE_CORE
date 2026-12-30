@@ -246,6 +246,7 @@ final class BalancedFlow<K> implements AutoCloseable {
     private List<Material<K>> sorted;
     private int visited;
     private boolean jointInputs;
+    boolean solvingStock() { return phase == Phase.SOLVE && !paymentPending(); }
     boolean jointBill() { return unpaid != null; }
 
     // Scheduling evidence only. A separated opening or a positive price
@@ -279,6 +280,7 @@ final class BalancedFlow<K> implements AutoCloseable {
     // The paired-demand path can reuse these rows after a count scout.
     // Reaching a local exploration limit says nothing about feasibility.
     boolean preferCounts() {
+        if (phase == Phase.TERMINAL && terminal != null && terminal.branching()) return true;
         if (phase == Phase.SOLVE && balance.preferCounts(activeWork())) return true;
         return restarted || tryPaired && phase == Phase.SIMPLEX && tableau.stalledAtZeroCredit();
     }

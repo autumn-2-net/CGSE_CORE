@@ -81,6 +81,8 @@ final class BalanceTrial<K> implements AutoCloseable {
 
     boolean paymentPending() { return flow.paymentPending() || paired != null && !paired.gaps().isEmpty(); }
 
+    boolean solvingStock() { return paired == null && flow.solvingStock(); }
+
     boolean preferCounts() { return flow.preferCounts(); }
 
     boolean needsExchange() { return flow.needsExchange(); }

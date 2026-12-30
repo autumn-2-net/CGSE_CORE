@@ -120,6 +120,8 @@ final class CountTerminalBalance<K> implements AutoCloseable {
         rows.add(new Constraint(inverse, due.negate().add(space)));
     }
 
+    boolean branching() { return lots != null && lots.branching(); }
+
     boolean step() {
         if (!prepared) return prepare();
         var choice = queue.select();

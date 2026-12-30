@@ -308,6 +308,8 @@ final class CountTerminalLots<K> {
         return false;
     }
 
+    boolean branching() { return search && back; }
+
     boolean skipped() { return skipped; }
     BigInteger[] counts() { return best; }
     BigInteger cost() { return ceiling; }

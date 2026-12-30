@@ -32,6 +32,11 @@ public final class NextTerminalBalanceTest {
 
     private static long solve(List<CapturedCatalog.Entry<String>> rules, long count, Map<String, Long> stock,
                               long expected, boolean preview) {
+        return solve(rules, count, stock, expected, preview, false);
+    }
+
+    private static long solve(List<CapturedCatalog.Entry<String>> rules, long count, Map<String, Long> stock,
+                              long expected, boolean preview, boolean oneKeyTrade) {
         var b = new PlanningBudget(0, 240_000, 200_000, 8192, 16L << 20, () -> false, System::nanoTime);
         try (var work = new CapturedCatalog<>(rules).begin("T", count, stock, false, true, b)
                 .graphMode(GraphMode.FULL).conditionalPreviews(preview)) {
@@ -47,6 +52,20 @@ public final class NextTerminalBalanceTest {
             paid.initialExact().forEach((key, n) -> check(n.compareTo(BigInteger.valueOf(stock.getOrDefault(key, 0L))
                     .add(bill.getOrDefault(key, BigInteger.ZERO))) <= 0, key));
             PlanVerifier.verifyRuntimeInventory(paid);
+            boolean trade = false;
+            for (var option : plan.alternatives()) {
+                var cost = option.missingExact();
+                var total = cost.values().stream().reduce(BigInteger.ZERO, BigInteger::add);
+                check(total.compareTo(BigInteger.valueOf(expected)) >= 0, cost);
+                check(option.amount() == count && "T".equals(option.target()), option);
+                option.initialExact().forEach((k, units) -> check(units.compareTo(
+                        BigInteger.valueOf(stock.getOrDefault(k, 0L)).add(cost.getOrDefault(k, BigInteger.ZERO))) <= 0, k));
+                PlanVerifier.verifyRuntimeInventory(option.fundedForVerification());
+                if (cost.size() == 1 && total.compareTo(BigInteger.valueOf(expected)) > 0) trade = true;
+            }
+            // A dearer one-key option is a real trade, but must not displace
+            // an attained minimum of the joint physical bill in this model.
+            if (oneKeyTrade) check(bill.size() == 2 && trade, plan.alternatives());
             return b.searchWork();
         } finally {
             check(b.reservedBytes() == 0, b.reservedBytes());
@@ -92,7 +111,7 @@ public final class NextTerminalBalanceTest {
             Collections.rotate(rules, 1);
             var stock = Map.of("w", (8 * n - 2 * a - 2 * c)*64 - 1, "x", (2 * n + c)*9 + 3,
                     "y", (2 * a + 3 * n - c)*12 + 4, "z", (3 * n + 2 * c)*5 - 2);
-            solve(rules, n, stock, 3, true);
+            solve(rules, n, stock, 3, true, true);
         }
     }
 

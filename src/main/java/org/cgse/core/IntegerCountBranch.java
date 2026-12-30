@@ -96,7 +96,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
     ExactRational[] uncutRepairPoint;
     private boolean repairExhausted;
     CountBoolean binary;
-    boolean earlyBinary, triedBinary;
+    boolean earlyBinary, triedBinary, inputBinary;
     CountDomainSearch cdcl;
     CountModelViews modelViews;
     CountViewSearch viewSearch;
@@ -1254,8 +1254,19 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             rowBalance = CountRowBalance.physical(model.constraints, model.recipes.size(), budget);
             if (rowBalance != null) return;
         }
-        if (current.isEmpty() && auxiliaryMode == 0)
+        if (current.isEmpty() && auxiliaryMode == 0) {
+            // Unit domains admit propagation before pair cuts or substitutions.
+            // Both searches keep their own cursor and compete for service.
+            if (CountBoolean.preferred(linearConstraints, lower, upper, budget)) {
+                var direct = new CountBoolean(linearConstraints, lower, upper, budget);
+                if (direct.admitted()) {
+                    if (peers == null) peers = new BranchServices();
+                    binary = direct;
+                    inputBinary = true;
+                }
+            }
             zeroHalf = CountZeroHalfCuts.pairs(linearConstraints, lower, upper, budget);
+        }
         if (zeroHalf == null) beginReduction();
     }
 
@@ -1282,7 +1293,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
     // direct view its first visit. Keep its prepared state on resumption.
     private void prepareDirect() {
         if (!proofTask && !candidateOnly && viewSearch.startPricedSearch(tightRows, mirrored)) viewStage = AfterView.PREPARE;
-        else if (!CountBoolean.preferred(linearConstraints, lower, upper, budget)) {
+        else if (!inputBinary && !CountBoolean.preferred(linearConstraints, lower, upper, budget)) {
             viewSearch.resume();
             viewStage = AfterView.REDUCE;
         }
@@ -1392,7 +1403,9 @@ final class IntegerCountBranch<K> implements AutoCloseable {
         if (peers == null) peers = new BranchServices();
         var low = reduction.lower();
         var high = reduction.upper();
-        binary = new CountBoolean(reduction.rows(), low, high, budget);
+        // The raw cursor shares this ticket. Keep its trail, while
+        // partition and CDCL still receive the reduced model.
+        if (!inputBinary) binary = new CountBoolean(reduction.rows(), low, high, budget);
         partition = new CountPartition(reduction.rows(), low, high, budget);
         // Neither a large reachable table nor a difficult SAT trail
         // should hold up the unrestricted branch or discard its state.
@@ -1947,6 +1960,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
         packing = null;
         if (binary != null) binary.close();
         binary = null;
+        inputBinary = false;
         if (partition != null) partition.close();
         partition = null;
         if (components != null) components.close();
@@ -2080,11 +2094,13 @@ final class IntegerCountBranch<K> implements AutoCloseable {
                 boolean impossible = false;
                 if (choice == booleans) {
                     if (!binary.step()) return;
-                    counts = reduction.expand(binary.counts());
+                    counts = inputBinary ? binary.counts() : reduction.expand(binary.counts());
                     impossible = binary.infeasible();
-                    if (counts == null && !impossible && !importReducedConflicts(binary, binary::learnedConflicts)) return;
+                    // Only pinned wide domains need lifting a blocked face.
+                    if (!inputBinary && counts == null && !impossible && !importReducedConflicts(binary, binary::learnedConflicts)) return;
                     binary.close();
                     binary = null;
+                    inputBinary = false;
                 } else if (choice == sums) {
                     if (!partition.step()) return;
                     counts = reduction.expand(partition.counts());

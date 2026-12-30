@@ -90,21 +90,17 @@ final class CountBoolean implements CountContinuation.WithProof {
 
     CountBoolean(List<ExactLinearProgram.Constraint> constraints, BigInteger[] lower,
                  BigInteger[] upper, PlanningBudget budget) {
-        original = constraints;
         this.budget = budget;
         // A decision literal is 2*variable+polarity, an index into BitSet.
-        if (lower.length > Integer.MAX_VALUE / 2 || !admits(lower, upper, budget)) {
+        if (lower.length > Integer.MAX_VALUE / 2 || !admits(lower, upper, budget) ||
+                !reserve(constraints, lower.length)) {
+            original = constraints;
             complete = true;
             return;
         }
-        long bytes = 1024L + 192L * constraints.size() + 256L * lower.length;
-        for (var row : constraints) {
-            budget.wordOperations(0, 1);
-            if ((Long.MAX_VALUE - bytes) / 128 < row.terms().size()) { complete = true; return; }
-            bytes += 128L * row.terms().size();
-        }
-        if (!budget.tryReserveSpare(bytes)) { complete = true; return; }
-        memory = bytes;
+        // The owner can append cuts while this cursor is running. Freeze
+        // the row references so its proof and propagation see one domain.
+        original = List.copyOf(constraints);
         originalLower = lower.clone();
         originalUpper = upper.clone();
         active = new boolean[lower.length];
@@ -122,6 +118,20 @@ final class CountBoolean implements CountContinuation.WithProof {
             if (!active[i] && !lower[i].equals(upper[i])) pinned++;
         }
     }
+
+    private boolean reserve(List<ExactLinearProgram.Constraint> constraints, int columns) {
+        long bytes = 1024L + 192L * constraints.size() + 256L * columns;
+        for (var row : constraints) {
+            budget.wordOperations(0, 1);
+            if ((Long.MAX_VALUE - bytes) / 128 < row.terms().size()) return false;
+            bytes += 128L * row.terms().size();
+        }
+        if (!budget.tryReserveSpare(bytes)) return false;
+        memory = bytes;
+        return true;
+    }
+
+    boolean admitted() { return memory > 0; }
 
     public boolean step() {
         if (complete) return true;

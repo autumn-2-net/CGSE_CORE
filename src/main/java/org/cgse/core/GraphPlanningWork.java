@@ -164,7 +164,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
     private int openingPhase;
     private FirstProduction<K> activationCheck;
     private RegenerativePeriod<K> periodTrial;
-    private GraphPlan<K> terminalMinimum;
+    private GraphPlan<K> terminalMinimum, jointMinimum;
     private GraphPlan<K> returnMinimum;
     private GraphPlan<K> preferredRotation;
     private RefillFrontier.Comparison<K> seriesComparison;
@@ -429,6 +429,10 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         // same archive must never enqueue a second round of optimization.
         if (selection == null && missingPreview && PlanRetention.preview(result) &&
                 (graphMode == GraphMode.FULL || compiler.verificationProducerIndexAvailable()) &&
+                // An independently funded minimizer of the joint bill is
+                // already a priced recommendation. Keep the entire archive,
+                // but do not replace its leader by counting missing keys.
+                !verifiedMinimum(jointMinimum, result) &&
                 !result.alternatives().isEmpty() && alternativesApproved(result) &&
                 (programs == null || programs.retained(result) == result))
             selection = new RefillPreviewSelection.Display<>(result, compiler, stock, budget);
@@ -535,8 +539,8 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
                 phase == 3 && candidate.feasible()) return stepSource(slice, costs);
         boolean pricing = positiveRefill != null && positiveRefillVerified == null;
         boolean refining = phase == 17 || inventoryBlocked();
-        if (refining && !pricing) return stepSource(slice, costs);
         boolean funding = supplySearch != null && (phase == 31 || phase == 32);
+        if (refining && !pricing && (!funding || balance == null)) return stepSource(slice, costs);
         boolean waitingStock = stockViewDelayed || stockView != null && phase != 19;
         if (countSearch == null && countDemand == null && allocating == null && !waitingStock &&
                 !quantityDeferred && sourceScout == null && initialSources == null && !stockSupplyActive() &&
@@ -577,7 +581,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
             receipt.ready(pricing);
             scout.ready(!refining && (sourceScout != null || initialSources != null));
             stockSupply.ready(!refining && stockSupplyActive() && graph != null);
-            funding.ready(!refining && paying);
+            funding.ready(paying && (!refining || balance != null));
             integer.ready(!refining && countSearch != null);
             exchange.ready(!refining && paymentExchange != null);
             projection.ready(!refining && countDemand != null);
@@ -1517,7 +1521,10 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         boolean proved = countSearch.infeasible();
         budget.note("integer_counts", "witness=" + (counted != null) + "; proven_infeasible=" + proved);
         countSearch = null;
-        if (balance != null && (counted != null || proved)) {
+        // An unfinished stock equation has no payment columns. The
+        // other cursor already owns independent credit variables.
+        if (balance != null && (counted != null || proved && (!missingPreview ||
+                supplySearch != null && balance.solvingStock()))) {
             balance.close();
             balance = null;
         }
@@ -1531,7 +1538,11 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
             // captured inventory. UI preview availability cannot
             // send an already closed order back into source search.
             blockInventory();
-            if (missingPreview && supplySearch != null && (phase == 31 || phase == 32)) return false;
+            // Closing the zero-credit domain says nothing about either
+            // price cursor. Their current lower bounds and trial vectors
+            // remain valid under precisely the same inventory.
+            if (missingPreview && (supplySearch != null || balance != null) &&
+                    (phase == 31 || phase == 32)) return false;
             if (best != null && !best.missingExact().isEmpty()) candidate = best;
             beginMissingPreview();
         } else if (balance == null && !allocationAttempted) {
@@ -1947,7 +1958,10 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         } else {
             budget.note("quantity", tight ? "balanced batches meet terminal price bounds" :
                     "positive terminal price bound; verified conditional schedule");
-            if (joint) retainSourceTrade();
+            if (joint) {
+                if (tight) jointMinimum = plan;
+                retainSourceTrade();
+            }
             candidate = plan;
             if (tight) terminalMinimum = plan;
             beginMissingPreview();
