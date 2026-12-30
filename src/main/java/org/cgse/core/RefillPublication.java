@@ -52,13 +52,21 @@ final class RefillPublication<K> implements AutoCloseable {
         var other = winner == previous ? offer : previous;
         var join = new RefillPublication<>(winner, other, budget);
         join.acceptRetained();
-        join.committed = interrupted(winner, other, budget);
+        join.committed = combine(winner, other, budget);
         return join;
     }
 
-    // Keep both paid archives reachable even when replay used the last tick.
-    // This provisional union is allowed to contain unresolved duplicates.
-    static <K> GraphPlan<K> interrupted(GraphPlan<K> preferred, GraphPlan<K> other, PlanningBudget budget) {
+    // A cut can preempt the ordinary relation before its first key.
+    // Select from paid summaries only. The estimate cannot discard a
+    // sibling or establish dominance.
+    static <K> GraphPlan<K> interrupted(GraphPlan<K> saved, GraphPlan<K> next, PlanningBudget budget) {
+        var winner = PlanRetention.interruptedRefill(saved, next, budget);
+        return combine(winner, winner == saved ? next : saved, budget);
+    }
+
+    // The owner has already selected a representative. Keep both
+    // archives reachable. A later sweep resolves any duplicates.
+    static <K> GraphPlan<K> combine(GraphPlan<K> preferred, GraphPlan<K> other, PlanningBudget budget) {
         // A publication may add a proof or report memory pressure
         // without changing the paid archive. Preserve both facts.
         boolean shared = preferred.conditionalPreview() == other.conditionalPreview() &&

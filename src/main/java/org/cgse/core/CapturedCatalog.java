@@ -730,7 +730,7 @@ public final class CapturedCatalog<K> {
 
         private void joinRecovery(GraphPlan<K> previous, GraphPlan<K> approved) {
             if (limitedHandoff) {
-                completeVerified(RefillPublication.interrupted(approved, previous, budget), GraphPlan.Result.INCOMPLETE_MODEL);
+                completeVerified(RefillPublication.combine(approved, previous, budget), GraphPlan.Result.INCOMPLETE_MODEL);
                 return;
             }
             recoveryChoices = RefillPublication.merge(previous, approved, approved, budget);

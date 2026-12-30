@@ -40,16 +40,21 @@ public final class RefillInterruptedOrderTest {
         var before = budget.nodes();
         // On the first cut, no new charged comparison is possible.
         var retained = RefillPublication.interrupted(saved, next, budget);
-        if (retained.alternatives().size() != 1 ||
-                !PlanRetention.sameWitness(retained.alternatives().get(0), next))
-            throw new AssertionError("lost verified improvement, rotation=" + rotation + ", size=" + n);
+        if (!PlanRetention.sameWitness(retained, next) || retained.alternatives().size() != 1 ||
+                !PlanRetention.sameWitness(retained.alternatives().get(0), saved))
+            throw new AssertionError("missed verified improvement, rotation=" + rotation + ", size=" + n);
         Key.sealed = true;
         try {
             var again = RefillPublication.interrupted(saved, next, budget);
-            if (again.alternatives().size() != 1 || again.alternatives().get(0) != next)
-                throw new AssertionError("post-limit copy lost the second word");
-            if (RefillPublication.interrupted(again, next, budget).alternatives().size() != 1)
+            if (!PlanRetention.sameWitness(again, next) || again.alternatives().size() != 1 ||
+                    !PlanRetention.sameWitness(again.alternatives().get(0), saved))
+                throw new AssertionError("post-limit copy lost price or previous word");
+            var replay = RefillPublication.interrupted(again, next, budget);
+            if (!PlanRetention.sameWitness(replay, next) || replay.alternatives().size() != 1)
                 throw new AssertionError("duplicated option");
+            var reversed = RefillPublication.interrupted(next, saved, budget);
+            if (!PlanRetention.sameWitness(reversed, next) || reversed.alternatives().size() != 1)
+                throw new AssertionError("order-dependent provisional price");
         } finally { Key.sealed = false; }
         if (before != budget.nodes() || budget.reservedBytes() != 0) throw new AssertionError("post-cut charge");
         // The charged replay can also decide the missing-only order. Do

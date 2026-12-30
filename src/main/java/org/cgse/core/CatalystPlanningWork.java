@@ -363,11 +363,10 @@ public final class CatalystPlanningWork<K> implements PlanningScheduler.Work<Gra
         else if (preview != null && PlanRetention.preview(trial)) {
             // A factory may have changed the catalogue. Only merge once
             // common bindings are known, even at the last work unit.
-            var winner = PlanRetention.interruptedRefill(preview, trial, budget);
-            if (publication != null) winner = publication.result();
-            else if (comparable)
-                winner = RefillPublication.interrupted(winner, winner == preview ? trial : preview, budget);
-            publish(winner, false);
+                var choice = publication != null ? publication.result()
+                        : comparable ? RefillPublication.interrupted(preview, trial, budget)
+                        : PlanRetention.interruptedRefill(preview, trial, budget);
+                publish(choice, false);
         } else publish(withPreview(trial), false);
     }
 

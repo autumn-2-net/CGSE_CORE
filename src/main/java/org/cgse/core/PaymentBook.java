@@ -149,7 +149,7 @@ final class PaymentBook<K> implements AutoCloseable, PlanningBudget.Reclaimable 
             sweep(promote);
             if (promote && accepted != current) accepted = price != null
                     ? price.provisional(current, candidate, true, budget)
-                    : RefillPublication.interrupted(candidate, current, budget);
+                    : RefillPublication.combine(candidate, current, budget);
             ranking = null;
             return;
         } else if (candidate != null) {

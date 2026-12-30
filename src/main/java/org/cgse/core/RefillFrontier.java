@@ -114,8 +114,8 @@ final class RefillFrontier<K> {
                 return paid.alternativesLimited() ? next.withLimitedAlternatives() : next;
             }
             return prefer(ranked) && !(missingMore && !missingLess) || improvesMissing()
-                    ? RefillPublication.interrupted(candidate, paid, budget)
-                    : RefillPublication.interrupted(paid, candidate, budget);
+                    ? RefillPublication.combine(candidate, paid, budget)
+                    : RefillPublication.combine(paid, candidate, budget);
         }
     }
 

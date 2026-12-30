@@ -2195,8 +2195,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
             if (saved.conditionalPreview()) saved = provenBill(saved);
             else next = provenBill(next);
         }
-        var winner = PlanRetention.interruptedRefill(saved, next, budget);
-        return RefillPublication.interrupted(winner, winner == saved ? next : saved, budget);
+        return RefillPublication.interrupted(saved, next, budget);
     }
 
     private GraphPlan<K> takeSeedWinner() {

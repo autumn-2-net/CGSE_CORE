@@ -120,7 +120,7 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
                 attained = plan.missingExact().size();
                 finish();
             } else {
-                archive = RefillPublication.interrupted(plan, prior, budget);
+                archive = RefillPublication.combine(plan, prior, budget);
                 publication = RefillFrontier.trade(prior, plan, true, budget);
                 publication.account(savedBytes, bytes);
                 reviewingCorner = true;
