@@ -95,10 +95,13 @@ public final class CountRowTemplatesTest {
         check(largeBudget.reservedBytes() == 0, "Large replay leak");
 
         // Production imports reconstructed constraints into the normal count-stage cut pool.
+        var before = cache.cacheMetrics();
         var reusedBudget = budget();
         try (var search = new IntegerCountSearch<>(compiler, "out", 4, Map.of("ore", 8L), Map.of(), Set.of(), Set.of(),
                 false, false, reusedBudget, System.nanoTime())) {
-            check(reusedBudget.diagnostics().contains("replayed=2"), "Production request did not import templates");
+            var after = cache.cacheMetrics();
+            check(after.hits() == before.hits() + 2 && after.misses() == before.misses(),
+                    "Production request did not reuse both row templates");
         }
         check(reusedBudget.reservedBytes() == 0, "Count-stage template import leaked");
 

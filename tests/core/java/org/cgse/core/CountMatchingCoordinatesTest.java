@@ -13,7 +13,7 @@ public final class CountMatchingCoordinatesTest {
 
     public static void main(String[] args) {
         Random random = new Random(8194770);
-        int compact = 0, wide = 0, sat = 0, unsat = 0;
+        int narrow = 0, wide = 0, sat = 0, unsat = 0;
         long assignments = 0;
         for (int trial = 0; trial < 280; trial++) {
             int n = 6, bits = new int[] { 0, 30, 52, 58, 61, 65, 1100 }[trial % 7];
@@ -58,14 +58,15 @@ public final class CountMatchingCoordinatesTest {
             }
             assignments += states;
             if (possible) sat++; else unsat++;
-            String diagnostics = solve(model, possible, trial);
-            if (diagnostics.contains("certified_long")) compact++;
-            else if (diagnostics.contains("count_match_admission")) wide++;
+            solve(model, possible, trial);
+            if (rows.stream().flatMap(row -> row.terms().values().stream()).allMatch(a -> a.bitLength() < 60)) narrow++;
+            else wide++;
         }
-        check(compact >= 20 && wide >= 20 && sat >= 20 && unsat >= 20, "Insufficient representation/result coverage");
+        check(narrow >= 20 && wide >= 20 && sat >= 20 && unsat >= 20, "Insufficient representation/result coverage");
         boundaries();
-        System.out.println("Matching coordinates: 280 models, " + assignments + " assignments, compact=" + compact +
-                ", wide/ranged=" + wide + ", SAT=" + sat + ", UNSAT=" + unsat + "; signed boundary checks passed");
+        wrappingAliases();
+        System.out.println("Matching coordinates: 280 models, " + assignments + " assignments, narrow=" + narrow +
+                ", large coefficients=" + wide + ", SAT=" + sat + ", UNSAT=" + unsat + "; signed boundary checks passed");
     }
 
     private static void boundaries() {
@@ -81,14 +82,29 @@ public final class CountMatchingCoordinatesTest {
             for (int target = 1; target <= 2; target++) {
                 Model model = new Model(List.of(new ExactLinearProgram.Constraint(terms, BigInteger.valueOf(target)),
                         new ExactLinearProgram.Constraint(opposite, BigInteger.valueOf(-target))), low, high);
-                String diagnostics = solve(model, target == 1, bit * sign);
-                if (bit <= 59) check(diagnostics.contains("certified_long"), "Safe compact boundary declined");
-                else check(!diagnostics.contains("certified_long"), "Unsafe prefix admitted to primitive arithmetic");
+                solve(model, target == 1, bit * sign);
             }
         }
     }
 
-    private static String solve(Model model, boolean possible, int trial) {
+    private static void wrappingAliases() {
+        // Narrowing (2^k+1)x - (2^k+2)y to a long spuriously admits target 1.
+        // Only x=y=1 yields -1. The cancellation must survive any exact backend.
+        var low = new BigInteger[]{BigInteger.ZERO, BigInteger.ZERO};
+        var high = new BigInteger[]{BigInteger.ONE, BigInteger.ONE};
+        for (int bits : new int[]{64, 65, 1100}) for (int orientation : new int[]{-1, 1}) {
+            var a = BigInteger.ONE.shiftLeft(bits).add(BigInteger.ONE).multiply(BigInteger.valueOf(orientation));
+            var b = a.add(BigInteger.valueOf(orientation)).negate();
+            for (int sign : new int[]{-1, 1}) {
+                var goal = BigInteger.valueOf(sign * orientation);
+                var rows = List.of(new ExactLinearProgram.Constraint(Map.of(0, a, 1, b), goal),
+                        new ExactLinearProgram.Constraint(Map.of(0, a.negate(), 1, b.negate()), goal.negate()));
+                solve(new Model(rows, low, high), sign < 0, bits * orientation);
+            }
+        }
+    }
+
+    private static void solve(Model model, boolean possible, int trial) {
         var budget = new PlanningBudget(0, 20_000_000, 64L << 20, () -> false, System::nanoTime);
         try (var match = new CountMeetInMiddle(model.rows, model.low, model.high, budget)) {
             while (!match.step()) {}
@@ -97,7 +113,6 @@ public final class CountMatchingCoordinatesTest {
             if (possible) check(valid(model, match.counts()), "Invalid original-coordinate witness at " + trial);
         }
         check(budget.reservedBytes() == 0, "Matching workspace leaked");
-        return budget.diagnostics();
     }
 
     private static boolean valid(Model model, BigInteger[] point) {

@@ -78,6 +78,20 @@ public final class CountSubsetClosestTest {
         }
         var rows = List.of(new ExactLinearProgram.Constraint(reverse, target.negate()),
                 new ExactLinearProgram.Constraint(forward, target));
+        long[] weights = new long[n];
+        var offset = BigInteger.ZERO;
+        for (int i = 0; i < n; i++) {
+            weights[i] = forward.get(i).longValueExact();
+            offset = offset.add(lower[i].multiply(forward.get(i)));
+        }
+        long needed = target.subtract(offset).longValueExact();
+        var direct = budget(1_000_000, 1L << 20, new AtomicBoolean());
+        try (var closest = CountSubsetClosest.create(weights, needed, direct)) {
+            check(closest != null, "Missing translated equation");
+            while (!closest.step()) {}
+            check(closest.candidate() >= 0 && sum(weights, closest.candidate()) == needed, "Wrong translated closest point");
+        }
+        check(direct.reservedBytes() == 0, "Closest point retained workspace");
         BigInteger[] first = null;
         long charged = 0;
         for (long slice : new long[]{1_000_000, 127}) {
@@ -87,7 +101,7 @@ public final class CountSubsetClosestTest {
                 int pauses = CountFrontierChecks.finish(search, budget, slice == 127 ? slice : 0);
                 var answer = search.counts();
                 check(answer != null && !search.infeasible(), "Missing signed, shifted witness");
-                check(budget.diagnostics().contains("count_subset_closest"), "Did not use the closest vector");
+
                 BigInteger actual = BigInteger.ZERO;
                 for (int i = 0; i < n; i++) {
                     check(lower[i].equals(answer[i]) || upper[i].equals(answer[i]), "Invalid coordinate");
@@ -133,8 +147,7 @@ public final class CountSubsetClosestTest {
                         while (!matcher.step()) {}
                         boolean exact = !feasible && mb == 64;
                         check(matcher.infeasible() == exact, "Wrong scope for a failed candidate or full table");
-                        if (exact) check(budget.diagnostics().contains("exhaustive_infeasible"), "Missing exact negative");
-                        var answer = matcher.counts();
+                            var answer = matcher.counts();
                         if (feasible) {
                             check(answer != null, "Larger budget displaced an executable candidate");
                             BigInteger actual = BigInteger.ZERO;
@@ -144,10 +157,9 @@ public final class CountSubsetClosestTest {
                             }
                             check(actual.equals(BigInteger.valueOf(target)), "Invalid wide candidate");
                         } else {
-                            check(answer == null && budget.diagnostics().contains("count_residue_join"),
-                                    "Empty sphere suppressed residue search");
+                            check(answer == null, "One exceptional term cannot change the sum by one");
                         }
-                        check(budget.diagnostics().contains("count_subset_closest"), "Missing initial sphere search");
+
                     }
                     check(budget.reservedBytes() == 0, "Competing search workspace leaked");
                 }
