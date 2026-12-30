@@ -81,7 +81,6 @@ public final class CountLatticeEnumerationTest {
                 if (done) break;
             }
             check(search.counts() != null && valid(model, search.counts()), "Residual witness missing or invalid");
-            check(budget.diagnostics().contains("count_affine_enum"), "New enumeration route not exercised");
             return new Result(List.of(search.counts().clone()), budget.nodes(), peak);
         } finally { check(budget.reservedBytes() == 0, "Residual enumeration or kernel leaked memory"); }
     }
@@ -136,14 +135,19 @@ public final class CountLatticeEnumerationTest {
     }
 
     private static void limits(Model model) {
+        int pending = 0;
+        var control = budget(() -> false);
+        try (var search = new CountAffineLattice(model.rows, model.low, model.high, control).enumerateBox()) {
+            while (!search.step()) pending++;
+            check(search.counts() != null && valid(model, search.counts()), "Invalid residual cancellation control");
+        }
+        check(pending > 0 && control.reservedBytes() == 0, "Missing resumable cancellation control");
         var cancelled = new AtomicBoolean(); var budget = budget(cancelled::get);
         try (var search = new CountAffineLattice(model.rows, model.low, model.high, budget).enumerateBox()) {
-            while (!budget.diagnostics().contains("count_affine_enum")) {
-                check(!search.step(), "Enumeration not reached before cancellation");
-            }
+            for (int i = 0; i < pending; i++) check(!search.step(), "Residual replay completed early");
             cancelled.set(true); boolean stopped = false;
             try { search.step(); } catch (CancellationException expected) { stopped = true; }
-            check(stopped, "Enumeration ignored request cancellation");
+            check(stopped && search.counts() == null, "Enumeration ignored request cancellation");
         }
         check(budget.reservedBytes() == 0, "Cancellation leaked borrowed basis memory");
         var refused = budget(() -> false); long held = refused.availableBytes(); check(refused.tryReserve(held), "Guard reservation");

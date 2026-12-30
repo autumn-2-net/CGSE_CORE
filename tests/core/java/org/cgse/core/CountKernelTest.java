@@ -12,20 +12,25 @@ public final class CountKernelTest {
     private record Model(List<ExactLinearProgram.Constraint> rows, BigInteger[] low, BigInteger[] high) {}
 
     public static void main(String[] args) {
-        int witnessed = 0, kernels = 0, impossible = 0;
+        int witnessed = 0, impossible = 0, longest = 0;
+        Model retained = null;
         for (int seed = 0; seed < 480; seed++) {
             Model model = model(seed);
             boolean feasible = enumerate(model, model.low.clone(), 0);
             if (!feasible) impossible++;
             var budget = budget(64L << 20);
             try (var search = new CountAffineLattice(model.rows, model.low, model.high, budget)) {
-                while (!search.step()) {}
+                int pending = 0;
+                while (!search.step()) pending++;
+                if (pending > longest) {
+                    longest = pending;
+                    retained = model;
+                }
                 if (search.counts() != null) {
                     check(feasible && valid(model, search.counts()), "Invalid original-coordinate witness: " + seed);
                     witnessed++;
                 }
             }
-            if (budget.diagnostics().contains("count_kernel@")) kernels++;
             check(budget.reservedBytes() == 0, "Affine workspace leaked");
             // A missed heuristic point must still reach the retained proving
             // backend. Check both directions against the exhaustive oracle.
@@ -38,11 +43,12 @@ public final class CountKernelTest {
             }
             check(budget.reservedBytes() == 0, "Conditional oracle leaked");
         }
-        check(kernels > 0 && witnessed > 100 && impossible > 50, "Oracle did not exercise repair and infeasible boxes");
-        limitsAndCancellation();
+        check(witnessed > 100 && impossible > 50 && witnessed + impossible >= 479, "Lost finite-box coverage");
+        check(retained != null && longest > 1, "Expected a resumable search");
+        limitsAndCancellation(retained, longest);
         exhaustedResume();
         System.out.println("Kernel oracle: 480 signed/large-offset finite boxes; witnesses=" + witnessed +
-                "; kernel searches=" + kernels + "; independently infeasible=" + impossible +
+                "; independently infeasible=" + impossible +
                 "; all conditional conclusions matched; limits/cancellation passed");
     }
 
@@ -105,23 +111,20 @@ public final class CountKernelTest {
         return new Model(rows, low, high);
     }
 
-    private static void limitsAndCancellation() {
-        boolean cancelled = false;
-        for (int seed = 0; seed < 100 && !cancelled; seed++) {
-            Model model = model(seed);
+    private static void limitsAndCancellation(Model retained, int pending) {
+        for (int cutoff : new int[]{pending / 2, pending}) {
             var budget = budget(64L << 20);
-            var search = new CountAffineLattice(model.rows, model.low, model.high, budget);
+            var search = new CountAffineLattice(retained.rows, retained.low, retained.high, budget);
             try {
-                while (!search.step()) if (budget.diagnostics().contains("count_kernel@")) {
-                    budget.cancel();
-                    try { search.step(); throw new AssertionError("Cancellation swallowed"); }
-                    catch (CancellationException expected) { cancelled = true; }
-                    break;
+                for (int i = 0; i < cutoff; i++) check(!search.step(), "Replay ended early");
+                budget.cancel();
+                try { search.step(); throw new AssertionError("Cancellation swallowed"); }
+                catch (CancellationException expected) {
+                    check(search.counts() == null, "Cancelled search published incomplete coordinates");
                 }
             } finally { search.close(); search.close(); }
             check(budget.reservedBytes() == 0, "Kernel cancellation leaked");
         }
-        check(cancelled, "No live kernel reached cancellation check");
         for (long memory : new long[]{512, 16384, 65536, 131072, 262144, 1048576}) for (int seed = 0; seed < 16; seed++) {
             Model model = model(seed);
             var budget = budget(memory);

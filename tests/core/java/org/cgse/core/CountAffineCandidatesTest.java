@@ -63,6 +63,7 @@ public final class CountAffineCandidatesTest {
     private static Result solve(Model model, long quantum, ExecutorService executor) throws Exception {
         var budget = new PlanningBudget(0, 8_000_000, 64L << 20, () -> false, System::nanoTime);
         var candidates = new ArrayList<List<BigInteger>>();
+        long first = 0;
         try (var search = new CountAffineLattice(model.rows, model.low, model.high, budget)) {
             check(!search.nextCandidate(), "Unsolved search accepted a rejection");
             for (int visits = 0; ; visits++) {
@@ -75,9 +76,13 @@ public final class CountAffineCandidatesTest {
                 check(valid(model, counts), "Original-row or domain violation");
                 candidates.add(List.of(counts.clone()));
                 check(candidates.size() <= 1L + 17L * model.low.length, "Rejection renewed a completed sweep");
+                long paid = budget.searchTicks();
+                if (first == 0) first = paid;
                 if (!search.nextCandidate()) break;
+                check(search.counts() == null && budget.reservedBytes() > 0 && budget.searchTicks() == paid,
+                        "Rejected point was not detached from its retained basis");
             }
-            check(budget.diagnostics().contains("basis_reused"), "Reuse was not exercised");
+            check(budget.searchTicks() < first * candidates.size(), "Repeated cold solve cost for an alternative stream");
         }
         check(budget.reservedBytes() == 0, "Candidate basis retained memory");
         return new Result(candidates, budget.nodes());

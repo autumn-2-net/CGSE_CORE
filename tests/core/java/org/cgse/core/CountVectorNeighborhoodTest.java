@@ -12,7 +12,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public final class CountVectorNeighborhoodTest {
     private record Model(List<ExactLinearProgram.Constraint> rows, BigInteger[] low, BigInteger[] high,
                          BigInteger[] witness) {}
-    private record Result(BigInteger[] counts, long work, long peak, int pauses, String trace) {}
+    private record Result(BigInteger[] counts, long work, long peak, int pauses) {}
 
     public static void main(String[] args) throws Exception {
         int solved = 0;
@@ -87,7 +87,7 @@ public final class CountVectorNeighborhoodTest {
             check(budget.nodes() == spent, "Completed search repeated work");
         }
         check(budget.reservedBytes() == 0, "LP or affine reservation leaked");
-        return new Result(counts, budget.nodes(), budget.peakBytes(), pauses, budget.diagnostics());
+        return new Result(counts, budget.nodes(), budget.peakBytes(), pauses);
     }
 
     private static void boundaries(Model input) throws Exception {
@@ -99,13 +99,13 @@ public final class CountVectorNeighborhoodTest {
         var cancelled = new AtomicBoolean(); var budget = budget(cancelled::get);
         try (var search = CountVectorNeighborhood.create(input.rows, input.low, input.high, budget)) {
             check(search != null, "Cancellation admission");
-            while (!budget.diagnostics().contains("count_vector_neighborhood")) {
+            while (search.progress() == 0) {
                 check(!search.step(), "Repair frontier not reached before cancellation");
             }
             cancelled.set(true);
             boolean stopped = false;
             try { search.step(); } catch (CancellationException expected) { stopped = true; }
-            check(stopped, "Neighborhood ignored cancellation");
+            check(stopped && search.counts() == null, "Neighborhood ignored cancellation");
         }
         check(budget.reservedBytes() == 0, "Cancelled LP retained workspace");
         budget = budget(() -> false); long held = budget.availableBytes();
@@ -157,7 +157,15 @@ public final class CountVectorNeighborhoodTest {
             check(search != null, "Wide translated groups rejected");
             CountFrontierChecks.finish(budget, 113, search::step);
             check(search.counts() != null && valid(input, search.counts()), "Wide allocation lost offsets or capacities");
-            check(budget.diagnostics().contains("count_vector_neighborhood"), "Restricted repair was bypassed");
+            var values = search.counts();
+            var restored = new BigInteger[n];
+            for (int i = 0; i < n; i++) {
+                var used = values[2 * i].subtract(low[2 * i]);
+                var left = values[2 * i + 1].subtract(low[2 * i + 1]);
+                check(used.add(left).equals(base.high[i].subtract(base.low[i])), "Lost a unit from a shared bin");
+                restored[i] = base.low[i].add(used);
+            }
+            check(valid(base, restored), "Translated allocation failed in original coordinates");
         }
         check(budget.reservedBytes() == 0, "Wide allocation retained workspace");
     }
