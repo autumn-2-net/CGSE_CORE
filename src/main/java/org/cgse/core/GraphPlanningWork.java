@@ -2187,6 +2187,14 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
     }
 
     private GraphPlan<K> combineBills(GraphPlan<K> saved, GraphPlan<K> next) {
+        // A root inventory proof may arrive between the two physical
+        // receipts, including during interrupted harvesting. Apply it to
+        // both primaries before comparing them. Otherwise the later receipt
+        // can displace the incumbent solely because it saw the proof first.
+        if (saved.conditionalPreview() != next.conditionalPreview() && completeDomain() && originalProofComplete()) {
+            if (saved.conditionalPreview()) saved = provenBill(saved);
+            else next = provenBill(next);
+        }
         var winner = PlanRetention.interruptedRefill(saved, next, budget);
         return RefillPublication.interrupted(winner, winner == saved ? next : saved, budget);
     }
@@ -3283,6 +3291,15 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         return published;
     }
 
+    // Infeasibility under the original inventory is request-wide. The
+    // seed explanation and any optimality bounds belong to this word.
+    private GraphPlan<K> provenBill(GraphPlan<K> plan) {
+        var kind = positiveRefillKind == GraphPlan.Result.MISSING_SEED &&
+                PlanRetention.sameWitness(positiveRefillVerified, plan) ?
+                GraphPlan.Result.MISSING_SEED : GraphPlan.Result.MISSING_INPUT;
+        return plan.reportedInDomain(kind, budget.nodes(), plan.planningNanos());
+    }
+
     private GraphPlan<K> publishDomainResult(GraphPlan<K> plan) {
         if (!missingPreview && PlanRetention.preview(plan)) {
             var status = originalProofComplete() ? GraphPlan.Result.INFEASIBLE :
@@ -3290,13 +3307,8 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
             return emptyResult(status);
         }
         if (plan.conditionalPreview() && originalProofComplete()) {
-            // Infeasibility under the original inventory is request-wide.
-            // The seed explanation belongs only to its physical witness.
-            var kind = positiveRefillKind == GraphPlan.Result.MISSING_SEED &&
-                    PlanRetention.sameWitness(positiveRefillVerified, plan) ?
-                    GraphPlan.Result.MISSING_SEED : GraphPlan.Result.MISSING_INPUT;
             budget.failureDetail("PROVEN_INFEASIBLE: captured inventory cannot fulfill order; verified refill retained");
-            return plan.reportedInDomain(kind, budget.nodes(), plan.planningNanos());
+            return provenBill(plan);
         }
         if (graphMode != GraphMode.ACYCLIC) {
             if (!PlanRetention.preview(plan)) return plan;
