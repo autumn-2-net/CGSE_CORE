@@ -614,6 +614,10 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
             allocation.ready(!refining && allocating != null);
             views.ready(!refining && (phase == 19 || waitingStock));
             quantity.ready(!refining && quantityDeferred);
+            // The selected component cannot run until its opening quote
+            // returns. Give that dependency the initial count preference
+            // only while it is the sole remaining gate on the first bill.
+            boolean firstPrice = missingPreview && paying && balance == null && phase == 31 && latest().plan() == null;
             var chosen = queue.select();
             if (chosen == null) return stepSource(slice, costs);
             try (var turn = chosen.begin();
@@ -624,6 +628,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
                     return result != null && finishResult();
                 }
                 if (chosen == funding) {
+                    if (firstPrice) turn.focus();
                     if (costs != null) costs.select(PlanningCostTrace.Origin.INTEGER_COUNTS,
                             PlanningCostTrace.Stage.SEARCH);
                     stepSupplySearch();
@@ -633,7 +638,8 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
                     // A bound child shares service with the catalog's own
                     // allocation search. Let it finish pricing a receipt.
                     // Extra catalysts need the source's bootstrap quote too.
-                    if (catalystPolicy.maxExtraCopies() == 0 && !pricing && (!paying || receiptOwner == null)) turn.focus();
+                    if (!firstPrice && !stockSupplyActive() && catalystPolicy.maxExtraCopies() == 0 &&
+                            !pricing && (!paying || receiptOwner == null)) turn.focus();
                     return counts(slice, costs);
                 }
                 if (chosen == exchange) {
@@ -1533,6 +1539,12 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         return (phase == 31 || phase == 32) && (supplySearch != null || balance != null);
     }
 
+    // A zero-credit proof must not discard the live shared-terminal
+    // allocation or the positive-credit variables on the same inventory.
+    private boolean pendingPrice() {
+        return missingPreview && (pricingDomain() || phase == 29 && series != null);
+    }
+
     private void beginQuantity() {
         quantities = new QuantityAnalysis<>(compiler, target, amount, stock, external, requiredSeeds, Set.of(), budget, forceCraft);
     }
@@ -1558,7 +1570,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         boolean deferred = quantityDeferred;
         quantityDeferred = false;
         if (quantityBlocked) {
-            if (missingPreview && pricingDomain()) return false;
+            if (pendingPrice()) return false;
             beginMissingPreview();
         }
         else if (!deferred) afterSolve();
@@ -1627,8 +1639,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         if (counted != null) {
             if (allocating != null) allocating.discard();
             allocating = null;
-            beginVerifiedProposal(counted, PlanningBudget.CandidateOrigin.INTEGER_COUNTS);
-            phase = 4;
+            acceptCountPlan(counted, PlanningBudget.CandidateOrigin.INTEGER_COUNTS);
         } else if (proved) {
             // This proof concerns every allowed source and the
             // captured inventory. UI preview availability cannot
@@ -1637,7 +1648,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
             // Closing the zero-credit domain says nothing about either
             // price cursor. Their current lower bounds and trial vectors
             // remain valid under precisely the same inventory.
-            if (missingPreview && pricingDomain()) return false;
+            if (pendingPrice()) return false;
             if (best != null && !best.missingExact().isEmpty()) candidate = best;
             beginMissingPreview();
         } else if (balance == null && !allocationAttempted) {
