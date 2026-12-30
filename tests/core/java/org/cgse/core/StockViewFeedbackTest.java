@@ -3,6 +3,7 @@
 
 package org.cgse.core;
 
+import java.math.BigInteger;
 import java.util.*;
 
 /** Final validation feedback must preserve positive-only continuations and their owners. */
@@ -15,6 +16,7 @@ public final class StockViewFeedbackTest {
         productionCutoffIsInconclusive();
         cancellationAndClose();
         candidateMetrics();
+        fundedStartupCheck();
         largeCatalogOuterValidation(false, false);
         largeCatalogOuterValidation(true, false);
         largeCatalogOuterValidation(true, true);
@@ -246,6 +248,41 @@ public final class StockViewFeedbackTest {
             } else check(metrics.origins().isEmpty() && metrics.firstVerifiedSearchWork() == -1, "Disabled telemetry retained candidates");
             if (enabled) PlanningCostTraceTest.conserved(budget);
             check(budget.reservedBytes() == 0, "Metrics test leaked");
+        }
+    }
+
+    private static void fundedStartupCheck() {
+        var recipes = new ArrayList<GraphRecipe<String>>();
+        recipes.add(recipe("spend", Map.of("A", 3L), Map.of("T", 1L)));
+        recipes.add(recipe("retain", Map.of("A", 1L, "B", 1L), Map.of("T", 1L)));
+        recipes.add(recipe("grow", Map.of("A", 1L, "ore", 1L), Map.of("A", 2L)));
+        for (int i = 0; i < 4096; i++)
+            recipes.add(recipe("unrelated" + i, Map.of("ore" + i, 1L), Map.of("part" + i, 1L)));
+
+        // Both stocks cover the first word. With only three A, it would
+        // exhaust the only possible starter for every future A production.
+        // Use a cold catalog for each order so each owes the full check.
+        for (long held : new long[] {4, 3}) {
+            var budget = new PlanningBudget(0, 131_072, 64L << 20, () -> false, System::nanoTime);
+            var stock = Map.of("A", held, "B", 1L);
+            try (var views = new GraphStockViewPortfolio<>(new GraphCompiler<>(recipes), "T", 1, stock,
+                    Set.of(), Map.of(), Set.of(), true, true, CatalystPolicy.MINIMAL, budget, 0)) {
+                while (!views.step()) {}
+                var plan = views.result();
+                check(plan != null && plan.feasible(), "No funded candidate before the request limit");
+                verify(plan, budget);
+                PlanVerifier.verifyRuntimeInventory(plan);
+                for (var need : plan.initialExact().entrySet())
+                    check(need.getValue().compareTo(BigInteger.valueOf(stock.getOrDefault(need.getKey(), 0L))) <= 0,
+                            "Candidate exceeded original stock");
+                var counts = plan.patternTimesExact();
+                var spent = counts.getOrDefault("spend", BigInteger.ZERO);
+                var retained = counts.getOrDefault("retain", BigInteger.ZERO);
+                check(spent.add(retained).equals(BigInteger.ONE) &&
+                        spent.multiply(BigInteger.valueOf(3)).add(retained).compareTo(BigInteger.valueOf(held)) < 0,
+                        "Lost the startup reserve");
+            }
+            check(budget.reservedBytes() == 0, "Startup check leaked memory");
         }
     }
 

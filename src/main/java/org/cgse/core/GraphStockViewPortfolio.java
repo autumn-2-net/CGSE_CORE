@@ -88,6 +88,10 @@ final class GraphStockViewPortfolio<K> implements AutoCloseable, PlanningBudget.
             int id = (int) ticket.key();
             var view = views.get(id);
             boolean refined = view.refined();
+            // A funded word may still owe a scan of the entire startup
+            // catalog. Give that check one vote through nested queues.
+            // Source changes and retries resume ordinary measured service.
+            if (view.fundedStartupPending()) turn.focus();
             boolean finished = view.step();
             if (!ranked && (view.rankingUseful() || finished)) {
                 ranked = true;
