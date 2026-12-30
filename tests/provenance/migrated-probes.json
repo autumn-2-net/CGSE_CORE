@@ -1299,6 +1299,47 @@
       "migration": "Generate two live physical repairs in lieu of synthetic private state. Vary 0..2049 unrelated stock keys, grouped alternative exclusions and independent close order. Assert constant transfer cost, no use of excluded sources, real cleanup and refusal under pressure, cancellation and 8 work.",
       "source_artifact_sha256": "cedc3b26c0edce33b333e30bd1c4a77899e09d2ac23c7adb25804befc5a08f86",
       "original_sha256_lf": "7446c793a82e7f6e56ba99b747d8ffd4959c05c8930ff38dc77c894ca97278ae"
+    },
+    {
+      "id": "RepairSchedulingProbe-e88ded872950",
+      "original_path": "probes/java/solver-remaining-20261003/RepairSchedulingProbe-e88ded872950/RepairSchedulingProbe.java",
+      "replacement": "probes/maintained/RepairSchedulingProbe.java",
+      "class": "org.cgse.core.RepairSchedulingProbe",
+      "isolated": true,
+      "provides_helper": true,
+      "migration": "Keep 18 clique orders, 160 interruption points and five memory caps. Check every proposed assignment and the forced relaxed variable. Actual global exhaustion is inconclusive, never unsatisfiable.",
+      "source_artifact_sha256": "e88ded872950a5abb0693e93013f781f587ddbb472fc1b96e9145ffc658b1370",
+      "original_sha256_lf": "f80add0f8c79aed2c898d00c1332dfb24fa21d9dfe06d18eca8cd638f379e1e7"
+    },
+    {
+      "id": "RepairBudgetProbe-e4081904e5e0",
+      "original_path": "probes/java/solver-remaining-20261003/RepairBudgetProbe-e4081904e5e0/RepairBudgetProbe.java",
+      "replacement": "probes/maintained/RepairBudgetProbe.java",
+      "class": "org.cgse.core.RepairBudgetProbe",
+      "isolated": true,
+      "migration": "Run the same 15 quota/order combinations through the live repair portfolio with the maintained clique oracle. A returned witness must use x=2 and a checked physical domain.",
+      "source_artifact_sha256": "e4081904e5e0dad34ac744a9e21b5179fa8645a5e2a4bd8aabdff0d09dbce4f3",
+      "original_sha256_lf": "a1cee45917d5ac476c791ee85f1744863115fb1a10dc292c2623789abe75321e"
+    },
+    {
+      "id": "NeighborhoodReviewProbe-c678a2f9110c",
+      "original_path": "probes/java/solver-benchmarks-20261003/NeighborhoodReviewProbe-c678a2f9110c/NeighborhoodReviewProbe.java",
+      "replacement": "probes/maintained/NeighborhoodReviewProbe.java",
+      "class": "org.cgse.core.NeighborhoodReviewProbe",
+      "isolated": true,
+      "migration": "Exercise the same 1024 by 256 dense ranking under the original caller turn lengths. Resume after yielding and reject unchecked witnesses. Preserve the independent relaxed integer equality and all memory gates.",
+      "source_artifact_sha256": "c678a2f9110c9587c042e19fbe07bb55c5bcdc7e3eed95774195e088a3735a8c",
+      "original_sha256_lf": "6332da30a1b7df214e26a7ab79138d3dfdf25a220082a91769c9039cd7437ceb"
+    },
+    {
+      "id": "RepairSafetyProbe-f29da755e408",
+      "original_path": "probes/java/solver-remaining-20261003/RepairSafetyProbe-f29da755e408/RepairSafetyProbe.java",
+      "replacement": "probes/maintained/RepairSafetyProbe.java",
+      "class": "org.cgse.core.RepairSafetyProbe",
+      "isolated": true,
+      "migration": "Retain 400 signed-domain exhaustive samples, every cutoff and cancellation, result copying and terminal idempotence. Replace removed private arms and grant with real queue service under contention and require a relaxed-domain answer.",
+      "source_artifact_sha256": "f29da755e40873b78a1812e2be0789d0b2f7db490efe268701f081645683b72c",
+      "original_sha256_lf": "0b57a261b5106f006888eeae05d6bd5f7974b7ff426e97ae319daae3c2e78d7d"
     }
   ]
 }
