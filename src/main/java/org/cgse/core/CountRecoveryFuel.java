@@ -191,7 +191,9 @@ final class CountRecoveryFuel<K> {
         private List<ExactLinearProgram.Constraint> rows;
         private BigInteger[] upper;
         private CountQuickSolve fixed;
-        private CountLcg coupled;
+        private CountLcg coupled, rounding;
+        private AnytimeQueue orders;
+        private AnytimeQueue.Ticket ordinary;
         private PlanStep result;
         private long memory;
         private boolean started, done;
@@ -211,8 +213,29 @@ final class CountRecoveryFuel<K> {
                 else prepareFixed();
                 return done = fixed == null && coupled == null;
             }
-            if (joint ? !coupled.step() : !fixed.step()) return false;
-            var values = joint ? coupled.counts() : fixed.counts();
+            if (!joint) {
+                if (!fixed.step()) return false;
+                accept(fixed.counts());
+                return done = true;
+            }
+            // The same bounded burn equations admit opposite useful dives.
+            // Share one service slot. A stalled dive keeps its deductions
+            // without preventing the other from reaching a physical lift.
+            var ticket = orders.select();
+            var solver = ticket == ordinary ? coupled : rounding;
+            try (var turn = ticket.begin()) {
+                if (!solver.step()) return false;
+            }
+            ticket.ready(false);
+            var values = solver.counts();
+            solver.close();
+            if (ticket == ordinary) coupled = null;
+            else rounding = null;
+            accept(values);
+            return done = result != null || coupled == null && rounding == null;
+        }
+
+        private void accept(BigInteger[] values) {
             if (values != null && valid(values)) {
                 var burns = new HashMap<String, BigInteger>();
                 var repaired = joint ? new HashMap<>(counts) : counts;
@@ -227,7 +250,6 @@ final class CountRecoveryFuel<K> {
                         + "; variables=" + values.length);
                 result = lift(plan, repaired, burns, retain);
             }
-            return done = true;
         }
 
         PlanStep result() { return result; }
@@ -343,12 +365,17 @@ final class CountRecoveryFuel<K> {
                 rows.add(new ExactLinearProgram.Constraint(Map.of(n + i, BigInteger.ONE, i, BigInteger.ONE.negate()), BigInteger.ZERO));
             }
             materials.forEach((key, terms) -> rows.add(new ExactLinearProgram.Constraint(terms, available.getOrDefault(key, available(key)))));
-            coupled = new CountLcg(rows, lower, upper, budget).integerRelaxation();
+            coupled = CountLcg.proposal(rows, lower, upper, budget, false).integerRelaxation();
+            orders = AnytimeQueue.variants(budget);
+            ordinary = orders.add("joint burn counts");
+            orders.add("joint burn rounding");
+            rounding = CountLcg.proposal(rows, lower, upper, budget, false).integerRelaxation().lockBranching();
         }
 
         @Override public void close() {
             if (fixed != null) { fixed.close(); fixed = null; }
             if (coupled != null) { coupled.close(); coupled = null; }
+            if (rounding != null) { rounding.close(); rounding = null; }
             budget.release(memory);
             memory = 0;
             done = true;
