@@ -14,7 +14,7 @@ final class GraphSourceRanking<K> implements AutoCloseable {
     private final K target;
     private final boolean force, local, quantitative;
 
-    private record Label(int depth, double cost, int height, boolean growing) {}
+    private record Label(int depth, double cost, boolean growing) {}
     private Map<K, Label> labels = new HashMap<>();
     private long memory, scratch;
 
@@ -29,9 +29,9 @@ final class GraphSourceRanking<K> implements AutoCloseable {
     private GraphSourceIndex<K> index;
     private GraphCatalogIndex<K> catalog;
     private Deque<Integer> pending = new ArrayDeque<>();
-    private BitSet queued = new BitSet();
     private int first;
-    private boolean indexed, initialized, done;
+    private int[] missing;
+    private boolean indexed, repricing, done;
 
     private GraphSourceRanking(GraphCompiler<K> compiler, Map<K, Long> stock, Set<K> external, K target,
                                boolean force, PlanningBudget budget, boolean local, boolean quantitative) {
@@ -96,15 +96,34 @@ final class GraphSourceRanking<K> implements AutoCloseable {
             }
             indexed = true;
         }
-        if (!initialized) {
+        // Count initially unfunded input incidences before propagating.
+        // A material can wake a consumer only once. In particular, a
+        // self-amplifier cannot schedule another visit just by lowering
+        // its own estimated unit price.
+        if (missing == null) {
             if (!temporary(512L + 40L * recipes.size() + (index == null ? 0 : index.bytes))) return finish();
-            initialized = true;
+            missing = new int[recipes.size()];
         }
-        if (first < recipes.size()) return propagate(first++);
-        if (pending.isEmpty()) return finish();
-        int id = pending.removeFirst();
-        queued.clear(id);
-        return propagate(id);
+        if (first < recipes.size()) {
+            int id = first++;
+            if (repricing && missing[id] == 0) return propagate(id);
+            scan();
+            if (repricing) return false;
+            for (var input : recipes.get(id).inputs().entrySet()) {
+                scan();
+                if (!funded(input.getKey(), input.getValue(), null)) missing[id]++;
+            }
+            if (missing[id] == 0) pending.addLast(id);
+            return false;
+        }
+        if (!pending.isEmpty()) return propagate(pending.removeFirst());
+        if (repricing) return finish();
+
+        // Once every reachable supplier is known, price its alternatives
+        // against that same closure. Prices order trials only.
+        repricing = true;
+        first = 0;
+        return false;
     }
 
     private boolean discover() {
@@ -139,7 +158,7 @@ final class GraphSourceRanking<K> implements AutoCloseable {
     private boolean propagate(int id) {
         scan();
         var recipe = recipes.get(id);
-        int depth = 0, height = 0;
+        int depth = 0;
         double price = 0;
         for (var input : recipe.inputs().entrySet()) {
             scan();
@@ -147,7 +166,6 @@ final class GraphSourceRanking<K> implements AutoCloseable {
             var label = labels.get(key);
             if (!funded(key, input.getValue(), label)) return false;
             if (!seeded(key)) depth = Math.max(depth, label.depth());
-            if (label != null) height = Math.max(height, label.height());
             price += input.getValue() * cost(key, label);
         }
         for (var output : recipe.executionOutputs().entrySet()) {
@@ -162,22 +180,24 @@ final class GraphSourceRanking<K> implements AutoCloseable {
             boolean growing = quantitative && (old != null && old.growing() || recipe.outputs().getOrDefault(key, 0L) > consumed);
             double previous = cost(key, old);
             double unit = price / output.getValue();
-            boolean cheaper = height < recipes.size() && unit < previous * (1 - 1e-9);
+            boolean cheaper = unit < previous * (1 - 1e-9);
             if (!cheaper && (old != null ? old.depth() == nextDepth && growing == old.growing() : nextDepth == 0 && !growing))
                 continue;
             if (old == null) {
                 if (!budget.tryReserve(192)) return finish();
                 memory += 192;
             }
-            labels.put(key, new Label(nextDepth, cheaper ? unit : previous,
-                    cheaper ? height + 1 : old == null ? 0 : old.height(), growing));
+            labels.put(key, new Label(nextDepth, cheaper ? unit : previous, growing));
+            if (repricing) continue;
+            if (quantitative ? !growing || old != null && old.growing() : seeded(key) || old != null) continue;
             var consumers = index == null ? catalog.consumers(key) : index.consumers.get(key);
             if (consumers == null) continue;
             for (int next : consumers) {
                 scan();
-                if (next >= first || queued.get(next)) continue;
-                queued.set(next);
-                pending.addLast(next);
+                // Only a port counted above needs this wake-up. Stock can
+                // satisfy a smaller port of the same key from the start.
+                if (quantitative && funded(key, recipes.get(next).inputs().get(key), null)) continue;
+                if (--missing[next] == 0) pending.addLast(next);
             }
         }
         return false;
@@ -213,13 +233,14 @@ final class GraphSourceRanking<K> implements AutoCloseable {
         done = true;
         if (building != null) building.close();
         building = null;
+        missing = null;
         recipes = null;
         index = null;
         catalog = null;
         discovering = null;
         // Ranking labels may outlive the scan by many turns. Drop the
         // table storage as well as its entries before refunding scratch.
-        frontier = null; seen = null; visited = null; queued = null; pending = null;
+        frontier = null; seen = null; visited = null; pending = null;
         budget.release(scratch);
         scratch = 0;
         return true;

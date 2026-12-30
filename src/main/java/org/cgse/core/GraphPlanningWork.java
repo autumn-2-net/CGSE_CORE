@@ -568,7 +568,18 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         try (var owner = budget.retained(stockView)) { return stepPhase(slice); }
     }
 
-    private final class SearchDispatch {
+    private final class SearchDispatch implements PlanningBudget.Reclaimable {
+        // The proposal rows and their demand workspace are speculative. Only
+        // retire a parked, empty proposal on a failed mandatory reservation,
+        // after reclaiming caches and checkpoints. Neither a failed attempt nor
+        // eviction excludes a recipe from the full model.
+        @Override public void trim(long bytes, PlanningBudget.Pressure level) {
+            if (level == PlanningBudget.Pressure.RETIRE && countDemand != null && countDemand.result() == null) {
+                countDemand.close();
+                countDemand = null;
+            }
+        }
+
         private final AnytimeQueue queue = new AnytimeQueue(budget);
         private final AnytimeQueue.Ticket source = queue.add("source");
         private final AnytimeQueue.Ticket scout = queue.add("source assignments");
@@ -601,7 +612,8 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
             quantity.ready(!refining && quantityDeferred);
             var chosen = queue.select();
             if (chosen == null) return stepSource(slice, costs);
-            try (var turn = chosen.begin()) {
+            try (var turn = chosen.begin();
+                 var parked = countDemand == null || chosen == projection ? null : budget.retained(this)) {
                 if (chosen == receipt) {
                     if (costs != null) costs.select(PlanningCostTrace.Origin.COORDINATOR, PlanningCostTrace.Stage.SEARCH);
                     stepPositiveRefill();
@@ -1748,6 +1760,13 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
     }
 
     private void solveRegions() {
+        // A cyclic first selection may spend its entire visit in one
+        // component. Let stock-backed competitors advance on the same
+        // queue before that selection has produced a missing-input bill.
+        if (graphMode == GraphMode.FULL && sourceAttempts == 1 && !stock.isEmpty() && !inventoryBlocked() &&
+                graph.regions().stream().anyMatch(GraphCompiler.Region::cyclic) &&
+                graph.selected().keySet().stream().anyMatch(key -> compiler.producers(key).size() > 1))
+            requestStockView();
         solving = new GraphSolve<>(graph, target, amount, stock, external, requiredSeeds, preserve, forceCraft, budget, started, catalystPolicy, stock, graphMode)
                 .startupCatalog(compiler.mode() == GraphMode.FULL ? compiler.verificationCatalog() : compiler.catalog(), Set.of())
                 .program(compiler.demandProgram(graph, budget));

@@ -10,6 +10,7 @@ public final class LargeSourceSelectionTest {
     public static void main(String[] args) {
         for (int order = 0; order < 8; order++) largeCatalog(order);
         selectionOrderAndCutoff();
+        growingCatalog();
         System.out.println("Large source selection: eight 9,002-recipe orders, demand reopening, stable ties and interrupted scans passed");
     }
 
@@ -53,6 +54,33 @@ public final class LargeSourceSelectionTest {
             System.out.println("order=" + order + " search=" + budget.searchWork() + " compile=" + budget.compilationWork());
         }
         check(budget.reservedBytes() == 0, "Large view leaked");
+    }
+
+    // A funded amplifier keeps reducing its relaxed unit price. Its
+    // consumers must see the first quantity increase, but their viability
+    // does not depend on an asymptotically optimal heuristic price.
+    private static void growingCatalog() {
+        var consumer = recipe("target", Map.of("X", 1001L), Map.of("T", 1L));
+        var gain = recipe("recycle", Map.of("X", 1000L), Map.of("X", 1001L));
+        var recipes = new ArrayList<GraphRecipe<String>>();
+        recipes.add(consumer);
+        for (int i = 0; i < 2048; i++)
+            recipes.add(recipe("side" + i, Map.of("X", 1001L), Map.of("side" + i, 1L)));
+        recipes.add(gain);
+        for (int order = 0; order < 2; order++) {
+            var compiler = new GraphCompiler<>(List.copyOf(recipes));
+            for (long initial : new long[]{999, 1000}) {
+                var b = budget();
+                try (var ranking = GraphSourceRanking.createQuantitative(compiler, Map.of("X", initial),
+                        Set.of(), "T", true, b)) {
+                    while (!ranking.step()) {}
+                    var score = ranking.score("T", consumer, true, 1L, false);
+                    check(Double.isFinite(score.cost()) == (initial >= 1000), "Incorrect growth reachability");
+                }
+                check(b.reservedBytes() == 0, "Growth ranking leaked");
+            }
+            Collections.reverse(recipes);
+        }
     }
 
     private static void selectionOrderAndCutoff() {
