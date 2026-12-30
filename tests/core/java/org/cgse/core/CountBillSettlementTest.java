@@ -48,12 +48,14 @@ public final class CountBillSettlementTest {
         try (var search = new CountSupplySearch<>(new GraphCompiler<>(recipes), "T", 1, stock, Set.of(),
                 false, b, System.nanoTime())) {
             GraphPlan<String> retained = null;
+            // Halt immediately after the first paid word is available.
+            // Later trials may already have improved it at a fixed work offset.
             boolean interrupted = false;
             try {
                 while (!search.step()) {
                     var receipt = search.result();
                     if (receipt == null || receipt.feasible() || stop == Stop.NONE ||
-                            retained != null || b.searchWork() < work / 8) continue;
+                            retained != null) continue;
                     retained = receipt;
                     if (stop == Stop.CANCEL) b.cancel();
                     else b.charge(b.remainingWork());
