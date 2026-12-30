@@ -239,7 +239,9 @@ final class AnytimeQueue {
                     // Offset dilution only on this path. Pass the saved
                     // service up once, so siblings retain their full cost.
                     // Successive ceiling divisions avoid a fan-out product.
-                    service = paid;
+                    // A child may have earned priority while its owner
+                    // was also focused. Preserve that credit across handoff.
+                    service = paid - Math.min(credit, paid - 1);
                     for (var t = this; t != null && t.remote == null && service > 1; t = t.outer)
                         service = 1 + (service - 1) / (1L + t.ticket.peers);
                     credit = paid - service;

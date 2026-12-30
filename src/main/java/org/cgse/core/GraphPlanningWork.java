@@ -552,7 +552,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         // its ordinary ticket in both cases, without changing the phase.
         if (!refining && pricingDomain() && !waitingStock && stockResumePhase < 0 &&
                 quantities == null && quantityBlocked == null && !countAttempted &&
-                (balance == null || PlanRetention.preview(latest().plan()))) {
+                (balance == null || !balance.checking() || PlanRetention.preview(latest().plan()))) {
             beginQuantity();
             quantityDeferred = true;
         }
@@ -628,11 +628,16 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
                     stepSupplySearch();
                     return result != null && finishResult();
                 }
-                if (chosen == integer) return counts(slice, costs);
-            if (chosen == exchange) {
-                if (costs != null) costs.select(PlanningCostTrace.Origin.INTEGER_COUNTS, PlanningCostTrace.Stage.SEARCH);
-                return stepExchange();
-            }
+                if (chosen == integer) {
+                    // A bound child shares service with the catalog's own
+                    // allocation search. Let it finish pricing a receipt.
+                    if (!pricing && (!paying || receiptOwner == null)) turn.focus();
+                    return counts(slice, costs);
+                }
+                if (chosen == exchange) {
+                    if (costs != null) costs.select(PlanningCostTrace.Origin.INTEGER_COUNTS, PlanningCostTrace.Stage.SEARCH);
+                    return stepExchange();
+                }
                 if (chosen == projection) {
                     if (costs != null) costs.select(PlanningCostTrace.Origin.INTEGER_COUNTS,
                             PlanningCostTrace.Stage.SEARCH);
@@ -645,8 +650,10 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
                     if (initialSources != null) {
                         if (initialSources.step()) {
                             boolean coupled = initialSources.coupled;
+                            boolean direct = initialSources.direct;
                             closeInitialSources();
                             if (coupled) scoutSources();
+                            else if (direct && !countAttempted && !inventoryBlocked()) startCountSearch();
                         }
                         return false;
                     }
@@ -3026,7 +3033,8 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         GraphRecipe<K> current;
         Iterator<K> ports;
         int at;
-        boolean inputs, coupled;
+        boolean inputs, coupled, direct;
+        boolean terminal = true;
         long memory;
 
         boolean step() {
@@ -3034,7 +3042,10 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
                 budget.operation(PlanningBudget.Operation.SCAN, 0);
                 if (ports == null || !ports.hasNext()) {
                     if (at == family.size()) {
-                        if (inputs || coproducts.isEmpty()) return true;
+                        if (inputs) {
+                            direct = terminal;
+                            return true;
+                        }
                         inputs = true;
                         at = 0;
                     }
@@ -3044,6 +3055,10 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
                 }
                 K key = ports.next();
                 if (inputs) {
+                    // A closed raw-input family is already the full
+                    // allocation problem, even without coproducts.
+                    terminal &= compiler.producers(key).isEmpty();
+                    if (!terminal && coproducts.isEmpty()) return true;
                     if (coproducts.containsKey(key) && coproducts.get(key) != current)
                         return coupled = true;
                 } else if (!key.equals(target)) {

@@ -13,6 +13,7 @@ final class CountLpSearch implements AutoCloseable {
     private final CountLcg search;
     private final CountReduction.Coordinates coordinates;
     private final int[] column;
+    private final boolean singleWord;
     private BigInteger[] counts;
     private final AnytimeQueue queue;
     private AnytimeQueue.Ticket near, wide;
@@ -33,6 +34,7 @@ final class CountLpSearch implements AutoCloseable {
         // Compile the two permutations once. The cost of lifting one
         // Boolean point belongs to the scout, not to the result reader.
         int[] order = canonical.order();
+        singleWord = order.length <= Long.SIZE;
         int[] inverse = new int[order.length];
         for (int j = 0; j < order.length; j++) {
             budget.operation(PlanningBudget.Operation.SCAN, 0);
@@ -123,6 +125,9 @@ final class CountLpSearch implements AutoCloseable {
         try (var turn = choice.begin()) {
             if (choice == near) return stepProximity();
             if (choice == wide) return stepCore();
+            // A single-word Boolean box can be covered by the exact prefix.
+            // On wider boxes keep normal service for the competing repair lanes.
+            if (singleWord && !search.exploredBox()) turn.focus();
             if (search.step()) {
                 accept(search.counts());
                 return complete = true;
