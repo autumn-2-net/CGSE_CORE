@@ -267,7 +267,10 @@ final class CountSourceMoves<K> implements AutoCloseable {
                         var missing = e.getValue().subtract(have);
                         if (missing.signum() > 0 && !external.contains(e.getKey())) deficits.put(e.getKey(), missing);
                     } else {
-                        boundary = GraphPlan.ownedRefill(original, new PlanStep.Sequence(List.of()), original.recipes(),
+                        // This trial replaces the whole word. An empty suffix owns
+                    // no bindings. Carrying the previous table into each split
+                    // would charge changed sources twice and bias reclamation.
+                    boundary = GraphPlan.ownedRefill(original, new PlanStep.Sequence(List.of()), Map.of(),
                                 initial, deficits, original.result(), budget.nodes());
                         if (!ranked) order = new RefillProducerOrder<>(compiler, initial.keySet(), external, excluded, budget);
                         stage = ranked ? Stage.BOUNDS : Stage.ORDER;

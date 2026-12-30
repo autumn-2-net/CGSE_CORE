@@ -23,6 +23,9 @@ final class CountReordering<K> implements AutoCloseable {
     private final PlanningBudget budget;
     private final Map<K, BigInteger> held = new LinkedHashMap<>(), goals = new LinkedHashMap<>();
     private final Iterator<GraphRecipe<K>> recipes;
+    private Iterator<Map.Entry<String, GraphRecipe<K>>> displaced = Collections.emptyIterator();
+    private RefillProducerOrder<K> domain;
+    private Map<String, GraphRecipe<K>> support;
     private Iterator<K> inputs = Collections.emptyIterator();
     private final Iterator<Map.Entry<K, Long>> seeds;
     private final Iterator<Map.Entry<K, BigInteger>> missing;
@@ -52,6 +55,7 @@ final class CountReordering<K> implements AutoCloseable {
         this.excluded = excluded;
         this.force = force;
         this.budget = budget;
+        support = plan.recipes();
         recipes = plan.recipes().values().iterator();
         seeds = mandatory.entrySet().iterator();
         missing = plan.missingExact().entrySet().iterator();
@@ -60,6 +64,14 @@ final class CountReordering<K> implements AutoCloseable {
     GraphPlan<K> offered() { return offer; }
 
     void summary(SequenceSummary<K> source) { summary = source; }
+
+    // Only the variable-count move can use producers displaced by a
+    // source change. The fixed word and its receipt keep their own IDs.
+    void include(Map<String, GraphRecipe<K>> previous, RefillProducerOrder<K> order) {
+        if (order == null || previous == support || compiler.mode() != GraphMode.FULL) return;
+        displaced = previous.entrySet().iterator();
+        domain = order;
+    }
 
     void share(RefillWitnessCheck<K> check) { check.fromAssembly(assembling); }
 
@@ -109,9 +121,23 @@ final class CountReordering<K> implements AutoCloseable {
                         budget.reserve(64);
                         memory += 64;
                     }
+                } else if (displaced.hasNext()) {
+                    var entry = displaced.next();
+                    var recipe = entry.getValue();
+                    if (!recipe.id().equals(entry.getKey()) || original.recipes().containsKey(recipe.id()) ||
+                            excluded.contains(recipe.id()) || recipe.batchSensitiveInputs() ||
+                            !domain.contains(compiler, recipe)) continue;
+                    long bytes = 96L + (support == original.recipes() ? 128L + 96L * support.size() : 0L);
+                    if (!budget.tryReserveSpare(bytes)) continue;
+                    memory += bytes;
+                    if (support == original.recipes()) support = new LinkedHashMap<>();
+                    support.put(recipe.id(), recipe);
+                    inputs = recipe.inputs().keySet().iterator();
+                    outputs = recipe.outputs().keySet().iterator();
                 } else if (recipes.hasNext()) {
                     var recipe = recipes.next();
                     if (recipe.batchSensitiveInputs()) return true;
+                    if (support != original.recipes()) support.put(recipe.id(), recipe);
                     inputs = recipe.inputs().keySet().iterator();
                     outputs = recipe.outputs().keySet().iterator();
                 } else if (seeds.hasNext()) {
@@ -128,7 +154,7 @@ final class CountReordering<K> implements AutoCloseable {
                     // One projection checks every coordinate, including
                     // terminals shared by several branches of the word.
                     if (returned.size() < original.missingExact().size()) {
-                        bounds = new CountOpeningBounds<>(original.recipes().values(), goals, held, external, budget);
+                        bounds = new CountOpeningBounds<>(support.values(), goals, held, external, budget);
                         return false;
                     }
                 }
@@ -181,6 +207,7 @@ final class CountReordering<K> implements AutoCloseable {
             return false;
         }
         PlanStep word;
+        var bindings = original.recipes();
         boolean resumed = false;
         try (var turn = ticket.begin()) {
             if (ticket.key() == Route.FIXED) {
@@ -189,8 +216,9 @@ final class CountReordering<K> implements AutoCloseable {
                 word = fixed.word();
                 fixed.close(); fixed = null;
             } else {
+                bindings = support;
                 if (searching == null)
-                    searching = new DemandExpansion<>(original.recipes(), held, goals, external, budget).protectFinalGoals();
+                    searching = new DemandExpansion<>(bindings, held, goals, external, budget).protectFinalGoals();
                 if (!searching.step()) return false;
                 word = searching.result();
                 // A former loan is a useful return target once deliveries
@@ -206,7 +234,7 @@ final class CountReordering<K> implements AutoCloseable {
             if (!resumed) ticket.finish();
         }
         if (word != null)
-            assembling = new AllocationSearch.Candidate<>(word, original.recipes(), original.target(), original.amount(),
+            assembling = new AllocationSearch.Candidate<>(word, bindings, original.target(), original.amount(),
                     stock, mandatory, external, original.preserveSeeds(), force, true, budget,
                     System.nanoTime(), compiler.mode()).startupCatalog(compiler.mode() == GraphMode.FULL ?
                     compiler.verificationCatalog() : compiler.catalog(), excluded);

@@ -299,7 +299,8 @@ final class CountPayments<K> implements AutoCloseable {
         do {
             if (!orderGaps.hasNext()) {
                 if (transfer == null) {
-                    if (surplus && paid.recipes().size() > 1) add(Task.ORDER, paid);
+                    if (surplus && paid.recipes().size() > 1)
+                        add(Task.ORDER, paid).prior = origin.base.recipes();
                 } else if (feed) {
                     // Exchanging carriers can expose a new upstream payment.
                     // Reuse the prefix generator on this word, not on the leader.
@@ -342,12 +343,13 @@ final class CountPayments<K> implements AutoCloseable {
                 CountPrefix.hasProducibleMissing(compiler, plan)) add(Task.ORDER, plan);
     }
 
-    private void add(Task key, GraphPlan<K> plan) {
+    private Trial add(Task key, GraphPlan<K> plan) {
         budget.reserve(256);
         memory += 256;
         var trial = new Trial(key, plan);
         trials.add(trial);
         queue.add(trial);
+        return trial;
     }
 
     private final class Trial implements AutoCloseable {
@@ -360,6 +362,7 @@ final class CountPayments<K> implements AutoCloseable {
         private CountPeriodOrder<K> period;
         private AllocationSearch.Candidate<K> packet;
         private CountReordering<K> schedule;
+        private Map<String, GraphRecipe<K>> prior;
 
         Trial(Task kind, GraphPlan<K> base) {
             this.kind = kind;
@@ -488,6 +491,7 @@ final class CountPayments<K> implements AutoCloseable {
                     if (schedule == null) {
                         schedule = new CountReordering<>(compiler, base, held, external, mandatory, excluded, force, budget);
                         schedule.summary(summary());
+                        if (prior != null) schedule.include(prior, sources.completedOrder());
                     }
                     done = schedule.step();
                     offer(schedule.offered(), done);
