@@ -97,7 +97,11 @@ final class CountMapping {
     }
 
     static CountMapping representatives(int[] indices) {
-        return new CountMapping(Arrays.stream(indices).mapToObj(Expression::variable).toList());
+        return representatives(indices, List.of());
+    }
+
+    static CountMapping representatives(int[] indices, List<ExactLinearProgram.Constraint> guards) {
+        return new CountMapping(Arrays.stream(indices).mapToObj(Expression::variable).toList(), guards);
     }
 
     static CountMapping sums(List<List<Integer>> groups, BigInteger[] shifts) {
@@ -228,6 +232,16 @@ final class CountMapping {
             } finally {
                 if (scratch != 0) budget.release(scratch);
             }
+        }
+
+        /** Move the paid prefix to a branch. Its producer may still be paused. */
+        long drain(Set<CountConflict> destination) {
+            long transferred = 0;
+            for (var entry : entries) if (destination.add(entry.conflict)) transferred += entry.bytes;
+            if (transferred < memory) budget.release(memory - transferred);
+            entries.clear();
+            memory = 0;
+            return transferred;
         }
 
         void abandon(Object producer) {

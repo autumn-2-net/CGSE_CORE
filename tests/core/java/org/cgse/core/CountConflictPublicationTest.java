@@ -13,8 +13,44 @@ public final class CountConflictPublicationTest {
     private static final int SOURCES = 257;
 
     public static void main(String[] args) {
+        transferWithGuards();
         for (int mode : new int[]{0, 2}) for (boolean refuse : new boolean[]{false, true})
             repeatedYields(mode, refuse);
+    }
+
+    private static void transferWithGuards() {
+        var budget = new PlanningBudget(0, 100_000, 1L << 20, () -> false, () -> 0);
+        var input = new ArrayList<CountConflict>();
+        var out = new LinkedHashSet<CountConflict>();
+        var guard = CountConflict.bound(SOURCES, BigInteger.ONE, true);
+        int[] columns = new int[SOURCES];
+        for (int i = 0; i < SOURCES; i++) {
+            columns[i] = SOURCES - i - 1;
+            input.add(new CountConflict(List.of(CountConflict.bound(i, BigInteger.TWO, true))));
+        }
+        long held = 0;
+        try (var transfer = new CountMapping.Archive(budget)) {
+            // Two producers independently derive the same guarded facts.
+            for (int copy = 0; copy < 2; copy++) {
+                boolean done;
+                do {
+                    done = CountFrontierChecks.visit(budget, 17, () -> transfer.collect(input, () -> input,
+                            () -> CountMapping.representatives(columns, List.of(guard))));
+                    long moved = transfer.drain(out);
+                    check(copy == 0 || moved == 0, "duplicate fact took ownership twice");
+                    held += moved;
+                    check(held == budget.reservedBytes(), "unsettled transfer memory");
+                } while (!done);
+            }
+        }
+        check(held > 0 && held == budget.reservedBytes(), "delivery memory left behind");
+        int i = 0;
+        for (var fact : out) {
+            var expected = CountConflict.bound(columns[i++], BigInteger.TWO, true);
+            check(fact.assumptions().equals(List.of(guard, expected)), "lost branch guard or remapped to a different column");
+        }
+        check(i == SOURCES, "truncated guarded publication");
+        budget.release(held);
     }
 
     private static void repeatedYields(int mode, boolean refuse) {

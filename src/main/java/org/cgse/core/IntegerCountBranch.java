@@ -8,6 +8,7 @@ import static org.cgse.core.CountConflict.bound;
 import java.math.BigInteger;
 import java.util.*;
 import java.util.function.BooleanSupplier;
+import java.util.function.Supplier;
 
 /** One owned, resumable subtree. No mutable solver state is shared between workers. */
 final class IntegerCountBranch<K> implements AutoCloseable {
@@ -45,7 +46,8 @@ final class IntegerCountBranch<K> implements AutoCloseable {
     private List<CountGuard> knownSupport = List.of();
     /** Newly proved original-coordinate clauses awaiting coordinator publication. */
     final Set<CountConflict> learnedChoices = new LinkedHashSet<>();
-    private long executionConflictMemory;
+    private long pendingConflictMemory;
+    private CountMapping.Archive reducedTransfers;
     private List<CountConflict> knownChoices = List.of();
     private List<ExactLinearProgram.Constraint> knownMaterials = List.of();
     List<ExactLinearProgram.Constraint> linearConstraints;
@@ -477,7 +479,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             // A speculative vector and a main-branch vector use the same
             // original-count exclusion. UNKNOWN never yields a clause.
             long retained = scheduling.publishConflict(learnedChoices);
-            executionConflictMemory += retained;
+            pendingConflictMemory += retained;
             if (retained != 0) budget.note("count_execution_conflict", "exact_original_multiset; speculative=" + speculativeCandidate());
             if (speculativeCandidate() && status != CountSchedule.Result.WITNESS) {
                 // Failure to schedule a local-search candidate must leave the
@@ -711,7 +713,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             if (!probing.step()) return;
             var cuts = probing.cuts();
             boolean impossible = probing.infeasible();
-            if (!impossible) importReducedConflicts(probing.learnedConflicts());
+            if (!impossible && !importReducedConflicts(probing, probing::learnedConflicts)) return;
             probing.close();
             probing = null;
             if (impossible) {
@@ -756,7 +758,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             if (!groups.step()) return;
             counts = reduction.expand(groups.counts());
             boolean impossible = groups.infeasible();
-            if (counts == null && !impossible) importReducedConflicts(groups.learnedConflicts());
+            if (counts == null && !impossible && !importReducedConflicts(groups, groups::learnedConflicts)) return;
             groups.close();
             groups = null;
             if (counts != null) {
@@ -816,7 +818,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             }
             counts = reduction.expand(auxiliaryLcg.counts());
             boolean impossible = auxiliaryLcg.infeasible();
-            if (counts == null && !impossible) importReducedConflicts(auxiliaryLcg.learnedConflicts());
+            if (counts == null && !impossible && !importReducedConflicts(auxiliaryLcg, auxiliaryLcg::learnedConflicts)) return;
             auxiliaryLcg.close();
             auxiliaryLcg = null;
             auxiliaryLive = false;
@@ -832,7 +834,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             if (!cdcl.step()) return;
             counts = reduction.expand(cdcl.counts());
             boolean impossible = cdcl.infeasible();
-            if (counts == null && !impossible) importReducedConflicts(cdcl.learnedConflicts());
+            if (counts == null && !impossible && !importReducedConflicts(cdcl, cdcl::learnedConflicts)) return;
             cdcl.close();
             cdcl = null;
             if (counts != null) {
@@ -1537,9 +1539,9 @@ final class IntegerCountBranch<K> implements AutoCloseable {
         return probeSplit >= 0 || ratioCoordinates != null || failureCandidate || neighborhoodCandidate || domainCandidate || networkCandidate || viewCandidateStage != AfterView.NONE;
     }
 
-    void releaseExecutionConflicts() {
-        budget.release(executionConflictMemory);
-        executionConflictMemory = 0;
+    private void releasePendingConflicts() {
+        budget.release(pendingConflictMemory);
+        pendingConflictMemory = 0;
     }
 
     private void rejectSpeculativeCandidate() {
@@ -1929,6 +1931,10 @@ final class IntegerCountBranch<K> implements AutoCloseable {
     }
 
     private void closeCompanions() {
+        if (reducedTransfers != null) {
+            reducedTransfers.abandon(binary);
+            reducedTransfers.abandon(components);
+        }
         // The neighborhood borrows this domain's bound arrays, like the
         // other branch services. Never resume it after a model rebuild.
         if (failureNeighborhood != null) failureNeighborhood.close();
@@ -2075,7 +2081,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
                     if (!binary.step()) return;
                     counts = reduction.expand(binary.counts());
                     impossible = binary.infeasible();
-                    if (counts == null && !impossible) importReducedConflicts(binary.learnedConflicts());
+                    if (counts == null && !impossible && !importReducedConflicts(binary, binary::learnedConflicts)) return;
                     binary.close();
                     binary = null;
                 } else if (choice == sums) {
@@ -2104,7 +2110,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
                     counts = reduction.expand(components.counts());
                     impossible = components.infeasible();
                     if (counts == null && !impossible) {
-                        importReducedConflicts(components.learnedConflicts());
+                        if (!importReducedConflicts(components, components::learnedConflicts)) return;
                         if (network != null || networkCandidate) componentPartial = components.partial();
                     }
                     components.close();
@@ -2209,6 +2215,8 @@ final class IntegerCountBranch<K> implements AutoCloseable {
     }
 
     void releaseWorkspace() {
+        if (reducedTransfers != null) reducedTransfers.close();
+        reducedTransfers = null;
         if (!sharedSchedules) scheduleContinuations.close();
         closeViews();
         closeCompanions();
@@ -2391,21 +2399,26 @@ final class IntegerCountBranch<K> implements AutoCloseable {
 
     // A closed domain already publishes its entire guard. Every lifted
     // child conflict would repeat that guard with extra assumptions.
-    private void importReducedConflicts(List<CountConflict> values) {
-        if (values.isEmpty()) return;
+    private boolean importReducedConflicts(Object producer, Supplier<List<CountConflict>> source) {
         // Auxiliary branches publish only unconditional conflicts.
         if (auxiliaryMode != 0) {
-            if (current.isEmpty()) for (var conflict : values) if (conflict.assumptions().isEmpty())
-                learnedChoices.add(conflict);
-            return;
+            if (current.isEmpty()) for (var conflict : source.get()) {
+                budget.operation(PlanningBudget.Operation.SCAN, 0);
+                if (conflict.assumptions().isEmpty()) {
+                    learnedChoices.add(conflict);
+                    break;
+                }
+            }
+            return true;
         }
-        CountMapping mapping = CountMapping.representatives(reduction.representatives());
-        for (var conflict : values) {
-            List<ExactLinearProgram.Constraint> guarded = new ArrayList<>(current);
-            guarded.addAll(mapping.conflict(conflict, budget).assumptions());
-            learnedChoices.add(new CountConflict(guarded));
-        }
-        budget.note("count_view_conflicts", "imported=" + values.size() + "; branch_guards=" + current.size());
+        if (reducedTransfers == null) reducedTransfers = new CountMapping.Archive(budget);
+        boolean done = reducedTransfers.collect(producer, source,
+                () -> CountMapping.representatives(reduction.representatives(), current));
+        int before = learnedChoices.size();
+        pendingConflictMemory += reducedTransfers.drain(learnedChoices);
+        int added = learnedChoices.size() - before;
+        if (added != 0) budget.note("count_view_conflicts", "imported=" + added + "; branch_guards=" + current.size());
+        return done;
     }
 
     /** Drain one publication exactly once. Partial auxiliary conflicts
@@ -2415,7 +2428,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
         else pool.add(learnedChoices.stream().filter(c -> c.assumptions().isEmpty()).toList());
         pool.used(usedChoices);
         learnedChoices.clear();
-        releaseExecutionConflicts();
+        releasePendingConflicts();
         usedChoices.clear();
     }
 
@@ -2501,7 +2514,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
     @Override
     public void close() {
         clearChildren();
-        releaseExecutionConflicts();
+        releasePendingConflicts();
         candidateFeedback(CountViewSearch.CandidateOutcome.UNRESOLVED);
         if (auxiliaryLcg != null) auxiliaryLcg.close();
         auxiliaryLcg = null;
