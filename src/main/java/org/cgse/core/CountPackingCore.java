@@ -73,7 +73,7 @@ final class CountPackingCore implements CountContinuation {
             try (var turn = next.begin()) {
                 var frontier = (Frontier) next.key();
                 nodes++;
-                if (frontier.priced()) turn.focus();
+                frontier.prioritize(turn);
                 if (frontier.step()) next.finish();
             }
             return complete = counts != null || explored;
@@ -106,15 +106,15 @@ final class CountPackingCore implements CountContinuation {
             budget.check(); double x = lp.point[i];
             if (!Double.isFinite(x) || x < -1e-6 || x > 1 + 1e-6 || !Double.isFinite(lp.cost[i])) return false;
             seed[i] = x >= 0.5;
-            if (x > 1e-6 && x < 1 - 1e-6) fractional++;
+            if (lp.fractional(i)) fractional++;
             ordering.add(i);
         }
         // Fractional coordinates have zero reduced cost. Remaining coordinates
         // are released by price, not by their arbitrary original recipe index.
         ordering.sort((a, b) -> {
             budget.operation(PlanningBudget.Operation.SCAN, 0);
-            double first = lp.point[a] > 1e-6 && lp.point[a] < 1 - 1e-6 ? -1 : Math.abs(lp.cost[a]);
-            double second = lp.point[b] > 1e-6 && lp.point[b] < 1 - 1e-6 ? -1 : Math.abs(lp.cost[b]);
+            double first = lp.fractional(a) ? -1 : Math.abs(lp.cost[a]);
+            double second = lp.fractional(b) ? -1 : Math.abs(lp.cost[b]);
             int compared = Double.compare(first, second);
             return compared != 0 ? compared : Integer.compare(structure.ranks[a], structure.ranks[b]);
         });
@@ -180,13 +180,17 @@ final class CountPackingCore implements CountContinuation {
         if (fractional == 0) return;
         // Keep the prefix search, both edit distributions, and the LP
         // repair independent. Each owns exactly one live projection.
-        lane(Trial.FLIPS, Trial.FLEXIBLE, Trial.ASYMMETRIC, Trial.DISTANCE);
+        // Use paged indices before materializing the larger exchange
+        // tables. Different centers can already run on the same LP.
+        lane(Trial.FLIPS, Trial.CELL, Trial.FLEXIBLE, Trial.ASYMMETRIC, Trial.DISTANCE);
         lane(Trial.WIDE, Trial.RELAXATION);
         if (columns.length >= Long.SIZE) {
-            lane(Trial.TRANSFER, Trial.ROUNDED, Trial.TAIL);
-            lane(Trial.PAIRED, Trial.CELL, Trial.ORDINAL, Trial.INTERLACE);
-            if (CountPackingSchedule.canRank(columns.length, fractional))
-                lane(Trial.CENTER, Trial.SLACK, Trial.DISTANT);
+            lane(Trial.PAIRED, Trial.TRANSFER, Trial.ROUNDED, Trial.TAIL, Trial.ORDINAL, Trial.INTERLACE);
+            if (CountPackingSchedule.canRank(columns.length, fractional)) {
+                lane(Trial.CENTER);
+                lane(Trial.SLACK);
+                lane(Trial.DISTANT);
+            }
         }
     }
 
@@ -217,8 +221,26 @@ final class CountPackingCore implements CountContinuation {
 
         Frontier(Trial[] trials) { this.trials = trials; }
 
-        boolean priced() {
-            return trials[current] == Trial.PAIRS || trials[current] == Trial.CENTER || trials[current] == Trial.FLIPS;
+        void prioritize(AnytimeQueue.Turn turn) {
+            // Price decisions actually represented by the projection. On a
+            // compact face the centered search also reprices its local
+            // window. A cell index only covers the fractional half-table.
+            // All other projections keep competing at normal service.
+            boolean compact = CountPackingSchedule.compact(fractional);
+            switch (trials[current]) {
+                case PAIRS, FLIPS -> turn.focus(columns.length);
+                case CENTER, SLACK -> {
+                    if (compact) turn.focus((long) columns.length + size);
+                    else if (trials[current] == Trial.CENTER) turn.focus(columns.length);
+                }
+                case CELL -> {
+                    if (compact) turn.focus(CountPackingSchedule.coverage(columns.length, fractional));
+                }
+                case DISTANT -> {
+                    if (!compact) turn.focus(columns.length);
+                }
+                default -> {}
+            }
         }
 
         boolean step() {
@@ -285,6 +307,7 @@ final class CountPackingCore implements CountContinuation {
             int n = columns.length;
             // Exact prefixes grow through the word address space. For a
             // bounded exchange use two equal half tables when possible.
+            if (trial == Trial.CELL && n < Long.SIZE) return false;
             boolean exhaustive = trial == Trial.EXACT;
             boolean distance = trial == Trial.DISTANCE;
             if (distance && matrix.length + 1 == Long.SIZE) return false;
@@ -389,7 +412,7 @@ final class CountPackingCore implements CountContinuation {
         private long flexible() {
             long bits = 0;
             budget.wordOperations(size, size);
-            for (int j = 0; j < size; j++) if (lp.point[free[j]] > 1e-6 && lp.point[free[j]] < 1 - 1e-6)
+            for (int j = 0; j < size; j++) if (lp.fractional(free[j]))
                 bits |= 1L << j;
             return bits;
         }
@@ -477,6 +500,10 @@ final class CountPackingCore implements CountContinuation {
 
     /** Primal simplex with variable bounds; the tableau has capacity rows only. */
     static final class Relaxation extends CountPackingTableau {
+        boolean fractional(int column) {
+            return point[column] > 1e-6 && point[column] < 1 - 1e-6;
+        }
+
         final double[] scales;
         final double objectiveScale;
         boolean done;

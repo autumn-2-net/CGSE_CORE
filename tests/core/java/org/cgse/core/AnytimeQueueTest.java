@@ -7,6 +7,7 @@ import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.Executors;
 import java.util.concurrent.FutureTask;
 
 /** Scheduling must not spend, donate, reserve or partition the work allowance. */
@@ -21,6 +22,10 @@ public final class AnytimeQueueTest {
         nested();
         donated();
         delegated();
+        for (boolean delayed : new boolean[]{false, true}) routedLeaves(delayed);
+        parkedVisit();
+        fractionalService(false);
+        fractionalService(true);
         for (int quantum : new int[]{1, 7, 64}) {
             scheduler(quantum, false);
             scheduler(quantum, true);
@@ -103,15 +108,87 @@ public final class AnytimeQueueTest {
         return visits.toString();
     }
 
-    // Independent child frontiers share the virtual service of their family.
+    // Independent child frontiers compete directly with other leaves.
     // Each visit still pays in full. When two children leave there must be
     // no leftover priority on the next turn or starvation of the main path.
     private static void sharedService() {
         int independent = exerciseFamily(false, false);
         if (independent != exerciseFamily(false, true)) throw new AssertionError("A wrapper diluted child service");
         int alternatives = exerciseFamily(true, true);
-        if (independent <= alternatives || independent >= 3 * alternatives / 2)
-            throw new AssertionError("Independent work starved or monopolized the queue: " + independent);
+        if (independent != 96 || alternatives != 64)
+            throw new AssertionError("Expected three independent leaves or one shared view: " +
+                    independent + "/" + alternatives);
+        leafService(false);
+        leafService(true);
+        if (focusedVisits(false) != focusedVisits(true))
+            throw new AssertionError("A relay amplified a leaf preference");
+    }
+
+    // Five actual cursors at three depths, including an expensive
+    // indivisible operation. No sibling should pay for that overshoot.
+    private static void leafService(boolean relay) {
+        var budget = new PlanningBudget(0, 100_000, () -> false);
+        var root = new AnytimeQueue(budget);
+        var nested = new AnytimeQueue(budget);
+        var wrapper = new AnytimeQueue(budget);
+        var deep = new AnytimeQueue(budget);
+        root.add(0);
+        var group = root.add("group");
+        wrapper.add("relay");
+        nested.add(1);
+        var branch = nested.add("branch");
+        for (int i = 2; i < 5; i++) deep.add(i);
+        int[] costs = { 1, 7, 3, 13, 2 };
+        int[] spent = new int[costs.length];
+        for (int i = 0; i < 4096; i++) {
+            var a = root.select();
+            try (var outer = a.begin();
+                 var pass = relay && a == group ? wrapper.select().begin() : null) {
+                var b = a == group ? nested.select() : null;
+                try (var inner = b == null ? null : b.begin()) {
+                    var c = b == branch ? deep.select() : null;
+                    try (var leaf = c == null ? null : c.begin()) {
+                        int id = (int) (c != null ? c : b != null ? b : a).key();
+                        spent[id] += costs[id];
+                        budget.charge(costs[id]);
+                    }
+                }
+            }
+            int low = Integer.MAX_VALUE, high = 0, total = 0;
+            for (int amount : spent) {
+                low = Math.min(low, amount);
+                high = Math.max(high, amount);
+                total += amount;
+            }
+            if (high - low > 13 || budget.searchWork() != total)
+                throw new AssertionError("Grouped service " + java.util.Arrays.toString(spent));
+        }
+    }
+
+    private static int focusedVisits(boolean repeat) {
+        var budget = new PlanningBudget(0, 10_000, () -> false);
+        var root = new AnytimeQueue(budget);
+        var a = root.add("group");
+        root.add("peer");
+        var children = new AnytimeQueue(budget);
+        children.add("leaf");
+        int n = 0;
+        for (int i = 0; i < 256; i++) {
+            var ticket = root.select();
+            try (var parent = ticket.begin()) {
+                if (ticket == a) {
+                    if (repeat) parent.focus();
+                    try (var leaf = children.select().begin()) {
+                        leaf.focus();
+                        budget.charge(8);
+                        n++;
+                    }
+                } else budget.charge(8);
+            }
+        }
+        if (n <= 128 || n == 256 || budget.searchWork() != 2048)
+            throw new AssertionError("Unfair preference " + n);
+        return n;
     }
 
     private static int exerciseFamily(boolean variants, boolean wrap) {
@@ -267,6 +344,86 @@ public final class AnytimeQueueTest {
             if (turn.yielded()) throw new AssertionError("lost delegated service");
             budget.charge(1);
             if (!turn.yielded() || budget.searchWork() != 18) throw new AssertionError("duplicate service");
+        }
+    }
+
+    // A worker can enter a borrowed branch inline or after the dispatcher
+    // has left. Equal leaf work buys equal service in both cases.
+    private static void routedLeaves(boolean delayed) throws Exception {
+        var budget = new PlanningBudget(0, 300, () -> false);
+        var root = new AnytimeQueue(budget);
+        var family = root.add("fork");
+        root.add("peer");
+        var children = new AnytimeQueue(budget);
+        children.add("left");
+        children.add("right");
+        int visits = 0;
+        var worker = Executors.newSingleThreadExecutor();
+        try {
+            for (int i = 0; i < 90; i++) {
+                var pick = root.select();
+                Runnable fork;
+                try (var turn = pick.begin()) {
+                    if (pick != family) {
+                        budget.charge(3);
+                        continue;
+                    }
+                    visits++;
+                    var route = turn.route();
+                    fork = () -> {
+                        try (var loan = route.enter(3L * PlanningBudget.WORK_SCALE);
+                             var leaf = children.select().begin()) {
+                            budget.charge(3);
+                        }
+                    };
+                    if (!delayed) fork.run();
+                }
+                if (delayed) worker.submit(fork).get();
+            }
+        } finally {
+            worker.shutdownNow();
+        }
+        if (visits != 60 || budget.searchWork() != 270)
+            throw new AssertionError("Subtree charged as one leaf " + delayed + "/" + visits);
+    }
+
+    private static void parkedVisit() {
+        var budget = new PlanningBudget(0, 100, () -> false);
+        var queue = new AnytimeQueue(budget);
+        var receiver = queue.add("receiver", 1000, 0);
+        try (var turn = queue.select().begin()) {
+            budget.check();
+            if (turn.yielded()) throw new AssertionError("Premature retirement");
+            receiver.ready(false);
+            if (!turn.yielded() || budget.continueTurn()) throw new AssertionError("Resumed parked cursor");
+        }
+        if (queue.select() != null) throw new AssertionError("Parked receiver still runnable");
+        receiver.ready(true);
+        try (var turn = queue.select().begin()) {
+            if (turn.yielded()) throw new AssertionError("Stale parking signal");
+        }
+    }
+
+    private static void fractionalService(boolean wrapped) {
+        var budget = new PlanningBudget(0, 5000, () -> false);
+        var queue = new AnytimeQueue(budget);
+        var relay = new AnytimeQueue(budget);
+        relay.add("proxy");
+        var shortSteps = queue.add("split");
+        queue.add("whole");
+        int share = 0;
+        for (int i = 0; i < 300; i++) {
+            var pick = queue.select();
+            try (var turn = pick.begin()) {
+                turn.focus(3L * PlanningBudget.WORK_SCALE);
+                try (var leaf = wrapped && pick == shortSteps ? relay.select().begin() : null) {
+                    if (leaf != null) leaf.focus(3L * PlanningBudget.WORK_SCALE);
+                    int cost = pick == shortSteps ? 1 : 3;
+                    share += pick == shortSteps ? cost : -cost;
+                    budget.charge(cost);
+                }
+            }
+            if (Math.abs(share) > 3) throw new AssertionError("Lost sub-tick service " + share);
         }
     }
 

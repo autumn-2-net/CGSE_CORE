@@ -28,6 +28,8 @@ final class CountPackingWalk implements AutoCloseable {
     private final double[] freedom, penalty, scale, rate, pressure, forecast, score;
     private final double[][] vectors;
     private final SplittableRandom random;
+    private SplittableRandom rankedStream;
+    private final boolean ranked;
     private final int radius, extent;
     private long steps, improve, expiry;
     private int candidate, mates, prefix;
@@ -71,7 +73,10 @@ final class CountPackingWalk implements AutoCloseable {
         d = prior.price.length + 1;
         n = value.length;
         width = Math.min(n, (int) Math.ceil(Math.sqrt(d)));
-        random = new SplittableRandom(0x9e3779b97f4a7c15L ^ ((long) n << 32) ^ d);
+        long seed = 0x9e3779b97f4a7c15L ^ ((long) n << 32) ^ d;
+        random = new SplittableRandom(seed);
+        rankedStream = new SplittableRandom(seed);
+        ranked = false;
         rank = new Integer[n];
         incidence = new int[n];
         recent = new long[HISTORY];
@@ -106,6 +111,72 @@ final class CountPackingWalk implements AutoCloseable {
         tenure = Math.max(2, width / 2);
         budget.wordOperations(4 * n, 2 * n);
     }
+
+    // The gain-ranked and diversified orders have exactly the same
+    // incumbent prefix. Split at its first restart. Until then mirror
+    // only the perturbation draws: no repeated search or matrix setup.
+    // The owner keeps the immutable price tables alive for both cursors.
+    CountPackingWalk branch() {
+        if (rankedStream == null || stage != Stage.START || round != 1) return null;
+        var stream = rankedStream;
+        rankedStream = null;
+        long bytes = 512L + 8L * (recent.length + bits.length) + 12L * (n + width) + 28L * d;
+        if (!budget.tryReserveSpare(bytes)) return null;
+        try {
+            budget.wordOperations(0, recent.length + bits.length + 2 * n + 2 * width + 4 * d);
+            var other = new CountPackingWalk(this, stream, bytes);
+            bytes = 0;
+            return other;
+        } finally {
+            budget.release(bytes);
+        }
+    }
+
+    private CountPackingWalk(CountPackingWalk source, SplittableRandom stream, long bytes) {
+        budget = source.budget;
+        parents = source.parents;
+        load = source.load;
+        value = source.value;
+        columns = source.columns;
+        prior = source.prior;
+        target = source.target;
+        n = source.n;
+        d = source.d;
+        size = source.size;
+        width = source.width;
+        tenure = source.tenure;
+        radius = source.radius;
+        extent = source.extent;
+        offsets = source.offsets;
+        rank = source.rank;
+        incidence = source.incidence;
+        freedom = source.freedom;
+        penalty = source.penalty;
+        vectors = source.vectors;
+        scale = source.scale;
+        rate = source.rate;
+        total = source.total;
+        gap = source.gap;
+
+        ranked = true;
+        memory = bytes;
+        random = stream;
+        recent = source.recent.clone();
+        steps = source.steps;
+        round = source.round;
+        blocked = new long[n];
+        bits = new long[source.bits.length];
+        slack = new long[d];
+        lead = new int[width];
+        opposite = new int[n];
+        order = new int[d];
+        forecast = new double[d];
+        pressure = new double[d];
+        score = new double[width];
+        stage = Stage.START;
+    }
+
+    long rankedChoices() { return (long) size + radius; }
 
     // Retry the parent sweep with a covariance metric after harvesting pair candidates.
     private Metric metric;
@@ -257,7 +328,11 @@ final class CountPackingWalk implements AutoCloseable {
         stage = Stage.APPLY;
     }
 
-    boolean advance() {
+    boolean advance() { return advance(null); }
+
+    // Before handoff this walk owns the buffer. Afterwards its owner
+    // can interleave the pair query with the next exchange.
+    boolean advance(CountPackingPairs feed) {
         if (found || memory == 0 || !(gap > 0.) || !Double.isFinite(gap)) return true;
         if (stage == Stage.START && round == size) return true;
         budget.checkpoint();
@@ -290,7 +365,7 @@ final class CountPackingWalk implements AutoCloseable {
                     return false;
                 }
                 case SELECT -> select();
-                case PRICE -> price();
+                case PRICE -> price(feed != null ? feed : pairs);
                 case NEIGHBOR -> evaluate();
                 case APPLY -> apply();
             }
@@ -327,6 +402,8 @@ final class CountPackingWalk implements AutoCloseable {
         int j = cursor++;
         rank[j] = j;
         offsets[j] = random.nextInt();
+        rankedStream.nextInt();
+        arithmetic++;
         int used = 0;
         for (int i = 0; i < size; i++)
             if ((parents[i].bits[j >>> 6] & (1L << j)) != 0) ++used;
@@ -357,7 +434,11 @@ final class CountPackingWalk implements AutoCloseable {
     }
 
     private void start() {
-        var parent = parents[round++];
+        // After the incumbent, sample across the whole population. Repeated
+        // centers have different perturbations and tabu history.
+        if (round != 0) rankedStream = null;
+        var parent = parents[ranked || round == 0 ? round : random.nextInt(size)];
+        round++;
         System.arraycopy(parent.bits, 0, bits, 0, bits.length);
         System.arraycopy(parent.free, 0, slack, 0, d - 1);
         slack[d - 1] = parent.gain - target;
@@ -376,7 +457,7 @@ final class CountPackingWalk implements AutoCloseable {
 
     private boolean uses(int j) { return (bits[j >>> 6] & (1L << j)) != 0; }
 
-    private void price() {
+    private void price(CountPackingPairs pairs) {
         double loss = 0.;
         for (int r = 0; r < d; r++) {
             double e = pressure[r] = -slack[r] * scale[r];
@@ -430,6 +511,10 @@ final class CountPackingWalk implements AutoCloseable {
                 if (pressure[r] <= 0.) break;
                 h += vectors[u][r] * rate[r] * pressure[r];
             }
+            if (rankedStream != null) {
+                rankedStream.nextDouble();
+                arithmetic++;
+            }
             double weight = (drop ? -h : h) + random.nextDouble() * (loss + .15) / 4.;
             shortlist(u, weight, width);
         }
@@ -462,20 +547,28 @@ final class CountPackingWalk implements AutoCloseable {
     // Yield between whole exchanges. Keep the current row and rank cursors.
     private void evaluate() {
         int remaining = Long.SIZE;
-        int sign = (steps & 1) != 0 ? -1 : 1;
+        boolean drop = (steps & 1) != 0;
+        int label = key ^ offsets[lead[candidate]];
+        arithmetic++;
         do {
             int u = lead[candidate], v = opposite[cursor++];
-            long last = recent[(key ^ offsets[u] ^ offsets[v]) & (recent.length - 1)];
-            arithmetic += 6;
-            // Reduced-cost loss of the exchange plus nonnegative
-            // normalized deficits for the capacities and demand row.
-            double cost = sign * (penalty[v] - penalty[u]);
-            boolean eligible = cost < strongest && (last == 0 || steps - last >= radius);
+            // Orient once for all rows. Even tabu moves must still
+            // undergo the direct feasibility check below.
+            int add = drop ? v : u;
+            int remove = drop ? u : v;
+            double cost = penalty[remove] - penalty[add];
+            arithmetic++;
+            boolean eligible = cost < strongest;
+            if (eligible) {
+                long last = recent[(label ^ offsets[v]) & (recent.length - 1)];
+                eligible = last == 0 || steps - last >= radius;
+                arithmetic += 3;
+            }
             boolean clear = true;
             for (int j = 0; j < d; j++) {
                 int r = order[j];
-                double e = pressure[r] + sign * (vectors[u][r] - vectors[v][r]);
-                arithmetic += 3;
+                double e = pressure[r] + (vectors[add][r] - vectors[remove][r]);
+                arithmetic += 2;
                 if (e <= 0) continue;
                 clear = false;
                 if (!eligible) break;
@@ -502,6 +595,8 @@ final class CountPackingWalk implements AutoCloseable {
                     break;
                 }
                 cursor = 0;
+                label = key ^ offsets[lead[candidate]];
+                arithmetic++;
             }
         } while (--remaining > 0);
     }
@@ -527,14 +622,19 @@ final class CountPackingWalk implements AutoCloseable {
         int direction = uses(j) ? -1 : 1;
         bits[j >>> 6] ^= 1L << j;
         key ^= offsets[j];
+        if (rankedStream != null) {
+            rankedStream.nextInt(tenure);
+            arithmetic++;
+        }
         blocked[j] = steps + 1 + random.nextInt(tenure);
         slack[d - 1] += direction * value[j];
         for (int r = 0; r < d - 1; r++) slack[r] -= direction * load[j][r];
         arithmetic += 2 * d + 8;
     }
 
-    // Read-only, in the original packing order. prepareMetric() is possible
-    // only after every column's count has been collected.
+    // At the first start all column counts are final. Consumers need
+    // neither the result nor the completion of the exchange sweep.
+    boolean incidenceReady() { return stage == Stage.START; }
     int[] incidence() { return incidence; }
     int population() { return size; }
 

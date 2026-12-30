@@ -24,7 +24,7 @@ final class CountPackingPopulation implements CountContinuation {
     private final PlanningBudget budget;
     private long memory;
     private final SplittableRandom random;
-    private final int n, m, words;
+    private final int n, m, words, coverage;
     private final int[] order, shuffle;
     private final long[][] load;
     private final long[] value, capacity, span;
@@ -41,9 +41,9 @@ final class CountPackingPopulation implements CountContinuation {
     private long best, iterations, improvedAt;
     private final double[] relaxed;
     private CountPackingVolume.Prior prior;
-    private CountPackingVolume volume;
-    private long nextEpoch = EPOCH, trials;
-    private enum Service { CROSS, SAMPLE, WALK, PAIRS, DIAGRAM, CONSENSUS, SECTION }
+    private CountPackingVolume ordered, volume;
+    private long nextEpoch = EPOCH, shuffles;
+    private enum Service { CROSS, ORDERED, SAMPLE, WALK, RANKED, PAIRS, DIAGRAM, CONSENSUS, SECTION }
     private final AnytimeQueue services;
     private final int[] byLoss;
 
@@ -52,9 +52,10 @@ final class CountPackingPopulation implements CountContinuation {
     private Member[] parked;
     private long parkedBytes;
     private CountPackingSection section;
-    private CountPackingWalk walk;
+    private CountPackingWalk walk, rankedWalk;
     private CountPackingPairs pairs;
-    private boolean joined, launched, exchanged, rotate;
+    private AnytimeQueue.Ticket pairTicket;
+    private boolean published, joined, launched, exchanged, rotate;
     private CountPackingDiagram diagram;
     private CountPackingConsensus consensus;
 
@@ -76,6 +77,7 @@ final class CountPackingPopulation implements CountContinuation {
     }
 
     private void releaseParents() {
+        if (rankedWalk != null) { rankedWalk.close(); rankedWalk = null; }
         if (walk != null) {
             walk.close();
             walk = null;
@@ -88,6 +90,10 @@ final class CountPackingPopulation implements CountContinuation {
 
     private void launch() {
         launched = true;
+        // The LP order has its own conditional tables and random stream.
+        // A shuffle must not discard that cursor at a generation boundary.
+        ordered = CountPackingVolume.create(structure, prior, budget, 0);
+        if (ordered != null) services.add(Service.ORDERED);
         startSample();
         if (size < 2) return;
         saveParents();
@@ -99,7 +105,8 @@ final class CountPackingPopulation implements CountContinuation {
 
     private void startSample() {
         rotate = false;
-        volume = CountPackingVolume.create(structure, prior, budget, trials++);
+        // The low bit selects shuffled order. The remaining bits name its stream.
+        volume = CountPackingVolume.create(structure, prior, budget, (shuffles++ << 1) | 1);
         if (volume != null) services.add(Service.SAMPLE);
     }
 
@@ -115,22 +122,37 @@ final class CountPackingPopulation implements CountContinuation {
     // All descendants use detached data. The metric may finish before the
     // diagram. Retain the snapshot until the latter has consumed dissent.
     private boolean exchange() {
-        if (!walk.advance()) return false;
-        if (walk.supply(endpoint)) deliver(endpoint);
-        if (counts == null && !joined && walk.prepareMetric()) {
-            joined = true;
+        boolean done = walk.advance(pairs);
+        if (!published && walk.incidenceReady()) {
+            published = true;
             pairs = walk.takePairs();
-            if (pairs != null) services.add(Service.PAIRS);
             diagram = CountPackingDiagram.create(structure.matrix, structure.rhs, structure.profit, target,
                     prior.point, prior.price, prior.cost, prior.rank, budget);
             if (diagram != null) {
                 diagram.observe(parked[0].bits);
                 services.add(Service.DIAGRAM);
             }
+        }
+        // Wake on a new record, not on completion of a whole sweep.
+        if (rankedWalk == null && !done && (rankedWalk = walk.branch()) != null)
+            services.add(Service.RANKED);
+        if (pairs != null && pairs.ready()) {
+            if (pairTicket == null) pairTicket = services.add(Service.PAIRS);
+            else pairTicket.ready(true);
+        }
+        if (!done) return false;
+        if (walk.supply(endpoint)) deliver(endpoint);
+        if (counts == null && !joined && walk.prepareMetric()) {
+            joined = true;
             return false;
         }
         exchanged = true;
-        if (diagram == null) releaseParents();
+        if (pairs != null && !pairs.ready()) {
+            if (pairTicket != null) pairTicket.finish();
+            pairs.close();
+            pairs = null;
+        }
+        if (diagram == null && rankedWalk == null) releaseParents();
         return true;
     }
 
@@ -138,20 +160,22 @@ final class CountPackingPopulation implements CountContinuation {
         if (!diagram.advance()) return false;
         if (diagram.rejected()) {
             int cardinality = diagram.suggestedCount();
-            if (cardinality > 0 && cardinality < n) {
+            if (section == null && cardinality > 0 && cardinality < n) {
                 section = CountPackingSection.create(structure.matrix, capacity, structure.profit, target,
                         cardinality, diagram.completionPrices(), budget);
                 if (section != null) services.add(Service.SECTION);
             }
-            consensus = CountPackingConsensus.create(structure.matrix, capacity, structure.profit, target,
-                    diagram.completionPrices(), diagram.completionWidth(), walk.population(), walk.incidence(), budget);
-            if (consensus != null) services.add(Service.CONSENSUS);
+            if (consensus == null) {
+                consensus = CountPackingConsensus.create(structure.matrix, capacity, structure.profit, target,
+                        diagram.completionPrices(), diagram.completionWidth(), walk.population(), walk.incidence(), budget);
+                if (consensus != null) services.add(Service.CONSENSUS);
+            }
             if (differences()) return false;
         }
         acceptDiagram(diagram.result());
         diagram.close();
         diagram = null;
-        if (exchanged) releaseParents();
+        if (exchanged && rankedWalk == null) releaseParents();
         return true;
     }
     private void acceptDiagram(boolean[] assignment) {
@@ -290,14 +314,17 @@ final class CountPackingPopulation implements CountContinuation {
         shuffle = new int[n];
         byLoss = new int[n];
         int[] position = new int[n];
+        int fractional = 0;
         for (int i = 0; i < n; i++) {
             int id = order[i] = byPrice[i];
             position[id] = shuffle[i] = i;
             long width = span == null ? 1 : (span[i] = s.span[id]);
             value[i] = s.profit[id] / width;
             relaxed[i] = lp.point[id];
+            if (lp.fractional(id)) fractional++;
             for (int r = 0; r < m; r++) load[i][r] = s.matrix[r][id] / width;
         }
+        coverage = CountPackingSchedule.coverage(n, fractional);
         for (int i = 0; i < n; i++) byLoss[i] = position[ranked[i]];
         b.wordOperations(n * (1 + m), n * (4 + m));
 
@@ -609,11 +636,34 @@ final class CountPackingPopulation implements CountContinuation {
     private boolean advance(Service service) {
         switch (service) {
             case CROSS: return evolve();
+            case ORDERED:
+                if (!ordered.advance()) return false;
+                counts = ordered.result();
+                ordered.close();
+                ordered = null;
+                return true;
             case SAMPLE: return sample();
             case WALK: return exchange();
+            case RANKED:
+                if (!rankedWalk.advance()) return false;
+                if (rankedWalk.supply(endpoint)) deliver(endpoint);
+                rankedWalk.close();
+                rankedWalk = null;
+                if (exchanged && diagram == null) releaseParents();
+                return true;
             case DIAGRAM: return exploreDiagram();
             case PAIRS:
-                if (!pairs.step()) return false;
+                if (!pairs.step()) {
+                    if (!pairs.ready()) {
+                        if (exchanged) {
+                            pairs.close();
+                            pairs = null;
+                            return true;
+                        }
+                        pairTicket.ready(false);
+                    }
+                    return false;
+                }
                 long gain = pairs.supply(endpoint.bits, endpoint.free);
                 pairs.close();
                 pairs = null;
@@ -637,7 +687,9 @@ final class CountPackingPopulation implements CountContinuation {
 
     // In a single word the exact lane can already cover the full box.
     // Keep normal priority for repairs while that proof is within reach.
-    boolean wide() { return n > Long.SIZE; }
+    void prioritize(AnytimeQueue.Turn turn) {
+        if (!launched && n > Long.SIZE) turn.focus(coverage);
+    }
 
     @Override public boolean step() {
         if (counts != null) return true;
@@ -648,16 +700,22 @@ final class CountPackingPopulation implements CountContinuation {
             var ticket = services.select();
             if (ticket == null) return true;
             try (var turn = ticket.begin()) {
+                var service = (Service) ticket.key();
+                if (n > Long.SIZE) turn.focus(switch (service) {
+                    // The stochastic searches alternate between population
+                    // and column orderings. Use their mean width, capped by
+                    // the LP face. Ranked starts cover parents and local edits.
+                    case SAMPLE, CROSS -> Math.min(coverage, (n + (long) size) / 2);
+                    case RANKED -> rankedWalk.rankedChoices();
+                    default -> coverage;
+                });
                 long before = improvements;
                 do {
-                    if (advance((Service) ticket.key())) {
+                    if (advance(service)) {
                         ticket.finish();
                         break;
                     }
                 } while (!turn.yielded());
-                // A detached parent snapshot can finish a discrete exchange
-                // even when the live population is no longer improving.
-                if (wide() && ticket.key() != Service.CROSS && ticket.key() != Service.SAMPLE) turn.focus();
                 if (improvements != before) turn.progress();
             }
             return counts != null;
@@ -684,6 +742,7 @@ final class CountPackingPopulation implements CountContinuation {
         if (section != null) { section.close(); section = null; }
         if (diagram != null) { diagram.close(); diagram = null; }
         if (consensus != null) { consensus.close(); consensus = null; }
+        if (ordered != null) { ordered.close(); ordered = null; }
         if (volume != null) { volume.close(); volume = null; }
         if (pairs != null) { pairs.close(); pairs = null; }
         releaseParents();

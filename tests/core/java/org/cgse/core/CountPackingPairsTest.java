@@ -142,7 +142,36 @@ public final class CountPackingPairsTest {
         }
     }
 
+    // Keep a query suspended while a producer replaces every buffered hint.
+    // Only the original center has the two-for-two completion.
+    private static void liveHints() {
+        var b = budget(1_000_000, 1L << 20);
+        var box = new Box(new long[][]{{1}, {1}, {1}, {1}}, new long[]{1, 1, 3, 3},
+                new long[]{2}, 6, 3);
+        try (var join = box.join(b, new Random(13))) {
+            check(!join.ready(), "Empty consumer");
+            join.observe(new long[]{box.center}, box.free(box.center), 5., 0);
+            check(join.ready() && !join.step(), "Missing resumable query");
+            for (int mask : new int[]{5, 6, 9, 10}) {
+                join.observe(new long[]{mask}, box.free(mask), 1. / mask, mask);
+            }
+            while (!join.step()) {}
+            var bits = new long[1];
+            check(join.supply(bits, new long[1]) == 6 && bits[0] == 12, "Producer rewrote active exchange");
+        }
+        try (var join = box.join(b, new Random(17))) {
+            join.observe(new long[]{5}, box.free(5), 2., 1);
+            while (join.ready()) check(!join.step(), "Invalid center returned a completion");
+            join.observe(new long[]{box.center}, box.free(box.center), 1., 2);
+            check(join.ready(), "No wake-up after draining hints");
+            while (!join.step()) {}
+            check(join.supply(new long[1], new long[1]) == 6, "Dropped later improvement");
+        }
+        check(b.reservedBytes() == 0, "Leaked query or hint");
+    }
+
     public static void main(String[] args) throws Exception {
+        liveHints();
         randomized();
         dense();
         System.out.println("CountPackingPairsTest PASS");

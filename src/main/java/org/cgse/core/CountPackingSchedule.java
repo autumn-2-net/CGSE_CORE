@@ -6,6 +6,20 @@ package org.cgse.core;
 /** Request-local neighborhood coverage and capacity coupling. These observations
  * choose service order only; they neither remove values nor certify a conflict. */
 final class CountPackingSchedule {
+    // A projection can propose at most one edit per column, and has
+    // at most 2^ceil(f/2) distinct assignments per half. This is only
+    // a service weight. It never rules out integer assignments.
+    static int coverage(int columns, int fractional) {
+        int bits = (fractional + 1) / 2;
+        return bits >= Integer.SIZE - 1 ? columns : Math.min(columns, 1 << bits);
+    }
+
+    // Can one bit set represent all fractional assignments of a half?
+    // Larger faces stay eligible. This only affects service and index shape.
+    static boolean compact(int fractional) {
+        return coverage(Integer.MAX_VALUE, fractional) <= Long.SIZE;
+    }
+
     static boolean canRank(int columns, int fractional) {
         int free = (fractional + 1) / 2;
         return columns >= Long.SIZE && free > 0 && free < Long.SIZE / 2;
@@ -45,7 +59,13 @@ final class CountPackingSchedule {
         // Broader exchanges retain their own incremental cursors. No
         // unvisited assignments are excluded from the original model.
         long limit = switch (scan) {
-            case LOCAL, SINGLE -> CountPackingExchange.combinations(half, 4, 0, budget);
+            case LOCAL, SINGLE -> {
+                long points = CountPackingExchange.combinations(half, 4, 0, budget);
+                // On compact faces include the extra ranks that fit the
+                // same power-of-two index. Storage is still paged on demand.
+                yield scan == Radius.LOCAL && compact(fractional)
+                        ? Long.highestOneBit(points - 1) << 1 : points;
+            }
             default -> CountPackingCells.POINT_LIMIT;
         };
         // First include each singleton, then a companion at the lowest

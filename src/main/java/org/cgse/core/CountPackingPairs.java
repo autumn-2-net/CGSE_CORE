@@ -26,7 +26,12 @@ final class CountPackingPairs implements AutoCloseable {
     private final long[][] points, balances;
     private final int[] hash;
     private final double[] loss;
-    private int worst, count, focus;
+    private int worst, count;
+    // The extra slot holds the active query. New offers can evict
+    // buffered hints but cannot change an index halfway through probing.
+    private final int focus;
+    private final boolean[] pending;
+    private int waiting;
     private long memory;
 
     private long[] index, before, base, possible;
@@ -40,7 +45,8 @@ final class CountPackingPairs implements AutoCloseable {
         int inner = Math.min(INNER, radius), extent = Math.min(rank.length, radius + radius / 2);
         int window = Integer.SIZE - Integer.numberOfLeadingZeros(rank.length);
         if (extent < 4) return null;
-        long bytes = 512L + 4L * extent + 8L * scale.length + (80L + 8L * (bits + scale.length)) * window;
+        long bytes = 512L + 4L * extent + 8L * scale.length + 24L + window
+                + (80L + 8L * (bits + scale.length)) * (window + 1L);
         if (!b.tryReserveSpare(bytes)) return null;
         try {
             b.wordOperations(0, extent + scale.length);
@@ -65,8 +71,10 @@ final class CountPackingPairs implements AutoCloseable {
         words = (inner / 2 * (inner - inner / 2) + 63) >>> 6;
         d = scale.length;
         memory = bytes;
-        points = new long[window][bits];
-        balances = new long[window][d];
+        focus = window;
+        pending = new boolean[window];
+        points = new long[window + 1][bits];
+        balances = new long[window + 1][d];
         hash = new int[window];
         loss = new double[window];
     }
@@ -78,6 +86,8 @@ final class CountPackingPairs implements AutoCloseable {
         for (int k = 0; k < count; k++) if (hash[k] == label) return;
         budget.wordOperations(0, bits.length + d);
         int id = count < loss.length ? count++ : worst;
+        if (!pending[id]) waiting++;
+        pending[id] = true;
         loss[id] = cost;
         hash[id] = label;
         System.arraycopy(bits, 0, points[id], 0, bits.length);
@@ -105,12 +115,19 @@ final class CountPackingPairs implements AutoCloseable {
         return r == d - 1 ? -value[col] : load[col][r];
     }
 
+    boolean ready() { return waiting > 0 || !start; }
+
     private boolean prepare() {
-        focus = 0;
-        for (int i = 1; i < count; i++) if (loss[i] < loss[focus]) focus = i;
-        if (!Double.isFinite(loss[focus])) return false;
-        loss[focus] = Double.POSITIVE_INFINITY;
+        int next = -1;
+        for (int i = 0; i < count; i++)
+            if (pending[i] && (next < 0 || loss[i] < loss[next])) next = i;
+        if (next < 0) return false;
+        pending[next] = false;
+        waiting--;
         long[] bits = points[focus], slack = balances[focus];
+        System.arraycopy(points[next], 0, bits, 0, bits.length);
+        System.arraycopy(balances[next], 0, slack, 0, d);
+        scans += bits.length + d;
         sideA = sideB = out = into = 0;
         for (int k = 0; k < rank.length; k++) {
             int j = rank[k];

@@ -545,6 +545,14 @@ final class CountAffineLattice implements AutoCloseable {
     boolean hasCoupledElimination() {
         return exactEliminations >= 2;
     }
+    // Only the first projection of actual equalities can unblock the
+    // original coordinates. Trying tighter faces, alternative points or
+    // a stronger reduction is speculative work, even before enumeration.
+    boolean initialProjection() {
+        return exactWeighted && equationLimit == exactEquations && !strengthened &&
+                attempt == 0 && faceAttempt == 0 && !enumerating();
+    }
+
     boolean enumerating() { return enumeration != null || kernel != null; }
     long progress() { return checkpoints + lattice.progress() + (kernel == null ? 0 : kernel.progress()) +
             (enumeration == null ? 0 : enumeration.progress()); }

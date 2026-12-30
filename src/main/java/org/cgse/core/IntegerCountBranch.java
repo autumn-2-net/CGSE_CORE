@@ -2188,6 +2188,11 @@ final class IntegerCountBranch<K> implements AutoCloseable {
                     capacityProof.close();
                     capacityProof = null;
                 } else if (choice == equation) {
+                    // Inherit the blocked primary's preference only for the
+                    // initial equality projection. Repeated attempts and
+                    // restricted faces compete at ordinary service.
+                    if (equationPending && diophantine.initialProjection())
+                        turn.focus(reduction.lower().length);
                     if (!diophantine.step()) return;
                     counts = reduction.expand(diophantine.counts());
                     diophantine.close();

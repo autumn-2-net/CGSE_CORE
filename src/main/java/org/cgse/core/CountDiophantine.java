@@ -66,6 +66,10 @@ final class CountDiophantine implements CountContinuation {
         }
     }
 
+    boolean initialProjection() {
+        return affine != null && affine.initialProjection();
+    }
+
     boolean enumerating() {
         return faceChoices != null || slices != null || affine != null && affine.enumerating();
     }

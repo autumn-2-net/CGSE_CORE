@@ -144,11 +144,9 @@ final class CountViewSearch implements AutoCloseable, PlanningBudget.Reclaimable
             var original = models.original();
             pass += original.lower().length + original.shape().terms();
             long estimate = Math.max(view.shape().cost(), pass * PlanningBudget.WORK_SCALE);
-            // The population inherits the packing frontier's relaxation.
-            // Keep both child cursors live, sharing the parent's vote
-            // and paid service against independent model frontiers.
-            var owner = engine == Engine.POPULATION ? Engine.PACKING_CORE : engine;
-            family = families.computeIfAbsent(owner, key -> new Family(key, estimate));
+            // A shared LP is input, not a shared cursor. Only alternative
+            // coordinates of the same engine compete as one family.
+            family = families.computeIfAbsent(engine, key -> new Family(key, estimate));
             ticket = family.variants.add(this, estimate, 0);
             if (family.live++ == 0) family.ticket.ready(eligible());
         }
@@ -281,11 +279,6 @@ final class CountViewSearch implements AutoCloseable, PlanningBudget.Reclaimable
             covering = false;
         }
 
-        boolean prioritizeAllocation() {
-            return engine == Engine.GROUPED_PARTITION ||
-                    specialist instanceof CountPackingPopulation population && population.wide();
-        }
-
         boolean step() {
             if (probe != null) return stepLp(this);
             if (proposal != null) return true;
@@ -344,7 +337,7 @@ final class CountViewSearch implements AutoCloseable, PlanningBudget.Reclaimable
     CountViewSearch(CountModelViews models, PlanningBudget budget) {
         this.models = models;
         this.budget = budget;
-        queue = AnytimeQueue.variants(budget);
+        queue = new AnytimeQueue(budget);
     }
 
     private CountParameterSearch parameters;
@@ -711,12 +704,14 @@ final class CountViewSearch implements AutoCloseable, PlanningBudget.Reclaimable
                 search = (Search) variant.key();
                 long previous = search.progress;
                 try (var turn = variant.begin()) {
-                    if (search.specialist instanceof CountPackingCore core && core.pricing() ||
-                            search.prioritizeAllocation()) turn.focus();
-                    if (search.specialist instanceof CountMessageSearch messages && messages.improvingRoot()) turn.focus();
+                    if (search.specialist instanceof CountPackingPopulation population)
+                        population.prioritize(turn);
+                    else if (search.specialist instanceof CountPackingCore core && core.pricing()) turn.focus();
+                    else if (search.engine == Engine.GROUPED_PARTITION) turn.focus(search.view.lower().length);
+                    if (search.specialist instanceof CountMessageSearch messages && messages.improvingRoot())
+                        turn.focus(search.view.lower().length);
                     serve(search, turn);
                 }
-                if (search.prioritizeAllocation()) outer.focus();
                 if (search.progress > previous) outer.progress();
             }
         } finally {
