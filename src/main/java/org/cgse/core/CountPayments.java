@@ -163,6 +163,12 @@ final class CountPayments<K> implements AutoCloseable {
                 }
                 if (origin.kind == Task.LOAN) paymentMoves(checked == null ? origin.base : checked);
                 if (origin.transfers != null) origin.transfers.reviewed(checked);
+                // The book has reset its borrowed replay fold. The paid word can
+                // outlive the builder. Keep the producer's charge, not its cursor.
+                if (origin.refill != null) {
+                    if (checked != null) memory += origin.refill.takeResultCharge();
+                    retire(origin);
+                }
                 awaiting = null;
                 orderGaps = null;
                 return false;
@@ -200,12 +206,10 @@ final class CountPayments<K> implements AutoCloseable {
                     var before = book.result();
                     if (trial.advance()) {
                         task.finish();
-                        if (trial.kind == Task.ORDER) {
-                            trials.remove(trial);
-                            trial.close();
-                            budget.release(256);
-                            memory -= 256;
-                        }
+                        // A pending receipt may still borrow a prefix or packet.
+                        // A changed pruning can own the returned program itself.
+                        if (awaiting != trial && (trial.prune == null || trial.offered == null))
+                            retire(trial);
                     }
                     if (book.result() != before) turn.progress();
                 }
@@ -286,19 +290,23 @@ final class CountPayments<K> implements AutoCloseable {
     // events. Start consumers from the verified word that generated the
     // event, even if it trades one input for another and isn't the leader.
     // An ordering never starts another source search or orders itself.
-    private boolean feed, surplus;
+    private boolean feed, surplus, carrier;
     private boolean changedAllocation(Trial origin, GraphPlan<K> paid) {
-        if (!feedback || paid.feasible()) return true;
+        if (!feedback || paid.feasible() || origin.exchangeOnly && !book.addedChoice()) return true;
         var transfer = origin.transfers;
         var summary = transfer == null ? sources.offeredSummary() : transfer.proposal().summary;
-        if (summary == null) return true;
+        if (summary == null && (transfer != null || !cyclic || !book.addedChoice())) return true;
         if (orderGaps == null) {
-            feed = surplus = false;
+            feed = surplus = carrier = false;
             orderGaps = paid.missingExact().keySet().iterator();
         }
         do {
             if (!orderGaps.hasNext()) {
                 if (transfer == null) {
+                    // A new source can expose a different carrier. Reuse
+                    // the exchange moves, without repeating full reachability
+                    // search on every receipt. Only new trades propagate.
+                    if (carrier && book.addedChoice()) add(Task.TRANSFER, paid).exchangeOnly = true;
                     if (surplus && paid.recipes().size() > 1)
                         add(Task.ORDER, paid).prior = origin.base.recipes();
                 } else if (feed) {
@@ -315,6 +323,8 @@ final class CountPayments<K> implements AutoCloseable {
             budget.check();
             var key = orderGaps.next();
             var node = order == null ? null : order.get(key);
+            carrier |= node != null && node.cycle && !external.contains(key);
+            if (summary == null) continue;
             feed |= node != null && !node.cycle && !node.sources.isEmpty();
             var floor = java.math.BigInteger.valueOf(mandatory.getOrDefault(key, 0L));
             if (key.equals(paid.target())) floor = floor.add(java.math.BigInteger.valueOf(paid.amount()));
@@ -352,12 +362,20 @@ final class CountPayments<K> implements AutoCloseable {
         return trial;
     }
 
+    private void retire(Trial trial) {
+        trial.close();
+        trials.remove(trial);
+        budget.release(256);
+        memory -= 256;
+    }
+
     private final class Trial implements AutoCloseable {
         private final Task kind;
         private final GraphPlan<K> base;
         private GraphPlan<K> offered;
         private RefillWordPruning<K> prune;
         private CountTransfers<K> transfers;
+        private boolean exchangeOnly;
         private CountPrefix<K> refill;
         private CountPeriodOrder<K> period;
         private AllocationSearch.Candidate<K> packet;
@@ -478,7 +496,7 @@ final class CountPayments<K> implements AutoCloseable {
                 }
                 case TRANSFER -> {
                     if (transfers == null) transfers = new CountTransfers<>(compiler, base, order,
-                            held, mandatory, external, excluded, force, exploreAllocations, budget);
+                            held, mandatory, external, excluded, force, exploreAllocations, exchangeOnly, budget);
                     if (transfers.step()) return true;
                     var assembly = transfers.proposal();
                     if (assembly != null) {

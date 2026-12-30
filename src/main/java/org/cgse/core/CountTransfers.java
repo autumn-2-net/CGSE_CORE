@@ -20,7 +20,7 @@ final class CountTransfers<K> implements AutoCloseable {
     private final Map<K, Long> stock, mandatory;
     private final Set<K> external;
     private final Set<String> excluded;
-    private final boolean force, explore;
+    private final boolean force, explore, exchangeOnly;
     private final PlanningBudget budget;
     private final Iterator<K> roots;
     private Phase phase = Phase.ROOT;
@@ -52,7 +52,7 @@ final class CountTransfers<K> implements AutoCloseable {
 
     CountTransfers(GraphCompiler<K> compiler, GraphPlan<K> base, RefillProducerOrder<K> order,
                    Map<K, Long> stock, Map<K, Long> mandatory, Set<K> external, Set<String> excluded,
-                   boolean force, boolean explore, PlanningBudget budget) {
+                   boolean force, boolean explore, boolean exchangeOnly, PlanningBudget budget) {
         this.compiler = compiler;
         this.base = base;
         this.order = order;
@@ -62,6 +62,7 @@ final class CountTransfers<K> implements AutoCloseable {
         this.excluded = excluded;
         this.force = force;
         this.explore = explore;
+        this.exchangeOnly = exchangeOnly;
         this.budget = budget;
         roots = base.missingExact().keySet().iterator();
     }
@@ -95,6 +96,12 @@ final class CountTransfers<K> implements AutoCloseable {
             case DONE -> { return true; }
             case CYCLES -> {
                 if (!cycling.step()) return false;
+                if (exchangeOnly) {
+                    race = new AnytimeQueue(budget);
+                    exchange = race.add(cycling);
+                    phase = Phase.SEARCH;
+                    return false;
+                }
                 reserve(1024L + 384L * domain.size());
                 supplied = new LinkedHashMap<>();
                 goals = new LinkedHashMap<>();

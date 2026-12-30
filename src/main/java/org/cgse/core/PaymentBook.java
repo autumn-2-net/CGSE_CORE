@@ -23,7 +23,7 @@ final class PaymentBook<K> implements AutoCloseable, PlanningBudget.Reclaimable 
     private RefillPreviewSelection<K> ranking;
     private RefillFrontier.Relation price;
     private RefillFrontier<K> merge;
-    private boolean verify;
+    private boolean verify, addedChoice;
     private int option;
 
     PaymentBook(GraphCompiler<K> compiler, GraphPlan<K> request, Map<K, Long> stock,
@@ -43,6 +43,7 @@ final class PaymentBook<K> implements AutoCloseable, PlanningBudget.Reclaimable 
     void offer(GraphPlan<K> plan, boolean trusted) {
         if (busy()) throw new IllegalStateException("Pending receipt");
         receipt = null;
+        addedChoice = false;
         if (plan == null || plan == current || complete()) return;
         bundle = plan;
         option = -1;
@@ -96,6 +97,8 @@ final class PaymentBook<K> implements AutoCloseable, PlanningBudget.Reclaimable 
     }
     void ranked(RefillProducerOrder<K> order) { reference.ranked(order); }
     GraphPlan<K> receipt() { return receipt; }
+    // Admission is an event, not an instruction to re-expand the archive.
+    boolean addedChoice() { return addedChoice; }
     boolean complete() { return current != null && current.feasible(); }
     GraphPlan<K> result() { return accepted != null ? accepted : current; }
 
@@ -115,6 +118,7 @@ final class PaymentBook<K> implements AutoCloseable, PlanningBudget.Reclaimable 
                     candidate.searchNodes(), candidate.planningNanos());
         if (option < 0) receipt = candidate;
         if (current == null || candidate.feasible()) {
+            if (option < 0) addedChoice = true;
             current = candidate;
             candidate = null;
             return;
@@ -142,6 +146,7 @@ final class PaymentBook<K> implements AutoCloseable, PlanningBudget.Reclaimable 
     void step() {
         if (merge != null) {
             if (!merge.step()) return;
+            if (option < 0) addedChoice = merge.result() != current;
             current = storage.retain(current, merge.result());
             accepted = null; candidate = null; merge = null;
         } else if (ranking != null) {

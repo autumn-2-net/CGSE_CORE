@@ -174,7 +174,78 @@ public final class CanonicalTradeTest {
         if (b.reservedBytes() != 0) throw new AssertionError("Leaked transfer");
     }
 
+    // One make/return loop nets one A per feed. Starting at A=9 needs
+    // one loop, starting at A=1 needs nine. One ore buys two feed. The
+    // shortcut spends Y and cannot dominate any of these Y-free words.
+    private static void graphTrades(boolean reverse) {
+        var recipes = new ArrayList<>(CATALOG);
+        recipes.add(reverse ? 0 : recipes.size(), cheap(4));
+        var compiler = new GraphCompiler<>(recipes);
+        var b = budget();
+        var plan = new GraphPlanner<>(compiler).plan("G", 1, STOCK, false, true, b);
+        var expected = new HashSet<>(List.of(Map.of("A", 9L, "feed", 1L), Map.of("A", 9L, "ore", 1L),
+                Map.of("A", 1L, "feed", 9L), Map.of("A", 1L, "ore", 5L), Map.of("A", 8L, "B", 1L), B5));
+        for (var p : rows(plan)) {
+            if (!check(p, compiler, Set.of())) throw new AssertionError("invalid graph bill " + p.initial());
+            PlanVerifier.verifyRuntimeInventory(p.fundedForVerification());
+            if (p.initial().equals(p.missing())) expected.remove(p.initial());
+        }
+        if (!expected.isEmpty()) throw new AssertionError("missing graph trades " + expected);
+        if (b.reservedBytes() != 0) throw new AssertionError("graph trade leak");
+    }
+
+    private static void lifetime(boolean explore, int stop) {
+        var cancelled = new boolean[1];
+        long cap = stop < 0 ? 32L << 10 : 128L << 10;
+        var b = new PlanningBudget(0, 160_000, 160_000, 0, cap, () -> cancelled[0], System::nanoTime);
+        long sibling = 96;
+        b.reserve(sibling);
+        var compiler = new GraphCompiler<>(CATALOG);
+        var work = CountPayments.fromRequest(compiler, "G", 1, Map.of(), Set.of(), Map.of(), Set.of(),
+                false, true, b).exploreAllocations(explore).deferDiagnostics();
+        GraphPlan<String> result;
+        try (work) {
+            int steps = 0;
+            while (!work.step()) {
+                if (++steps != stop) continue;
+                cancelled[0] = true;
+                try {
+                    work.step();
+                    throw new AssertionError("Ignored cancellation");
+                } catch (java.util.concurrent.CancellationException expected) {
+                    break;
+                }
+            }
+            result = work.result();
+            if (result != null && !work.checkedOptions(result))
+                throw new AssertionError("Unverified receipt");
+        }
+        work.close();
+        if (b.reservedBytes() != sibling || b.peakBytes() > cap) throw new AssertionError("Ownership");
+        b.release(sibling);
+        if (result == null) {
+            if (!cancelled[0]) throw new AssertionError("Lost receipt");
+            return;
+        }
+        var words = new ArrayList<>(result.alternatives());
+        words.add(result);
+        boolean loan = false, trade = false;
+        for (var p : words) {
+            AnytimeCaptureChecks.replay(p, Map.of(), "G", 1);
+            if (p.feasible()) throw new AssertionError("No stock");
+            loan |= p.missing().equals(Map.of("B", 5L));
+            trade |= p.missing().containsKey("ore");
+        }
+        if (!cancelled[0] && (!loan || !trade)) throw new AssertionError("Lost loan or feed");
+    }
+
     public static void main(String[] args) {
+        for (boolean explore : new boolean[]{false, true}) {
+            for (int stop = 1; stop <= 4096; stop *= 2) lifetime(explore, stop);
+            lifetime(explore, -1);
+        }
+        graphTrades(false);
+        graphTrades(true);
         for (String mode : List.of("better", "tie", "worse", "reverse")) run(mode);
         for (String mode : List.of("whole", "yield", "cut"))
             for (boolean cheap : new boolean[]{false, true}) interrupt(cheap, mode);
