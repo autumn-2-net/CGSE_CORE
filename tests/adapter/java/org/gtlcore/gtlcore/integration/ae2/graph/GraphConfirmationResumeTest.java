@@ -12,8 +12,6 @@ import org.objectweb.asm.Opcodes;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 import java.io.InputStream;
-import java.lang.reflect.InvocationTargetException;
-import java.lang.reflect.Method;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.IdentityHashMap;
@@ -28,11 +26,19 @@ public final class GraphConfirmationResumeTest implements Opcodes {
     private static final String FIXTURE = "org/gtlcore/gtlcore/integration/ae2/graph/ConfirmationResumeFixture";
     private static final String HARNESS = GraphConfirmationResumeTest.class.getName().replace('.', '/');
     private static final Map<Object, State> STATES = new IdentityHashMap<>();
-    private static Class<?> fixture;
+    /** The generated test class exposes the actual injected callbacks and public menu contract. */
+    public interface Menu {
+        void startJob();
+        boolean gtlcore$isSubmitting();
+        void gtlcore$guardPendingSubmission(CallbackInfo callback);
+        void gtlcore$resumeConfirmedSubmission(CallbackInfo callback);
+    }
+
+    private static Class<? extends Menu> fixture;
     private static Object pendingCheck;
 
     private static final class State {
-        int remaining, submitted, checks;
+        int remaining, submitted, checks, refreshesAtSubmission;
         boolean missingTool;
         State(int remaining) { this.remaining = remaining; }
     }
@@ -52,73 +58,71 @@ public final class GraphConfirmationResumeTest implements Opcodes {
 
             // The future is published after broadcast HEAD, so this first RETURN
             // has not yet seen any provider check for the replacement plan.
-            Object large = menu(feasible, 130, true);
+            Menu large = menu(feasible, 130, true);
             resume(large);
-            check(flag(large, "gtlcore$submitting"), "automatic confirmed intent must survive pending provider scan");
+            check(large.gtlcore$isSubmitting(), "automatic confirmed intent must survive pending provider scan");
             check(state(large).submitted == 0 && state(large).remaining > 0, "pending scan submitted an unchecked plan");
-            call(large, "startJob"); // Duplicate click must not clear the saved confirmation.
-            check(flag(large, "gtlcore$submitting") && state(large).submitted == 0, "duplicate click lost or bypassed pending confirmation");
+            large.startJob(); // Duplicate click must not clear the saved confirmation.
+            check(large.gtlcore$isSubmitting() && state(large).submitted == 0, "duplicate click lost or bypassed pending confirmation");
             for (int tick = 0; tick < 8; tick++) { providers(large); resume(large); }
-            check(state(large).submitted == 1 && !flag(large, "gtlcore$submitting"), "completed scan must automatically submit exactly once");
+            check(state(large).submitted == 1 && !large.gtlcore$isSubmitting(), "completed scan must automatically submit exactly once");
 
-            Object small = menu(feasible, 1, true);
+            Menu small = menu(feasible, 1, true);
             resume(small);
             check(state(small).submitted == 1, "one-slice provider check did not resume immediately");
 
-            Object manual = menu(feasible, 130, false);
+            Menu manual = menu(feasible, 130, false);
             providers(manual); // A periodic broadcast has started a multi-slice check.
-            call(manual, "startJob");
-            check(flag(manual, "gtlcore$submitting") && state(manual).submitted == 0,
+            manual.startJob();
+            check(manual.gtlcore$isSubmitting() && state(manual).submitted == 0,
                     "manual Start during a pending provider check must queue the confirmed intent");
             set(manual, "gtlcore$submitRefreshes", 1);
-            call(manual, "startJob");
-            check(flag(manual, "gtlcore$submitting") && (int) get(manual, "gtlcore$submitRefreshes") == 1,
-                    "duplicate Start must not reset an active confirmation's refresh limit");
+            manual.startJob();
+            check(manual.gtlcore$isSubmitting() && state(manual).submitted == 0, "duplicate Start bypassed provider check");
             for (int tick = 0; tick < 8; tick++) { providers(manual); resume(manual); }
-            check(state(manual).submitted == 1 && !flag(manual, "gtlcore$submitting"),
+            check(state(manual).submitted == 1 && !manual.gtlcore$isSubmitting(),
                     "manually confirmed pending scan must submit exactly once when ready");
+            check(state(manual).refreshesAtSubmission == 1, "duplicate Start reset the active refresh limit");
 
-            Object explicitMissing = menu(missing, 130, false);
+            Menu explicitMissing = menu(missing, 130, false);
             providers(explicitMissing);
-            call(explicitMissing, "startJob");
-            check(flag(explicitMissing, "gtlcore$submitting") && state(explicitMissing).submitted == 0,
+            explicitMissing.startJob();
+            check(explicitMissing.gtlcore$isSubmitting() && state(explicitMissing).submitted == 0,
                     "explicit missing-craft confirmation must survive its pending provider check");
             for (int tick = 0; tick < 8; tick++) { providers(explicitMissing); resume(explicitMissing); }
-            check(state(explicitMissing).submitted == 1 && !flag(explicitMissing, "gtlcore$submitting"),
+            check(state(explicitMissing).submitted == 1 && !explicitMissing.gtlcore$isSubmitting(),
                     "explicitly confirmed same missing plan must submit exactly once when ready");
-            check(get(explicitMissing, "gtlcore$providerSubmitPlan") == null,
-                    "consumed missing-craft confirmation retained its identity anchor");
+            noInheritedClick(explicitMissing, missing);
 
-            Object changedMissing = menu(missing, 130, false);
+            Menu changedMissing = menu(missing, 130, false);
             providers(changedMissing);
-            call(changedMissing, "startJob");
+            changedMissing.startJob();
             set(changedMissing, "result", plan(target, true));
             resume(changedMissing);
-            check(state(changedMissing).submitted == 0 && !flag(changedMissing, "gtlcore$submitting"),
+            check(state(changedMissing).submitted == 0 && !changedMissing.gtlcore$isSubmitting(),
                     "replacement missing plan must not inherit another plan's explicit confirmation");
-            check(get(changedMissing, "gtlcore$providerSubmitPlan") == null,
-                    "stopped replacement plan retained a stale confirmation anchor");
+            noInheritedClick(changedMissing, missing);
 
-            Object blocked = menu(feasible, 130, true);
+            Menu blocked = menu(feasible, 130, true);
             state(blocked).missingTool = true;
             for (int tick = 0; tick < 8; tick++) { providers(blocked); resume(blocked); }
-            check(state(blocked).submitted == 0 && !flag(blocked, "gtlcore$submitting"), "missing tool must stop automatic submission");
+            check(state(blocked).submitted == 0 && !blocked.gtlcore$isSubmitting(), "missing tool must stop automatic submission");
             state(blocked).missingTool = false;
             set(blocked, "gtlcore$providerWarning", "");
             resume(blocked);
             check(state(blocked).submitted == 0, "clearing a warning must not silently reconfirm a stopped order");
 
-            Object incomplete = menu(missing, 130, true);
+            Menu incomplete = menu(missing, 130, true);
             resume(incomplete);
-            check(state(incomplete).submitted == 0 && !flag(incomplete, "gtlcore$submitting"), "refreshed missing plan must require confirmation");
-            Object failed = menu(null, 130, true);
+            check(state(incomplete).submitted == 0 && !incomplete.gtlcore$isSubmitting(), "refreshed missing plan must require confirmation");
+            Menu failed = menu(null, 130, true);
             resume(failed);
-            check(state(failed).submitted == 0 && !flag(failed, "gtlcore$submitting"), "failed refresh retained submission intent");
+            check(state(failed).submitted == 0 && !failed.gtlcore$isSubmitting(), "failed refresh retained submission intent");
 
-            Object browsing = menu(feasible, 130, false);
+            Menu browsing = menu(feasible, 130, false);
             for (int tick = 0; tick < 4; tick++) { providers(browsing); resume(browsing); }
             check(state(browsing).submitted == 0, "browsing a ready plan must not submit it");
-            Object closed = menu(feasible, 130, true);
+            Menu closed = menu(feasible, 130, true);
             set(closed, "gtlcore$closed", true);
             for (int tick = 0; tick < 4; tick++) { providers(closed); resume(closed); }
             check(state(closed).submitted == 0, "closed confirmation submitted later");
@@ -134,8 +138,17 @@ public final class GraphConfirmationResumeTest implements Opcodes {
         return new AeGraphPlan(graph, Map.of(), Set.of(), missing ? Map.of() : Map.of(target, 1L));
     }
 
-    private static Object menu(AeGraphPlan plan, int patterns, boolean confirmed) throws Exception {
-        Object menu = fixture.getConstructor().newInstance();
+    private static void noInheritedClick(Menu menu, AeGraphPlan previous) throws Exception {
+        // A later refresh of the very same object must not reuse a consumed or cancelled confirmation.
+        int before = state(menu).submitted;
+        set(menu, "result", previous);
+        set(menu, "gtlcore$submitting", true);
+        for (int tick = 0; tick < 8; tick++) { providers(menu); resume(menu); }
+        check(state(menu).submitted == before && !menu.gtlcore$isSubmitting(), "A stale click confirmed the next order");
+    }
+
+    private static Menu menu(AeGraphPlan plan, int patterns, boolean confirmed) throws Exception {
+        Menu menu = fixture.getConstructor().newInstance();
         STATES.put(menu, new State(patterns));
         set(menu, "result", plan);
         set(menu, "gtlcore$providerWarning", "");
@@ -161,30 +174,23 @@ public final class GraphConfirmationResumeTest implements Opcodes {
     public static void start(Object menu) {
         try {
             var callback = new CallbackInfo("startJob", true);
-            call(menu, "gtlcore$guardPendingSubmission", callback);
-            if (!callback.isCancelled()) state(menu).submitted++;
+            ((Menu) menu).gtlcore$guardPendingSubmission(callback);
+            if (!callback.isCancelled()) {
+                state(menu).refreshesAtSubmission = (int) get(menu, "gtlcore$submitRefreshes");
+                state(menu).submitted++;
+            }
         } catch (Exception failure) { throw new AssertionError(failure); }
     }
 
-    private static void resume(Object menu) throws Exception {
-        call(menu, "gtlcore$resumeConfirmedSubmission", new CallbackInfo("broadcastChanges", false));
+    private static void resume(Menu menu) {
+        menu.gtlcore$resumeConfirmedSubmission(new CallbackInfo("broadcastChanges", false));
     }
+
     private static State state(Object menu) { return STATES.get(menu); }
     private static Object get(Object menu, String name) throws Exception { return fixture.getField(name).get(menu); }
     private static void set(Object menu, String name, Object value) throws Exception { fixture.getField(name).set(menu, value); }
-    private static boolean flag(Object menu, String name) throws Exception { return (boolean) get(menu, name); }
-    private static void call(Object menu, String name, Object... args) throws Exception {
-        Method method = fixture.getDeclaredMethod(name, args.length == 0 ? new Class<?>[0] : new Class<?>[] { CallbackInfo.class });
-        method.setAccessible(true);
-        try { method.invoke(menu, args); }
-        catch (InvocationTargetException failure) {
-            if (failure.getCause() instanceof Error error) throw error;
-            if (failure.getCause() instanceof Exception error) throw error;
-            throw failure;
-        }
-    }
 
-    private static Class<?> fixtureClass() throws Exception {
+    private static Class<? extends Menu> fixtureClass() throws Exception {
         byte[] bytes;
         String override = System.getProperty("cgse.confirmationMixinClass");
         if (override != null) bytes = Files.readAllBytes(Path.of(override));
@@ -193,8 +199,9 @@ public final class GraphConfirmationResumeTest implements Opcodes {
             bytes = input.readAllBytes();
         }
         var writer = new ClassWriter(ClassWriter.COMPUTE_FRAMES | ClassWriter.COMPUTE_MAXS);
-        writer.visit(V17, ACC_PUBLIC | ACC_FINAL, FIXTURE, null, "java/lang/Object", null);
-        Set<String> handlers = Set.of("gtlcore$guardPendingSubmission", "gtlcore$resumeConfirmedSubmission");
+        writer.visit(V17, ACC_PUBLIC | ACC_FINAL, FIXTURE, null, "java/lang/Object",
+                new String[] { org.objectweb.asm.Type.getInternalName(Menu.class) });
+        Set<String> handlers = Set.of("gtlcore$guardPendingSubmission", "gtlcore$resumeConfirmedSubmission", "gtlcore$isSubmitting");
         var found = new java.util.HashSet<String>();
         new ClassReader(bytes).accept(new ClassVisitor(ASM9) {
             @Override public FieldVisitor visitField(int access, String name, String descriptor, String signature, Object value) {
@@ -229,7 +236,7 @@ public final class GraphConfirmationResumeTest implements Opcodes {
             Loader() { super(GraphConfirmationResumeTest.class.getClassLoader()); }
             Class<?> define(byte[] code) { return defineClass(FIXTURE.replace('/', '.'), code, 0, code.length); }
         }
-        return new Loader().define(writer.toByteArray());
+        return new Loader().define(writer.toByteArray()).asSubclass(Menu.class);
     }
 
     private static void bridge(ClassWriter writer, String method, String callback) {

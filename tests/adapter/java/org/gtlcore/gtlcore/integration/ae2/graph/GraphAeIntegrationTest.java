@@ -13,7 +13,6 @@ import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.Bootstrap;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
-import net.minecraft.world.level.Level;
 import net.minecraft.world.level.material.Fluids;
 import net.minecraftforge.registries.RegistryBuilder;
 
@@ -158,6 +157,7 @@ public final class GraphAeIntegrationTest {
         GraphFuzzySnapshotTest.run();
         GraphAeAdapterTest.run();
         JitTemplateServiceTest.run();
+        // Historical CLI name for this capture-only test subset.
         if (args.length == 1 && args[0].equals("--next-integration")) {
             CapturedPatternCatalogTest.run();
             CapturedPatternExpansionTest.captureCallbacks();
@@ -183,7 +183,7 @@ public final class GraphAeIntegrationTest {
                 read.readEnum("ae2GraphSeedPolicy", AEGraphSeedPolicy.class) != AEGraphSeedPolicy.ALLOW_CONSUME)
             throw new AssertionError("Configuration enum round trip failed");
         System.out.println("Actual YAML enum read/write passed: GRAPH / ALLOW_CONSUME");
-        mixedInputsAndReturns();
+        canonicalFingerprints();
         PatternExpansionRegressionTest.run();
         PatternFingerprintTest.run();
         CapturedPatternCatalogTest.run();
@@ -553,62 +553,7 @@ public final class GraphAeIntegrationTest {
         System.out.println("Confirmation views: real CraftingPlan compatibility, missing/used partition and execution isolation passed");
     }
 
-    private static void mixedInputsAndReturns() throws Exception {
-        AEKey oak = AEItemKey.of(Items.OAK_PLANKS), birch = AEItemKey.of(Items.BIRCH_PLANKS);
-        AEKey bucket = AEItemKey.of(Items.BUCKET), bottle = AEItemKey.of(Items.GLASS_BOTTLE);
-        // Controlled custom-pattern fixture using the real AE input API: one
-        // condensed slot needs four equivalent units, with choice-dependent returns.
-        IPatternDetails pattern = new IPatternDetails() {
-
-            @Override
-            public boolean supportsPushInputsToExternalInventory() {
-                return false;
-            }
-
-            @Override
-            public AEItemKey getDefinition() {
-                return AEItemKey.of(Items.PAPER);
-            }
-
-            @Override
-            public GenericStack[] getOutputs() {
-                return new GenericStack[] { new GenericStack(AEItemKey.of(Items.CRAFTING_TABLE), 1) };
-            }
-
-            @Override
-            public IInput[] getInputs() {
-                return new IInput[] { new IInput() {
-
-                    @Override
-                    public GenericStack[] getPossibleInputs() {
-                        return new GenericStack[] { new GenericStack(oak, 1), new GenericStack(birch, 1) };
-                    }
-
-                    @Override
-                    public long getMultiplier() {
-                        return 4;
-                    }
-
-                    @Override
-                    public boolean isValid(AEKey key, Level level) {
-                        return key.equals(oak) || key.equals(birch);
-                    }
-
-                    @Override
-                    public AEKey getRemainingKey(AEKey key) {
-                        return key.equals(oak) ? bucket : bottle;
-                    }
-                } };
-            }
-        };
-        var variants = CapturedPatternCatalogTest.normalize(pattern, PatternFingerprint.of(pattern), new KeyCounter(), null);
-        var mixed = variants.stream().filter(recipe -> recipe.inputs().equals(Map.of(oak, 2L, birch, 2L))).findFirst().orElseThrow();
-        if (mixed.slots().stream().anyMatch(slot -> slot.inputSlot() != 0)) throw new AssertionError("Condensed slot routing changed");
-        if (mixed.outputs().get(bucket) != 2 || mixed.outputs().get(bottle) != 2) throw new AssertionError("Returns not bound to selected inputs");
-        var inputs = GtlExecutionAdapter.class.getDeclaredMethod("inputs", GraphRecipe.class, long.class, int.class);
-        inputs.setAccessible(true);
-        KeyCounter[] dispatched = (KeyCounter[]) inputs.invoke(null, mixed, 3L, 1);
-        if (dispatched.length != 1 || dispatched[0].get(oak) != 6 || dispatched[0].get(birch) != 6) throw new AssertionError("Mixed input batch incorrectly routed");
+    private static void canonicalFingerprints() {
         CompoundTag first = new CompoundTag(), second = new CompoundTag();
         first.putInt("a", 1);
         first.putInt("b", 2);
@@ -616,6 +561,6 @@ public final class GraphAeIntegrationTest {
         second.putInt("a", 1);
         if (!PatternFingerprint.key(AEFluidKey.of(Fluids.WATER, first)).equals(PatternFingerprint.key(AEFluidKey.of(Fluids.WATER, second))))
             throw new AssertionError("Fingerprint depends on compound insertion order");
-        System.out.println("AE API mixed-slot/choice-dependent-return fixture and canonical NBT fingerprint passed");
+        System.out.println("Canonical NBT fingerprint passed");
     }
 }

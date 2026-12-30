@@ -24,6 +24,9 @@ final class PatternExpansionRegressionTest {
             @Override
             public void saveChanges() {}
         };
+        // The public operation entry needs an attached block entity and real
+        // neighbours. Invoke just the mixin's conversion, then exercise its
+        // public capacity API against the real selected stack quantities.
         Method counter = PatternProviderLogicMixin.class.getDeclaredMethod("gtlcore$toInputCounter", IPatternDetails.class);
         counter.setAccessible(true);
         AEKey water = AEFluidKey.of(Fluids.WATER), lava = AEFluidKey.of(Fluids.LAVA);

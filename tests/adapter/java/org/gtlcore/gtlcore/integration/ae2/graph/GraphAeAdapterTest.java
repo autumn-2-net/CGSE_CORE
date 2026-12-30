@@ -1,5 +1,6 @@
 package org.gtlcore.gtlcore.integration.ae2.graph;
 
+import org.gtlcore.gtlcore.GTLCore;
 import org.gtlcore.gtlcore.api.crafting.IAutoExpandSettings;
 import org.gtlcore.gtlcore.integration.ae2.crafting.IMaxFastCraftingProviderVersion;
 import org.gtlcore.gtlcore.integration.ae2.crafting.IPatternProviderAutoExpand;
@@ -10,18 +11,27 @@ import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.material.Fluids;
 
 import appeng.api.config.Actionable;
 import appeng.api.crafting.IPatternDetails;
+import appeng.api.networking.crafting.ICraftingCPU;
 import appeng.api.networking.crafting.ICraftingProvider;
+import appeng.crafting.CraftingLink;
+import appeng.crafting.execution.CraftingCpuHelper;
 import appeng.api.networking.energy.IEnergyService;
 import appeng.api.networking.storage.IStorageService;
 import appeng.api.stacks.*;
 import appeng.crafting.pattern.AEProcessingPattern;
 import appeng.helpers.patternprovider.PatternProviderTarget;
 import appeng.me.service.CraftingService;
+
+import org.apache.logging.log4j.core.LogEvent;
+import org.apache.logging.log4j.core.Logger;
+import org.apache.logging.log4j.core.appender.AbstractAppender;
+import org.apache.logging.log4j.core.config.Property;
 
 import java.lang.reflect.Proxy;
 import java.util.ArrayList;
@@ -165,7 +175,80 @@ final class GraphAeAdapterTest {
         bindingProfileAndRetry(host, service, energy, energyLimit, recipe);
         submissionBinding(host, new TestService(storage, energy, provider), energy, recipe);
         nestedContext(host, recipe);
+        mixedInputsAndReturns(host, storage, energy, false);
+        mixedInputsAndReturns(host, storage, energy, true);
         System.out.println("Actual AE/GTL adapter: batch, slots, fluid units, energy, preflight and rejection tests passed");
+    }
+
+    private static void mixedInputsAndReturns(GraphCpuHost host, IStorageService storage, IEnergyService energy,
+                                              boolean external) {
+        AEKey oak = AEItemKey.of(Items.OAK_PLANKS), birch = AEItemKey.of(Items.BIRCH_PLANKS);
+        AEKey bucket = AEItemKey.of(Items.BUCKET), bottle = AEItemKey.of(Items.GLASS_BOTTLE);
+        // Controlled custom-pattern fixture using the real AE input API: one
+        // condensed slot needs four equivalent units, with choice-dependent returns.
+        IPatternDetails pattern = new IPatternDetails() {
+
+            @Override
+            public boolean supportsPushInputsToExternalInventory() {
+                return external;
+            }
+
+            @Override
+            public AEItemKey getDefinition() {
+                return AEItemKey.of(Items.PAPER);
+            }
+
+            @Override
+            public GenericStack[] getOutputs() {
+                return new GenericStack[] { new GenericStack(AEItemKey.of(Items.CRAFTING_TABLE), 1) };
+            }
+
+            @Override
+            public IInput[] getInputs() {
+                return new IInput[] { new IInput() {
+
+                    @Override
+                    public GenericStack[] getPossibleInputs() {
+                        return new GenericStack[] { new GenericStack(oak, 1), new GenericStack(birch, 1) };
+                    }
+
+                    @Override
+                    public long getMultiplier() {
+                        return 4;
+                    }
+
+                    @Override
+                    public boolean isValid(AEKey key, Level level) {
+                        return key.equals(oak) || key.equals(birch);
+                    }
+
+                    @Override
+                    public AEKey getRemainingKey(AEKey key) {
+                        return key.equals(oak) ? bucket : bottle;
+                    }
+                } };
+            }
+        };
+        var variants = CapturedPatternCatalogTest.normalize(pattern, PatternFingerprint.of(pattern), new KeyCounter(), null);
+        var mixed = variants.stream().filter(recipe -> recipe.inputs().equals(Map.of(oak, 2L, birch, 2L))).findFirst().orElseThrow();
+        if (mixed.slots().stream().anyMatch(slot -> slot.inputSlot() != 0)) throw new AssertionError("Condensed slot routing changed");
+        check(mixed.outputs().get(bucket) == 2 && mixed.outputs().get(bottle) == 2,
+                "Returns not bound to selected inputs");
+        var provider = new TestProvider(pattern);
+        var service = new TestService(storage, energy, provider);
+        var adapter = new GtlExecutionAdapter(host, null);
+        adapter.services(service, energy);
+        long batch = external ? 3 : 1;
+        for (int done = 0; done < 3; done += batch) {
+            check(adapter.capacity(mixed, 3) == batch, "Wrong provider capacity " + adapter.bindingFailure());
+            var inputs = Map.of(oak, 2 * batch, birch, 2 * batch);
+            check(adapter.push(mixed, batch, inputs) == GraphJobRuntime.Outcome.ACCEPTED,
+                    "Provider refused mixed input");
+            var dispatched = provider.received;
+            check(dispatched.length == 1 && dispatched[0].get(oak) == 2 * batch &&
+                    dispatched[0].get(birch) == 2 * batch, "Mixed input batch incorrectly routed");
+        }
+        check(provider.calls == 3 / batch, "Provider received duplicate dispatches");
     }
 
     private static void liveRotation(GraphCpuHost host, TestService service, IEnergyService energy,
@@ -338,13 +421,40 @@ final class GraphAeAdapterTest {
         service.generation++;
     }
 
+    /** Read the public diagnostic line emitted by the actual dispatch adapter. */
+    private static String profileReport(GtlExecutionAdapter adapter) throws Exception {
+        var logger = (Logger) GTLCore.LOGGER;
+        var report = new java.util.concurrent.CompletableFuture<String>();
+        var sink = new AbstractAppender("cgse-binding-test", null, null, true, Property.EMPTY_ARRAY) {
+            @Override public void append(LogEvent event) {
+                var line = event.getMessage().getFormattedMessage();
+                if (line.startsWith("[CGSE-BINDING]")) report.complete(line);
+            }
+        };
+        var level = logger.getLevel();
+        boolean enableInfo = !logger.isInfoEnabled();
+        sink.start();
+        logger.addAppender(sink);
+        try {
+            if (enableInfo) logger.setLevel(org.apache.logging.log4j.Level.INFO);
+            adapter.logBindingProfile();
+            return report.get(5, java.util.concurrent.TimeUnit.SECONDS);
+        } finally {
+            logger.removeAppender(sink);
+            if (enableInfo) logger.setLevel(level);
+            sink.stop();
+        }
+    }
+
     private static void bindingProfileAndRetry(GraphCpuHost host, TestService service, IEnergyService energy,
                                                double[] energyLimit, GraphRecipe<AEKey> recipe) throws Exception {
         String property = "gtlcore.cgse.profileBindings";
         String previous = System.setProperty(property, "true");
         GtlExecutionAdapter adapter;
         try {
-            adapter = new GtlExecutionAdapter(host, null);
+            var cpu = edge(ICraftingCPU.class, (p, method, args) -> null);
+            var link = new CraftingLink(CraftingCpuHelper.generateLinkData(java.util.UUID.randomUUID(), true, false), cpu);
+            adapter = new GtlExecutionAdapter(host, link);
         } finally {
             if (previous == null) System.clearProperty(property);
             else System.setProperty(property, previous);
@@ -360,13 +470,11 @@ final class GraphAeAdapterTest {
         check(slot != null && slot != provider, "opaque single provider identity");
         provider.busy = true;
         check(adapter.capacity(recipe, 1) == 0 && adapter.retryOnOutput(), "same single provider busy permits early recheck");
-        var field = GtlExecutionAdapter.class.getDeclaredField("profile");
-        field.setAccessible(true);
-        var profile = (BindingProfile) field.get(adapter);
-        check(profile.toString().contains("probes={count=3, fingerprints=1, resolve_ns=") &&
-                profile.toString().contains("accepted={count=1, fingerprints=0, resolve_ns=") &&
-                profile.toString().contains("per_accepted={fingerprints=0.0") &&
-                profile.toString().contains("resolve_bytes="), "profile separates capacity probes and accepted pushes");
+        var profile = profileReport(adapter);
+        check(profile.contains("probes={count=3, fingerprints=1, resolve_ns=") &&
+                profile.contains("accepted={count=1, fingerprints=0, resolve_ns=") &&
+                profile.contains("per_accepted={fingerprints=0.0") &&
+                profile.contains("resolve_bytes="), "profile separates capacity probes and accepted pushes");
 
         var equivalent = new GraphRecipe<AEKey>("other", "alternate-encoding", recipe.slots(), recipe.outputs());
         check(adapter.capacity(equivalent, 1) == 0 && adapter.providerPool() == slot && adapter.retryOnOutput(),
@@ -375,7 +483,7 @@ final class GraphAeAdapterTest {
         provider.busy = false;
         provider.reject = true;
         check(adapter.capacity(recipe, 1) == 1 && adapter.push(recipe, 1, recipe.inputs()) == GraphJobRuntime.Outcome.REJECTED &&
-                profile.toString().contains("accepted={count=1,"), "a rejected push never counts as accepted");
+                profileReport(adapter).contains("accepted={count=1,"), "a rejected push never counts as accepted");
         provider.reject = false;
         energyLimit[0] = 0;
         check(adapter.capacity(recipe, 1) == 0 && adapter.providerPool() == null && !adapter.retryOnOutput(),
@@ -389,7 +497,7 @@ final class GraphAeAdapterTest {
         service.generation++;
         adapter.services(service, energy);
         check(adapter.capacity(recipe, 1) == 0 && !adapter.retryOnOutput(), "provider refresh forgets accepted identity");
-        check(profile.toString().contains("generation_evictions=2"), "refresh evicts both registered bindings");
+        check(profileReport(adapter).contains("generation_evictions=2"), "refresh evicts both registered bindings");
         provider.busy = false;
         check(adapter.capacity(recipe, 1) == 1 && adapter.push(recipe, 1, recipe.inputs()) == GraphJobRuntime.Outcome.ACCEPTED,
                 "provider accepts again after refresh");
@@ -425,7 +533,7 @@ final class GraphAeAdapterTest {
         provider.pattern.getOutputs()[0] = new GenericStack(saved.what(), saved.amount() - 1);
         try {
             check(adapter.capacity(recipe, 1) == 0 && !adapter.retryOnOutput() &&
-                    profile.toString().contains("REMAINDER_OR_OUTPUT_CHANGED=1"), "unannounced mutation counted and rejected");
+                    profileReport(adapter).contains("REMAINDER_OR_OUTPUT_CHANGED=1"), "unannounced mutation counted and rejected");
         } finally {
             provider.pattern.getOutputs()[0] = saved;
         }
@@ -460,68 +568,62 @@ final class GraphAeAdapterTest {
         oldOther.busy = false;
         check(adapter.capacity(recipe, 1) == 1 && adapter.providerPool() != null && adapter.providerPool() != pool,
                 "provider token reused after renewal");
-        System.out.println("AE binding profile and provider retry checks passed " + profile);
+        System.out.println("AE binding profile and provider retry checks passed");
     }
 
     private static void submissionBinding(GraphCpuHost host, TestService service, IEnergyService energy,
                                           GraphRecipe<AEKey> recipe) throws Exception {
         var original = service.provider.pattern;
-        var profileField = GtlExecutionAdapter.class.getDeclaredField("profile");
-        profileField.setAccessible(true);
-        String property = "gtlcore.cgse.profileBindings";
-        String before = System.setProperty(property, "true");
+        var profile = new BindingProfile();
+        var checker = new GraphSubmitCheck(profile);
+        var adapter = new GtlExecutionAdapter(host, null);
+        adapter.services(service, energy);
+        check(adapter.resolve(recipe, original) == original &&
+                checker.live(service, host.level(), recipe, original) == original && profile.fingerprints == 0,
+                "the sole registered processing handle needs only the live execution contract");
+
+        // A cosmetic alias has the same processing contract but must not
+        // displace an exact registration when several providers compete.
+        var encoded = new ItemStack(Items.PAPER);
+        encoded.setTag(original.getDefinition().getTag().copy());
+        encoded.getOrCreateTag().putInt("cosmetic", 123);
+        var alias = new AEProcessingPattern(AEItemKey.of(encoded));
+        multiBinding(host, service, energy, recipe, original);
+        check(!PatternFingerprint.of(alias).equals(recipe.binding()), "alias did not change encoding");
+        service.registered = List.of(alias, original);
+        service.generation++;
+        adapter.services(service, energy);
+        check(adapter.resolve(recipe, alias) == original, "alias displaced exact registration");
+        service.registered = List.of(alias);
+        service.generation++;
+        adapter.services(service, energy);
+        check(adapter.resolve(recipe, original) == original,
+                "a live provider must keep the exact handle during an index refresh");
+
+        service.routes = List.of(new TestProvider(alias));
+        service.generation++;
+        adapter.services(service, energy);
+        var previous = profile.fingerprints;
+        check(adapter.resolve(recipe, original) == alias &&
+                checker.live(service, host.level(), recipe, original) == alias && profile.fingerprints > previous,
+                "a stale handle bypassed binding reconciliation");
+
+        var output = original.getOutputs()[0];
+        service.registered = List.of(original);
+        service.routes = null;
+        service.generation++;
+        adapter.services(service, energy);
         try {
-            var adapter = new GtlExecutionAdapter(host, null);
-            adapter.services(service, energy);
-            var profile = (BindingProfile) profileField.get(adapter);
-            check(adapter.resolve(recipe, original) == original && profile.fingerprints == 0,
-                    "the sole registered processing handle needs only the live execution contract");
-
-            // A cosmetic alias has the same processing contract but must not
-            // displace an exact registration when several providers compete.
-            var encoded = new ItemStack(Items.PAPER);
-            encoded.setTag(original.getDefinition().getTag().copy());
-            encoded.getOrCreateTag().putInt("cosmetic", 123);
-            var alias = new AEProcessingPattern(AEItemKey.of(encoded));
-            multiBinding(host, service, energy, recipe, original);
-            check(!PatternFingerprint.of(alias).equals(recipe.binding()), "alias did not change encoding");
-            service.registered = List.of(alias, original);
-            service.generation++;
-            adapter.services(service, energy);
-            check(adapter.resolve(recipe, alias) == original, "alias displaced exact registration");
-            service.registered = List.of(alias);
-            service.generation++;
-            adapter.services(service, energy);
-            check(adapter.resolve(recipe, original) == original,
-                    "a live provider must keep the exact handle during an index refresh");
-
-            service.routes = List.of(new TestProvider(alias));
-            service.generation++;
-            adapter.services(service, energy);
-            var previous = profile.fingerprints;
-            check(adapter.resolve(recipe, original) == alias && profile.fingerprints > previous,
-                    "a stale handle bypassed binding reconciliation");
-
-            var output = original.getOutputs()[0];
-            service.registered = List.of(original);
-            service.routes = null;
-            service.generation++;
-            adapter.services(service, energy);
-            try {
-                original.getOutputs()[0] = new GenericStack(output.what(), output.amount() - 1);
-                check(adapter.resolve(recipe, original) == null, "same handle concealed changed output");
-            } finally {
-                original.getOutputs()[0] = output;
-            }
-            var slot = recipe.slots().get(0);
-            var changed = new GraphRecipe<AEKey>("changed", recipe.binding(),
-                    List.of(new GraphRecipe.Slot<>(slot.key(), slot.amount() - 1, 0)), recipe.outputs());
-            check(adapter.resolve(changed, original) == null, "same handle concealed changed input");
-            check(adapter.resolve(recipe, original) == original, "restored contract was rejected");
+            original.getOutputs()[0] = new GenericStack(output.what(), output.amount() - 1);
+            check(adapter.resolve(recipe, original) == null, "same handle concealed changed output");
         } finally {
-            if (before == null) System.clearProperty(property);
-            else System.setProperty(property, before);
+            original.getOutputs()[0] = output;
         }
+        var slot = recipe.slots().get(0);
+        var changed = new GraphRecipe<AEKey>("changed", recipe.binding(),
+                List.of(new GraphRecipe.Slot<>(slot.key(), slot.amount() - 1, 0)), recipe.outputs());
+        check(adapter.resolve(changed, original) == null, "same handle concealed changed input");
+        check(adapter.resolve(recipe, original) == original, "restored contract was rejected");
     }
 
     private static <T> T edge(Class<T> type, java.lang.reflect.InvocationHandler handler) {
@@ -663,14 +765,15 @@ final class GraphAeAdapterTest {
         var recipe = new GraphRecipe<AEKey>("multi", PatternFingerprint.of(live), single.slots(),
                 Map.of(first.what(), first.amount(), side, 2L));
         var adapter = new GtlExecutionAdapter(host, null);
-        var profileField = GtlExecutionAdapter.class.getDeclaredField("profile");
-        profileField.setAccessible(true);
-        var profile = (BindingProfile) profileField.get(adapter);
+        var profile = new BindingProfile();
+        var checker = new GraphSubmitCheck(profile);
         service.registered = List.of(live);
         try {
             service.additional = Map.of(side, List.of());
             adapter.services(service, energy);
-            check(adapter.resolve(recipe, live) == live && profile.fingerprints == 0, "multi-output cold path");
+            check(adapter.resolve(recipe, live) == live &&
+                    checker.live(service, host.level(), recipe, live) == live && profile.fingerprints == 0,
+                    "multi-output cold path");
             var outputs = live.getOutputs();
             var previous = outputs[1];
             try {

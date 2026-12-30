@@ -12,16 +12,24 @@ import java.util.concurrent.TimeUnit;
 
 final class JitTemplateServiceTest {
 
+    // The host owns the executor and has no public pause or drain barrier. Use
+    // this bridge only to inject external backpressure and join worker tasks.
+    private static ThreadPoolExecutor worker(JitTemplateService service) throws ReflectiveOperationException {
+        var field = JitTemplateService.class.getDeclaredField("worker");
+        field.setAccessible(true);
+        return (ThreadPoolExecutor) field.get(service);
+    }
+
     static void run() throws Exception {
         check(JitTemplateService.workerCount(8, 4) == 2 && JitTemplateService.workerCount(4, 2) == 1 &&
                 JitTemplateService.workerCount(3, 12) == 3, "worker limit did not reserve processors");
         var service = new JitTemplateService(1);
-        var field = JitTemplateService.class.getDeclaredField("worker");
-        field.setAccessible(true);
-        var worker = (ThreadPoolExecutor) field.get(service);
+        var worker = worker(service);
         var blocked = new CountDownLatch(1);
         var release = new CountDownLatch(1);
-        var drained = new CountDownLatch(8);
+        int capacity = worker.getQueue().remainingCapacity();
+        check(capacity > 0 && capacity < Integer.MAX_VALUE, "An unbounded template queue cannot reject excess work");
+        var drained = new CountDownLatch(capacity);
         var first = job();
         var second = job();
         var a = new JitTemplateService.Order(first);
@@ -36,7 +44,7 @@ final class JitTemplateServiceTest {
                 }
             });
             check(blocked.await(5, TimeUnit.SECONDS), "worker never started");
-            for (int i = 0; i < 8; i++) worker.execute(drained::countDown);
+            for (int i = 0; i < capacity; i++) worker.execute(drained::countDown);
             service.touch(a, true, false);
             service.drain(false, false);
             check(first.jitTemplateMetrics().submitted() == 0, "full queue ran optional work");
@@ -73,14 +81,14 @@ final class JitTemplateServiceTest {
             service.stop();
         }
         check(worker.awaitTermination(5, TimeUnit.SECONDS) && b.get() == null, "shutdown leaked work");
-        parallel(field);
-        continuous(field);
+        parallel();
+        continuous();
         System.out.println("JIT host admission, backpressure, installation and lifecycle passed");
     }
 
-    private static void parallel(java.lang.reflect.Field field) throws Exception {
+    private static void parallel() throws Exception {
         var service = new JitTemplateService(2);
-        var worker = (ThreadPoolExecutor) field.get(service);
+        var worker = worker(service);
         var blocked = new CountDownLatch(2);
         var release = new CountDownLatch(1);
         var first = job(2);
@@ -97,7 +105,7 @@ final class JitTemplateServiceTest {
                 }
             });
             check(blocked.await(5, TimeUnit.SECONDS), "workers did not run concurrently");
-            for (int i = 0; i < 10 && worker.getQueue().size() < 3; i++) {
+            for (int i = 0; i < 10 && first.jitTemplateMetrics().submitted() + second.jitTemplateMetrics().submitted() < 3; i++) {
                 service.touch(a, true, true);
                 service.touch(b, true, true);
                 service.drain(false, false);
@@ -114,9 +122,9 @@ final class JitTemplateServiceTest {
                 second.jitTemplateMetrics().installed() == 0, "shutdown installed queued work");
     }
 
-    private static void continuous(java.lang.reflect.Field field) throws Exception {
+    private static void continuous() throws Exception {
         var service = new JitTemplateService(1);
-        var worker = (ThreadPoolExecutor) field.get(service);
+        var worker = worker(service);
         var job = job(1, 4097);
         var order = new JitTemplateService.Order(job);
         try {

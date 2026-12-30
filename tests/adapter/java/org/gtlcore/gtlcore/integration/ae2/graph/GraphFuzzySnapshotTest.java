@@ -16,7 +16,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 
-/** NEXT stock coverage must yield inside a family without retaining a live iterator. */
+/** Fuzzy stock coverage must yield inside a family without retaining a live iterator. */
 final class GraphFuzzySnapshotTest {
     private static final int WIDTH = 8193;
 
