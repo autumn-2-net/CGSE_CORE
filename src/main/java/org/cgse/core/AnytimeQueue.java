@@ -40,6 +40,12 @@ final class AnytimeQueue {
         return ticket;
     }
 
+    synchronized int readyPeers() {
+        int n = 0;
+        for (Ticket t : tasks) if (t.ready) n++;
+        return n;
+    }
+
     synchronized Ticket select() {
         Ticket best = null;
         long other = Long.MAX_VALUE;
@@ -133,6 +139,13 @@ final class AnytimeQueue {
         private final long start = budget.serviceTicks();
         private final Turn outer;
         private boolean progress, closed;
+        private int participants = 1;
+
+        // Charge the owner queue the mean cost per independent child.
+        // This changes only virtual time, never the work ledger, measured
+        // quantum, enclosing turn or worker debit. Sampling it per turn
+        // prevents a finished child from retaining a vote.
+        void shareService(int children) { participants = Math.max(1, children); }
 
         private Turn(Ticket ticket, long quantum, boolean delegated) {
             this.ticket = ticket;
@@ -171,7 +184,9 @@ final class AnytimeQueue {
                 long paid = used < 0 ? Long.MAX_VALUE : Math.max(1, used);
                 if (quantum == ticket.cost) ticket.cost += (paid - ticket.cost) / 2;
                 else if (paid > quantum) ticket.cost += (paid - quantum) / 2;
-                ticket.service += Math.min(paid, Long.MAX_VALUE - ticket.service);
+                // Round up so even a one-tick visit makes progress.
+                long service = 1 + (paid - 1) / participants;
+                ticket.service += Math.min(service, Long.MAX_VALUE - ticket.service);
                 ticket.order = sequence++;
                 ticket.progress = progress && used > 0;
                 ticket.active = ticket.leased = false;

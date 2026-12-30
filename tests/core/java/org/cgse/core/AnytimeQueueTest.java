@@ -15,6 +15,7 @@ public final class AnytimeQueueTest {
         String reference = schedule(100_000);
         for (int n : new int[]{1, 2, 3, 7, 8, 9, 15, 16, 17, 127, 128, 129, 1023, 1024, 1025, 4096, 16384})
             if (!reference.startsWith(schedule(n))) throw new AssertionError("budget changed prefix " + n);
+        sharedService();
         exclusivity();
         nested();
         donated();
@@ -64,6 +65,49 @@ public final class AnytimeQueueTest {
         if (late == 0 || late >= 4096 || budget.searchWork() != PlanningBudget.units(cost))
             throw new AssertionError("cost or wake credit");
         return visits.toString();
+    }
+
+    // Independent child frontiers share the virtual service of their family.
+    // Each visit still pays in full. When two children leave there must be
+    // no leftover priority on the next turn or starvation of the main path.
+    private static void sharedService() {
+        var budget = new PlanningBudget(0, 768, () -> false);
+        var queue = new AnytimeQueue(budget);
+        var family = queue.add("decomposed");
+        var peer = queue.add("main");
+        var children = new AnytimeQueue(budget);
+        children.add("first");
+        var second = children.add("second");
+        var third = children.add("third");
+        int a = 0, b = 0;
+        for (int i = 0; i < 256; i++) {
+            if (i == 128) {
+                second.finish();
+                third.ready(false);
+            }
+            var choice = queue.select();
+            try (var turn = choice.begin()) {
+                if (choice == family) {
+                    turn.shareService(children.readyPeers());
+                    try (var child = children.select().begin()) { budget.charge(3); }
+                    a++;
+                } else {
+                    if (choice != peer) throw new AssertionError("Missing independent ticket");
+                    budget.charge(3);
+                    b++;
+                }
+            }
+            if (budget.searchWork() != 3L * (i + 1)) throw new AssertionError("Lost shared work");
+            int balance = i < 128 ? a - 3 * b : (a - 96) - (b - 32);
+            if (Math.abs(balance) > (i < 128 ? 3 : 1)) throw new AssertionError("Service starvation");
+        }
+        if (a != 160 || b != 96) throw new AssertionError("Wrong service weights " + a + "/" + b);
+        try {
+            budget.charge(1);
+            throw new AssertionError("Weight increased the request budget");
+        } catch (PlanningBudget.Exhausted exhausted) {
+            if (exhausted.limit() != PlanningBudget.Limit.SEARCH_LIMIT) throw exhausted;
+        }
     }
 
     private static void exclusivity() throws Exception {

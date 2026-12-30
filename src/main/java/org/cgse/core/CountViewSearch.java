@@ -680,6 +680,7 @@ final class CountViewSearch implements AutoCloseable, PlanningBudget.Reclaimable
             else {
                 var variant = families.get((Engine) ticket.key()).variants.select();
                 search = (Search) variant.key();
+                if (search.specialist != null) outer.shareService(search.specialist.serviceWidth());
                 long previous = search.progress;
                 try (var turn = variant.begin()) { serve(search, turn); }
                 if (search.progress > previous) outer.progress();
