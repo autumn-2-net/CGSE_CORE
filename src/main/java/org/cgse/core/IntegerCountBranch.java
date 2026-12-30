@@ -157,7 +157,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
     BigInteger witnessExecutions;
     State state = State.OPEN;
     PlanningBudget.Exhausted limit;
-    boolean initialized, partitioned, rescue, retried, choicePruned, needsRepair;
+    boolean initialized, partitioned, rescue, choicePruned, needsRepair;
     boolean executionRefined;
     private boolean candidateOnly;
     boolean autonomousSchedule;
@@ -1902,7 +1902,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
     }
 
     boolean resume() {
-        if (autonomousSchedule) return false;
+        if (autonomousSchedule || rescue) return false;
         // A split root keeps its already-paid searches. Its children cover the
         // full domain; this continuation must never create the same children
         // again or make a local cutoff invalidate their coverage.
@@ -1936,10 +1936,11 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             state = State.OPEN;
             return true;
         }
-        if (splitWitness || retried || counts == null || memory == 0 || limit != null) return false;
+        if (splitWitness || counts == null || memory == 0 || limit != null) return false;
+        // Only the vector survives. Its former proposer and branch cursors
+        // are gone. A rejected replay cannot resume or close their domains.
         releaseWorkspace();
-        initialized = true;
-        retried = rescue = true;
+        initialized = candidateOnly = rescue = true;
         state = State.OPEN;
         return true;
     }
