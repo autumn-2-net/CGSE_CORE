@@ -501,7 +501,7 @@
       "original_path": "probes/java/solver-continuation-20261003/JumpGainProbe-49f1b893f7dd/JumpGainProbe.java",
       "replacement": "probes/maintained/JumpGainProbe.java",
       "class": "org.cgse.core.JumpGainProbe",
-      "migration": "Exercise exact gains and refusal with the archived 600 models and scaled versions of the infeasible triangle that actually qualify for the wide gain cache.",
+      "migration": "Recompute weighted movement gains and row violations from raw coefficients alongside real jump walks. Preserve 600 signed boxes, exact enumeration, explicit zeros, fixed columns, memory pressure, wide cached flips and unbounded witness checks.",
       "source_artifact_sha256": "49f1b893f7dda7d15457aae6689865f0e6e6f64a0a25a1c57e301d0b5776ef1d",
       "original_sha256_lf": "c1f5e0c1d8909567415881c8231510cb337dc4573bfdc983a6a25af04216f023",
       "isolated": true
@@ -570,7 +570,7 @@
       "original_path": "probes/java/solver-reuse-20261003/JumpTrajectoryProbe-b00577cafb95/JumpTrajectoryProbe.java",
       "replacement": "probes/maintained/JumpTrajectoryProbe.java",
       "class": "org.cgse.core.JumpTrajectoryProbe",
-      "migration": "Verify repeatability of current per-step work, movement and rollback across independent executions and constrained memory. Check returned witnesses against the original rows. Retain historical trajectory for explicit cross-version runs.",
+      "migration": "Repeat all 60 seeded walks both at native and 2^80 scale. Compare billed effort, active point, gains, progress, resumptions and witnesses under independent runs and actual optional memory pressure without private access.",
       "source_artifact_sha256": "b00577cafb95302a0a1dd7ecf2e1f6b901fca30cf4384acb855022105b75891a",
       "original_sha256_lf": "84db18e61f27350af952ae8bb1d5190e33764b9bf5f17e7d8b8a4ee12122f6ca",
       "isolated": true
@@ -1351,6 +1351,121 @@
       "migration": "Preserve the 8-link compile/expand and 40-link allocation cases and offsets. Interrupt at entry and after acquiring real workspace, verify expanded words against primitive recipes, then discard twice.",
       "source_artifact_sha256": "92c455c6ba3ba5ab25991b3043fc52da8b6369e229122a383528e55ef26d9581",
       "original_sha256_lf": "15e7463f839344ce9afedb1cab582cee3bf9bb5afc204f37daa950b030fd09d1"
+    },
+    {
+      "id": "JumpSweepProbe-027691d18b99",
+      "original_path": "probes/java/solver-continuation-20261003/JumpSweepProbe-027691d18b99/JumpSweepProbe.java",
+      "replacement": "core/java/org/cgse/core/HistoricalJumpSweepTest.java",
+      "migration": "Run all 610 seeded systems with 1830 independently enumerated weighted integer minima, including disabled optional memory and 10^80 scaling. Preserve the stronger exact endpoint check and all 500 unbounded witnesses in the union of the three campaigns.",
+      "class": "org.cgse.core.HistoricalJumpSweepTest",
+      "source_artifact_sha256": "027691d18b99430bc765e5e3831e315b28334570148ff71dbc338c19b35d00d4",
+      "original_sha256_lf": "21d7807c7b00516d4ee017087c29e23c6f30a2b5e3c28ef55da79d376d1d4d7e"
+    },
+    {
+      "id": "PortfolioOracle-0962d12682d6",
+      "original_path": "probes/java/algorithm-review-20260928/PortfolioOracle-0962d12682d6/PortfolioOracle.java",
+      "replacement": "probes/maintained/PortfolioOracle.java",
+      "migration": "Run the same 40 partition instances at scheduler widths 1, 4, 8 and 16. Pair opposing orders concurrently when allowed, use all 4096 subset assignments as a decision oracle, replay physical stock and check proof, worker, work and cleanup obligations. Search owns branch selection.",
+      "class": "org.cgse.core.PortfolioOracle",
+      "source_artifact_sha256": "0962d12682d624c04cd6fd1e973709949727e924541b08d605191ab27475bdba",
+      "original_sha256_lf": "e4b51fdf1692633b96fe21024aafe0c4b7871c1eb2e4863b772165d21319a35f",
+      "isolated": true
+    },
+    {
+      "id": "JumpSweepProbe-1be2f37b22fe",
+      "original_path": "probes/java/solver-continuation-20261003/JumpSweepProbe-1be2f37b22fe/JumpSweepProbe.java",
+      "replacement": "core/java/org/cgse/core/HistoricalJumpSweepTest.java",
+      "migration": "Run all 610 seeded systems with 1830 independently enumerated weighted integer minima, including disabled optional memory and 10^80 scaling. Preserve the stronger exact endpoint check and all 500 unbounded witnesses in the union of the three campaigns.",
+      "class": "org.cgse.core.HistoricalJumpSweepTest",
+      "source_artifact_sha256": "1be2f37b22fe473c6c84c3ff42d209bf022f8d3033a08449486e233be9c4ba2d",
+      "original_sha256_lf": "5f1e20608f47c175d5f476feff91b6c83185bd9397ea7cbcf483d2a2cae19c68"
+    },
+    {
+      "id": "JumpRetainedProbe-3025601589f9",
+      "original_path": "probes/java/solver-hardcases-20261003/JumpRetainedProbe-3025601589f9/JumpRetainedProbe.java",
+      "replacement": "core/java/org/cgse/core/HistoricalJumpRetentionTest.java",
+      "migration": "Both historical variants draw the same 500 finite signed boxes. Enumerate them independently, replay every witness and compare 4000 walk observations under different owner turns. Keep all work, cancellation, memory, empty-visit and wide-count cases.",
+      "class": "org.cgse.core.HistoricalJumpRetentionTest",
+      "source_artifact_sha256": "3025601589f9576b83e9f9178002051bbb6d4be15f0d2fb19d749a4ba96709b7",
+      "original_sha256_lf": "cc0fdedc6df2a911476dc45e75772910dbd082e1574ea78cd438e78598860aef"
+    },
+    {
+      "id": "JumpDensePairProbe-5fba14ce7f79",
+      "original_path": "probes/java/solver-continuation-20261003/JumpDensePairProbe-5fba14ce7f79/JumpDensePairProbe.java",
+      "replacement": "probes/maintained/JumpDensePairProbe.java",
+      "migration": "Exercise an actual exchange cursor at the original balanced 128-bit point with 64 contradictory rows. Check each step against 65536 work, verify all 8128 pairs are non-improving, and require both owner and exchange point to stay unchanged.",
+      "class": "org.cgse.core.JumpDensePairProbe",
+      "source_artifact_sha256": "5fba14ce7f79ce06fd98dabf16c918f9633eb4bca068e01963b0862a4d79a976",
+      "original_sha256_lf": "86625f5cd4f52634bf0e0b6ac0b616c7d12788ee0e918a42fcbae14471a15766",
+      "isolated": true
+    },
+    {
+      "id": "PolicyProbe-6dc003dbdb87",
+      "original_path": "probes/java/solver-expansion-20261003/PolicyProbe-6dc003dbdb87/PolicyProbe.java",
+      "replacement": "probes/maintained/PolicyProbe.java",
+      "migration": "Preserve 120 three-arm feedback events, numeric quotas, decay and retirement in the isolated scale-policy simulator. Verify actual queue fairness, equal-service preference, feedback transfer, yield and retirements on current tickets.",
+      "class": "org.cgse.core.PolicyProbe",
+      "source_artifact_sha256": "6dc003dbdb874f396fdbd882b35745400c52fd4b1a8d7c85f1a0a7436259d239",
+      "original_sha256_lf": "8303308b0572b61287915ecd4c9452871becd60df93a7cb19be8c5f2581a1c9c",
+      "isolated": true
+    },
+    {
+      "id": "PortfolioScaleProbe-7df63b62bad4",
+      "original_path": "probes/java/solver-weighted-20261003/PortfolioScaleProbe-7df63b62bad4/PortfolioScaleProbe.java",
+      "replacement": "probes/maintained/PortfolioScaleProbe.java",
+      "migration": "Replay 12 cursors and 20M synthetic work with equal, 1000x and normalized feedback. Check identical selections, fair service and exact charges in the live Anytime queue.",
+      "class": "org.cgse.core.PortfolioScaleProbe",
+      "source_artifact_sha256": "7df63b62bad46978b8840f2448f3c8242be1f2f3a6b10f5c58cf816361b82ec3",
+      "original_sha256_lf": "8dfe361d2123c76b1006fa8f8a65bea76e15214d8cc0eca53411447ac88ecd38",
+      "isolated": true
+    },
+    {
+      "id": "PortfolioScaleCandidateProbe-97d67e2780e1",
+      "original_path": "probes/java/solver-weighted-20261003/PortfolioScaleCandidateProbe-97d67e2780e1/PortfolioScaleCandidateProbe.java",
+      "replacement": "probes/maintained/PortfolioScaleCandidateProbe.java",
+      "migration": "Keep all historical scale-candidate assertions in their isolated simulator, including 300000 seeded decisions, starvation, stopping, overflow and cancellation. Compare the same observation stream under independently scaled units in the live queue and report separate timings.",
+      "class": "org.cgse.core.PortfolioScaleCandidateProbe",
+      "source_artifact_sha256": "97d67e2780e1dbf3f80b18da92fa26044498fbc49481d766163bbb8cf9692c77",
+      "original_sha256_lf": "70753f2bac18bca7276485d35d2dd534e9b5c3d9db6d570d42b128a2f145d39f",
+      "isolated": true
+    },
+    {
+      "id": "JumpRetainedProbe-9dd61a66082f",
+      "original_path": "probes/java/solver-continuation-20261003/JumpRetainedProbe-9dd61a66082f/JumpRetainedProbe.java",
+      "replacement": "core/java/org/cgse/core/HistoricalJumpRetentionTest.java",
+      "migration": "Both historical variants draw the same 500 finite signed boxes. Enumerate them independently, replay every witness and compare 4000 walk observations under different owner turns. Keep all work, cancellation, memory, empty-visit and wide-count cases.",
+      "class": "org.cgse.core.HistoricalJumpRetentionTest",
+      "source_artifact_sha256": "9dd61a66082fccd50d5100980762f3274b36c9fbf23fc298d06e349d6289fda7",
+      "original_sha256_lf": "6e1b02d0c7ffa69ba9da0c9a6c07afbc4b385ab2b6e117b151fa2b1a0decec77"
+    },
+    {
+      "id": "PortfolioSafetyProbe-a9fe48db41ca",
+      "original_path": "probes/java/solver-adaptive-20261003/PortfolioSafetyProbe-a9fe48db41ca/PortfolioSafetyProbe.java",
+      "replacement": "probes/maintained/PortfolioSafetyProbe.java",
+      "migration": "Preserve 1200 enumerated signed boxes, the large forced point and the first 80 work, cancellation and memory sweeps. Use live view turns, domain and quick searches. Check every definitive conclusion against the original box.",
+      "class": "org.cgse.core.PortfolioSafetyProbe",
+      "source_artifact_sha256": "a9fe48db41cad162e33e76715a08a993abdf4f1ac39b780e4d2c57131fac59f0",
+      "original_sha256_lf": "4f151ca1da0b5a1c8cb7156f75ae3fc5fc905a059e2b5d36f482831c540cbfa5",
+      "isolated": true
+    },
+    {
+      "id": "JumpSweepProbe-abb20f82024f",
+      "original_path": "probes/java/solver-continuation-20261003/JumpSweepProbe-abb20f82024f/JumpSweepProbe.java",
+      "replacement": "core/java/org/cgse/core/HistoricalJumpSweepTest.java",
+      "migration": "Run all 610 seeded systems with 1830 independently enumerated weighted integer minima, including disabled optional memory and 10^80 scaling. Preserve the stronger exact endpoint check and all 500 unbounded witnesses in the union of the three campaigns.",
+      "class": "org.cgse.core.HistoricalJumpSweepTest",
+      "source_artifact_sha256": "abb20f82024f257dbfcd6035be052a6ed5f25320b07585c1859ec2713648a378",
+      "original_sha256_lf": "6fb1ae271d049761e96373be9fac78aebcdb61fd3ba2d8fdfea198504630f5d1"
+    },
+    {
+      "id": "JumpZeroTermProbe-f8eebc3857da",
+      "original_path": "probes/java/structural-stage-20261004/JumpZeroTermProbe-f8eebc3857da/JumpZeroTermProbe.java",
+      "replacement": "probes/maintained/JumpZeroTermProbe.java",
+      "migration": "Preserve the explicit zero coefficient and impossible nonnegative row, check the real movable coordinates and include a feasible signed-coefficient twin with exact replay.",
+      "class": "org.cgse.core.JumpZeroTermProbe",
+      "source_artifact_sha256": "f8eebc3857da46ade55f261565e2a7d63399b804bd769d24963a1f2e3a1783f1",
+      "original_sha256_lf": "f045216c6eaa12fbabd7d2bf6d3317c0d6177ffc3ad7d278aa8180e3e61b5524",
+      "isolated": true
     }
   ]
 }
