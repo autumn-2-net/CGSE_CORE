@@ -20,21 +20,30 @@ public final class NextReachableProgressTest {
         long limit = 80_000;
         long required = 0;
         for (int pass = 0; pass < 3; pass++) {
-            var b = new PlanningBudget(0, limit, limit, 8192, 128L << 20, () -> false, System::nanoTime);
+            // Measure a cold solve, then admit exactly that work and one less.
+            long search = pass == 0 ? limit : required - (pass - 1);
+            var b = new PlanningBudget(0, search, limit, 8192, 128L << 20, () -> false, System::nanoTime);
+            var owner = new PlanChannel<String>(17);
             try (var trial = new CapturedReachableWitness<>(List.of(recipe), Map.of("T", List.of(0), "A", List.of(0)),
                     "T", 17, Map.of("A", 1L), Set.of(), Map.of("A", 1L), true, true, b)) {
-                if (trial.step() || trial.result() != null) throw new AssertionError("Partial forward publication");
-                if (pass != 0) b.charge(limit - required + pass - 1);
+                trial.publishTo(owner);
                 try {
-                    while (!trial.step()) {}
+                    while (!trial.step()) {
+                        if (trial.result() != null || owner.latest().plan() != null)
+                            throw new AssertionError("Partial forward publication");
+                    }
                     var result = trial.result();
                     if (pass == 2 || result == null || !result.feasible()) throw new AssertionError("Retained candidate");
                     PlanVerifier.verify(result);
                     PlanVerifier.verifyRuntimeInventory(result);
                     if (pass == 0) required = b.searchWork();
+                    else if (b.remainingWork() != 0) throw new AssertionError("Exact boundary not exercised");
                 } catch (PlanningBudget.Exhausted expected) {
                     if (pass != 2 || expected.limit() != PlanningBudget.Limit.SEARCH_LIMIT || trial.result() != null) throw expected;
                 }
+                // Preservation still needs the original owner's startup check.
+                if (owner.latest().plan() != null || owner.latest().originalInfeasible())
+                    throw new AssertionError("Unverified startup escaped");
             }
             if (b.reservedBytes() != 0) throw new AssertionError("Retained workspace");
         }
@@ -61,8 +70,7 @@ public final class NextReachableProgressTest {
             default -> Map.of("A", 1L);
         };
         Map<String, Long> seeds = Map.of();
-        boolean ceiling = shape.equals("grow") || shape.equals("convert") || shape.equals("insufficient");
-        boolean shortage = ceiling || shape.equals("reserve") || shape.equals("stalled");
+        boolean shortage = Set.of("grow", "convert", "insufficient", "reserve", "stalled").contains(shape);
         if (shape.equals("grow") || shape.equals("convert") || shape.equals("stalled"))
             recipes.add(rule("finish", List.of(input(1, "A", "B"), input(1, "Z")), "T"));
         long target = 1;
@@ -118,25 +126,60 @@ public final class NextReachableProgressTest {
             for (var slot : r.inputs()) for (var c : slot.candidates())
                 if (c.remaining() != null) producers.computeIfAbsent(c.remaining(), k -> new ArrayList<>()).add(i);
         }
+        attempt(shape, recipes, producers, stock, seeds, target, workLimit, enforce, shortage);
+        if (enforce && shortage) {
+            // A stalled proposal cannot prove a global negative. The same
+            // producers must deliver when the missing starting stock is added.
+            var funded = new LinkedHashMap<>(stock);
+            switch (shape) {
+                case "insufficient" -> funded.put("tool", 1L);
+                case "reserve" -> funded.put("A", 2L);
+                default -> funded.put("Z", 1L);
+            }
+            attempt(shape + "+stock", recipes, producers, funded, seeds, target, workLimit, true, false);
+        }
+    }
+
+    private static void attempt(String shape, List<CapturedCatalog.Entry<String>> recipes,
+                                Map<String, List<Integer>> producers, Map<String, Long> stock,
+                                Map<String, Long> seeds, long target, long workLimit, boolean enforce, boolean shortage) {
         var b = new PlanningBudget(0, workLimit, workLimit, 8192, 128L << 20, () -> false, System::nanoTime);
+        var owner = new PlanChannel<String>(target);
         try (var trial = new CapturedReachableWitness<>(recipes, producers, "T", target, stock, Set.of(), seeds,
                 false, true, b)) {
+            trial.publishTo(owner);
             while (!trial.step()) {}
             var plan = trial.result();
             System.out.println(shape + " plan=" + (plan != null) + " work=" + b.searchWork() +
-                    " compile=" + b.compilationWork() + " peak=" + b.peakBytes() + " diag=" + b.diagnostics());
+                    " compile=" + b.compilationWork() + " peak=" + b.peakBytes());
+            if (owner.latest().originalInfeasible() || (owner.latest().plan() == null) != (plan == null))
+                throw new AssertionError("Inconsistent publication " + shape);
             if (plan != null) {
                 PlanVerifier.verify(plan);
                 PlanVerifier.verifyRuntimeInventory(plan);
-                if (!plan.feasible() || !plan.missingExact().isEmpty()) throw new AssertionError("Unfunded plan");
+                if (!owner.latest().plan().patternTimesExact().equals(plan.patternTimesExact()))
+                    throw new AssertionError("Published different counts");
+                if (!plan.feasible() || !plan.missingExact().isEmpty() || !plan.target().equals("T") || plan.amount() != target)
+                    throw new AssertionError("Unfunded or partial plan");
+                var summary = HistoricalFixtures.summary(plan.steps(), plan.recipes());
+                summary.need().forEach((key, units) -> {
+                    if (units.compareTo(plan.initialExact().getOrDefault(key, BigInteger.ZERO)) > 0)
+                        throw new AssertionError("Unpaid prefix " + key);
+                });
+                if (summary.delta().getOrDefault("T", BigInteger.ZERO).compareTo(BigInteger.valueOf(target)) < 0)
+                    throw new AssertionError("Short delivery");
+                seeds.forEach((key, units) -> {
+                    var end = plan.initialExact().getOrDefault(key, BigInteger.ZERO)
+                            .add(summary.delta().getOrDefault(key, BigInteger.ZERO));
+                    if (end.compareTo(BigInteger.valueOf(units)) < 0) throw new AssertionError("Lost reserve " + key);
+                });
                 plan.initialExact().forEach((key, units) -> {
                     if (units.compareTo(BigInteger.valueOf(stock.getOrDefault(key, 0L))) > 0)
                         throw new AssertionError("Invented " + key);
                 });
             }
-            if (enforce && (shortage == (plan != null) ||
-                    shortage && !b.diagnostics().contains(ceiling ? "target_ceiling" : "stable_prefix")))
-                throw new AssertionError(shape);
+            if (enforce && (shortage == (plan != null) || shortage && b.remainingWork() == 0))
+                throw new AssertionError(shape + " " + b.diagnostics());
         }
         if (b.reservedBytes() != 0) throw new AssertionError("Workspace leaked");
     }

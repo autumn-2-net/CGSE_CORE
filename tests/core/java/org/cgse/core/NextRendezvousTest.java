@@ -66,22 +66,39 @@ public final class NextRendezvousTest {
     private static void solve(int length, boolean reverse) {
         var recipes = chain(length);
         if (reverse) Collections.reverse(recipes);
+        // A full exchange needs one forward move at every position, followed
+        // by one delivery. Check the specialized probe without pinning the
+        // winning strategy of the complete portfolio.
+        var expected = new LinkedHashMap<String, BigInteger>();
+        for (int i = 0; i < length; i++) expected.put("up" + i, BigInteger.ONE);
+        expected.put("deliver", BigInteger.ONE);
+        var stock = stock(length);
+        var probeBudget = budget(new AtomicBoolean());
+        try (var model = RecipeCountModel.forShell(recipes, Map.of("goal", BigInteger.ONE), stock, Set.of(), probeBudget);
+             var shell = CountShellProjectionTest.compile(model, "goal");
+             var probe = CountRendezvous.create(model, shell)) {
+            check(probe != null, "Missing exchange probe");
+            while (!probe.step()) {}
+            check(probe.witness() != null, "No shortest exchange");
+            CountPeriodBoundaryTest.replay(probe.witness(), recipes, stock, expected);
+            for (int i = 0; i < recipes.size(); i++)
+                check(probe.counts()[i].equals(expected.getOrDefault(recipes.get(i).id(), BigInteger.ZERO)),
+                        "Incorrect exchange count " + i);
+        }
+        check(probeBudget.reservedBytes() == 0, "Exchange probe leaked");
         var b = budget(new AtomicBoolean());
-        try (var search = new IntegerCountSearch<>(new GraphCompiler<>(recipes), "goal", 1, stock(length),
+        try (var search = new IntegerCountSearch<>(new GraphCompiler<>(recipes), "goal", 1, stock,
                 Map.of(), Set.of(), Set.of(), false, true, b, 0)) {
             while (!search.step()) {}
             var plan = search.result();
             check(plan != null && plan.feasible() && plan.missingExact().isEmpty(), "Missing witness");
-            check(b.diagnostics().contains("count_rendezvous"), "Exchange skipped");
             PlanVerifier.verify(plan);
             // Only up advances the position without irreversibly losing x.
             // Exact feed covers length moves and one delivery.
-            check(plan.patternTimesExact().size() == length + 1, "Used a detour");
-            for (int i = 0; i < length; i++)
-                check(BigInteger.ONE.equals(plan.patternTimesExact().get("up" + i)), "Missing advance " + i);
-            check(BigInteger.ONE.equals(plan.patternTimesExact().get("deliver")), "No delivery");
+            check(plan.patternTimesExact().equals(expected), "Missing advance or used a detour");
+            CountPeriodBoundaryTest.replay(plan.steps(), recipes, stock, expected);
             plan.initialExact().forEach((key, units) -> check(units.compareTo(
-                    BigInteger.valueOf(stock(length).getOrDefault(key, 0L))) <= 0, "Invented " + key));
+                    BigInteger.valueOf(stock.getOrDefault(key, 0L))) <= 0, "Invented " + key));
             System.out.println("moves=" + length + " reverse=" + reverse + " work=" + b.searchWork());
         }
         check(b.reservedBytes() == 0, "Successful search leaked");

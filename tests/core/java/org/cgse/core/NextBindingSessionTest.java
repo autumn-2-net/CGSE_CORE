@@ -3,7 +3,6 @@
 
 package org.cgse.core;
 
-
 import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -41,14 +40,17 @@ public final class NextBindingSessionTest {
             Map<String, Long> stock, long n, boolean preview, boolean shortage) {
         var b = budget();
         var work = catalog.begin("T", n, stock, false, true, b).graphMode(mode).conditionalPreviews(preview);
-        try (work) { while (!work.step()) {} }
+        try (work) {
+            boolean done;
+            do {
+                done = work.step();
+                long active = b.reservedBytes();
+                check(active >= 0 && active <= b.peakBytes() && b.peakBytes() <= MEMORY, "invalid session accounting");
+            } while (!done);
+        }
         var result = work.result();
         var plan = result.plan();
-        check(b.reservedBytes() == 0, "session leak");
-        var stats = java.util.regex.Pattern.compile("active_bytes=([0-9]+).*?peak_binding_bytes=([0-9]+)")
-                .matcher(b.diagnostics());
-        check(stats.find() && Long.parseLong(stats.group(1)) <= Long.parseLong(stats.group(2)),
-                "invalid trial accounting " + b.diagnostics());
+        check(b.peakBytes() > 0 && b.reservedBytes() == 0, "unaccounted or leaked session");
         check(!result.coverage().complete(), b.diagnostics());
         boolean proven = shortage && mode == GraphMode.FULL;
         evidence(work, mode, proven, proven && preview);
@@ -166,9 +168,19 @@ public final class NextBindingSessionTest {
         var catalog = new CapturedCatalog<>(List.of(recipe("P", List.of(row(1, "a", "b")), "T")));
         for (int interrupt = 0; interrupt < 3; interrupt++) {
             var b = budget();
+            b.enableMetrics();
             try (var work = catalog.begin("T", 1, Map.of("b", 1L), false, true, b)) {
-                String event = interrupt == 0 ? "candidate_terminal@" : "verified; mode=FULL";
-                while (!b.diagnostics().contains(event)) check(!work.step(), "no checkpoint " + event);
+                // Interrupt a concrete proposal in flight, then interrupt
+                // between publication of a checked word and final delivery.
+                if (interrupt == 0) {
+                    while (b.candidates().origins().values().stream().noneMatch(c -> c.proposed() > 0))
+                        check(!work.step(), "no proposal");
+                    check(work.latest().plan() == null && b.candidates().firstVerifiedSearchWork() < 0,
+                            "expected an unverified proposal");
+                } else {
+                    while (work.latest().plan() == null) check(!work.step(), "no early publication");
+                    check(work.latest().plan().feasible() && work.latest().receipt() != null, "unchecked word");
+                }
                 if (interrupt == 2) {
                     b.cancel();
                     CapturedRecipeDomainTest.expect(CancellationException.class, work::step);
@@ -176,8 +188,11 @@ public final class NextBindingSessionTest {
                     var handoff = work.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.MEMORY_LIMIT));
                     if (interrupt == 0) check(handoff.plan().result() == GraphPlan.Result.MEMORY_LIMIT &&
                             handoff.plan().recipes().isEmpty(), "unverified publication");
-                    else check(handoff.plan().feasible() &&
-                            handoff.coverage().domains().get(0).additional().equals(List.of(BigInteger.ONE)), "lost ordinal");
+                    else {
+                        check(handoff.plan().feasible() && handoff.plan().initial().equals(Map.of("b", 1L)) &&
+                                handoff.coverage().domains().get(0).additional().equals(List.of(BigInteger.ONE)), "lost ordinal");
+                        evidence(work, GraphMode.FULL, false, false);
+                    }
                 }
             }
             check(b.reservedBytes() == 0, "interrupted trial leak");
@@ -239,6 +254,6 @@ public final class NextBindingSessionTest {
         reorder();
         switchStock();
         interrupt();
-        System.out.println("NEXT sparse session, independent replay, hot capture, pairing and handoff passed");
+        System.out.println("Sparse session, independent replay, hot capture, pairing and handoff passed");
     }
 }

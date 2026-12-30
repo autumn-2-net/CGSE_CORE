@@ -76,11 +76,14 @@ public final class NextSupportTest {
         // A large unsupported supplier set must not crowd out a terminal option.
         for (int i = 0; i < 520; i++) sources.add(pattern("cold" + i, List.of(one("cold")), "cold"));
         var budget = budget();
-        var answer = new CapturedCatalog<>(sources).plan("P", 1, Map.of("ready", 1L), false, true, budget);
+        var work = new CapturedCatalog<>(sources).begin("P", 1, Map.of("ready", 1L), false, true, budget);
+        var answer = PlanRetention.solve(work, budget);
         if (!answer.plan().feasible() || !answer.plan().initial().equals(Map.of("ready", 1L)) ||
-                !budget.diagnostics().contains("flow_support") || !budget.diagnostics().contains("verified_execution"))
+                answer.plan().patternTimesExact().size() != 1 || answer.coverage().domains().stream().noneMatch(d ->
+                        d.id().equals("goal") && d.expanded().signum() == 0 && d.additional().equals(List.of(BigInteger.ONE))))
             throw new AssertionError(budget.diagnostics());
-        PlanVerifier.verify(answer.plan());
+        PlanVerifier.verifyRuntimeInventory(answer.plan());
+        NextBindingSessionTest.evidence(work, GraphMode.FULL, false, false);
         if (budget.reservedBytes() != 0) throw new AssertionError("Cold graph leak");
     }
 

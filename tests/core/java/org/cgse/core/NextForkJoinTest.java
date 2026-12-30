@@ -16,8 +16,8 @@ public final class NextForkJoinTest {
         exercise(1, false);
         exercise(137, true);
         exercise(1_000_003, false);
-        reject(Map.of("tool", 1L, "ore", 40L));
-        reject(Map.of("tool", 2L, "ore", 39L));
+        proposal(recipes(), 5, Map.of("tool", 1L, "ore", 40L), false);
+        proposal(recipes(), 5, Map.of("tool", 2L, "ore", 39L), false);
         fallback();
         lifecycle();
         System.out.println("Fork/join inventory, repetitions, domain and resource checks passed");
@@ -63,6 +63,7 @@ public final class NextForkJoinTest {
         var recipes = recipes();
         if (reverse) Collections.reverse(recipes);
         var stock = Map.of("tool", 2L, "ore", 8L * times);
+        proposal(recipes, times, stock, true);
         var b = budget(new AtomicBoolean());
         try (var search = new IntegerCountSearch<>(new GraphCompiler<>(recipes), "target", times, stock,
                 Map.of(), Set.of(), Set.of(), false, true, b, 0)) {
@@ -70,10 +71,7 @@ public final class NextForkJoinTest {
             var p = search.result();
             check(p != null && p.feasible() && p.missingExact().isEmpty(), "Unfunded plan");
             PlanVerifier.verify(p);
-            check(b.diagnostics().contains("count_fork_join"), "Proposal was bypassed");
-            var bindings = new LinkedHashMap<String, GraphRecipe<String>>();
-            recipes.forEach(r -> bindings.put(r.id(), r));
-            var summary = SequenceSummary.of(p.steps(), bindings);
+            var summary = SequenceSummary.of(p.steps(), index(recipes));
             for (var e : summary.required().entrySet())
                 check(e.getValue().compareTo(BigInteger.valueOf(stock.getOrDefault(e.getKey(), 0L))) <= 0, "Startup");
             check(summary.delta("target").equals(BigInteger.valueOf(times)), "Target");
@@ -87,30 +85,49 @@ public final class NextForkJoinTest {
         check(b.reservedBytes() == 0, "Assembly leaked");
     }
 
-    private static void reject(Map<String, Long> stock) {
+    // Check the constructive algorithm independently of which solver wins the order.
+    private static void proposal(List<GraphRecipe<String>> recipes, long times, Map<String, Long> stock,
+                                 boolean complete) {
         var b = budget(new AtomicBoolean());
-        try (var model = RecipeCountModel.forShell(recipes(), Map.of("target", BigInteger.valueOf(5)), stock, Set.of(), b);
+        try (var model = RecipeCountModel.forShell(recipes, Map.of("target", BigInteger.valueOf(times)), stock, Set.of(), b);
              var suffix = CountShellProjectionTest.compile(model, "target");
              var work = CountForkJoin.create(model, suffix)) {
             check(work != null, "Expected a catalyst proposal");
             while (!work.step()) {}
-            check(work.witness() == null, "Spent unavailable stock");
+            check((work.witness() != null) == complete, "Incorrectly funded fork/join");
+            if (complete) {
+                HistoricalFixtures.verify(new HistoricalFixtures.Fixture("fork", recipes, stock, "target", times, false),
+                        HistoricalFixtures.summary(work.witness(), index(recipes)));
+                var counts = PlanCountComputation.of(work.witness());
+                for (int i = 0; i < recipes.size(); i++)
+                    check(counts.getOrDefault(recipes.get(i).id(), BigInteger.ZERO).equals(work.counts()[i]),
+                            "Count mismatch " + i);
+            }
         }
-        check(b.reservedBytes() == 0, "Rejected proposal leaked");
+        check(b.reservedBytes() == 0, "Proposal leaked");
+    }
+
+    private static Map<String, GraphRecipe<String>> index(List<GraphRecipe<String>> recipes) {
+        var bindings = new LinkedHashMap<String, GraphRecipe<String>>();
+        recipes.forEach(r -> bindings.put(r.id(), r));
+        return bindings;
     }
 
     private static void fallback() {
         // One stocked fork output excludes this cell from the index. The
         // original model still owns all choices after three tentative words.
         var stock = Map.of("tool", 2L, "ore", 8L, "l0", 1L);
+        proposal(recipes(), 1, stock, false);
         var b = budget(new AtomicBoolean());
         try (var search = new IntegerCountSearch<>(new GraphCompiler<>(recipes()), "target", 1, stock,
                 Map.of(), Set.of(), Set.of(), false, true, b, 0)) {
             while (!search.step()) {}
             var p = search.result();
             check(p != null && p.feasible() && p.missingExact().isEmpty(), "Original search lost");
-            check(!b.diagnostics().contains("count_fork_join"), "Expected a partial proposal");
             PlanVerifier.verify(p);
+            PlanVerifier.verifyRuntimeInventory(p);
+            p.initialExact().forEach((key, amount) -> check(amount.compareTo(
+                    BigInteger.valueOf(stock.getOrDefault(key, 0L))) <= 0, "Overdrawn " + key));
         }
         check(b.reservedBytes() == 0, "Fallback leaked");
     }

@@ -162,16 +162,25 @@ public final class NextPoolBoundsTest {
                 Map.of("before", 1L, "out", 1L)));
         var counts = new BigInteger[recipes.size()];
         Arrays.fill(counts, ZERO);
-        counts[size] = counts[size + 1] = counts[size + 2] = valueOf(1_000_000);
-        try (var model = RecipeCountModel.forShell(recipes, Map.of("out", counts[size]), Map.of("tool", 1L), Set.of(), b);
+        var amount = valueOf(1_000_000);
+        counts[size] = counts[size + 1] = counts[size + 2] = amount;
+        try (var model = RecipeCountModel.forShell(recipes, Map.of("out", amount), Map.of("tool", 1L), Set.of(), b);
              var schedule = new CountSchedule<>(model, counts, b)) {
             while (!schedule.step()) {}
-            check(schedule.witness() != null && b.diagnostics().contains("count_schedule_word"), b.diagnostics());
+            check(schedule.result() == CountSchedule.Result.WITNESS && schedule.witness() != null, b.diagnostics());
             var ids = new LinkedHashMap<String, GraphRecipe<String>>();
             recipes.forEach(r -> ids.put(r.id(), r));
             var plan = new GraphPlan<>("out", 1_000_000, false, schedule.witness(), ids,
                     Map.of("tool", ONE), Map.of("tool", 1L), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
             PlanVerifier.verifyRuntimeInventory(plan);
+            check(plan.patternTimesExact().equals(Map.of("return", amount, "move", amount, "work", amount)),
+                    "changed counts or ran an inactive source");
+            var replay = HistoricalFixtures.summary(plan.steps(), ids);
+            // Each visit needs the single circulating tool. A flat program
+            // would need at least one separate work action per output.
+            check(replay.nodes() < plan.amount() && ONE.equals(replay.need().get("tool"))
+                    && ZERO.equals(replay.delta().get("tool")) && amount.equals(replay.delta().get("out")),
+                    "uncompressed or unfunded cycle");
         }
         check(b.reservedBytes() == 0, b.reservedBytes());
     }
