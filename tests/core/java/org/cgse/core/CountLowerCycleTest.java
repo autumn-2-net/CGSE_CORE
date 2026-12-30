@@ -84,10 +84,23 @@ public final class CountLowerCycleTest {
                 for (var v : p.result()) check(v.equals(demand), "Wrong least point");
             } else {
                 check(p.result() == null, "Inconsistent feedback accepted");
+                // An absent proposal can also mean the projection merely stopped.
                 check(b.diagnostics().contains("contradiction"), "Stopped without a checked cycle");
             }
         }
         check(b.reservedBytes() == 0 && b.nodes() < 20_000, "Leaked or exhausted propagation");
+        if (offset >= 0) {
+            // Deleting any link opens the ring. A conflict in the original
+            // coordinates must therefore name every assumption, in shuffled order.
+            var proof = new PlanningBudget(0, 20_000, 64L << 10, () -> false, System::nanoTime);
+            try (var bounds = new CountBounds(size, rows, proof, 0)) {
+                while (!bounds.step()) {}
+                var reasons = bounds.conflictingAssumptions();
+                check(bounds.blocked() && reasons != null && reasons.nextClearBit(0) == size && reasons.length() == size,
+                        "A feedback conflict dropped a necessary premise");
+            }
+            check(proof.reservedBytes() == 0, "Leaked feedback conflict");
+        }
     }
 
     private static void check(boolean condition, String reason) {

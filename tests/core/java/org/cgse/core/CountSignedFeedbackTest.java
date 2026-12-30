@@ -22,7 +22,7 @@ public final class CountSignedFeedbackTest {
             var rows = chain(n, q, a, sign, shape, false);
             Collections.shuffle(rows, random);
             checkPropagation(rows, n, q, sign, shape);
-            checkProjection(rows, n, sign, 20_000);
+            checkProjection(rows, n, sign);
         }
         for (int shape = 0; shape < 4; shape++) for (int bits : new int[]{19, 69, 217}) {
             branches(random, shape, bits);
@@ -74,7 +74,7 @@ public final class CountSignedFeedbackTest {
         check(budget.reservedBytes() == 0, "Leaked bound state");
     }
 
-    private static void checkProjection(List<ExactLinearProgram.Constraint> rows, int n, int sign, int allowance) {
+    private static void checkProjection(List<ExactLinearProgram.Constraint> rows, int n, int sign) {
         var budget = budget(25_000);
         try (var p = new CountDemandProjection(n, rows, budget)) {
             while (!p.step()) {}
@@ -88,6 +88,8 @@ public final class CountSignedFeedbackTest {
                     check(sum.compareTo(r.upper()) <= 0, "Failed original constraint");
                 }
             } else {
+                // Projection has no typed negative result. Absence alone also
+                // describes an unfinished proposal and cannot confirm the conflict.
                 check(point == null && budget.diagnostics().contains("contradiction"), "Unconfirmed projection failure");
             }
         }
