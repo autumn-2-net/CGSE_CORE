@@ -95,7 +95,7 @@ public final class CandidateProductionContractTest {
             check(candidate.plan != null && candidate.plan.feasible(),
                     "genuine forced growth with net target gain below request was rejected: runs="
                             + runs + ", reverse=" + reverse + ", preserve=" + preserve
-                            + ", stage=" + candidate.stage);
+                           );
             PlanVerifier.verify(candidate.plan);
         }
         check(budget.reservedBytes() == 0, "productive growth leaked");
@@ -104,26 +104,41 @@ public final class CandidateProductionContractTest {
     private static void cancellation() {
         var recipes = catalog(false, recipe("make", Map.of("ore", 1L), Map.of("T", 1L)),
                 recipe("turn", Map.of("T", 1L), Map.of("T", 1L, "bonus", 1L)));
+        // Learn the complete call count for each actual contract.
+        // Check cancellation on every resumable boundary, including the
+        // verification of both required and gratuitous turnover.
+        for (boolean required : List.of(false, true)) {
+            int calls = request(recipes, required, -1);
+            for (int stop = 0; stop < calls; stop++) request(recipes, required, stop);
+        }
+    }
+
+    private static int request(Map<String, GraphRecipe<String>> recipes, boolean required, int stop) {
         var budget = budget();
+        var bonus = Map.of("bonus", 3L);
         var candidate = candidate(new PlanStep.Sequence(List.of(new PlanStep.Batch("make", 1),
                         new PlanStep.Batch("turn", 3))), recipes, 4,
-                Map.of("T", 3L, "ore", 1L), Map.of("bonus", 3L), false, budget)
-                .productionContract(Map.of());
+                Map.of("T", 3L, "ore", 1L), bonus, false, budget).productionContract(required ? bonus : Map.of());
+        int calls = 0;
         try {
-            int steps = 0;
-            while (candidate.stage != 5 && !candidate.step()) {
-                check(++steps < 10000, "candidate did not reach forced-production verification");
+            while (true) {
+                if (calls == stop) budget.cancel();
+                boolean done = candidate.step();
+                check(calls != stop, "candidate ignored cancellation at " + stop);
+                calls++;
+                if (done) {
+                    check(stop < 0 && (candidate.plan != null) == required, "wrong production judgement");
+                    return calls;
+                }
             }
-            check(candidate.stage == 5, "candidate skipped forced-production verification");
-            budget.cancel();
-            boolean cancelled = false;
-            try { candidate.step(); } catch (CancellationException expected) { cancelled = true; }
-            check(cancelled, "production verification ignored cancellation");
+        } catch (CancellationException cancelled) {
+            check(stop >= 0 && calls == stop && candidate.plan == null, "premature publication");
+            return calls;
         } finally {
             candidate.close();
             candidate.close();
+            check(budget.reservedBytes() == 0, "cancelled candidate leaked");
         }
-        check(budget.reservedBytes() == 0, "cancelled candidate leaked");
     }
 
     private static AllocationSearch.Candidate<String> candidate(PlanStep word,
