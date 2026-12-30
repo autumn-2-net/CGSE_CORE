@@ -4,7 +4,6 @@
 package org.cgse.core;
 
 import java.math.BigInteger;
-import java.lang.reflect.*;
 import java.util.*;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
@@ -17,231 +16,173 @@ public final class FrontierCacheProbe {
         if (!b)
             throw new AssertionError(why);
     }
-    static Object field(Object x, String name) throws Exception {
-        Field f = x.getClass().getDeclaredField(name);
-        f.setAccessible(true);
-        return f.get(x);
-    }
-    static void set(Object x, String name, Object value) throws Exception {
-        Field f = x.getClass().getDeclaredField(name);
-        f.setAccessible(true);
-        f.set(x, value);
-    }
-    static Object call(Object x, String name, Class<?>[] types, Object... args) throws Exception {
-        Method m = x.getClass().getDeclaredMethod(name, types);
-        m.setAccessible(true);
-        try {
-            return m.invoke(x, args);
-        } catch (InvocationTargetException e) {
-            if (e.getCause() instanceof RuntimeException r)
-                throw r;
-            if (e.getCause() instanceof Error r)
-                throw r;
-            throw e;
-        }
-    }
-    @SuppressWarnings("unchecked")
-    static Deque<IntegerCountBranch<String>> queue(IntegerCountSearch<String> s, String name) throws Exception {
-        return (Deque<IntegerCountBranch<String>>) field(s, name);
-    }
-    static Map<?, ?> ledger(IntegerCountSearch<String> s) throws Exception {
-        return (Map<?, ?>) field(s, "propagationCaches");
-    }
-    static long number(Object x, String name) throws Exception {
-        return ((Number) field(x, name)).longValue();
-    }
-    static int owners(CountBounds.Seed seed) throws Exception {
-        return ((AtomicInteger) field(seed, "owners")).get();
-    }
     static PlanningBudget budget(long memory) {
         return new PlanningBudget(0, 20_000_000, memory, () -> false, System::nanoTime);
     }
-    static IntegerCountSearch<String> search(PlanningBudget budget) {
-        GraphRecipe<String> r = new GraphRecipe<>(
-                "produce", "produce", List.of(new GraphRecipe.Slot<>("raw", 1)), Map.of("target", 1L));
-        return new IntegerCountSearch<>(new GraphCompiler<>(List.of(r)), "target", 1, Map.of("raw", 1000L),
-                Map.of(), Set.of(), Set.of(), false, true, budget, System.nanoTime());
-    }
-    static CountBounds.Seed seed(PlanningBudget b, int variables) {
-        List<ExactLinearProgram.Constraint> rows = new ArrayList<>();
-        for (int i = 0; i < variables; i++) rows.add(row(1000, Map.of(i, BigInteger.ONE)));
-        try (var bounds = new CountBounds(variables, rows, b, rows.size())) {
-            while (!bounds.step()) {
-            }
-            var s = bounds.snapshot();
-            check(s != null, "seed unavailable");
-            return s;
-        }
-    }
+
     static ExactLinearProgram.Constraint row(long rhs, Map<Integer, BigInteger> terms) {
         return new ExactLinearProgram.Constraint(terms, BigInteger.valueOf(rhs));
     }
-    static void enqueue(IntegerCountSearch<String> s, IntegerCountBranch<String> parent,
-            List<ExactLinearProgram.Constraint> rows) throws Exception {
-        call(s, "enqueue", new Class<?>[] {List.class, IntegerCountBranch.class}, rows, parent);
+
+    static List<ExactLinearProgram.Constraint> parents(int n) {
+        var rows = new ArrayList<ExactLinearProgram.Constraint>();
+        for (int i = 0; i < n; i++) rows.add(row(1000, Map.of(i, BigInteger.ONE)));
+        return rows;
     }
-    @SuppressWarnings("unchecked")
-    static List<IntegerCountBranch<String>> take(IntegerCountSearch<String> s, int width, int resident)
-            throws Exception {
-        return (List<IntegerCountBranch<String>>) call(
-                s, "take", new Class<?>[] {int.class, int.class}, width, resident);
+
+    static void pressure(PlanningBudget b) {
+        long need = b.availableBytes() + 1;
+        check(!b.tryReserveSpare(need), "optional storage overcommitted or reclaimed a live checkpoint");
+        b.reserve(need);
+        b.release(need);
     }
-    static void bounded(long memory, int variables, int children) throws Exception {
-        PlanningBudget b = budget(memory);
-        CountBounds.Seed snapshot;
-        try (var s = search(b)) {
-            var parent = queue(s, "pending").getFirst();
-            parent.sharedBounds = snapshot = seed(b, variables);
-            List<ExactLinearProgram.Constraint> assumptions = List.of(row(37, Map.of(0, BigInteger.ONE)));
-            for (int i = 0; i < children; i++) enqueue(s, parent, assumptions);
-            long expected = Math.min(
-                    128, Math.min(children, number(s, "propagationCacheLimit") / snapshot.retainedBytes()));
-            check(ledger(s).size() == expected, "cache quota " + expected + " vs " + ledger(s).size());
-            check(queue(s, "pending").size() == children + 1, "cache rejection dropped branch");
-            check(!(boolean) field(s, "unresolved"), "cache rejection made unresolved");
-            check(number(s, "propagationCacheBytes") == expected * snapshot.retainedBytes(), "byte account");
-            check(owners(snapshot) == expected + 1, "sharing owner count");
-            for (var child : queue(s, "pending"))
-                if (child != parent)
-                    check(child.current.equals(assumptions), "lost assumptions");
-            // A full resident set must leave skipped cache entries registered.
-            parent.initialized = true;
-            var selected = take(s, 1, 1);
-            check(selected.equals(List.of(parent)), "changed take order");
-            queue(s, "pending").addLast(parent);
-            check(ledger(s).size() == expected, "skipped entry evicted");
-            parent.initialized = false;
-            var first = queue(s, "pending").removeFirst();
-            queue(s, "deferred").add(first);
-            set(s, "rounds", 3);
-            selected = take(s, 1, 1000);
-            check(selected.equals(List.of(first)), "deferred priority changed");
-            check(ledger(s).size() == Math.max(0, expected - 1), "deferred cache not removed");
-            check(owners(snapshot) == expected + 1, "take closed live seed");
-            queue(s, "pending").addFirst(first);
-            selected = take(s, Math.min(7, children), 1000);
-            set(s, "dispatched", selected);
-            long still = ledger(s).size();
-            check(number(s, "propagationCacheBytes") == still * snapshot.retainedBytes(),
-                    "retake double-untracked");
-            s.close();
-            s.close();
-            check(ledger(s).isEmpty() && number(s, "propagationCacheBytes") == 0, "close ledger");
-            check(owners(snapshot) == 0, "close shared owners " + owners(snapshot));
+
+    static CountBounds.Seed seed(PlanningBudget b, CountBounds.Checkpoints cache, int n) {
+        try (var parent = new CountBounds(n, parents(n), b, n)) {
+            while (!parent.step()) {}
+            check(!parent.declined() && !parent.blocked(), "parent failed");
+            var seed = parent.snapshot(cache);
+            if (seed == null) {
+                // Let mandatory work displace old checkpoints, then retry the optional copy.
+                pressure(b);
+                seed = parent.snapshot(cache);
+            }
+            check(seed != null, "missing checkpoint");
+            return seed;
+        }
+    }
+
+    static int child(PlanningBudget b, CountBounds.Seed seed, int n, int limit) {
+        var rows = parents(n);
+        rows.add(row(limit, Map.of(0, BigInteger.ONE)));
+        try (var child = new CountBounds(n, rows, b, n, seed)) {
+            while (!child.step()) {}
+            check(!child.declined() && !child.blocked(), "lost a feasible branch");
+            check(BigInteger.valueOf(limit).equals(child.upperBounds()[0]), "lost or mixed assumptions");
+            if (n > 1) check(BigInteger.valueOf(1000).equals(child.upperBounds()[n-1]), "lost parent bound");
+            return child.upperBounds()[0].intValueExact();
+        }
+    }
+
+    static void bounded(long memory, int variables, int children) {
+        var b = budget(memory);
+        var cache = new CountBounds.Checkpoints();
+        var siblings = new ArrayList<CountBounds.Seed>();
+        try (var scope = b.retained(cache)) {
+            long one;
+            try (var parent = seed(b, cache, variables)) {
+                one = b.reservedBytes();
+                for (int i = 0; i < children; i++) siblings.add(Objects.requireNonNull(parent.retain()));
+            }
+            check(one > 0 && b.reservedBytes() == one, "billed aliases as separate images");
+            // Exercise each side of the retired 128-entry limit, then resume all
+            // remaining siblings after the only shared image has been reclaimed.
+            for (int i = 0; i < children; i++) {
+                if (i == 129) {
+                    check(b.reservedBytes() == one, "released a live sibling too early");
+                    pressure(b);
+                    check(b.reservedBytes() == 0, "alias prevented reclamation");
+                }
+                try (var branch = siblings.get(i)) {
+                    child(b, branch, variables, 37 + i);
+                }
+            }
         }
         check(b.reservedBytes() == 0, "bounded leak " + b.reservedBytes());
     }
-    static void metadataDeclined() throws Exception {
-        PlanningBudget b = budget(1L << 20);
-        try (var s = search(b)) {
-            var parent = queue(s, "pending").getFirst();
-            parent.sharedBounds = seed(b, 1);
+
+    static void metadataDeclined() {
+        var b = budget(1L << 20);
+        try (var parent = new CountBounds(1, parents(1), b, 1)) {
+            while (!parent.step()) {}
             long filler = b.availableBytes() - 512;
-            check(b.tryReserve(filler), "filler");
-            enqueue(s, parent, List.of());
-            check(queue(s, "pending").size() == 2, "metadata rejection dropped branch");
-            check(queue(s, "pending").getLast().inheritedBounds == null, "metadata rejection retained seed");
-            check(queue(s, "pending").getLast().state == IntegerCountBranch.State.OPEN,
-                    "metadata rejection changed state");
-            check(!(boolean) field(s, "unresolved") && ledger(s).isEmpty(), "metadata rejection unresolved");
-            b.release(filler);
+            b.reserve(filler);
+            try {
+                check(parent.snapshot() == null, "retained an unaffordable image");
+            } finally {
+                b.release(filler);
+            }
+            child(b, null, 1, 37);
         }
         check(b.reservedBytes() == 0, "metadata-decline leak");
     }
-    static void cancellation() throws Exception {
+
+    static void cancellation() {
         for (int at = 1; at <= 3; at++) {
-            AtomicInteger polls = new AtomicInteger();
+            var polls = new AtomicInteger();
             int stop = at;
             boolean[] armed = {false};
-            PlanningBudget b = new PlanningBudget(
-                    0, 20_000_000, 32L << 20, () -> armed[0] && polls.incrementAndGet() >= stop, System::nanoTime);
-            CountBounds.Seed snapshot;
-            try (var s = search(b)) {
-                var parent = queue(s, "pending").getFirst();
-                parent.sharedBounds = snapshot = seed(b, 1);
+            var b = new PlanningBudget(0, 20_000_000, 32L << 20,
+                    () -> armed[0] && polls.incrementAndGet() >= stop, System::nanoTime);
+            try (var snapshot = seed(b, new CountBounds.Checkpoints(), 128)) {
                 long before = b.reservedBytes();
                 armed[0] = true;
-                boolean cancelled = false;
-                try {
-                    enqueue(s, parent, List.of());
+                try (var selected = snapshot.retain()) {
+                    child(b, selected, 128, 37);
+                    throw new AssertionError("ignored cancellation " + at);
                 } catch (CancellationException expected) {
-                    cancelled = true;
+                    check(b.reservedBytes() == before, "cancelled child leaked");
+                } finally {
+                    armed[0] = false;
                 }
-                check(cancelled == (at <= 2), "cancel boundary " + at);
-                if (cancelled) {
-                    check(b.reservedBytes() == before, "enqueue exception leaked");
-                    check(queue(s, "pending").size() == 1, "cancel inserted child");
-                    check(owners(snapshot) == 1, "cancel retained seed");
-                }
-                s.close();
-                check(owners(snapshot) == 0, "cancel cleanup ownership");
+                child(b, snapshot, 128, 47);
             }
             check(b.reservedBytes() == 0, "cancellation leak");
         }
     }
-    static void independentSeeds() throws Exception {
-        PlanningBudget b = budget(1L << 20);
-        List<CountBounds.Seed> snapshots = new ArrayList<>();
-        try (var s = search(b)) {
-            var parent = queue(s, "pending").getFirst();
+
+    static void independentSeeds() {
+        var b = budget(1L << 20);
+        var cache = new CountBounds.Checkpoints();
+        var snapshots = new ArrayList<CountBounds.Seed>();
+        try (var scope = b.retained(cache)) {
             for (int i = 0; i < 40; i++) {
-                if (parent.sharedBounds != null)
-                    parent.sharedBounds.close();
-                parent.sharedBounds = seed(b, 128);
-                snapshots.add(parent.sharedBounds);
-                enqueue(s, parent, List.of());
-                enqueue(s, parent, List.of());
-                check(number(s, "propagationCacheBytes") <= number(s, "propagationCacheLimit"),
-                        "independent cache quota");
-                check(queue(s, "pending").size() == 3 + 2 * i, "unique seed rejection lost branch");
+                try (var parent = seed(b, cache, 128)) {
+                    snapshots.add(Objects.requireNonNull(parent.retain()));
+                    snapshots.add(Objects.requireNonNull(parent.retain()));
+                }
+                check(b.reservedBytes() <= 1L << 20, "independent cache overcommitted");
             }
-            check(!(boolean) field(s, "unresolved"), "unique seed cache cutoff unresolved");
+            try (var cold = snapshots.get(0).retain(); var live = snapshots.get(79).retain()) {
+                check(cold == null && live != null, "expected both eviction and warm reuse");
+            }
+            for (int i = 0; i < snapshots.size(); i++) {
+                try (var sibling = snapshots.get(i)) {
+                    child(b, sibling, 128, 37 + i);
+                }
+            }
         }
-        for (var seed : snapshots) check(owners(seed) == 0, "independent seed owner leak");
         check(b.reservedBytes() == 0, "independent seed memory leak");
     }
+
     static void asynchronousClose() throws Exception {
-        PlanningBudget b = budget(32L << 20);
-        CountBounds.Seed snapshot;
-        try (var s = search(b)) {
-            var parent = queue(s, "pending").getFirst();
-            parent.sharedBounds = snapshot = seed(b, 1);
-            for (int i = 0; i < 16; i++) enqueue(s, parent, List.of());
-            var selected = take(s, 2, 100);
-            set(s, "dispatched", selected);
-            // Live waves have a slice owner and a completion barrier. One worker
-            // keeps both selected branches queued until advance() has closed s.
-            check(selected.size() == 2, "missing cache wave");
-            var work = new PlanningScheduler.Work<Boolean>() {
-                CompletableFuture<List<IntegerCountBranch<String>>> wave;
-                public boolean advance(PlanningScheduler.Slice slice) {
-                    wave = slice.forkStealing(
-                            PlanningBudget.Phase.SOLVE, List.of(() -> selected.get(0), () -> selected.get(1)));
-                    try {
-                        set(s, "waveOwner", slice);
-                        set(s, "running", wave);
-                    } catch (Exception error) {
-                        throw new AssertionError(error);
-                    }
-                    check(!wave.isDone(), "expected pending worker references");
-                    long before = b.reservedBytes();
-                    s.close();
-                    check(before > 0 && b.reservedBytes() == before, "closed active worker references early");
-                    return true;
-                }
-                public Boolean result() {
-                    // The owner's private drain includes the delayed release, before account cleanup.
-                    check(wave.isDone() && wave.join().equals(selected), "missing worker completion");
-                    return b.reservedBytes() == 0;
-                }
-            };
-            try (var pool = new PlanningScheduler(1, 2, 1, 10_000_000L)) {
-                check(pool.submit(work, b).get(5, java.util.concurrent.TimeUnit.SECONDS), "delayed close leak");
+        var b = budget(32L << 20);
+        var selected = new ArrayList<CountBounds.Seed>();
+        try (var parent = seed(b, new CountBounds.Checkpoints(), 1)) {
+            for (int i = 0; i < 16; i++) selected.add(Objects.requireNonNull(parent.retain()));
+        }
+        long before = b.reservedBytes();
+        var work = new PlanningScheduler.Work<Boolean>() {
+            CompletableFuture<List<Integer>> wave;
+            public boolean advance(PlanningScheduler.Slice slice) {
+                wave = slice.forkStealing(PlanningBudget.Phase.SOLVE, List.of(
+                        () -> child(b, selected.get(0), 1, 37), () -> child(b, selected.get(1), 1, 38)));
+                slice.releaseAfter(wave, () -> selected.subList(0, 2).forEach(CountBounds.Seed::close));
+                selected.subList(2, 16).forEach(CountBounds.Seed::close);
+                check(!wave.isDone(), "expected pending worker references");
+                check(before > 0 && b.reservedBytes() == before, "closed active worker references early");
+                return true;
             }
-            check(owners(snapshot) == 0 && ledger(s).isEmpty(), "async cache cleanup");
-            s.close();
+            public Boolean result() {
+                check(wave.isDone() && wave.join().equals(List.of(37, 38)), "missing worker completion");
+                return b.reservedBytes() == 0;
+            }
+        };
+        try (var pool = new PlanningScheduler(1, 2, 1, 10_000_000L)) {
+            check(pool.submit(work, b).get(5, java.util.concurrent.TimeUnit.SECONDS), "delayed close leak");
         }
     }
+
     static boolean satisfies(List<ExactLinearProgram.Constraint> rows, BigInteger[] x) {
         for (var r : rows) {
             BigInteger v = BigInteger.ZERO;

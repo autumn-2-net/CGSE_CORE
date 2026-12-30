@@ -590,7 +590,7 @@
       "original_path": "probes/java/solver-hardcases-20261003/FrontierCacheProbe-c2e793c4f913/FrontierCacheProbe.java",
       "replacement": "probes/maintained/FrontierCacheProbe.java",
       "class": "org.cgse.core.FrontierCacheProbe",
-      "migration": "Exercise a real in-flight wave under the owning slice. Retain before-drain, after-drain, cancellation, memory, cache and assignment checks.",
+      "migration": "Retain all 700 signed boxes and bound-oracle checks. Exercise 160 siblings, independent parent pressure, cancellation and delayed wave release through the shared CountBounds checkpoint API instead of assigning private branch queues or expecting a 128-entry cap.",
       "source_artifact_sha256": "c2e793c4f913e52d44a0f7a8975b7f89617739de12a088e6722d70586247c353",
       "original_sha256_lf": "eb734878b3a45732e00b2810768e6e4e7729527b01aea478aa902fd8418797a2",
       "isolated": true
@@ -1340,6 +1340,17 @@
       "migration": "Retain 400 signed-domain exhaustive samples, every cutoff and cancellation, result copying and terminal idempotence. Replace removed private arms and grant with real queue service under contention and require a relaxed-domain answer.",
       "source_artifact_sha256": "f29da755e40873b78a1812e2be0789d0b2f7db490efe268701f081645683b72c",
       "original_sha256_lf": "0b57a261b5106f006888eeae05d6bd5f7974b7ff426e97ae319daae3c2e78d7d"
+    },
+    {
+      "id": "MacroLifetimeProbe-92c455c6ba3b",
+      "original_path": "probes/java/solver-expansion-20261003/MacroLifetimeProbe-92c455c6ba3b/MacroLifetimeProbe.java",
+      "replacement": "probes/maintained/MacroLifetimeProbe.java",
+      "class": "org.cgse.core.MacroLifetimeProbe",
+      "isolated": true,
+      "provides_helper": true,
+      "migration": "Preserve the 8-link compile/expand and 40-link allocation cases and offsets. Interrupt at entry and after acquiring real workspace, verify expanded words against primitive recipes, then discard twice.",
+      "source_artifact_sha256": "92c455c6ba3ba5ab25991b3043fc52da8b6369e229122a383528e55ef26d9581",
+      "original_sha256_lf": "15e7463f839344ce9afedb1cab582cee3bf9bb5afc204f37daa950b030fd09d1"
     }
   ]
 }
