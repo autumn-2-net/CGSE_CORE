@@ -33,23 +33,38 @@ public final class MissingPreviewCompletionTest {
                 recipes.add(recipe("close" + i, Map.of("C" + (i + 1), 1L, "Q" + (i + 1), 2L), Map.of("C" + i, 1L, "Q" + i, 1L)));
             }
             recipes.add(recipe("inner", Map.of("C" + depth, 1L, "R", 1L), Map.of("C" + depth, 1L, "Q" + depth, 1L)));
-            var stock = Map.of("C0", 1L, "R", BigInteger.ONE.shiftLeft(depth + 1).subtract(BigInteger.TWO).longValueExact());
-            var b = new PlanningBudget(0, 10_000_000, 128L << 20, () -> false, System::nanoTime);
-            try (var work = CountPayments.fromRequest(new GraphCompiler<>(recipes), "Q0", 1, stock,
-                    Set.of(), Map.of(), Set.of(), false, true, b)) {
-                while (!work.step()) {}
-                var plan = Objects.requireNonNull(work.result());
-                var summary = SequenceSummary.of(plan.steps(), plan.recipes());
-                check(summary.delta("Q0").signum() > 0, "Nested refill bought its goal");
-                for (var e : plan.initialExact().entrySet()) {
-                    BigInteger have = PlanningInventory.exactAmount(stock, e.getKey());
-                    check(e.getValue().subtract(have).max(BigInteger.ZERO).equals(plan.missingExact().getOrDefault(e.getKey(), BigInteger.ZERO)), "Nested funding mismatch");
-                }
-                PlanVerifier.verify(new GraphPlan<>("Q0", 1, false, plan.steps(), plan.recipes(), plan.initialExact(),
-                        plan.seeds(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0));
+            replayNested(depth, recipes, false);
+            if (depth == 24) {
+                // A fixed slot order in addition to the original Map.of variants.
+                var canonical = recipes.stream().map(rule -> recipe(rule.id(),
+                        new TreeMap<>(rule.inputs()), new TreeMap<>(rule.outputs()))).toList();
+                replayNested(depth, canonical, true);
             }
-            check(b.reservedBytes() == 0, "Nested refill leaked workspace");
         }
+    }
+
+    private static void replayNested(int depth, List<GraphRecipe<String>> recipes, boolean canonical) {
+        var stock = Map.of("C0", 1L, "R", BigInteger.ONE.shiftLeft(depth + 1).subtract(BigInteger.TWO).longValueExact());
+        var b = new PlanningBudget(0, 10_000_000, 128L << 20, () -> false, System::nanoTime);
+        try (var work = CountPayments.fromRequest(new GraphCompiler<>(recipes), "Q0", 1, stock,
+                Set.of(), Map.of(), Set.of(), false, true, b)) {
+            while (!OpeningLifecycle.fundedTurn(work, b)) {}
+            var plan = Objects.requireNonNull(work.result());
+            // An R-only payment needs 2^depth inner firings. Every close
+            // decreases sum(i*C_i), initially zero. Hence 2^depth-1
+            // closes require at least as many opens, leaving one R due.
+            if (canonical) check(plan.missingExact().equals(Map.of("R", BigInteger.ONE)),
+                    "Lost a reachable one-unit payment " + plan.missingExact());
+            var summary = SequenceSummary.of(plan.steps(), plan.recipes());
+            check(summary.delta("Q0").signum() > 0, "Nested refill bought its goal");
+            for (var e : plan.initialExact().entrySet()) {
+                BigInteger have = PlanningInventory.exactAmount(stock, e.getKey());
+                check(e.getValue().subtract(have).max(BigInteger.ZERO).equals(plan.missingExact().getOrDefault(e.getKey(), BigInteger.ZERO)), "Nested funding mismatch");
+            }
+            PlanVerifier.verify(new GraphPlan<>("Q0", 1, false, plan.steps(), plan.recipes(), plan.initialExact(),
+                    plan.seeds(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0));
+        }
+        check(b.reservedBytes() == 0, "Nested refill leaked workspace");
     }
 
     /** The migrated tests exercise the one common backward generator. */
@@ -137,35 +152,44 @@ public final class MissingPreviewCompletionTest {
 
     private static void mutuallyConsumedSeeds() {
         for (int size : new int[]{8, 33}) for (int order : new int[]{0, 7}) {
-            var recipes = new ArrayList<GraphRecipe<String>>();
-            var seeds = new LinkedHashMap<String, Long>();
-            for (int i = 0; i < size; i++) {
-                recipes.add(recipe("r" + i, Map.of("s" + ((i + 1) % size), 2L), Map.of("s" + i, 1L)));
-                seeds.put("s" + i, 1L);
-            }
-            recipes.add(recipe("finish", Map.of("s0", 1L), Map.of("G", 1L)));
-            Collections.shuffle(recipes, new Random(order));
-            var b = new PlanningBudget(0, 4_000_000, 64L << 20, () -> false, System::nanoTime);
-            var work = new GraphPlanningWork<>(new GraphCompiler<>(recipes), "G", 43, Map.of(), Set.of(), seeds, true, true, b);
-            try {
-                while (!work.step()) {}
-                var plan = work.result();
-                check(!plan.feasible() && !plan.missingExact().isEmpty(), "mutually consumed seeds lost refill");
-                // For eight seeds, 46 s0 + 3 each of s2, s4, s6 funds r1, r3,
-                // r5, r7 once each and all 43 deliveries. Consolidating this
-                // to one anchor used to promote a loan of 298 s0 instead.
-                if (size == 8) check(plan.missingExact().getOrDefault("s0", BigInteger.ZERO)
-                        .compareTo(BigInteger.valueOf(46)) <= 0, "lossy consolidation displaced a smaller seed loan");
-                var held = new HashMap<>(plan.missingExact());
-                var extra = new HashMap<String, BigInteger>();
-                fire(plan.steps(), index(recipes), held, extra);
-                check(extra.isEmpty() && held.getOrDefault("G", BigInteger.ZERO).compareTo(BigInteger.valueOf(43)) >= 0,
-                        "seed refill did not fund target");
-                seeds.forEach((k,v) -> check(held.getOrDefault(k, BigInteger.ZERO).compareTo(BigInteger.valueOf(v)) >= 0,
-                        "refill failed to preserve seed " + k));
-            } finally { work.close(); }
-            check(b.reservedBytes() == 0, "seed completion leaked");
+            mutuallyConsumedSeeds(size, order, 1L);
         }
+        mutuallyConsumedSeeds(8, 7, 1000L);
+    }
+
+    private static void mutuallyConsumedSeeds(int size, int order, long scale) {
+        var recipes = new ArrayList<GraphRecipe<String>>();
+        var seeds = new LinkedHashMap<String, Long>();
+        for (int i = 0; i < size; i++) {
+            int next = (i + 1) % size;
+            long unit = i == 0 ? scale : 1L;
+            recipes.add(recipe("r" + i, Map.of("s" + next, next == 0 ? 2 * scale : 2L),
+                    Map.of("s" + i, unit)));
+            seeds.put("s" + i, unit);
+        }
+        recipes.add(recipe("finish", Map.of("s0", scale), Map.of("G", 1L)));
+        Collections.shuffle(recipes, new Random(order));
+        var b = new PlanningBudget(0, 4_000_000, 64L << 20, () -> false, System::nanoTime);
+        var work = new GraphPlanningWork<>(new GraphCompiler<>(recipes), "G", 43, Map.of(), Set.of(), seeds, true, true, b);
+        try {
+            while (!work.step()) {}
+            var plan = work.result();
+            check(!plan.feasible() && !plan.missingExact().isEmpty(), "mutually consumed seeds lost refill");
+            // Buying 46 s0 lots and three of every other even key
+            // lets every odd producer run once before the 43 deliveries.
+            // Consolidating the bill onto another key must not hide a
+            // larger peak loan. Changing one material's unit is immaterial.
+            plan.missingExact().forEach((key, gap) -> check(gap.compareTo(
+                    BigInteger.valueOf(46L * seeds.get(key))) <= 0, "Lossy loan " + key + "=" + gap));
+            var held = new HashMap<>(plan.missingExact());
+            var extra = new HashMap<String, BigInteger>();
+            fire(plan.steps(), index(recipes), held, extra);
+            check(extra.isEmpty() && held.getOrDefault("G", BigInteger.ZERO).compareTo(BigInteger.valueOf(43)) >= 0,
+                    "seed refill did not fund target");
+            seeds.forEach((k,v) -> check(held.getOrDefault(k, BigInteger.ZERO).compareTo(BigInteger.valueOf(v)) >= 0,
+                    "refill failed to preserve seed " + k));
+        } finally { work.close(); }
+        check(b.reservedBytes() == 0, "seed completion leaked");
     }
 
     private static void wideCounts() {

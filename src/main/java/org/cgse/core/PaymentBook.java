@@ -30,7 +30,8 @@ final class PaymentBook<K> implements AutoCloseable, PlanningBudget.Reclaimable 
                 Set<K> external, Map<K, Long> mandatory, Set<String> excluded,
                 boolean force, Predicate<K> produces, PlanningBudget budget) {
         this.request = request;
-        reference = new RefillPreviewSelection.Reference<>(compiler, produces, stock, request.missingExact(), budget);
+        reference = new RefillPreviewSelection.Reference<>(compiler, produces, stock, mandatory,
+                request.missingExact(), budget);
         this.force = force;
         this.budget = budget;
         storage = new ReceiptOptions.Storage(budget);

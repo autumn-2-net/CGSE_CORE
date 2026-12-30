@@ -21,7 +21,7 @@ final class RefillPreviewSelection<K> extends RefillComparison<K> {
     static final class Reference<K> {
         private final GraphCompiler<K> catalog;
         private final Predicate<K> producer;
-        private final Map<K, Long> stock;
+        private final Map<K, Long> stock, mandatory;
         private final Map<K, BigInteger> invoice;
         private final PlanningBudget budget;
         private RefillProducerOrder<K> order;
@@ -29,10 +29,11 @@ final class RefillPreviewSelection<K> extends RefillComparison<K> {
         private int manufactured;
 
         Reference(GraphCompiler<K> catalog, Predicate<K> producer, Map<K, Long> stock,
-                  Map<K, BigInteger> invoice, PlanningBudget budget) {
+                  Map<K, Long> mandatory, Map<K, BigInteger> invoice, PlanningBudget budget) {
             this.catalog = catalog;
             this.producer = producer;
             this.stock = stock;
+            this.mandatory = mandatory;
             this.invoice = invoice;
             this.budget = budget;
             pending = invoice.keySet().iterator();
@@ -57,7 +58,7 @@ final class RefillPreviewSelection<K> extends RefillComparison<K> {
 
     private static final class Profile {
         final Share share = new Share();
-        int produced, absent, carry, unchanged, depth;
+        int produced, absent, reserved, carry, unchanged, depth;
         boolean increased;
 
         // A substitution discharges a manufactured debt if it lowers
@@ -82,8 +83,8 @@ final class RefillPreviewSelection<K> extends RefillComparison<K> {
             }
         }
 
-        boolean smallerThan(Share other) {
-            return need.multiply(other.opening).compareTo(other.need.multiply(opening)) < 0;
+        int compare(Share other) {
+            return need.multiply(other.opening).compareTo(other.need.multiply(opening));
         }
     }
 
@@ -154,7 +155,7 @@ final class RefillPreviewSelection<K> extends RefillComparison<K> {
                     if (floor != null && due.signum() != 0) throw new PlanChannel.Conflict();
                     if (index < 0 || member.missingExact().size() < selected.missingExact().size() ||
                             absent < bestAbsent || absent == bestAbsent && absent == 0 &&
-                                    fraction.smallerThan(bestFraction)) {
+                                    fraction.compare(bestFraction) < 0) {
                         best = index;
                         bestAbsent = absent;
                         bestFraction = fraction;
@@ -218,9 +219,16 @@ final class RefillPreviewSelection<K> extends RefillComparison<K> {
                 growing |= r.inputs().containsKey(key);
                 if (r.outputs().size() > 1) profile.carry++;
             }
+            // Use only quantities fixed for this payment book. Seeds inferred
+            // by an individual candidate cannot raise its own denominator.
             var opening = PlanningInventory.exactAmount(reference.stock, key);
             if (opening.signum() == 0) profile.absent++;
-            else profile.share.observe(value, opening);
+            long minimum = reference.mandatory.getOrDefault(key, 0L);
+            if (minimum > 0) {
+                profile.reserved++;
+                opening = opening.max(BigInteger.valueOf(minimum));
+            }
+            if (opening.signum() > 0) profile.share.observe(value, opening);
         } else if (reference != null && comparison != 0) {
             var available = PlanningInventory.exactAmount(reference.stock, key);
             if (available.signum() > 0) {
@@ -244,9 +252,17 @@ final class RefillPreviewSelection<K> extends RefillComparison<K> {
         if (!advance()) return false;
         if (less != more) result = less ? proposed : retained;
         else if (reference == null) result = retainedTerminal && !proposedTerminal ? retained : proposed;
-        else if (old.produced != next.produced) result = old.produced < next.produced ? retained : proposed;
-        else if (old.produced > 0 && !reference.step()) return false;
-        else result = preferNext() ? proposed : retained;
+        else {
+            // A request requiring all these reserves gives each debt a scale.
+            // Compare the largest top-up first. Consolidating a lossy cycle
+            // onto fewer keys can multiply the loan on every conversion.
+            int relative = old.reserved == retained.missingExact().size()
+                    && next.reserved == proposed.missingExact().size() ? next.share.compare(old.share) : 0;
+            if (relative != 0) result = relative < 0 ? proposed : retained;
+            else if (old.produced != next.produced) result = old.produced < next.produced ? retained : proposed;
+            else if (old.produced > 0 && !reference.step()) return false;
+            else result = preferNext() ? proposed : retained;
+        }
         return true;
     }
 
@@ -254,6 +270,7 @@ final class RefillPreviewSelection<K> extends RefillComparison<K> {
         if (old.produced > 0) {
             boolean a = old.relieved(reference, retained.missingExact().size());
             boolean b = next.relieved(reference, proposed.missingExact().size());
+            if ((old.absent == 0) != (next.absent == 0)) return next.absent == 0;
             if (old.carry != next.carry) return old.carry < next.carry;
             if (a != b) return b;
             if (old.absent != next.absent) return old.absent > next.absent;
@@ -262,8 +279,8 @@ final class RefillPreviewSelection<K> extends RefillComparison<K> {
             if (higherDraw != lowerDraw) return lowerDraw;
             if (smallerOpening != largerOpening) return smallerOpening;
             if (old.absent == 0) {
-                if (old.share.smallerThan(next.share)) return false;
-                if (next.share.smallerThan(old.share)) return true;
+                int relative = next.share.compare(old.share);
+                if (relative != 0) return relative < 0;
             }
             // Prefer an upstream source over buying its downstream
             // conversion. Equal-rank carriers have no exchange rate.
