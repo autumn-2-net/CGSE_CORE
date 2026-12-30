@@ -53,7 +53,17 @@ final class CountScheduleWord<K> implements AutoCloseable {
         // a second history. Every prospective repeat still pays the full proof.
         if (passes == window) {
             int larger = window > Integer.MAX_VALUE / 2 ? Integer.MAX_VALUE : 2 * window;
-            reset();
+            // If this pass activates another column, the word is
+            // still growing. Keep its prefix so a first complete turn
+            // can be shared with the saved repeat. Once exploration
+            // stops expanding, shift the checkpoint as usual.
+            boolean expanding = false;
+            for (int i = fired == null ? 0 : fired.nextSetBit(0);
+                 i >= 0 && i < counts.length; i = fired == null ? i + 1 : fired.nextSetBit(i + 1)) {
+                budget.check();
+                if (counts[i].signum() == 0 && used[i].signum() > 0) { expanding = true; break; }
+            }
+            if (!expanding) reset();
             window = larger;
         }
         // A startup action or exhausted branch cannot occur in another copy.

@@ -166,6 +166,19 @@ public final class PlanCountComputation {
         return Collections.unmodifiableMap(counts);
     }
 
+    // Tick-side admission is a bound on distinct program edges. Finishing
+    // a frame or propagating its weight does not encounter another edge.
+    static Map<String, BigInteger> bounded(PlanStep step, int edges) {
+        var computation = new PlanCountComputation(step);
+        while (!computation.stack.isEmpty()) {
+            int nodes = computation.order.size();
+            computation.advance(null, true);
+            if (nodes == computation.order.size() && --edges < 0) return Map.of();
+        }
+        while (!computation.step(null)) { /* each indexed edge at most once */ }
+        return computation.result();
+    }
+
     public static Map<String, BigInteger> of(PlanStep step) {
         PlanCountComputation computation = new PlanCountComputation(step);
         while (!computation.step(null)) { /* bounded by program structure */ }
