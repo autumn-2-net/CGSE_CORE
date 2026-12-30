@@ -11,6 +11,7 @@ public final class LargeSourceSelectionTest {
         for (int order = 0; order < 8; order++) largeCatalog(order);
         selectionOrderAndCutoff();
         growingCatalog();
+        boundedGrowthWave();
         System.out.println("Large source selection: eight 9,002-recipe orders, demand reopening, stable ties and interrupted scans passed");
     }
 
@@ -78,6 +79,31 @@ public final class LargeSourceSelectionTest {
                     check(Double.isFinite(score.cost()) == (initial >= 1000), "Incorrect growth reachability");
                 }
                 check(b.reservedBytes() == 0, "Growth ranking leaked");
+            }
+            Collections.reverse(recipes);
+        }
+    }
+
+    // One funded return wakes every initially blocked producer. They
+    // all share an output and must wake the final consumer just once.
+    private static void boundedGrowthWave() {
+        var recipes = new ArrayList<GraphRecipe<String>>();
+        var last = recipe("final", Map.of("Y", 1L), Map.of("T", 1L));
+        recipes.add(last);
+        for (int i = 0; i < 8192; i++)
+            recipes.add(recipe("feed" + i, Map.of("X", 2L), Map.of("Y", 1L)));
+        recipes.add(recipe("grow", Map.of("X", 1L), Map.of("X", 2L)));
+        for (int order = 0; order < 2; order++) {
+            var compiler = new GraphCompiler<>(List.copyOf(recipes));
+            for (long held : new long[]{1, 0}) {
+                var budget = new PlanningBudget(0, 350_000, 256L << 10, () -> false, System::nanoTime);
+                try (var ranking = GraphSourceRanking.createQuantitative(compiler, Map.of("X", held),
+                        Set.of(), "T", true, budget)) {
+                    while (!ranking.step()) {}
+                    var score = ranking.score("T", last, true, 1L, false);
+                    check(Double.isFinite(score.cost()) == (held == 1), "Lost the funded wave or invented a seed");
+                }
+                check(budget.reservedBytes() == 0, "Wide growth wave leaked");
             }
             Collections.reverse(recipes);
         }

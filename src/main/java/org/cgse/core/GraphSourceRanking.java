@@ -28,7 +28,8 @@ final class GraphSourceRanking<K> implements AutoCloseable {
     private GraphSourceIndex.Builder<K> building;
     private GraphSourceIndex<K> index;
     private GraphCatalogIndex<K> catalog;
-    private Deque<Integer> pending = new ArrayDeque<>();
+    private int[] pending;
+    private int head, tail;
     private int first;
     private int[] missing;
     private boolean indexed, repricing, done;
@@ -101,8 +102,11 @@ final class GraphSourceRanking<K> implements AutoCloseable {
         // self-amplifier cannot schedule another visit just by lowering
         // its own estimated unit price.
         if (missing == null) {
-            if (!temporary(512L + 40L * recipes.size() + (index == null ? 0 : index.bytes))) return finish();
+            // A recipe enters the worklist only on its unique transition
+            // to zero missing inputs, including initially funded recipes.
+            if (!temporary(512L + 8L * recipes.size() + (index == null ? 0 : index.bytes))) return finish();
             missing = new int[recipes.size()];
+            pending = new int[recipes.size()];
         }
         if (first < recipes.size()) {
             int id = first++;
@@ -113,10 +117,10 @@ final class GraphSourceRanking<K> implements AutoCloseable {
                 scan();
                 if (!funded(input.getKey(), input.getValue(), null)) missing[id]++;
             }
-            if (missing[id] == 0) pending.addLast(id);
+            if (missing[id] == 0) pending[tail++] = id;
             return false;
         }
-        if (!pending.isEmpty()) return propagate(pending.removeFirst());
+        if (head < tail) return propagate(pending[head++]);
         if (repricing) return finish();
 
         // Once every reachable supplier is known, price its alternatives
@@ -197,7 +201,7 @@ final class GraphSourceRanking<K> implements AutoCloseable {
                 // Only a port counted above needs this wake-up. Stock can
                 // satisfy a smaller port of the same key from the start.
                 if (quantitative && funded(key, recipes.get(next).inputs().get(key), null)) continue;
-                if (--missing[next] == 0) pending.addLast(next);
+                if (--missing[next] == 0) pending[tail++] = next;
             }
         }
         return false;
