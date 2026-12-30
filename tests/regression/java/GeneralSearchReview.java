@@ -26,7 +26,46 @@ public class GeneralSearchReview {
   else if(p instanceof PlanStep.Repeat r){for(long j=0;j<r.times();j++)replay(r.body(),rs,held);}
   else for(var c:((PlanStep.Sequence)p).children())replay(c,rs,held);
  }
- static void forceExact(CountSchedule<?> schedule){try{var f=CountSchedule.class.getDeclaredField("attempt");f.setAccessible(true);f.setInt(schedule,100);var m=CountSchedule.class.getDeclaredMethod("nextAttempt");m.setAccessible(true);m.invoke(schedule);}catch(Exception e){throw new RuntimeException(e);}}
+ // Check the committed word independently of domain projection, batching
+ // or which ordering search reached it. In particular, a token-neutral
+ // identity step is still the wrong answer if its fixed count was zero.
+ static Map<String,BigInteger> multiplicities(PlanStep word) {
+  var result=new HashMap<String,BigInteger>();
+  addRuns(word,BigInteger.ONE,result);
+  return result;
+ }
+
+ private static void addRuns(PlanStep word,BigInteger copies,Map<String,BigInteger> counts){
+  if(copies.signum()==0)return;
+  if(word instanceof PlanStep.Batch batch){
+   if(batch.runs()>0)counts.merge(batch.recipe(),copies.multiply(z(batch.runs())),BigInteger::add);
+  }else if(word instanceof PlanStep.Repeat repeat){
+   addRuns(repeat.body(),copies.multiply(z(repeat.times())),counts);
+  }else for(var child:((PlanStep.Sequence)word).children())addRuns(child,copies,counts);
+ }
+
+ static void checkOrder(List<GraphRecipe<String>> recipes,Map<String,Long> stock,int[] counts,
+                        boolean reachable,PlanningBudget budget,String label){
+  var byId=new LinkedHashMap<String,GraphRecipe<String>>();
+  var expected=new LinkedHashMap<String,BigInteger>();
+  var amounts=new BigInteger[counts.length];
+  for(int i=0;i<counts.length;i++){
+   var recipe=recipes.get(i);
+   byId.put(recipe.id(),recipe);
+   amounts[i]=z(counts[i]);
+   if(counts[i]>0)expected.put(recipe.id(),amounts[i]);
+  }
+  try(var model=CountScheduleInput.fixed(recipes,Map.of(),stock,Set.of(),budget);
+      var order=new CountSchedule<>(model,amounts,budget)){
+   while(!order.step()){}
+   var verdict=reachable?CountSchedule.Result.WITNESS:CountSchedule.Result.DEAD;
+   check(order.result()==verdict,label+" expected "+verdict+" got "+order.result());
+   if(reachable){
+    check(expected.equals(multiplicities(order.witness())),label+" changed multiset");
+    replay(order.witness(),byId,exact(stock));
+   }
+  }
+ }
  static void fixedSchedules(){var random=new Random(26112026);int dead=0,found=0;
   for(int test=0;test<3000;test++){
    var rs=new ArrayList<GraphRecipe<String>>();int[]counts=new int[3+random.nextInt(5)];
@@ -35,14 +74,16 @@ public class GeneralSearchReview {
    // Identity recipes keep every resource internal in the region model.
    for(int i=0;i<4;i++)rs.add(r("id"+i,Map.of("k"+i,1L),Map.of("k"+i,1L)));
    counts=Arrays.copyOf(counts,rs.size());boolean ref=schedule(rs,exact(stock),counts,new HashSet<>());var b=budget();
-   try(var model=CountScheduleInput.fixed(rs,Map.of(),stock,Set.of(),b);var s=new CountSchedule<>(model,Arrays.stream(counts).mapToObj(GeneralSearchReview::z).toArray(BigInteger[]::new),b)){
-    forceExact(s);
-    while(!s.step()){}check((s.result()==CountSchedule.Result.WITNESS)==ref,"schedule mismatch "+test+" ref="+ref+" got="+s.result());
-    if(ref){found++;var by=new HashMap<String,GraphRecipe<String>>();rs.forEach(r->by.put(r.id(),r));replay(s.witness(),by,exact(stock));}else{dead++;check(s.result()==CountSchedule.Result.DEAD,"not proved dead");}
-   }check(b.reservedBytes()==0,"schedule memory");
+   checkOrder(rs,stock,counts,ref,b,"fixed order "+test);
+   if(ref)found++;else dead++;
+   check(b.reservedBytes()==0,"schedule memory");
   }System.out.println("SCHEDULE cases=3000 found="+found+" dead="+dead+" mismatches=0");
-  var rs=new ArrayList<GraphRecipe<String>>();for(int i=0;i<40;i++)rs.add(r("read"+i,Map.of("c",1L),Map.of("c",1L,"o"+i,1L)));var b=budget();var counts=new BigInteger[40];Arrays.fill(counts,z(1));
-  try(var model=CountScheduleInput.fixed(rs,Map.of(),Map.of("c",1L),Set.of(),b);var s=new CountSchedule<>(model,counts,b)){forceExact(s);while(!s.step()){}check(s.result()==CountSchedule.Result.WITNESS,"connected 40 actions must solve");System.out.println("CONNECTED40 "+b.diagnostics());}
+  var rs=new ArrayList<GraphRecipe<String>>();
+  for(int i=0;i<40;i++)rs.add(r("read"+i,Map.of("c",1L),Map.of("c",1L,"o"+i,1L)));
+  var b=budget();var counts=new int[40];Arrays.fill(counts,1);
+  checkOrder(rs,Map.of("c",1L),counts,true,b,"connected 40 actions");
+  check(b.reservedBytes()==0,"connected schedule memory");
+  System.out.println("CONNECTED40 all 40 requested actions replayed with one token");
  }
  static void backward(){var random=new Random(26120926);int found=0,closed=0,unknown=0;
   for(int test=0;test<1000;test++){

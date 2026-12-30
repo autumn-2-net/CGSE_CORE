@@ -73,7 +73,7 @@ public final class FusedOracle {
         }return false;
     }
     static void recovery(){
-        var rng=new Random(26092651);int yes=0,miss=0,macros=0;
+        var rng=new Random(26092651);int yes=0,miss=0,replayed=0;
         for(int sample=0;sample<400;sample++){
             int n=2+rng.nextInt(2);long cat=1+rng.nextInt(2),cost=1+rng.nextInt(3);
             var recipes=new ArrayList<GraphRecipe<String>>();Map<String,Long> stock=new LinkedHashMap<>();
@@ -95,14 +95,17 @@ public final class FusedOracle {
                     if(!oracle)throw new AssertionError("False recovery acceptance "+sample);
                     var inventory=new HashMap<>(stock);
                     // The tiny oracle independently replays every original leaf.
-                    replay(plan.steps(),plan.recipes(),inventory);
+                    var original=new HashMap<String,GraphRecipe<String>>();
+                    recipes.forEach(r->original.put(r.id(),r));
+                    if(!original.entrySet().containsAll(plan.recipes().entrySet()))throw new AssertionError("Changed binding "+sample);
+                    replay(plan.steps(),original,inventory);
+                    replayed++;
                     if(inventory.getOrDefault("G",0L)<goal)throw new AssertionError("Goal "+sample);
                 }else if(oracle)miss++;
             }
-            if(budget.diagnostics().toString().contains("lifted_witness"))macros++;
             if(budget.reservedBytes()!=0)throw new AssertionError("Recovery leak "+sample+" "+budget.reservedBytes());
         }
-        System.out.println("PASS recovery_bfs=400 feasible="+yes+" unresolved="+miss+" macro_witnesses="+macros);
+        System.out.println("PASS recovery_bfs=400 feasible="+yes+" unresolved="+miss+" primitive_replays="+replayed);
     }
     static void replay(PlanStep s,Map<String,GraphRecipe<String>> recipes,Map<String,Long> held){
         if(s instanceof PlanStep.Batch batch){var r=recipes.get(batch.recipe());if(r==null)throw new AssertionError("Synthetic recipe escaped");for(long t=0;t<batch.runs();t++){for(var e:r.inputs().entrySet()){if(held.getOrDefault(e.getKey(),0L)<e.getValue())throw new AssertionError("Prefix "+r);held.merge(e.getKey(),-e.getValue(),Long::sum);}r.outputs().forEach((k,v)->held.merge(k,v,Long::sum));}}

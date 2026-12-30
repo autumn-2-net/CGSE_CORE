@@ -3,9 +3,9 @@ import java.math.BigInteger;
 import java.util.*;
 
 public final class BoxOracle {
-    public static void main(String[] args) throws Exception {
+    public static void main(String[] args) {
         Random rng = new Random(2609262004L);
-        int found = 0, closed = 0, boxes = 0;
+        int found = 0, closed = 0, completions = 0;
         for (int trial = 0; trial < 800; trial++) {
             int n = 2 + rng.nextInt(5), dims = 1 + rng.nextInt(3), states = 1;
             BigInteger[] lower = new BigInteger[n], upper = new BigInteger[n], anchor = new BigInteger[n];
@@ -38,20 +38,25 @@ public final class BoxOracle {
                 int value = code;
                 BigInteger[] counts = lower.clone();
                 for (int i = 0; i < n; i++) { counts[i] = counts[i].add(BigInteger.valueOf(value % sizes[i])); value /= sizes[i]; }
-                if (FiniteOracle.valid(rows, counts)) { possible = true; break; }
+                if (FiniteOracle.valid(rows, counts)) { possible = true; completions++; }
             }
             var budget = new PlanningBudget(0, 10_000_000, 128L << 20, () -> false, System::nanoTime);
-            try (var match = new CountMeetInMiddle(rows, lower, upper, budget)) {
+            try (var match = new CountMeetInMiddle(List.copyOf(rows), lower.clone(), upper.clone(), budget)) {
                 while (!match.step()) {}
-                var field = CountMeetInMiddle.class.getDeclaredField("pointWidths"); field.setAccessible(true);
-                if (field.get(match) != null) boxes++;
-                if ((match.counts() != null) != possible || match.infeasible() == possible)
+                var counts = match.counts();
+                if ((counts != null) != possible || match.infeasible() == possible)
                     throw new AssertionError("box result mismatch " + trial);
-                if (possible && !FiniteOracle.valid(rows, match.counts())) throw new AssertionError("invalid witness");
-                if (possible) found++; else closed++;
+                if (possible) {
+                    if (counts.length != n || !FiniteOracle.valid(rows, counts))
+                        throw new AssertionError("invalid witness " + trial);
+                    for (int i = 0; i < n; i++)
+                        if (counts[i].compareTo(lower[i]) < 0 || counts[i].compareTo(upper[i]) > 0)
+                            throw new AssertionError("outside original box " + trial + " coordinate " + i);
+                    found++;
+                } else closed++;
             }
             if (budget.reservedBytes() != 0) throw new AssertionError("leaked box workspace");
         }
-        System.out.println("BOX_ORACLE cases=800 feasible=" + found + " closed=" + closed + " discrete_boxes=" + boxes + " exact_oracle_passed=true");
+        System.out.println("BOX_ORACLE cases=800 feasible=" + found + " closed=" + closed + " checked_solutions=" + completions + " exact_oracle_passed=true");
     }
 }

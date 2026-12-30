@@ -178,8 +178,14 @@ public class CompletionReview {
                 while(!search.step()){}check(search.result()==CountSchedule.Result.WITNESS,"interior recurrence missing");
                 var by=new LinkedHashMap<String,GraphRecipe<String>>();recipes.forEach(r->by.put(r.id(),r));
                 var p=new GraphPlan<>("p",n,true,search.witness(),by,stock,Map.of("c",2L),Map.of(),GraphPlan.Result.FEASIBLE,0,0);
-                PlanVerifier.verify(p);check(b.diagnostics().toString().contains("count_recurrence"),"not compiled interior cut");
-                check(p.patternTimesExact().get("base").equals(z(n).multiply(z(14))),"counts changed");
+                PlanVerifier.verify(p);
+                var expected=Map.of("base",z(n).multiply(z(14)),"middle",z(n).multiply(z(2)),"finish",z(n));
+                check(expected.equals(multiplicities(p.steps()))&&expected.equals(p.patternTimesExact()),"counts changed");
+                var summary=PrimitivePlanOracle.summary(p.steps(),by,new IdentityHashMap<>());
+                check(covers(exact(stock),summary.need()),"interior prefix not funded");
+                check(summary.delta().get("c").signum()==0 && summary.delta().get("b").signum()==0
+                  && summary.delta().get("f").equals(z(-14*n)) && summary.delta().get("p").equals(z(n)),
+                  "interior cut did not close");
                 System.out.println("INTERIOR_CUT n="+n+" work="+b.nodes());
             }
             check(b.reservedBytes()==0,"schedule resources retained");

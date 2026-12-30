@@ -40,13 +40,8 @@ public final class ReusableProofReview {
                 } else {closed++;check(back.result()==BackwardCoverability.Result.CLOSED&&!ref,"false read-arc closed");}
             }
             boolean sched=schedule(recipes,initial,counts,new HashSet<>());
-            try(var model=CountScheduleInput.fixed(recipes,Map.of(),stock,Set.of(),budget);
-                var order=new CountSchedule<>(model,Arrays.stream(counts).mapToObj(GeneralSearchReview::z).toArray(BigInteger[]::new),budget)) {
-                forceExact(order);while(!order.step()){}
-                check((order.result()==CountSchedule.Result.WITNESS)==sched,"read-arc order mismatch");
-                if(sched){scheduled++;var by=new LinkedHashMap<String,GraphRecipe<String>>();recipes.forEach(r->by.put(r.id(),r));replay(order.witness(),by,new LinkedHashMap<>(initial));}
-                else{dead++;check(order.result()==CountSchedule.Result.DEAD,"read-arc dead not proved");}
-            }
+            checkOrder(recipes,stock,counts,sched,budget,"read-arc order "+test);
+            if(sched)scheduled++;else dead++;
             check(budget.reservedBytes()==0,"read-arc memory");
         }
         System.out.println("READ_ARCS cases=600 reach="+reached+" closed="+closed+" scheduled="+scheduled+" dead="+dead+" wrong_proofs=0");
