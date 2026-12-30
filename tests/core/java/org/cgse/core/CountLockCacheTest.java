@@ -14,7 +14,9 @@ public final class CountLockCacheTest {
     public static void main(String[] args) throws Exception {
         randomTrails();
         isolationAndReplacement();
-        sparseReuse();
+        sparseReuse(64L << 20);
+        sparseReuse(144L << 10);
+        pressure();
         limits();
         System.out.println("Rounding lock cache: " + checks + " checks; widening, row append/replacement, worker handoff, limits and reuse passed");
     }
@@ -100,7 +102,7 @@ public final class CountLockCacheTest {
         }
     }
 
-    private static void sparseReuse() {
+    private static void sparseReuse(long memory) {
         int n = 192;
         var rows = new ArrayList<ExactLinearProgram.Constraint>();
         for (int i = 0; i < n; i++) {
@@ -111,7 +113,7 @@ public final class CountLockCacheTest {
         var high = new BigInteger[n];
         Arrays.fill(low, BigInteger.ZERO);
         Arrays.fill(high, BigInteger.valueOf(7));
-        var cached = budget(64L << 20);
+        var cached = budget(memory);
         var fresh = budget(64L << 20);
         var activity = new double[n];
         try (var session = new CountLockBranch.Session(n, cached)) {
@@ -123,7 +125,39 @@ public final class CountLockCacheTest {
         }
         check(cached.searchWork() < fresh.searchWork() / 2, "Unchanged sparse rows still dominated repeated choices");
         check(cached.reservedBytes() == 0 && fresh.reservedBytes() == 0, "Sparse cache leaked");
-        System.out.println("Same 256 sparse decisions: fresh_work=" + fresh.searchWork() + "; cached_work=" + cached.searchWork());
+        System.out.println("Sparse decisions=256 memory=" + memory + " fresh_work=" + fresh.searchWork() + " cached_work=" + cached.searchWork());
+    }
+
+    private static void pressure() {
+        var rows = rows(48, 96, new Random(7));
+        var low = new BigInteger[48];
+        var high = new BigInteger[48];
+        Arrays.fill(low, BigInteger.ZERO);
+        Arrays.fill(high, BigInteger.TEN);
+        var activity = new double[48];
+        var fresh = budget(64L << 20);
+        for (boolean growth : new boolean[]{false, true}) {
+            var b = budget(1L << 20);
+            b.parked(need -> { throw new AssertionError("score cache displaced another frontier"); });
+            try (var cache = new CountLockBranch.Session(low.length, b); var retained = b.retained(cache)) {
+                check(Objects.equals(cache.choose(rows, low, high, activity),
+                        CountLockBranch.choose(rows, low, high, activity, fresh)), "Initial score mismatch");
+                check(b.reservedBytes() > 0, "No score table to release");
+                long request = b.availableBytes() + (growth ? -1 : 1);
+                b.reserve(request);
+                if (growth) {
+                    high[0] = BigInteger.ONE.shiftLeft(16383);
+                    check(Objects.equals(cache.choose(rows, low, high, activity),
+                            CountLockBranch.choose(rows, low, high, activity, fresh)), "Refused growth lost the decision");
+                }
+                check(b.reservedBytes() == request, "Cache held space needed by a live operation");
+                b.release(request);
+                high[0] = BigInteger.ZERO;
+                check(Objects.equals(cache.choose(rows, low, high, activity),
+                        CountLockBranch.choose(rows, low, high, activity, fresh)), "Stale score after eviction");
+            }
+            check(b.reservedBytes() == 0, "Score cache leaked under pressure");
+        }
     }
 
     private static void limits() {

@@ -421,6 +421,10 @@ final class CountLcg implements AutoCloseable {
         return this;
     }
 
+    void trimLockScores(long request, PlanningBudget.Pressure level) {
+        if (lockScores != null) lockScores.trim(request, level);
+    }
+
     /** An independent rounding arm; the default search keeps its old ordering. */
     CountLcg lockBranching() {
         if (lockBranching || complete) return this;

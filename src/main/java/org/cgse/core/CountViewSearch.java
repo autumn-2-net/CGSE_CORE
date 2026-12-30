@@ -11,7 +11,7 @@ import java.util.*;
  * survive local handoffs; only a checked witness or a full-domain contradiction
  * is conclusive. No cutoff or view-local clause is exported as a global proof.
  */
-final class CountViewSearch implements AutoCloseable {
+final class CountViewSearch implements AutoCloseable, PlanningBudget.Reclaimable {
 
     private final CountModelViews models;
     private final PlanningBudget budget;
@@ -405,6 +405,15 @@ final class CountViewSearch implements AutoCloseable {
         return true;
     }
 
+    @Override
+    public void trim(long request, PlanningBudget.Pressure level) {
+        if (level != PlanningBudget.Pressure.CACHE) return;
+        for (var search : searches) if (search.engine == Engine.LOCKS && search.solver != null) {
+            if (budget.shortage(request) == 0) return;
+            search.solver.trimLockScores(request, level);
+        }
+    }
+
     void resume() {
         if (infeasible) throw new IllegalStateException("Closed view search");
         if (candidateSource != null) return;
@@ -665,7 +674,7 @@ final class CountViewSearch implements AutoCloseable {
         if (ticket == null) return true;
         long before = budget.threadTicks();
         Search search = null;
-        try (var outer = ticket.begin()) {
+        try (var outer = ticket.begin(); var scores = budget.retained(this)) {
             if (ticket == discoveries) discover();
             else if (ticket == packingCompile) compilePacking();
             else {

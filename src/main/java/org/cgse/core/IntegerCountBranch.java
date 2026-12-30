@@ -247,7 +247,8 @@ final class IntegerCountBranch<K> implements AutoCloseable {
         runStarted = before;
         measuringRun = true;
         try (var scope = budget.retained(scheduleContinuations);
-             var tables = repair == null ? null : budget.retained(repair)) {
+             var tables = repair == null ? null : budget.retained(repair);
+             var scores = viewSearch == null ? null : budget.retained(viewSearch)) {
             if (state != State.OPEN || stopped.getAsBoolean()) return;
             if (proofTask && incumbent != null) {
                 // The original-domain feasibility question is already settled.
