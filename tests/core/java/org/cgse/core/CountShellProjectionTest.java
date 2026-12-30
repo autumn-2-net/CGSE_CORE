@@ -27,7 +27,44 @@ public final class CountShellProjectionTest {
             transfer(reverse, false);
             transfer(reverse, true);
         }
+        if (!boundary(List.of("a", "b", "c", "d")).equals(boundary(List.of("d", "c", "b", "a"))))
+            throw new AssertionError("Renaming an intermediate reordered the residual matrix");
         cancellation();
+    }
+
+    // Every intermediate has two producers, so the last action peels but
+    // the four independently priced rows must pass to the residual search.
+    private static List<ExactLinearProgram.Constraint> boundary(List<String> names) {
+        var recipes = new LinkedHashMap<String, GraphRecipe<String>>();
+        var inputs = new LinkedHashMap<String, Long>();
+        for (int i = 0; i < names.size(); i++) {
+            String key = names.get(i);
+            inputs.put(key, i + 1L);
+            for (long cost : new long[]{1, 2}) {
+                String id = i + "-" + cost;
+                recipes.put(id, HistoricalFixtures.r(id, Map.of("raw", cost), Map.of(key, 1L)));
+            }
+        }
+        recipes.put("finish", HistoricalFixtures.r("finish", inputs, Map.of("goal", 1L)));
+        var budget = new PlanningBudget(0, 50_000, 8L << 20, () -> false, System::nanoTime);
+        try (var model = RecipeCountModel.forShell(List.copyOf(recipes.values()), Map.of("goal", ONE),
+                Map.of("raw", 10L), Set.of(), budget);
+             var shell = compile(model, "goal")) {
+            if (!shell.targetPeeled() || shell.peeled() != 1) throw new AssertionError("Wrong boundary");
+            try (var search = new CountShellSearch<>(model, shell)) {
+                while (!search.step()) {}
+                if (search.witness() == null) throw new AssertionError("Lost feasible suffix");
+                var replay = HistoricalFixtures.summary(search.witness(), recipes);
+                if (!BigInteger.TEN.equals(replay.need().get("raw")) || !ONE.equals(replay.delta().get("goal"))
+                        || names.stream().anyMatch(k -> replay.need().getOrDefault(k, BigInteger.ZERO).signum() > 0))
+                    throw new AssertionError("Borrowed inventory during suffix replay");
+            }
+            try (var residual = shell.residual(model)) {
+                return List.copyOf(residual.constraints);
+            }
+        } finally {
+            if (budget.reservedBytes() != 0) throw new AssertionError("Leaked boundary model");
+        }
     }
 
     private static void transfer(boolean reverse, boolean refuseGrowth) throws Exception {

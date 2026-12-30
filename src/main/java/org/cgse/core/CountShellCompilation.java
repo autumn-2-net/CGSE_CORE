@@ -37,7 +37,7 @@ final class CountShellCompilation<K> implements AutoCloseable {
         this.model = model;
         this.target = target;
         this.budget = model.budget;
-        demand = new HashMap<>(model.goals);
+        demand = new LinkedHashMap<>(model.goals);
         fixed = new BigInteger[model.recipes.size()];
         memory = bytes;
     }
@@ -67,7 +67,10 @@ final class CountShellCompilation<K> implements AutoCloseable {
             // suffix is unusable even if it already contains the target.
             targetPeeled = false;
         }
-        remainingGoals = Map.copyOf(demand);
+        // The residual solver numbers its first rows in boundary order.
+        // Transfer the privately built map without losing discovery order
+        // to the JVM's randomized iteration of immutable maps.
+        remainingGoals = Collections.unmodifiableMap(demand);
         demand = null;
         producer = consumers = null;
         pending = null;
