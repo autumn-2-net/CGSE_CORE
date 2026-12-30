@@ -29,6 +29,7 @@ final class CountPacking implements AutoCloseable {
     private double bestPrice = Double.POSITIVE_INFINITY;
     private double previousPrice = Double.POSITIVE_INFINITY;
     private int round, coordinate, depth;
+    private boolean priceChanged;
 
     CountPacking(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower, BigInteger[] upper, PlanningBudget budget) {
         this.budget = budget;
@@ -159,7 +160,7 @@ final class CountPacking implements AutoCloseable {
                 double score = 0;
                 for (int r = 0; r < compiled; r++) score += multipliers[r] * capacity[r].doubleValue();
                 for (int j = 0; j < variables.length; j++) score += Math.max(0, profit[j].doubleValue() - prices[j]);
-                if (Double.isFinite(score) && score < previousPrice) {
+                if (Double.isFinite(score) && score < previousPrice && priceChanged) {
                     previousPrice = score;
                     if (score < bestPrice) {
                         bestPrice = score;
@@ -171,6 +172,7 @@ final class CountPacking implements AutoCloseable {
                     Arrays.fill(prices, 0);
                     if (++round == 3 && bestMultipliers != null) multipliers = bestMultipliers;
                 }
+                priceChanged = false;
             }
             return false;
         }
@@ -272,6 +274,9 @@ final class CountPacking implements AutoCloseable {
                 break;
             }
         }
+        // Tiny floating improvements can otherwise repeat for millions
+        // of visits without changing the integral bound used by DFS.
+        priceChanged |= weight(next) != weight(multipliers[r]);
         double change = next - multipliers[r];
         multipliers[r] = next;
         for (int j = 0; j < variables.length; j++) {
@@ -280,16 +285,20 @@ final class CountPacking implements AutoCloseable {
         }
     }
 
+    private static long weight(double multiplier) {
+        return Math.max(0, Math.round(multiplier * 10000));
+    }
+
     private void prepareSearch() {
         if (cost == null) {
-            if (Arrays.stream(multipliers).noneMatch(d -> Math.round(d * 10000) > 0)) Arrays.fill(multipliers, 1);
+            if (Arrays.stream(multipliers).noneMatch(d -> weight(d) > 0)) Arrays.fill(multipliers, 1);
             cost = new BigInteger[variables.length];
             Arrays.fill(cost, BigInteger.ZERO);
             total = BigInteger.ZERO;
         }
         if (index < compiled) {
             int r = index++;
-            var multiplier = BigInteger.valueOf(Math.max(0, Math.round(multipliers[r] * 10000)));
+            var multiplier = BigInteger.valueOf(weight(multipliers[r]));
             total = total.add(multiplier.multiply(capacity[r]));
             for (int j = 0; j < variables.length; j++) {
                 budget.check();

@@ -2317,8 +2317,7 @@ final class CountLcg implements AutoCloseable {
         long mark = nestedMark();
         try {
             var proof = CountAffineConflictProof.clause(rootLow.length, scope, clause);
-            return CountProof.replay(proof, budget, CountProof::verify)
-                    == CountProof.Verdict.VERIFIED;
+            return CountProof.verifyImport(proof, budget) == CountProof.Verdict.VERIFIED;
         } finally { finishNested(mark); }
     }
 

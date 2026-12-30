@@ -1605,10 +1605,16 @@ public final class CountProof {
         private final long[] left;
         private final java.util.function.LongConsumer charged;
         private long mark;
+        private final PlanningBudget optional;
 
         ReplayMeter(long[] left, java.util.function.LongConsumer charged) {
+            this(left, charged, null);
+        }
+
+        private ReplayMeter(long[] left, java.util.function.LongConsumer charged, PlanningBudget optional) {
             this.left = left;
             this.charged = charged;
+            this.optional = optional;
             this.mark = left[0];
         }
 
@@ -1625,10 +1631,21 @@ public final class CountProof {
     }
 
     static Verdict verify(Certificate proof, long maximumWork, java.util.function.LongConsumer charged) {
+        return verify(proof, maximumWork, charged, null);
+    }
+
+    /** A cross-view suggestion may be declined at a scheduling boundary.
+     * Public replay and a solver's own proof never use this shortcut. */
+    static Verdict verifyImport(Certificate proof, PlanningBudget budget) {
+        return verify(proof, budget.requireSearchRoom(), budget::charge, budget);
+    }
+
+    private static Verdict verify(Certificate proof, long maximumWork, java.util.function.LongConsumer charged,
+                                  PlanningBudget optional) {
         if (proof == null || proof.variables < 0 || proof.variables > MAX_VARIABLES) return Verdict.INVALID;
         if (maximumWork <= 0) return Verdict.INCOMPLETE;
         long[] work = { maximumWork };
-        var meter = new ReplayMeter(work, charged);
+        var meter = new ReplayMeter(work, charged, optional);
         try {
             // A pure dual contradiction can validate the input as it consumes
             // each coefficient. No preliminary scan, copy or second term charge.
@@ -1752,6 +1769,12 @@ public final class CountProof {
                 if (sweep.rejects(row.terms, row.upper)) return true;
             }
             if (sweep.inductive()) return true;
+            // Tightening a cyclic box one unit at a time can monopolize
+            // the entire request. Finish the pass that reaches new bounds.
+            // If only known endpoints moved and another task is due,
+            // decline the hint without adding the row or learning a fact.
+            if (meter.optional != null && !sweep.extended && sweep.changed && meter.optional.yieldRequested())
+                throw new CheckLimit();
             if (!sweep.advance()) return false;
         }
     }

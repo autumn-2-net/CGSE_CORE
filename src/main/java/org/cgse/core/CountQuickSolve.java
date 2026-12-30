@@ -33,8 +33,8 @@ final class CountQuickSolve implements AutoCloseable {
     private boolean congruenceAttempted;
     private CountLpSearch lpScout;
     private AnytimeQueue portfolio;
-    private AnytimeQueue.Ticket ordinary, lp, table, domains, rounding, booleans, sums, parts, buckets;
-    private boolean equationAttempted, ordinaryStarted, originalBoolean;
+    private AnytimeQueue.Ticket ordinary, lp, equation, table, domains, rounding, booleans, sums, parts, buckets;
+    private boolean ordinaryStarted, originalBoolean;
     private BigInteger[] counts;
     private int phase;
     private boolean complete, infeasible;
@@ -248,6 +248,14 @@ final class CountQuickSolve implements AutoCloseable {
         if (ticket == null) return complete = true;
         try (var turn = ticket.begin(); var facts = budget.retained(learned);
                 var retained = repair == null ? null : budget.retained(repair)) {
+            if (ticket == equation) {
+                if (!diophantine.step()) return false;
+                ticket.finish();
+                var value = diophantine.counts();
+                diophantine.close();
+                diophantine = null;
+                return value != null && finish(value, false);
+            }
             if (ticket == buckets) {
                 if (!separator.step()) return false;
                 ticket.finish();
@@ -364,16 +372,11 @@ final class CountQuickSolve implements AutoCloseable {
                 ordinaryStarted = true;
                 lpScout = CountLpSearch.create(reduction, variables, budget);
                 if (lpScout != null) lp = portfolio.add(CountLpSearch.class);
+                // A wide coordinate can keep enumerating slices indefinitely.
+                // Register it as a peer so it cannot gate the other services.
+                diophantine = new CountDiophantine(reduction.rows(), reduction.lower(), reduction.upper(), budget);
+                equation = portfolio.add(CountDiophantine.class);
                 return false;
-            }
-            if (!equationAttempted) {
-                if (diophantine == null) diophantine = new CountDiophantine(reduction.rows(), reduction.lower(), reduction.upper(), budget);
-                if (!diophantine.step()) return false;
-                var value = diophantine.counts();
-                diophantine.close();
-                diophantine = null;
-                equationAttempted = true;
-                if (value != null) return finish(value, false);
             }
             if (!structureAttempted) {
                 if (structural == null) structural = new CountStructureSearch(reduction.rows(), reduction.lower(), reduction.upper(), budget);

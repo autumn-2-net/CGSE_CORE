@@ -76,12 +76,16 @@ final class CountEqualityPairs {
             }
             if (plus < 2 || minus < 2 || (positiveLeads & negativeLeads) == 0) return false;
         }
-        if (!reserve(budget, 4096L + 192L * rows.size())) return false;
+        // Rows are borrowed. Charge the deduplication set and positive
+        // references once per row. Negative leads need one bit per column,
+        // even when many constraints have the same leading coordinate.
+        long leadBytes = Long.BYTES * ((variables + 63L) / Long.SIZE);
+        if (!reserve(budget, 4096L + 112L * rows.size() + leadBytes)) return false;
         // Constraint iteration is in original column order. Only the positive
         // leading row needs an opposite lookup, and only if its lead occurs
         // with a negative sign. Neither test by itself establishes equality.
         var positive = new ArrayList<ExactLinearProgram.Constraint>();
-        var negative = new HashSet<Integer>();
+        var negative = new BitSet(variables);
         int negatives = 0;
         outer: for (var row : rows) {
             int size = row.terms().size();
@@ -96,14 +100,14 @@ final class CountEqualityPairs {
             if ((potential & signature(first.getKey(), size)) == 0) continue;
             if (first.getValue().signum() > 0) positive.add(row);
             else if (first.getValue().signum() < 0) {
-                negative.add(first.getKey());
+                negative.set(first.getKey());
                 negatives++;
             }
         }
         if (negatives < 2 || positive.size() < 2) return false;
         for (var row : positive) {
             scan(budget, 1);
-            if (!negative.contains(row.terms().keySet().iterator().next())) continue;
+            if (!negative.get(row.terms().keySet().iterator().next())) continue;
             int size = row.terms().size();
             scan(budget, 2 * size + 1);
             var opposite = new ExactLinearProgram.RowBuilder();
