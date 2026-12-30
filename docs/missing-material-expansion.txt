@@ -1,3 +1,11 @@
+Historical design notes and experiments
+---------------------------------------
+
+These records describe successive versions, including retired entry points,
+limits and handoffs. For the current responsibilities and archive semantics
+see planning-ownership.md. See count-order-feedback.txt for physical startup
+bounds and the distinction between an execution and a count vector.
+
 Missing material expansion from verified execution requirements
 ==============================================================
 

@@ -35,7 +35,9 @@ reserves are inherited across orders. An inferred seed or an opening stock
 belongs to one order and cannot become an unconditional lower bound on
 counts or an ordering constraint on a different plan.
 
-RefillPeriods keeps verification separate from ranking. A checked improvement
-is visible before comparing the rest of the archive. Equivalent receipts for
-different materials are retained as alternatives when incomparable. No raw
-quantity comparison between unrelated materials supplies a proof.
+CountPayments proposes orders and transfers for the current count model.
+The ordinary physical checker must fund each new word. PaymentBook can
+publish a checked improvement before the archive comparison finishes.
+RefillEffort may stop optional retries without deleting the verified
+receipt. A preference over unlike units cannot establish dominance.
+See planning-ownership.md for the search and publication boundaries.

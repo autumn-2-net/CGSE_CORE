@@ -18,6 +18,15 @@ The ae category in gtlcore.yaml selects the executor for new GRAPH orders.
   false          NEXT planner and original executor
   true           NEXT planner and JIT-Graph (default)
 
+With the updated GTLCore adapter, ae2GraphPlannerParallelWorkBudget
+scales the configured search and compilation work by the actual pool
+width. ae2GraphPlannerParallelMemoryBudget adds a borrowable allowance
+of ae2GraphPlannerWorkerMemoryMiB per worker (32 MiB by default) to
+ae2GraphPlannerMemoryMiB (shared, 128 MiB by default). With both switches
+enabled, four workers have a combined 256 MiB per request. The accounting
+charges actual allocations and respects ae2GraphGlobalMemoryMiB. Switching
+off the per-worker allowance leaves the shared limit in effect.
+
 The former ae2CgseNext key is obsolete. The 0.5 PlanningBudget constructor
 with a final boolean and the nextEnabled() capability query remain for
 binary compatibility. Both values select identical behavior. New callers
@@ -166,12 +175,13 @@ removals, applied first. Emitters can supply identities with zero stock.
 The server validates slot choices and returns. Fresh availability and
 reservation ownership belong to the current request.
 
-The structural cache retains recipe and binding identity. Candidate coverage is
-recorded from identities actually considered. Changes to a queried family,
-a producer bucket (including an empty one), an emitter or the data version
-can invalidate capture. NEXT checks negative answers again on the server.
-A changed model may trigger one fresh calculation on the same work account.
-Persistent changes are reported as unresolved.
+A cache eviction, equivalent catalog rebuild or registration reorder
+does not invalidate a binding by itself. For an executable plan the host
+checks the selected physical bindings and the extractable starting stock.
+Negative conclusions require the appropriate source and stock coverage,
+including empty producer buckets. An invalidated conclusion may trigger
+one new calculation on the same account. Unverified negative conclusions
+remain unresolved.
 
 NEXT scans a published substitution family incrementally, including on a
 catalog cache hit and when rechecking a compacted inventory. A publication
@@ -180,7 +190,11 @@ Each scan releases its temporary inventory index when the scan ends.
 Before publishing a FULL shortage the host checks for a change in the
 actual shortfall or an increase in a queried input. An alternative may
 require more of a key that was already sufficient for the first route.
-Only the first review can restart planning. Unrelated inventory is ignored.
+Only the first review can restart planning. If the same semantic sources
+remain available, a verified historical shortage may be shown even while
+production continues. It describes that snapshot. Submission checks the
+live inputs. Neither the original proof nor a hypothetical supply gives
+permission to extract stock.
 
 The account that produced a verified supply preview stays open through
 the host's source check, even when the solver retained that preview at a
@@ -196,16 +210,14 @@ replanning and single-lane policies do not request an optional spare.
 
 FULL can first try stocked tools whose captured return and state transition
 both preserve the exact key. The state planner still allocates one physical
-object per simultaneous slot. The attempt uses at most a quarter of the
-remaining state search allowance and runs before filtering stock by a
-previous plan. A miss leaves the original choices available. An unlimited
+object per simultaneous slot. The attempt shares the request ledger. A miss leaves the original choices available. An unlimited
 capacity estimate alone cannot establish that a charged tool stays intact.
 
 NEXT discovers upstream producers through all candidate edges. A singleton
 can enter the compiler directly. Flexible inputs retain their original
 slots and candidate indices throughout the search. Only selected assignments
 reach a temporary verification catalog. A rejected assignment releases its
-bindings. Only the compatibility Graph route grows a contiguous prefix.
+bindings. The legacy capability flag selects no additional search path.
 
 For fixed demand on a single-producer DAG, both modes aggregate consumers
 before rounding shared upstream batches. Explicit reserves and fixed uses
@@ -375,11 +387,16 @@ An inconclusive projection leaves ordinary acyclic planning available.
 This can change the chosen equivalent route and costs some preprocessing
 work. Set ae2CgseNextUnitFlow to false to keep only general orientation.
 
-The refill archive stores one primary and at most four flat alternatives.
+The refill archive exposes a primary and the alternatives retained within
+the request's resources. Keeping a bill does not schedule its expansion.
+Before starting GraphPlanningWork, callers may opt into further source
+and lot splits with exploreRefillAllocations(). alternativesCompared()
+reports a completed comparison of retained bills. alternativesLimited()
+reports explicit eviction for storage. Neither certifies enumeration.
 A bill can become primary when it reduces any exact shortfall without
 increasing another. The displaced bill can remain useful when it needs
-less initial stock of a different material. Quantities of different
-materials are never combined into a price. A conditional preview gives
+less initial stock of a different material. A provisional ranking at interruption
+cannot certify dominance or an optimum across different material units. A conditional preview gives
 an executable program once supplied. Ordinary submission still requires
 stock. Explicit missing orders credit only received supplies, keeping
 outstanding quantities in the waiting and deferred ledgers.
@@ -388,7 +405,9 @@ An unfunded joint allocation may be rebuilt from the original choices
 with one supply column per eligible raw key. A first credit assignment
 bounds a second pass that tries smaller credits without increasing any
 other key. Only physical replay can publish a bill. Deficits are recomputed
-against the original stock. A verified primary preview ends the request.
+against the original stock. A checked preview can be published while
+the full model continues to seek a funded execution or a better bill.
+A retained preview prevents an independent acyclic retry.
 An interruption during publication preserves the verified quantities.
 A hypothetical arrival does not count as a stock-funded first solution.
 The certificate records separate claims for minimum type count and
