@@ -3,6 +3,7 @@
 package org.cgse.core;
 
 import java.math.BigInteger;
+import java.util.Iterator;
 import java.util.Map;
 import java.util.function.Predicate;
 
@@ -11,15 +12,63 @@ final class RefillPreviewSelection<K> extends RefillComparison<K> {
     private final GraphPlan<K> retained, proposed;
     private boolean less, more, retainedTerminal = true, proposedTerminal = true;
     private GraphPlan<K> result;
-    private final Predicate<K> sources;
-    private final Map<K, Long> stock;
-    private final GraphCompiler<K> compiler;
-    private boolean growing;
-    private int oldCarry, newCarry;
-    private int oldProduced, newProduced, oldAbsent, newAbsent;
-    private boolean largerOpening, smallerOpening;
-    private boolean higherDraw, lowerDraw;
-    private final Share held = new Share(), replacement = new Share();
+    private final Reference<K> reference;
+    private final Profile old = new Profile(), next = new Profile();
+    private boolean growing, largerOpening, smallerOpening, higherDraw, lowerDraw;
+
+    /** One index per request, built lazily only for incomparable payments.
+     * A finished source ordering may replace the provisional catalog view. */
+    static final class Reference<K> {
+        private final GraphCompiler<K> catalog;
+        private final Predicate<K> producer;
+        private final Map<K, Long> stock;
+        private final Map<K, BigInteger> invoice;
+        private final PlanningBudget budget;
+        private RefillProducerOrder<K> order;
+        private Iterator<K> pending;
+        private int manufactured;
+
+        Reference(GraphCompiler<K> catalog, Predicate<K> producer, Map<K, Long> stock,
+                  Map<K, BigInteger> invoice, PlanningBudget budget) {
+            this.catalog = catalog;
+            this.producer = producer;
+            this.stock = stock;
+            this.invoice = invoice;
+            this.budget = budget;
+            pending = invoice.keySet().iterator();
+        }
+
+        void ranked(RefillProducerOrder<K> order) {
+            if (this.order == order) return;
+            this.order = order;
+            pending = invoice.keySet().iterator();
+            manufactured = 0;
+        }
+
+        boolean step() {
+            while (pending.hasNext()) {
+                budget.check();
+                if (producer.test(pending.next())) manufactured++;
+                if (!budget.continueTurn()) return false;
+            }
+            return true;
+        }
+    }
+
+    private static final class Profile {
+        final Share share = new Share();
+        int produced, absent, carry, unchanged, depth;
+        boolean increased;
+
+        // A substitution discharges a manufactured debt if it lowers
+        // at least one such coordinate, raises none, and adds no types
+        // to the shopping list. The reference is the original invoice,
+        // never the last winner of a comparison. This is a preference,
+        // not dominance in the full payment space.
+        boolean relieved(Reference<?> ref, int types) {
+            return !increased && unchanged < ref.manufactured && types <= ref.invoice.size();
+        }
+    }
 
     /** A dimensionless tie break between stocked cycle forms. A change of
      * unit (for example, buckets to millibuckets) cannot change this order. */
@@ -140,15 +189,13 @@ final class RefillPreviewSelection<K> extends RefillComparison<K> {
     }
 
     RefillPreviewSelection(GraphPlan<K> retained, GraphPlan<K> proposed, PlanningBudget budget) {
-        this(retained, proposed, budget, null, Map.of(), null);
+        this(retained, proposed, budget, null);
     }
 
     RefillPreviewSelection(GraphPlan<K> retained, GraphPlan<K> proposed, PlanningBudget budget,
-                           Predicate<K> sources, Map<K, Long> stock, GraphCompiler<K> compiler) {
+                           Reference<K> reference) {
         super(proposed, retained, budget);
-        this.compiler = compiler;
-        this.sources = sources;
-        this.stock = stock;
+        this.reference = reference;
         this.retained = retained; this.proposed = proposed;
     }
 
@@ -156,26 +203,26 @@ final class RefillPreviewSelection<K> extends RefillComparison<K> {
         var plan = reverse ? retained : proposed;
         boolean terminal = plan.missingBoundary(key).source() ==
                 GraphPlan.MissingSource.TERMINAL_UNDER_CURRENT_COVERAGE;
-        if (sources != null && sources.test(key)) {
+        if (reference != null && reference.producer.test(key)) {
+            Profile profile = reverse ? old : next;
+            profile.produced++;
+            int change = value.compareTo(reference.invoice.getOrDefault(key, BigInteger.ZERO));
+            profile.increased |= change > 0;
+            if (change == 0) profile.unchanged++;
+            if (reference.order != null) profile.depth = Math.max(profile.depth, reference.order.rank(key));
             largerOpening |= comparison > 0;
             smallerOpening |= comparison < 0;
-            var opening = PlanningInventory.exactAmount(stock, key);
-            var producers = compiler.producers(key);
+            var producers = reference.catalog.producers(key);
             if (producers.size() == 1) {
                 var r = producers.get(0);
                 growing |= r.inputs().containsKey(key);
-                if (r.outputs().size() > 1) {
-                    if (reverse) oldCarry++; else newCarry++;
-                }
+                if (r.outputs().size() > 1) profile.carry++;
             }
-            if (reverse) oldProduced++;
-            else newProduced++;
-            if (opening.signum() == 0) {
-                if (reverse) oldAbsent++;
-                else newAbsent++;
-            } else (reverse ? held : replacement).observe(value, opening);
-        } else if (sources != null && comparison != 0) {
-            var available = PlanningInventory.exactAmount(stock, key);
+            var opening = PlanningInventory.exactAmount(reference.stock, key);
+            if (opening.signum() == 0) profile.absent++;
+            else profile.share.observe(value, opening);
+        } else if (reference != null && comparison != 0) {
+            var available = PlanningInventory.exactAmount(reference.stock, key);
             if (available.signum() > 0) {
                 // Giving up a feed entirely can make a bill shorter
                 // merely by buying the product of that feed instead.
@@ -195,33 +242,34 @@ final class RefillPreviewSelection<K> extends RefillComparison<K> {
     boolean step() {
         if (result != null) return true;
         if (!advance()) return false;
-        // An exact per-key improvement wins even if available stock
-        // changes which source boundary is visible. Incomparable bills
-        // retain the existing terminal and catalyst policy priorities.
         if (less != more) result = less ? proposed : retained;
-        // A price recommendation never eliminates a witness. Prefer raw
-        // inputs, stocked forms and carriers supplied with the output.
-        // The units of different commodities need not agree. A self-replenishing
-        // ingredient can replace multiple purchases.
-        else if (oldProduced != newProduced)
-            result = oldProduced < newProduced ? retained : proposed;
-        else if (oldAbsent != newAbsent)
-            result = oldAbsent < newAbsent ? retained : proposed;
-        else if (oldCarry != newCarry)
-            result = oldCarry > newCarry ? retained : proposed;
-        else if (!growing && oldProduced > 0 && retained.missingExact().size() != proposed.missingExact().size())
-            result = retained.missingExact().size() < proposed.missingExact().size() ? retained : proposed;
-        else if (oldProduced > 0 && higherDraw != lowerDraw)
-            result = lowerDraw ? proposed : retained;
-        else if (smallerOpening != largerOpening)
-            result = smallerOpening ? proposed : retained;
-        else if (sources != null && oldAbsent == 0 && (held.smallerThan(replacement) || replacement.smallerThan(held)))
-            result = held.smallerThan(replacement) ? retained : proposed;
-        else if (sources != null && !less && !more && proposed.recipes().size() < retained.recipes().size())
-            result = proposed;
-        else if (sources != null) result = retained;
-        else result = retainedTerminal && !proposedTerminal ? retained : proposed;
+        else if (reference == null) result = retainedTerminal && !proposedTerminal ? retained : proposed;
+        else if (old.produced != next.produced) result = old.produced < next.produced ? retained : proposed;
+        else if (old.produced > 0 && !reference.step()) return false;
+        else result = preferNext() ? proposed : retained;
         return true;
+    }
+
+    private boolean preferNext() {
+        if (old.produced > 0) {
+            boolean a = old.relieved(reference, retained.missingExact().size());
+            boolean b = next.relieved(reference, proposed.missingExact().size());
+            if (old.carry != next.carry) return old.carry < next.carry;
+            if (a != b) return b;
+            if (old.absent != next.absent) return old.absent > next.absent;
+            if (!growing && retained.missingExact().size() != proposed.missingExact().size())
+                return retained.missingExact().size() > proposed.missingExact().size();
+            if (higherDraw != lowerDraw) return lowerDraw;
+            if (smallerOpening != largerOpening) return smallerOpening;
+            if (old.absent == 0) {
+                if (old.share.smallerThan(next.share)) return false;
+                if (next.share.smallerThan(old.share)) return true;
+            }
+            // Prefer an upstream source over buying its downstream
+            // conversion. Equal-rank carriers have no exchange rate.
+            if (old.depth > 0 && next.depth > 0 && old.depth != next.depth) return old.depth > next.depth;
+        }
+        return !less && !more && proposed.recipes().size() < retained.recipes().size();
     }
 
     GraphPlan<K> result() { return result; }

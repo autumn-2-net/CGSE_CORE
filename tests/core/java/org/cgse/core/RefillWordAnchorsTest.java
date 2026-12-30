@@ -69,7 +69,7 @@ public final class RefillWordAnchorsTest {
                     Map.of(i == 15 ? "raw" : "f" + (i + 1), 1L), Map.of(i == 0 ? "feed" : "f" + i, 1L)));
             var b = budget(100_000);
             try (var work = new CountPayments<>(new GraphCompiler<>(recipes), f.plan, f.stock, Set.of(), Set.of(), true, false, b)) {
-                while (!work.step()) {}
+                while (!OpeningLifecycle.fundedTurn(work, b)) {}
                 var result = work.result(); RefillWordPruningTest.literalVerify(result, f.stock, Set.of());
                 var expected = new LinkedHashMap<String, BigInteger>(); expected.put("A", BigInteger.valueOf(3));
                 if (f.needed > f.stock.get("feed")) expected.put("raw", BigInteger.valueOf(f.needed - f.stock.get("feed")));

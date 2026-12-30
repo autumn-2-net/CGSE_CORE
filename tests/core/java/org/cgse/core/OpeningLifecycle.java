@@ -10,6 +10,24 @@ import java.util.concurrent.atomic.*;
 /** Interrupt real continuations at their public yield boundaries.
  * Neither the inventory oracle nor the failure injector knows internal search phases. */
 final class OpeningLifecycle {
+    // Manual callers own the same limit boundary as graph planning.
+    // At actual exhaustion require the paid word to be present already.
+    // No memory, deadline, cancellation or local exception is swallowed.
+    static boolean fundedTurn(CountPayments<String> payments, PlanningBudget budget) {
+        try {
+            return payments.step();
+        } catch (PlanningBudget.Exhausted stop) {
+            if (stop.limit() != PlanningBudget.Limit.SEARCH_LIMIT || !budget.workRejected()) throw stop;
+            var result = Objects.requireNonNull(payments.result(), "no paid result at the global limit");
+            if (!result.feasible() && !PlanRetention.preview(result)) throw stop;
+            for (var paid : options(result)) {
+                if (!paid.feasible() && !PlanRetention.preview(paid)) throw stop;
+                PlanVerifier.verify(paid.feasible() ? paid : paid.fundedForVerification());
+            }
+            return true;
+        }
+    }
+
     private enum Stop { WORK, TIME, MEMORY, CANCEL }
 
     static void rejectStale(List<GraphRecipe<String>> recipes, GraphPlan<String> invalid, Map<String, Long> stock) {

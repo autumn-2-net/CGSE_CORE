@@ -118,8 +118,11 @@ public final class RefillOpeningTest {
                     return -1;
                 }
                 boolean done;
-                try { done = other != null && (step & 1) != 0 ? other.submit(search::step).get() : search.step(); }
-                catch (PlanningBudget.Exhausted exhausted) {
+                try {
+                    done = other != null && (step & 1) != 0
+                            ? other.submit(() -> OpeningLifecycle.fundedTurn(search, budget)).get()
+                            : OpeningLifecycle.fundedTurn(search, budget);
+                } catch (PlanningBudget.Exhausted exhausted) {
                     if (exhausted.limit() != PlanningBudget.Limit.MEMORY_LIMIT || limit != 1 << 12) throw exhausted;
                     break;
                 }

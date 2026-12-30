@@ -149,7 +149,10 @@ final class CountPayments<K> implements AutoCloseable {
             }
             if (book.complete()) return finish(book.result());
             if (book.busy()) { book.step(); return false; }
-            if (initial && order != null && !ranked && !(ranked = order.step())) return false;
+            if (initial && order != null && !ranked) {
+                if (!(ranked = order.step())) return false;
+                book.ranked(order);
+            }
             if (awaiting != null) {
                 var origin = awaiting;
                 var checked = book.receipt();
@@ -231,6 +234,7 @@ final class CountPayments<K> implements AutoCloseable {
             initialResult = prefix.result();
             order = prefix.order();
             ranked = order != null;
+            book.ranked(order);
             if (initialResult != null && (initialResult != request || !prefix.terminalOriginal())) {
                 boolean trusted = prefix.summary() != null && (prefix.goalConstruction() || unchanged);
                 book.offer(initialResult, trusted);

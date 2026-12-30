@@ -27,7 +27,8 @@ public final class MissingMaterialExpansionTest {
     static GraphPlan<String> expand(List<GraphRecipe<String>> recipes, GraphPlan<String> plan, Map<String, Long> stock) {
         var b = budget(4_000_000); GraphPlan<String> result;
         try (var expansion = new CountPayments<>(new GraphCompiler<>(recipes), plan, stock, Set.of(), Set.of(), true, false, b)) {
-            while (!expansion.step()) {} result = expansion.result();
+            while (!OpeningLifecycle.fundedTurn(expansion, b)) {}
+            result = expansion.result();
         }
         check(b.reservedBytes() == 0, "refill workspace leaked"); verify(result, stock); return result;
     }

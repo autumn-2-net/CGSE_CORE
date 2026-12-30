@@ -16,10 +16,8 @@ final class PaymentBook<K> implements AutoCloseable, PlanningBudget.Reclaimable 
     private final GraphPlan<K> request;
     private final PlanningBudget budget;
     private final RefillWitnessCheck<K> check;
-    private final Map<K, Long> stock;
-    private final Predicate<K> produces;
+    private final RefillPreviewSelection.Reference<K> reference;
     private final boolean force;
-    private final GraphCompiler<K> catalog;
     private final ReceiptOptions.Storage storage;
     private GraphPlan<K> current, accepted, candidate, bundle, receipt;
     private RefillPreviewSelection<K> ranking;
@@ -32,10 +30,8 @@ final class PaymentBook<K> implements AutoCloseable, PlanningBudget.Reclaimable 
                 Set<K> external, Map<K, Long> mandatory, Set<String> excluded,
                 boolean force, Predicate<K> produces, PlanningBudget budget) {
         this.request = request;
-        this.stock = stock;
-        this.produces = produces;
+        reference = new RefillPreviewSelection.Reference<>(compiler, produces, stock, request.missingExact(), budget);
         this.force = force;
-        this.catalog = compiler;
         this.budget = budget;
         storage = new ReceiptOptions.Storage(budget);
         check = new RefillWitnessCheck<>(compiler, stock, external, mandatory, excluded, force, budget);
@@ -97,6 +93,7 @@ final class PaymentBook<K> implements AutoCloseable, PlanningBudget.Reclaimable 
     void borrow(AllocationSearch.Candidate<K> assembly) {
         if (candidate != null && candidate == assembly.plan) check.fromAssembly(assembly);
     }
+    void ranked(RefillProducerOrder<K> order) { reference.ranked(order); }
     GraphPlan<K> receipt() { return receipt; }
     boolean complete() { return current != null && current.feasible(); }
     GraphPlan<K> result() { return accepted != null ? accepted : current; }
@@ -127,13 +124,12 @@ final class PaymentBook<K> implements AutoCloseable, PlanningBudget.Reclaimable 
             return;
         }
         boolean promote = price != null && price.improvesMissing();
-        accepted = price != null ? price.provisional(current, candidate, promote, budget) :
-                promote ? RefillPublication.interrupted(candidate, current, budget)
-                        : RefillPublication.interrupted(current, candidate, budget);
+        accepted = price != null ? price.provisional(current, candidate, promote, budget)
+                : RefillPublication.interrupted(current, candidate, budget);
         // Equal bills can still differ in their productive support. Only
         // strict dominance makes a comparison of representatives redundant.
         if (!promote && (price == null || price.leftBetter() == price.rightBetter())) {
-            ranking = new RefillPreviewSelection<>(current, candidate, budget, produces, stock, catalog);
+            ranking = new RefillPreviewSelection<>(current, candidate, budget, reference);
         } else sweep(promote);
     }
 
