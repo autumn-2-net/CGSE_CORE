@@ -98,7 +98,8 @@ final class BalanceTrial<K> implements AutoCloseable {
     // A paused order may be interleaved with a different count proposal.
     // Keep the global ledger shared and charge this scan only its own steps.
     private CountReverseSchedule<K> reverse;
-    private CountPairedDemand<K> paired;
+    private CountPairedDemand<K> paired, probe;
+    private boolean probed, suspendedFlow;
 
     private void assemble(PlanStep word) {
         assembly = new AllocationSearch.Candidate<>(word, recipes, target, amount,
@@ -119,13 +120,21 @@ final class BalanceTrial<K> implements AutoCloseable {
         var expected = paired == null ? flow.gaps() : paired.gaps();
         if (physicalStock != null) {
             if (expected.isEmpty()) proposal = plan;
-            return true;
+            if (!suspendedFlow) return true;
+        } else if (plan != null && (repricing || plan.missingExact().equals(expected))) {
+            // A proposed bill can have a different stock opening. Compare
+            // the replayed word at the caller's receipt boundary.
+            proposal = plan;
         }
-        // The local coordinate descent is only a proposal. Even a nominally
-        // equal bill can have a different stock opening. Compare the actual
-        // replayed word at the caller's receipt boundary.
-        if (plan != null && (repricing || plan.missingExact().equals(expected))) proposal = plan;
-        return proposal != null || paired != null || settling || finishOrder();
+        if (proposal != null || settling) return true;
+        if (!suspendedFlow) return paired != null || finishOrder();
+        assembly.close();
+        assembly = null;
+        paired.close();
+        paired = null;
+        suspendedFlow = false;
+        recipes.clear();
+        return false;
     }
 
     boolean step() {
@@ -189,11 +198,33 @@ final class BalanceTrial<K> implements AutoCloseable {
             return false;
         }
         if (values == null) {
-            if (!flow.step()) return false;
+            if (!flow.step()) {
+                // A stalled stock relaxation has already built the physical
+                // rows. Advance one suffix cursor on each yield, keeping the
+                // dictionary live. Only a complete proposal can displace it.
+                if (!probed && !repricing && flow.preferCounts()) {
+                    probe = flow.paired();
+                    probed = probe != null;
+                }
+                if (probe != null && probe.step()) {
+                    var completed = probe;
+                    probe = null;
+                    if (completed.witness() == null) completed.close();
+                    else {
+                        paired = completed;
+                        suspendedFlow = true;
+                        paired.bindings(recipes);
+                        assemble(paired.witness());
+                    }
+                }
+                return false;
+            }
             if (!flow.success()) {
-                paired = flow.paired();
+                paired = probed ? probe : flow.paired();
+                probe = null;
                 return paired == null;
             }
+            if (probe != null) { probe.close(); probe = null; }
             int size = flow.active().size();
             if (!reserve(512L + 192L * size)) return true;
             values = new BigInteger[size];
@@ -251,6 +282,7 @@ final class BalanceTrial<K> implements AutoCloseable {
 
     @Override public void close() {
         if (packetReplay != null) packetReplay.close();
+        if (probe != null) probe.close();
         if (paired != null) paired.close();
         if (reverse != null) reverse.close();
         if (assembly != null) assembly.close();

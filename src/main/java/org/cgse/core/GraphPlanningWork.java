@@ -82,6 +82,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
     private PlanVerification<K> verifying;
     private PlanningBudget.CandidateObservation candidateObservation;
     private boolean validationPending;
+    private String beforeValidation;
     private CatalystWaves<K> waves;
     private PlanningBudget.CandidateOrigin candidateOrigin = PlanningBudget.CandidateOrigin.SOURCE_GRAPH;
     private ForceCraftProof<K> productionProof;
@@ -500,14 +501,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
                 phase = 4;
                 return false;
             }
-            boolean retained = validationPending && candidate != null && candidate.feasible() &&
-                    productionApproved(candidate) && PlanRetention.sameWitness(candidate, latest().plan());
-            finishObservation(retained ? PlanningBudget.CandidateOutcome.ACCEPTED :
-                    PlanningBudget.CandidateOutcome.INCONCLUSIVE);
             result = limited(limit);
-            // The stop reason stays on the request. Failure detail describes
-            // failure to deliver, not a failed optional summary of a winner.
-            if (retained && result.feasible()) budget.failureDetail(failureBeforeStep);
         } catch (ArithmeticException overflow) {
             finishObservation(PlanningBudget.CandidateOutcome.INCONCLUSIVE);
             budget.failureDetail("arithmetic: " + overflow + " at " + (overflow.getStackTrace().length == 0 ? "unknown" : overflow.getStackTrace()[0]));
@@ -723,7 +717,9 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         choices = pending.removeFirst();
         queued.remove(choices);
         if (!seen.add(choices)) return false;
-        if (seen.size() == 1 && !sourceScoutTried &&
+        // Requeuing the first selection can empty seen while the shared
+        // coproduct scan still owns its position and scratch space.
+        if (seen.size() == 1 && !sourceScoutTried && initialSources == null &&
                 compiler.producers(target).size() > 1)
             initialSources = new InitialSources();
         // Source explanations were checked with all unmentioned
@@ -2714,6 +2710,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         candidateOrigin = origin;
         if (validationPending) throw new IllegalStateException("Previous candidate has no validation outcome");
         validationPending = true;
+        beforeValidation = budget.failureDetail();
         // A recursively manufactured seed is not the requested final witness.
         candidateObservation = budget.observeCandidate(origin);
         budget.note("candidate", "proposed; origin=" + origin);
@@ -3413,7 +3410,15 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         if (!registeredSearch.get()) throw new IllegalStateException("Closed graph planning work");
         budget.checkCancellation();
         stoppedBy = limit.limit();
-        return interrupted(GraphPlan.Result.valueOf(limit.limit().name()));
+        // A limit can arrive at slice entry or in a competing task before
+        // driveSearch resumes. Settle the paid observation at the common exit.
+        boolean retained = validationPending && candidate != null && candidate.feasible() &&
+                productionApproved(candidate) && PlanRetention.sameWitness(candidate, latest().plan());
+        if (validationPending) finishObservation(retained ? PlanningBudget.CandidateOutcome.ACCEPTED :
+                PlanningBudget.CandidateOutcome.INCONCLUSIVE);
+        var answer = interrupted(GraphPlan.Result.valueOf(limit.limit().name()));
+        if (retained && answer.feasible()) budget.failureDetail(beforeValidation);
+        return answer;
     }
 
     private GraphPlan<K> approvedPrefix(GraphPlan<K> plan) {

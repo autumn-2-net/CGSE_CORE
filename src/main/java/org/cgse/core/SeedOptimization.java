@@ -208,8 +208,14 @@ final class SeedOptimization<K> implements AutoCloseable {
                         original.target(), original.amount(), force, budget);
                 combination = new int[0];
                 phase = 2;
-                if (covered && funding.pricesLaunch() && original.seeds().size() > mandatory.size() &&
-                        !original.seeds().containsKey(original.target()) && loans.containsKey(original.target()) &&
+                // A paid repeat may stop after the last delivery without
+                // returning optional working stock. This does not require
+                // financing an earlier launch with the requested output.
+                boolean tail = original.feasible() && !funding.hasTargetInput() &&
+                        original.steps() instanceof PlanStep.Repeat;
+                boolean rotation = funding.pricesLaunch() && !original.seeds().containsKey(original.target()) &&
+                        loans.containsKey(original.target());
+                if (covered && (tail || rotation) && original.seeds().size() > mandatory.size() &&
                         summary.delta(original.target()).signum() > 0) {
                     var trials = new SeedRotation<>(original, stock, external, budget)
                             .propose(summary, funding, mandatory, (long) discovered.size() + produced.size());
@@ -222,7 +228,7 @@ final class SeedOptimization<K> implements AutoCloseable {
                         }
                         proposing = true;
                         nextProposal = trials.reduced() == null ? null : trials.shifted();
-                        inspect(nextProposal == null ? trials.shifted() : trials.reduced());
+                        inspect(trials.reduced() == null ? trials.shifted() : trials.reduced());
                     }
                 }
             }

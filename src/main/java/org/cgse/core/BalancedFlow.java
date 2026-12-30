@@ -460,7 +460,11 @@ final class BalancedFlow<K> implements AutoCloseable {
             boolean proved = certificate.proved();
             certificate.close();
             certificate = null;
-            if (!proved) {
+            if (proved && inventoryPoint && !preview) {
+                // Retire only this proposal. No full-model proof is published.
+                tryPaired = false;
+                phase = Phase.DONE;
+            } else if (!proved) {
                 if (inventoryPoint) discardInventoryPoint();
                 else phase = Phase.DONE;
             }
@@ -1814,8 +1818,6 @@ final class BalancedFlow<K> implements AutoCloseable {
         if (repair != null) {
             if (gaps.isEmpty()) startRecovery();
             else phase = Phase.DONE;
-        } else if (inventoryPoint && !gaps.isEmpty() && !preview) {
-            discardInventoryPoint();
         } else if (needsCertificate || inventoryPoint && !gaps.isEmpty()) {
             if (links != null && !preview && !gaps.isEmpty()) { phase = Phase.DONE; return; }
             debts = gaps.entrySet().iterator();
