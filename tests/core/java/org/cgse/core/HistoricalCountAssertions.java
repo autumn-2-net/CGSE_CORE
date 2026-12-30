@@ -4,12 +4,48 @@ package org.cgse.core;
 
 import java.math.BigInteger;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.UnaryOperator;
 
 /** Dependency-free exact witness check used by migrated historical probes. */
 final class HistoricalCountAssertions {
+    static ExactLinearProgram.Constraint row(long upper, long... terms) {
+        var sparse = new LinkedHashMap<Integer, BigInteger>();
+        for (int i = 0; i < terms.length; i++)
+            if (terms[i] != 0) sparse.put(i, BigInteger.valueOf(terms[i]));
+        return new ExactLinearProgram.Constraint(sparse, BigInteger.valueOf(upper));
+    }
+
+    /** Exhaust the small signed boxes used by the original jump and portfolio probes. */
+    static boolean possible(List<ExactLinearProgram.Constraint> rows, BigInteger[] low, BigInteger[] high) {
+        for (int i = 0; i < low.length; i++) {
+            if (high[i] == null) throw new IllegalArgumentException("Requires finite bounds");
+            if (low[i].compareTo(high[i]) > 0) return false;
+        }
+        var point = low.clone();
+        while (true) {
+            if (satisfies(rows, point)) return true;
+            int i = 0;
+            while (i < point.length && point[i].equals(high[i])) {
+                point[i] = low[i];
+                i++;
+            }
+            if (i == point.length) return false;
+            point[i] = point[i].add(BigInteger.ONE);
+        }
+    }
+
+    private static boolean satisfies(List<ExactLinearProgram.Constraint> rows, BigInteger[] point) {
+        for (var row : rows) {
+            BigInteger activity = BigInteger.ZERO;
+            for (var term : row.terms().entrySet()) activity = activity.add(term.getValue().multiply(point[term.getKey()]));
+            if (activity.compareTo(row.upper()) > 0) return false;
+        }
+        return true;
+    }
+
     /** Check any published point. The calling test owns its UNKNOWN policy. */
     static BigInteger[] result(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower, BigInteger[] upper,
                                BigInteger[] point, boolean infeasible) {
@@ -70,10 +106,6 @@ final class HistoricalCountAssertions {
             if (point[i] == null || point[i].compareTo(lower[i]) < 0 || upper[i] != null && point[i].compareTo(upper[i]) > 0)
                 throw new AssertionError("Count outside original domain: " + i);
         }
-        for (var row : rows) {
-            BigInteger activity = BigInteger.ZERO;
-            for (var term : row.terms().entrySet()) activity = activity.add(term.getValue().multiply(point[term.getKey()]));
-            if (activity.compareTo(row.upper()) > 0) throw new AssertionError("Violated original row");
-        }
+        if (!satisfies(rows, point)) throw new AssertionError("Violated original row");
     }
 }

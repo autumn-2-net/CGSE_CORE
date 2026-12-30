@@ -16,14 +16,7 @@ public final class JumpTrajectoryProbe {
     static PlanningBudget budget() {
         return new PlanningBudget(0, 50_000_000, 64L << 20, () -> false, System::nanoTime);
     }
-    static void same(Object a, Object b) throws Exception {
-        for (String key : List.of("values", "residual", "scores", "weights", "jumps", "dirty", "violated", "moves",
-                     "bumps", "pairs", "first", "nextTerm", "partner", "last", "initialized", "work"))
-            check(Objects.deepEquals(JumpGainProbe.field(a, key), JumpGainProbe.field(b, key)),
-                    "trajectory differs " + key + " sample=" + compared);
-        compared++;
-    }
-    public static void main(String[] args) throws Exception {
+    public static void main(String[] args) {
         Random random = new Random(673684325);
         for (int t = 0; t < 60; t++) {
             int n = 3 + random.nextInt(12);
@@ -59,33 +52,38 @@ public final class JumpTrajectoryProbe {
     }
 
     private static void compare(List<ExactLinearProgram.Constraint> rows,
-            BigInteger[] lo, BigInteger[] hi) throws Exception {
+            BigInteger[] lo, BigInteger[] hi) {
         var first = budget();
         var second = budget();
         var third = budget();
         long external = 0;
-        try (var a = new CountJump(rows, lo, hi, first, null);
-                var b = new CountJump(rows, lo, hi, second, null);
-                var c = new CountJump(rows, lo, hi, third, null)) {
+        var baseline = new CountJumpActivity(rows, lo, hi, first, null);
+        var repeat = new CountJumpActivity(rows, lo, hi, second, null);
+        var pressured = new CountJumpActivity(rows, lo, hi, third, null);
+        try (var a = new CountJump(baseline); var b = new CountJump(repeat); var c = new CountJump(pressured)) {
             // Withhold optional cache space while the rows are indexed.
             // The final row also installs the frontier, so release before
             // processing it. Later optional algorithms retain equal memory.
             external = third.availableBytes();
             third.reserve(external);
             for (int k = 0; k < 1000; k++) {
-                if (k == rows.size() - 1) {
+                if (external != 0 && pressured.neighbors.size() == rows.size() - 1) {
                     third.release(external);
                     external = 0;
                 }
                 boolean doneA = a.step(), doneB = b.step(), doneC = c.step();
                 check(doneA == doneB && doneA == doneC, "completion changed");
                 // Compare independent launches with and without optional workspace, including charged work.
-                same(a, b);
-                same(a, c);
+                CountJumpChecks.sameState(baseline, repeat);
+                CountJumpChecks.sameState(baseline, pressured);
+                check(a.progress() == b.progress() && a.progress() == c.progress(), "Progress changed");
+                check(a.paused() == b.paused() && a.paused() == c.paused(), "Suspension changed");
+                check(first.searchTicks() == second.searchTicks() && first.searchTicks() == third.searchTicks(),
+                        "Optional memory changed billed search work");
+                compared += 2;
                 check(Arrays.equals(a.counts(), b.counts()) && Arrays.equals(a.counts(), c.counts()),
                         "witness changed");
-                if (a.counts() != null)
-                    check(JumpGainProbe.holds(rows, a.counts()), "invalid witness");
+                if (a.counts() != null) HistoricalCountAssertions.verify(rows, lo, hi, a.counts());
                 if (doneA) {
                     if (!a.paused())
                         break;
