@@ -209,7 +209,8 @@ final class ProgramPortfolio<K> implements AutoCloseable {
                 case TRIM -> new PlanFlowPruning<>(root, recipes, budget);
                 case FACTOR -> new PlanFactor(root, budget);
                 case ORDER -> new PlanSourceCycles<>(root, recipes, budget, parent.target(), parent.amount(),
-                        parent.seeds(), parent.preserveSeeds(), parent.knownPatternTimes());
+                        parent.seeds(), parent.preserveSeeds(), parent.knownPatternTimes(),
+                        parent.feasible() ? size : Long.MAX_VALUE);
             };
             ticket = queue.add(move, Math.max(PlanningBudget.WORK_SCALE, size), 0);
         }

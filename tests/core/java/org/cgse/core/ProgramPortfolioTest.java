@@ -157,7 +157,47 @@ public final class ProgramPortfolioTest {
         }
     }
 
+    // A chain of carry operations has exponentially many firings but a
+    // short recursive word. A paid plan must stay cheap when offered to
+    // a size-only improvement, including with a different recipe order.
+    private static void sharedOrder(int width, boolean reverse) {
+        var rules = new ArrayList<GraphRecipe<String>>();
+        var stock = new LinkedHashMap<String, Long>();
+        stock.put("fuel", (1L << width) - 1);
+        var finish = new ArrayList<GraphRecipe.Slot<String>>();
+        for (int bit = 0; bit < width; bit++) {
+            var inputs = new ArrayList<GraphRecipe.Slot<String>>();
+            var outputs = new LinkedHashMap<String, Long>();
+            for (int lower = 0; lower < bit; lower++) {
+                inputs.add(new GraphRecipe.Slot<>("set" + lower, 1));
+                outputs.put("clear" + lower, 1L);
+            }
+            stock.put("clear" + bit, 1L);
+            inputs.add(new GraphRecipe.Slot<>("clear" + bit, 1));
+            inputs.add(new GraphRecipe.Slot<>("fuel", 1));
+            outputs.put("set" + bit, 1L);
+            finish.add(new GraphRecipe.Slot<>("set" + bit, 1));
+            rules.add(new GraphRecipe<>("bit" + bit, "bit" + bit, inputs, outputs));
+        }
+        rules.add(new GraphRecipe<>("finish", "finish", finish, Map.of("product", 1L)));
+        if (reverse) Collections.reverse(rules);
+        long work = 1_500_000;
+        var budget = new PlanningBudget(0, work, () -> false);
+        var plan = new GraphPlanner<>(new GraphCompiler<>(rules)).plan("product", 1, stock, false, true, budget);
+        if (!plan.feasible() || !plan.missingExact().isEmpty() || budget.reservedBytes() != 0)
+            throw new AssertionError("Lost carry plan or retained workspace");
+        PlanVerifier.verify(plan);
+        PlanVerifier.verifyRuntimeInventory(plan);
+        for (int bit = 0; bit < width; bit++)
+            if (!java.math.BigInteger.ONE.shiftLeft(width - bit - 1).equals(plan.patternTimesExact().get("bit" + bit)))
+                throw new AssertionError("Incorrect carry count at bit " + bit);
+        if (budget.searchWork() >= work)
+            throw new AssertionError("Materialized recursive order at width " + width + ", cost " + budget.searchWork());
+    }
+
     public static void main(String[] args) throws Exception {
+        sharedOrder(15, false);
+        sharedOrder(23, true);
         var serial = waves(1);
         var parallel = waves(2);
         var wide = waves(3);

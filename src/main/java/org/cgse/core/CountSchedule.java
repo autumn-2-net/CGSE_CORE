@@ -129,6 +129,7 @@ final class CountSchedule<K> implements AutoCloseable {
     /** Completed physical scans, for an owning portfolio to interleave another
      * positive candidate without disposing this schedule's continuation. */
     int completedPasses() { return passes; }
+    int emittedParts() { return program.size(); }
     boolean reconsiderOrder() { return attempt > 0 || stalledOrder; }
 
     CountSchedule(CountScheduleInput<K> model, BigInteger[] counts, PlanningBudget budget) {

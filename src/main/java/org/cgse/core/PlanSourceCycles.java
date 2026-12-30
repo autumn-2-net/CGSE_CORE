@@ -17,6 +17,7 @@ final class PlanSourceCycles<K> extends PlanTransform {
     private final long amount;
     private final Map<K, Long> seeds;
     private final boolean preserve;
+    private final long sizeToBeat;
     private final List<GraphRecipe<K>> used = new ArrayList<>(), sources = new ArrayList<>();
     private final Set<String> lifted = new HashSet<>();
     private final Map<K, Long> initial = new LinkedHashMap<>(), maximum = new HashMap<>();
@@ -42,7 +43,8 @@ final class PlanSourceCycles<K> extends PlanTransform {
     private Stage stage = Stage.COUNT;
 
     PlanSourceCycles(PlanStep word, Map<String, GraphRecipe<K>> recipes, PlanningBudget budget,
-                     K target, long amount, Map<K, Long> seeds, boolean preserve, Map<String, BigInteger> counts) {
+                     K target, long amount, Map<K, Long> seeds, boolean preserve,
+                     Map<String, BigInteger> counts, long sizeToBeat) {
         super(word, budget);
         this.recipes = recipes;
         this.target = target;
@@ -50,6 +52,7 @@ final class PlanSourceCycles<K> extends PlanTransform {
         this.seeds = seeds;
         this.preserve = preserve;
         this.counts = counts;
+        this.sizeToBeat = sizeToBeat;
     }
 
     @Override PlanStep advance() {
@@ -167,6 +170,11 @@ final class PlanSourceCycles<K> extends PlanTransform {
                 }
             }
             case PERIOD -> {
+                // Repeats only append to this attempt. Once the prefix
+                // cannot beat a funded program, retire this optional
+                // reorder, including its retries. This is not a bound on
+                // other orders, counts or the cost of a refill.
+                if (schedule.emittedParts() >= sizeToBeat) return original;
                 if (!schedule.step()) return null;
                 prefix = schedule.witness();
                 if (prefix == null) return original;

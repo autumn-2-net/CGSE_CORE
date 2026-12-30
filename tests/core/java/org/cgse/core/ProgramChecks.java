@@ -28,7 +28,7 @@ final class ProgramChecks {
 
     static <K> PlanStep sources(PlanStep word, java.util.Map<String, GraphRecipe<K>> recipes, PlanningBudget budget,
                                 K target, long amount, java.util.Map<K, Long> seeds, boolean preserve) {
-        return run(new PlanSourceCycles<>(word, recipes, budget, target, amount, seeds, preserve, null));
+        return run(new PlanSourceCycles<>(word, recipes, budget, target, amount, seeds, preserve, null, Long.MAX_VALUE));
     }
 
     /** Small fixtures only. Test the observable suffix dispatches, regardless of program nesting. */
