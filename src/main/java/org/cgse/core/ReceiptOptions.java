@@ -64,7 +64,9 @@ final class ReceiptOptions<K> extends AbstractList<GraphPlan<K>> implements Rand
         uniformTotal = indexed == null ? null : indexed.positiveTotal();
         uniformKeys = uniformTotal == null ? -1 : indexed.size();
         amountBits = indexed == null ? 0 : indexed.amountBit();
-        supportBits = indexed == null ? 0 : indexed.supportBit();
+        // Put unindexed records in a single collision bucket too.
+        // Every leaf then has exactly one bit for pressure sampling.
+        supportBits = indexed == null ? 1 : indexed.supportBit();
         tie = sample = ReceiptAmounts.sample(option.missingExact()) ^ Long.rotateLeft(ReceiptAmounts.sample(option.initialExact()), 31);
         exposure = Exposure.ORIGINAL;
     }
@@ -324,12 +326,39 @@ final class ReceiptOptions<K> extends AbstractList<GraphPlan<K>> implements Rand
     // Only an actual allocation shortfall enters here. Group fingerprints
     // influence which optional records survive pressure, never comparison
     // or proof. Collisions may reduce diversity, so report every eviction.
+    // Rank leaves, not entire ranges. The largest member of a range
+    // can be its only rare one. Letting that entry nominate a sibling
+    // would make AVL shape and discovery order bias eviction.
+    private static final class Removal {
+        int index = -1;
+        long bytes, tie;
+    }
+
+    // Descend in descending (bytes, sample) order with subtree maxima.
+    // Every promising subtree we must revisit instead of accepting its
+    // maximum contains a protected singleton. There are at most Long.SIZE
+    // such leaves. This bounds the walk even for a very large archive.
+    private void choose(long need, long repeated, int start, Removal drop) {
+        if (largest < need || repeated != 0 && (supportBits & repeated) == 0 ||
+                largest < drop.bytes || largest == drop.bytes && sample <= drop.tie) return;
+        if (value != null) {
+            drop.index = start;
+            drop.bytes = bytes;
+            drop.tie = sample;
+        } else if (left.larger(right)) {
+            left.choose(need, repeated, start, drop);
+            right.choose(need, repeated, start + left.count, drop);
+        } else {
+            right.choose(need, repeated, start + left.count, drop);
+            left.choose(need, repeated, start, drop);
+        }
+    }
+
     private ReceiptOptions<K> shed(long need, long repeated) {
-        if (value != null) return empty();
-        boolean a = left.largest >= need && (left.supportBits & repeated) != 0;
-        boolean b = right.largest >= need && (right.supportBits & repeated) != 0;
-        boolean dropLeft = a != b ? a : left.larger(right);
-        return dropLeft ? first().shed(need, repeated).concat(last()) : first().concat(last().shed(need, repeated));
+        var drop = new Removal();
+        choose(need, repeated, 0, drop);
+        if (drop.index < 0) choose(need, 0, 0, drop);
+        return range(0, drop.index).concat(range(drop.index + 1, count));
     }
 
     private boolean prefer(ReceiptOptions<K> other, long room, long rare) {

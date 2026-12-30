@@ -162,6 +162,19 @@ public final class RefillAllocationFamilyTest {
             var small = request(8, binary, 1, 0, 1_000_000, 512L << 10, capture, true);
             check(all.containsAll(small) && small.size() > binary.length, "memory coverage");
         }
+        // Even if the exponential family cannot fit, no independent
+        // purchase should disappear from every representative here.
+        var ten = oracle(10, binary, 1);
+        for (int k = 0; k < 4; k++) {
+            var p = solve(10, binary, 1, k, 1_000_000, 1L << 20, true);
+            var survivors = replay(p);
+            var support = new HashSet<String>();
+            for (var bill : survivors) support.addAll(bill.keySet());
+            check(ten.containsAll(survivors) && survivors.contains(p.missing()), "invalid representative");
+            check(p.alternativesLimited() && survivors.size() < ten.size(), "unchecked eviction");
+            for (int i = 0; i < 10; i++)
+                check(support.contains(raw(i, 0)) && support.contains(raw(i, 1)), "lost arm " + i + " order " + k);
+        }
         var pressure = solve(8, binary, 1, 0, 1_000_000, 512L << 10, true);
         var retained = replay(pressure);
         check(all.contains(pressure.missing()) && all.containsAll(retained) && pressure.alternativesLimited(),
