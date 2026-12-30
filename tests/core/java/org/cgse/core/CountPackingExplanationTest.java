@@ -13,7 +13,7 @@ public final class CountPackingExplanationTest {
     public static void main(String[] args) {
         for (int n : new int[] {64, 128, 512}) sharing(n);
         fixedCoordinates();
-        widePoolLimit();
+        widePoolPressure();
         System.out.println("Packing explanations: exact original rows, wide propagation, proof replay, changed stock, invalid prices and bounded sharing passed");
     }
 
@@ -102,7 +102,7 @@ public final class CountPackingExplanationTest {
         check(budget.reservedBytes() == 0, "Fixed-coordinate workspace leaked");
     }
 
-    private static void widePoolLimit() {
+    private static void widePoolPressure() {
         var budget = budget(() -> false); int n = 128;
         var low = new BigInteger[n]; var high = new BigInteger[n];
         Arrays.fill(low, BigInteger.ZERO); Arrays.fill(high, BigInteger.ONE);
@@ -117,11 +117,42 @@ public final class CountPackingExplanationTest {
         var view = new CountModelViews.View("wide-limit", rows, low, high,
                 new CountModelViews.Shape(n, (long) n * rows.size(), 8, 8), null,
                 CountModelViews.Semantics.EQUIVALENT, null);
+        var forged = new CountLpLearning.Cut(row(cuts.get(0).row().terms(), 99), cuts.get(0).parents(), BigInteger.ONE);
+        verifyInvalid(view, forged);
+        for (var cut : cuts) verify(view, cut);
+
+        // Measure a complete first receipt, including its proof workspace.
+        // Every row has the same support and integer lengths.
         try (var pool = CountViewCuts.create(budget, view)) {
-            pool.publish(view, cuts, 0, new Object());
-            check(pool.version() == 4, "Wide facts did not obey their own cap");
-            var forged = new CountLpLearning.Cut(row(cuts.get(0).row().terms(), 99), cuts.get(0).parents(), BigInteger.ONE);
-            verifyInvalid(view, forged);
+            pool.publish(view, cuts.subList(0, 1), 0, new Object());
+            check(pool.version() == 1, "Lost the first certified row");
+        }
+        check(budget.reservedBytes() == 0, "First receipt leaked");
+        long one = budget.peakBytes();
+        try (var pool = CountViewCuts.create(budget, view)) {
+            var cursor = new CountFactCursor();
+            Object writer = new Object();
+            long held = budget.availableBytes() + budget.reservedBytes() - one;
+            check(held > 0 && budget.tryReserve(held), "Could not isolate one receipt");
+            try {
+                pool.publish(view, cuts, cursor, writer);
+                check(cursor.waiting() && cursor.next == 1 && pool.version() == 1,
+                        "Pressure lost a receipt or retired the pending row");
+                long ticks = budget.threadTicks();
+                pool.publish(view, cuts, cursor, writer);
+                check(cursor.waiting() && cursor.next == 1 && budget.threadTicks() == ticks,
+                        "Waiting writer repeated paid work");
+            } finally {
+                budget.release(held);
+            }
+            pool.publish(view, cuts, cursor, writer);
+            check(!cursor.waiting() && cursor.next == cuts.size() && pool.version() == cuts.size(),
+                    "Spare space did not release all checked facts");
+            pool.publish(view, List.of(forged, cuts.get(0)), 0, writer);
+            var received = new LinkedHashSet<ExactLinearProgram.Constraint>();
+            int delivered = pool.transfer(view, 0, new Object(), received::add);
+            check(delivered == rows.size() && pool.version() == rows.size() && received.equals(new HashSet<>(rows)),
+                    "Corrupt, duplicate or missing wide fact");
         }
         check(budget.reservedBytes() == 0, "Bounded pool leaked");
     }
