@@ -2700,6 +2700,14 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         discardQuantityAnalysis();
         if (allocating != null) allocating.discard();
         allocating = null;
+        // Another frontier may settle the inventory question while this
+        // request is already pricing a bill. Keep its cursor, archive and
+        // workspace. New paid options use the existing approval gate.
+        if (missingExpansion != null) {
+            inheritApproval();
+            phase = 21;
+            return;
+        }
         if (!missingPreview) {
             budget.note("missing_preview", "omitted_by_view_owner; local_proof_retained");
             // The owner interprets this local result. Do not publish a global
