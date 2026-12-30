@@ -600,7 +600,7 @@
       "original_path": "probes/java/solver-expansion-20261003/ForceProofReviewProbe-df3b87f283fa/ForceProofReviewProbe.java",
       "replacement": "probes/maintained/ForceProofReviewProbe.java",
       "class": "org.cgse.core.ForceProofReviewProbe",
-      "migration": "Retain the original construct-time proof and also interrupt a multi-push in-flight proof with its original two recipes. Preserve the work and memory ladders.",
+      "migration": "Retain 800 independent bootstrap oracles, mandatory seed controls and resource checks. Drive the resumable ratio scan until the proof actually holds workspace before interrupting. Use the mandatory-seed constructor directly.",
       "source_artifact_sha256": "df3b87f283fa1a8963f98f4e6282228087ab5005e949f943e6a94fe2c4602882",
       "original_sha256_lf": "b836b60ec648f55de3149f2f8b1bfa5294f7061880704bd56604d336ba8a29e3",
       "isolated": true
@@ -1218,6 +1218,87 @@
       "migration": "Retain 1600 signed affine boxes, 1800 production models in the original draw order, malformed certificates, independent enumeration and 300 cancellations. Consolidate the four historical variants. Replay exact journal transfers and use a real owner turn before imports.",
       "source_artifact_sha256": "d9b1be51a2ef511d62355a7bdf454af510d21540f018401a302e9b6458b8b43a",
       "original_sha256_lf": "69f182d6425f7fa0e6ad88762a5c935be027a89ea4838e4a2e9552f19e9c13f6"
+    },
+    {
+      "id": "ScheduleReview-25b7c2c87daa",
+      "original_path": "probes/java/constraint-review-20260926/ScheduleReview-25b7c2c87daa/ScheduleReview.java",
+      "replacement": "probes/maintained/ScheduleReview.java",
+      "class": "org.cgse.core.ScheduleReview",
+      "isolated": true,
+      "provides_helper": true,
+      "migration": "Use the actual count schedule, without forcing a private attempt number. Keep all 600 independent exhaustive oracles, 16 cycles, shared catalyst and memory checks. Replay every firing and verify exact multiplicities.",
+      "source_artifact_sha256": "25b7c2c87daa04289fa9ff91975551e3e919cdd71385038aa1a002c7b9ca6724",
+      "original_sha256_lf": "6c111d3da8c98b46622fbba2d24ed456a1226605ade05e309e0843f89853bd92"
+    },
+    {
+      "id": "SupportReview-5e73a405ae68",
+      "original_path": "probes/java/count-order-review-20260926/SupportReview-5e73a405ae68/SupportReview.java",
+      "replacement": "probes/maintained/SupportReview.java",
+      "class": "org.cgse.core.SupportReview",
+      "isolated": true,
+      "migration": "Retain 600 support domains and primitive reachability after removing every cut exit. Replay witnesses through the maintained schedule helper. Require the reachable long-growth case to produce a checked repeated word and no false cut.",
+      "source_artifact_sha256": "5e73a405ae68c56b624093ab45f03d6b1369cf32a5fb47f6407069090c156a38",
+      "original_sha256_lf": "edf8eba32a058fc318bd7c016fd26b4df3e321d3e7b7f2bba7e3aa543ae7087a"
+    },
+    {
+      "id": "OrderAssemblyProbe-b000fd9c6ed1",
+      "original_path": "probes/java/new-stage-20261004/OrderAssemblyProbe-b000fd9c6ed1/OrderAssemblyProbe.java",
+      "replacement": "probes/maintained/OrderAssemblyProbe.java",
+      "class": "org.cgse.core.OrderAssemblyProbe",
+      "isolated": true,
+      "migration": "Retain both physical orders and four recovery/order controls. Reject an unreturned C seed, continue the same counts, independently verify gross turnover and final A before caching.",
+      "source_artifact_sha256": "b000fd9c6ed182b633bba0a53873c8013ae4fe19e68e3ca64c4cf176070767c8",
+      "original_sha256_lf": "9de569846ea2a8e3f80b4484aa179712ba6e7a1f74b382f9acdb364ab1d37811"
+    },
+    {
+      "id": "SourceFaceReview-3d10f2ad5722",
+      "original_path": "probes/java/web-review-20260927/SourceFaceReview-3d10f2ad5722/SourceFaceReview.java",
+      "replacement": "probes/maintained/SourceFaceReview.java",
+      "class": "org.cgse.core.SourceFaceReview",
+      "isolated": true,
+      "migration": "Drive the unified restricted-face cursor across the original 2000 cases. Algebra forces (0,2s), so loss of the valid upper face or publication of the lower face fails up to 160 bits.",
+      "source_artifact_sha256": "3d10f2ad57227fabdb7ac64dd0c3f3d00f40acdda895259445366c352a4ed4d4",
+      "original_sha256_lf": "5240edae596697c1054dcb6644315b99f853c4977b046bcf1aed1bdac07eea1d"
+    },
+    {
+      "id": "FuelAllocationReview-f729eedffb0b",
+      "original_path": "probes/java/recovery-review-20260927/FuelAllocationReview-f729eedffb0b/FuelAllocationReview.java",
+      "replacement": "probes/maintained/FuelAllocationReview.java",
+      "class": "org.cgse.core.FuelAllocationReview",
+      "isolated": true,
+      "migration": "The fixed-count fuel allocation is now resumable. Preserve 4000 exact oracle cases, priced-credit bound, physical inventory replay, seed and additional-source controls and reservation cleanup.",
+      "source_artifact_sha256": "f729eedffb0b0adf13e2f6544f913e74920676d799ad01b0f8b859555c1dcef3",
+      "original_sha256_lf": "0a4bd0079133fa203327ddf489e630c998ebfd474ee7f85d1ef1f0f4af6e9daa"
+    },
+    {
+      "id": "SourceRankingProbe-1e326465cf03",
+      "original_path": "probes/java/mixed-jei-fix-20261007/SourceRankingProbe-1e326465cf03/SourceRankingProbe.java",
+      "replacement": "probes/maintained/SourceRankingProbe.java",
+      "class": "org.cgse.core.SourceRankingProbe",
+      "isolated": true,
+      "migration": "Exercise the real assignment cursor and retried source ordinals against the 1000 archived random graphs, alternate stock, catalyst, cycle and 68k noise controls. Interrupt a separate 1024-work request and verify both canonical sources and the subsequent warm search.",
+      "source_artifact_sha256": "1e326465cf03b81cf093531d28fea41a266b4882f632a68b151f788f0292d2e2",
+      "original_sha256_lf": "8fdb658e1dad10321d2a9a2e532b483862a97db0b05227ba92fb98c1d0e55a84"
+    },
+    {
+      "id": "StockBoundaryAudit-031994bcda6d",
+      "original_path": "probes/java/mixed-jei-fix-20261007/StockBoundaryAudit-031994bcda6d/StockBoundaryAudit.java",
+      "replacement": "probes/maintained/StockBoundaryAudit.java",
+      "class": "org.cgse.core.StockBoundaryAudit",
+      "isolated": true,
+      "migration": "Use the same chain, stocked cuts, step guard and 16 MiB. With the old private round limit removed, require an independently verified full witness using the last source, not a partial result at 64.",
+      "source_artifact_sha256": "031994bcda6d320f1bc31824bc03fe6ac5f05b6a9a68b935119aaf57f9d5c5b1",
+      "original_sha256_lf": "d798cf93dc4572fda6279655e17d6868be346f468e80b7bcd7f5b819354e7af0"
+    },
+    {
+      "id": "ForkCopyAudit-cedc3b26c0ed",
+      "original_path": "probes/java/mixed-jei-fix-20261007/ForkCopyAudit-cedc3b26c0ed/ForkCopyAudit.java",
+      "replacement": "probes/maintained/ForkCopyAudit.java",
+      "class": "org.cgse.core.ForkCopyAudit",
+      "isolated": true,
+      "migration": "Generate two live physical repairs in lieu of synthetic private state. Vary 0..2049 unrelated stock keys, grouped alternative exclusions and independent close order. Assert constant transfer cost, no use of excluded sources, real cleanup and refusal under pressure, cancellation and 8 work.",
+      "source_artifact_sha256": "cedc3b26c0edce33b333e30bd1c4a77899e09d2ac23c7adb25804befc5a08f86",
+      "original_sha256_lf": "7446c793a82e7f6e56ba99b747d8ffd4959c05c8930ff38dc77c894ca97278ae"
     }
   ]
 }

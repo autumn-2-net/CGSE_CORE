@@ -45,30 +45,7 @@ public final class ForceProofReviewProbe {
     }
     static ForceCraftProof<String> proof(
             GraphPlan<String> p, PlanVerification<String> v, Map<String, Long> mandatory, PlanningBudget budget) {
-        // Retain compatibility while the root applies the independently reviewed mandatory-seed fix.
-        try {
-            var constructor = ForceCraftProof.class.getDeclaredConstructor(
-                    GraphPlan.class, PlanVerification.class, Map.class, PlanningBudget.class);
-            return (ForceCraftProof<String>) constructor.newInstance(p, v, mandatory, budget);
-        } catch (NoSuchMethodException old) {
-            try {
-                var constructor = ForceCraftProof.class.getDeclaredConstructor(
-                        GraphPlan.class, PlanVerification.class, PlanningBudget.class);
-                return (ForceCraftProof<String>) constructor.newInstance(p, v, budget);
-            } catch (ReflectiveOperationException failure) {
-                throw unbox(failure);
-            }
-        } catch (ReflectiveOperationException failure) {
-            throw unbox(failure);
-        }
-    }
-    static RuntimeException unbox(ReflectiveOperationException failure) {
-        var cause = failure.getCause();
-        if (cause instanceof RuntimeException runtime)
-            return runtime;
-        if (cause instanceof Error error)
-            throw error;
-        return new RuntimeException(failure);
+        return new ForceCraftProof<>(p, v, mandatory, budget);
     }
     static boolean run(GraphPlan<String> p, Map<String, Long> mandatory) {
         var budget = budget();
@@ -224,7 +201,7 @@ public final class ForceProofReviewProbe {
                 + " rejected-or-unresolved=" + rejected);
     }
     static void cleanup() {
-        // The original single output of three now proves the cap during construction.
+        // The original single output of three now proves the cap during the ratio scan.
         // Interrupt that scan, then exercise the same recipes with an unfinished proof.
         var p = original();
         cleanup(p, true);
@@ -263,6 +240,9 @@ public final class ForceProofReviewProbe {
                 Thread.currentThread().interrupt();
             try (var guard = proof(p, verified, Map.of(), budget)) {
                 if (!interruptConstruction) {
+                    // Allocation now happens during the ratio pass. Advance
+                    // until propagation owns workspace, then interrupt it.
+                    while (budget.reservedBytes() == 0 && !guard.step()) {}
                     ck(!guard.proved() && budget.reservedBytes() > 0, "missing in-flight proof workspace");
                     Thread.currentThread().interrupt();
                 }

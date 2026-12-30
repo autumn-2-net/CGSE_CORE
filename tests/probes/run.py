@@ -16,6 +16,7 @@ TESTS=BASE.parent
 def run(args,java,classes,output,execute,results,save):
     probes=json.loads((BASE/'manifest.json').read_text(encoding='utf-8'))['probes']
     migrated={}
+    maintained_helpers={}
     if not args.original_probes and not args.compile_only and not args.argument:
         for entry in json.loads((TESTS/'provenance/migrated-probes.json').read_text(encoding='utf-8'))['entries']:
             original=(TESTS/entry['original_path']).read_bytes().replace(b'\r\n',b'\n')
@@ -24,6 +25,10 @@ def run(args,java,classes,output,execute,results,save):
             if not (TESTS/entry['replacement']).is_file():
                 raise ValueError('Missing maintained probe: '+entry['id'])
             migrated[entry['id']]=entry
+            if entry.get('provides_helper'):
+                if not entry.get('isolated'):
+                    raise ValueError('A sourcepath helper needs an isolated implementation: '+entry['id'])
+                maintained_helpers[entry['id']]=entry['replacement']
     shard,shards=map(int,args.shard.split('/'))
     eligible=[p for p in probes if args.compile_only or args.include_historical or p.get('tier')=='standalone']
     if not args.classpath and not args.compile_only and not args.include_historical:
@@ -89,7 +94,10 @@ def run(args,java,classes,output,execute,results,save):
         target=helpers/Path(*package.split('.'))/(name+'.java')
         if probe['class'] not in seen_helpers:
             target.parent.mkdir(parents=True,exist_ok=True)
-            shutil.copyfile(TESTS/probe['path'],target)
+            # An isolated probe may also be the library used by other probes.
+            # Resolve that library even when running just a consumer by ID.
+            # Original/compile-only campaigns still use archived helpers.
+            shutil.copyfile(TESTS/maintained_helpers.get(probe['id'],probe['path']),target)
             seen_helpers.add(probe['class'])
     def compile_one(probe):
         directory=output/'probes'/probe['id']
@@ -115,15 +123,19 @@ def run(args,java,classes,output,execute,results,save):
             if not probe['main']:
                 results.append({'name':probe['id'],'status':'PASS','mode':'helper-compile'})
                 save();continue
+            if probe['id'] in isolated:
+                # Maintained mains are self-contained. The archived campaign
+                # may require inputs which the replacement constructs itself.
+                execute(probe['id'],probe['class'],[],str(destination))
+                results[-1]['migration'] = isolated[probe['id']]
+                save()
+                continue
             if not args.argument and probe.get('arguments') is None and probe['uses_arguments']:
                 text=(TESTS/probe['path']).read_text(encoding='utf-8')
                 if not re.search(r'\b(?:args|arguments|a)\.length\s*[><=!]',text):
                     results.append({'name':probe['id'],'status':'ARGUMENTS_REQUIRED','coverage':probe.get('equivalent'),'log':str((destination.parent/'compile.log').relative_to(output))})
                     save();print(probe['id']+': ARGUMENTS_REQUIRED',flush=True);continue
             execute(probe['id'],probe['class'],args.argument or probe.get('arguments',[]),str(destination))
-            if probe['id'] in isolated:
-                results[-1]['migration'] = isolated[probe['id']]
-                save()
 
 
 if __name__=='__main__':
