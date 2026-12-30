@@ -42,6 +42,43 @@ public final class BooleanDispatchReview {
         return false;
     }
 
+    // The only source of the target consumes one token from each vertex.
+    // Each vertex has a single exclusive input, so any solution uses the
+    // target recipe once and exactly one colour per vertex. Reconstruct the
+    // original unit constraints, allowing elimination of the fixed finish.
+    private static boolean provesOrder(CountProof.Certificate proof, List<GraphRecipe<String>> recipes,
+                                       Map<String, Long> stock, Map<String, Long> need) {
+        if (!proof.closed()) return false;
+        // In demand order the optional first column is the finish, followed
+        // by the three registered choices for each input of that recipe.
+        int first = proof.variables() - (recipes.size() - 1);
+        if (first < 0 || first > 1) return false;
+        var rows = new ArrayList<CountProof.Row>();
+        if (first == 1) {
+            rows.add(new CountProof.Row(Map.of(0, BigInteger.ONE), BigInteger.ONE));
+            rows.add(new CountProof.Row(Map.of(0, BigInteger.ONE.negate()), BigInteger.ONE.negate()));
+        }
+        var use = new LinkedHashMap<String, Map<Integer, BigInteger>>();
+        int index = first;
+        for (String vertex : need.keySet()) {
+            var required = new LinkedHashMap<Integer, BigInteger>();
+            for (var recipe : recipes) if (recipe.outputs().containsKey(vertex)) {
+                required.put(index, BigInteger.ONE.negate());
+                for (var input : recipe.inputs().entrySet())
+                    use.computeIfAbsent(input.getKey(), k -> new LinkedHashMap<>())
+                            .put(index, BigInteger.valueOf(input.getValue()));
+                index++;
+            }
+            rows.add(new CountProof.Row(required, BigInteger.valueOf(need.get(vertex)).negate()));
+        }
+        use.forEach((key, terms) -> rows.add(new CountProof.Row(terms, BigInteger.valueOf(stock.get(key)))));
+        if (index != proof.variables()) throw new AssertionError("Unmapped colour choices");
+        // Do not import the solver's label, bounds, propagated rows or cuts.
+        // Each learned exclusion and the final closure must follow afresh.
+        var original = new CountProof.Certificate("colouring", index, rows, proof.forbidden(), List.of(), true);
+        return CountProof.verify(original, 20_000_000) == CountProof.Verdict.VERIFIED;
+    }
+
     static long check(Network graph, int permutation, boolean truth, boolean certificates) {
         Random random = new Random(permutation);
         Map<String, String> names = new HashMap<>();
@@ -89,10 +126,22 @@ public final class BooleanDispatchReview {
                 throw new AssertionError("Missing goal");
         }
         if (certificates) {
-            if (journal.truncated() || journal.entries().stream().noneMatch(proof -> proof.closed() && proof.scope().startsWith("boolean_domain")))
-                throw new AssertionError("Missing complete Boolean exclusion certificate");
-            for (var proof : journal.entries()) if (CountProof.verify(proof, 20_000_000) != CountProof.Verdict.VERIFIED)
-                throw new AssertionError("Independent certificate rejection");
+            if (journal.truncated()) throw new AssertionError("Truncated colouring proof");
+            // With two tokens per input, assigning the same colour to every
+            // vertex is legal. A closure transferred to that stock is unsound.
+            var relaxed = new HashMap<>(stock);
+            relaxed.replaceAll((key, value) -> 2L);
+            boolean closed = false;
+            for (var proof : journal.entries()) {
+                if (CountProof.verify(proof, 20_000_000) != CountProof.Verdict.VERIFIED)
+                    throw new AssertionError("Independent certificate rejection");
+                if (provesOrder(proof, recipes, stock, need)) {
+                    closed = true;
+                    if (provesOrder(proof, recipes, relaxed, need))
+                        throw new AssertionError("Colouring proof escaped its stock domain");
+                }
+            }
+            if (!closed) throw new AssertionError("Missing colouring exclusion at permutation " + permutation);
         }
         return budget.nodes();
     }
