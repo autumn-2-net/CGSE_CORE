@@ -623,6 +623,53 @@ final class CountRowBalance implements AutoCloseable {
         return true;
     }
 
+    // Try to expose capacities outside the sparse price support, too.
+    // Let P and D sum the positive and the negated negative right sides.
+    // Pricing capacities by D and demands by P cancels the entire RHS.
+    // Recheck every *original* column: if the combination is nonnegative
+    // on physical counts, every row has zero slack. The modular verifier
+    // then needs only the capacities, without any projected assumptions.
+    CountCongruence tightCapacities() {
+        if (!nonnegative || !valid || rhs.signum() != 0) return null;
+        BigInteger capacity = ZERO, demand = ZERO;
+        long terms = 0;
+        for (var row : rows) {
+            budget.check();
+            if (row.upper().signum() < 0) demand = demand.subtract(row.upper());
+            else {
+                capacity = capacity.add(row.upper());
+                terms += row.terms().size();
+            }
+        }
+        if (capacity.signum() == 0 || demand.signum() == 0) return null;
+        long bytes = 4096L + 128L * n + 256L * m + 160L * terms;
+        if (!budget.tryReserveSpare(bytes)) return null;
+        try {
+            var residual = new BigInteger[n];
+            Arrays.fill(residual, ZERO);
+            for (var row : rows) {
+                var multiplier = row.upper().signum() < 0 ? capacity : demand;
+                for (var term : row.terms().entrySet()) {
+                    budget.check();
+                    int id = term.getKey();
+                    residual[id] = residual[id].add(multiplier.multiply(term.getValue()));
+                }
+            }
+            budget.wordOperations(0, n);
+            for (var value : residual) if (value.signum() < 0) return null;
+            var pairs = new ArrayList<ExactLinearProgram.Constraint>();
+            for (var row : rows) {
+                if (row.upper().signum() < 0 || row.terms().size() < 2) continue;
+                budget.wordOperations(0, row.terms().size());
+                var reverse = new ExactLinearProgram.RowBuilder();
+                row.terms().forEach((id, value) -> reverse.add(id, value.negate()));
+                pairs.add(row);
+                pairs.add(reverse.build(row.upper().negate()));
+            }
+            return pairs.isEmpty() ? null : new CountCongruence(pairs, n, budget);
+        } finally { budget.release(bytes); }
+    }
+
     private boolean decline() { stage=Stage.END; return true; }
     long work() { return service.work(); }
     BigInteger[] prices() { return valid ? price : null; }

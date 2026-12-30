@@ -320,6 +320,7 @@ final class CountViewSearch implements AutoCloseable, PlanningBudget.Reclaimable
         FINITE,
         MITM,
         GROUPED_PARTITION,
+        RATIO_PARAMETERS,
         PRICED_TABLE,
         TIGHT_FACE,
         RELAXATION_NEIGHBORHOOD,
@@ -339,6 +340,17 @@ final class CountViewSearch implements AutoCloseable, PlanningBudget.Reclaimable
         this.models = models;
         this.budget = budget;
         queue = AnytimeQueue.variants(budget);
+    }
+
+    private CountParameterSearch parameters;
+
+    void parameters(CountParameterSearch cursor) { parameters = cursor; }
+
+    // A grouped face often disappears under substitution. Offer the
+    // original coordinates once while the reduction is still resumable.
+    boolean startAllocation() {
+        addGroupedPartition();
+        return groupedPartitionAttempted;
     }
 
     /** Start the original resource relaxation without waiting for reduction. */
@@ -408,6 +420,10 @@ final class CountViewSearch implements AutoCloseable, PlanningBudget.Reclaimable
     @Override
     public void trim(long request, PlanningBudget.Pressure level) {
         if (level != PlanningBudget.Pressure.CACHE) return;
+        if (candidateSource != null) for (var search : searches) {
+            if (budget.shortage(request) == 0) return;
+            if (search.specialist instanceof CountPackingCore core) core.makeRoom(request);
+        }
         for (var search : searches) if (search.engine == Engine.LOCKS && search.solver != null) {
             if (budget.shortage(request) == 0) return;
             search.solver.trimLockScores(request, level);
@@ -427,6 +443,12 @@ final class CountViewSearch implements AutoCloseable, PlanningBudget.Reclaimable
 
     private void prepareViews() {
         models.resumeInitialBounds();
+        if (parameters != null) {
+            var trial = new Search(models.original(), Engine.RATIO_PARAMETERS);
+            trial.specialist = parameters;
+            parameters = null;
+            searches.add(trial);
+        }
         // An adopted specialist must not suppress the proving engines' first
         // visit. Once those exist, do not rescan domains at every handoff.
         for (var view : models.available()) if (unprepared(view)) {
@@ -684,9 +706,12 @@ final class CountViewSearch implements AutoCloseable, PlanningBudget.Reclaimable
                 search = (Search) variant.key();
                 long previous = search.progress;
                 try (var turn = variant.begin()) {
-                    if (search.specialist instanceof CountPackingCore core && core.pricing()) turn.focus();
+                    if (search.specialist instanceof CountPackingCore core && core.pricing() ||
+                            search.engine == Engine.GROUPED_PARTITION || search.engine == Engine.POPULATION) turn.focus();
+                    if (search.specialist instanceof CountMessageSearch messages && messages.improvingRoot()) turn.focus();
                     serve(search, turn);
                 }
+                if (search.engine == Engine.POPULATION || search.engine == Engine.GROUPED_PARTITION) outer.focus();
                 if (search.progress > previous) outer.progress();
             }
         } finally {
@@ -697,7 +722,10 @@ final class CountViewSearch implements AutoCloseable, PlanningBudget.Reclaimable
         }
         if (infeasible) budget.note("count_candidate_cost", "mode=PROOF; solver_work=" + search.work +
                 "; common_work=" + takeCommonWork() + "; outcome=PROVEN_INFEASIBLE");
-        return counts != null || infeasible || budget.yieldRequested();
+        // Yield the worker as usual, but keep the first allocation pass
+        // live instead of immediately starting an unrelated reduction.
+        boolean initial = search != null && search.specialist instanceof CountVectorPartition vector && vector.initial();
+        return counts != null || infeasible || budget.yieldRequested() && !initial;
     }
 
     private void serve(Search search, AnytimeQueue.Turn turn) {
@@ -998,6 +1026,8 @@ final class CountViewSearch implements AutoCloseable, PlanningBudget.Reclaimable
 
     @Override
     public void close() {
+        if (parameters != null) parameters.close();
+        parameters = null;
         for (var search : searches) search.close();
         searches.clear();
         families.clear();

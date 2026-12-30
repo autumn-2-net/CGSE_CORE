@@ -651,6 +651,9 @@ final class CountPackingPopulation implements CountContinuation {
                         break;
                     }
                 } while (!turn.yielded());
+                // A detached parent snapshot can finish a discrete exchange
+                // even when the live population is no longer improving.
+                if (ticket.key() != Service.CROSS && ticket.key() != Service.SAMPLE) turn.focus();
                 if (improvements != before) turn.progress();
             }
             return counts != null;

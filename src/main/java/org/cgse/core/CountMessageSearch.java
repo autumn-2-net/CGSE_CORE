@@ -83,6 +83,7 @@ final class CountMessageSearch implements CountContinuation {
     private final double[] previous = new double[MAX_WIDTH + 1];
     private double movement, correction, feedback;
     private int feedbackAt, attempts;
+    private int initialUnsatisfied, stale, rootChoices;
     private int[] widths, masks, values;
     private BigInteger[] proposal, counts;
     private double[][] belief, logs;
@@ -181,6 +182,7 @@ final class CountMessageSearch implements CountContinuation {
         }
         if (!compileFactors()) return false;
         int arity = 0, maxTarget = 0, maxValues = 0, coupled = 0;
+        boolean equalitiesOnly = true;
         long moreTerms = 0, incident = 0;
         for (int width : widths) maxValues = Math.max(maxValues, width + 1);
         budget.charge(factors.length);
@@ -189,6 +191,7 @@ final class CountMessageSearch implements CountContinuation {
             maxTarget = Math.max(maxTarget, f.rhs);
             incident += f.ids.length;
             if (f.ids.length > 1) coupled++;
+            equalitiesOnly &= f.warmup == 0;
             moreTerms += f.ids.length - 1;
         }
         // Prefix depth may be large on a narrow row, and the largest
@@ -212,6 +215,9 @@ final class CountMessageSearch implements CountContinuation {
         if (reserve(roundingBytes)) {
             feedback = coupled == 0 ? 0 : (double) coupled / moreTerms;
             rounding = new CountMessageRounding(factors, n, arity, words, budget);
+            // Pure equalities can immediately reuse each outgoing update.
+            // Mixed rows retain a simultaneous prior during the staged warmup.
+            sequential = equalitiesOnly;
         }
         sweepsLeft = ROOT_SWEEPS;
         budget.note("count_equality_messages", "variables=" + n + "; factors=" + factors.length + "; proposal_only");
@@ -325,11 +331,13 @@ final class CountMessageSearch implements CountContinuation {
             start = range - hi.intValue();
             for (int i = 0; i < coefficients.length; i++) coefficients[i] = -coefficients[i];
         }
-        if (canSplit && end > CountMessagePaths.CACHED_SUM) {
+        long words = (end >>> 6) + 1L;
+        // A layer can fit the edge cache but already exceed the live input
+        // representation. Try exact no-carry factors before coarsening it.
+        if (canSplit && (end > CountMessagePaths.CACHED_SUM || words > values)) {
             var split = CountMessageSplit.find(terms, limit, lower, upper, CountMessagePaths.CACHED_SUM, budget);
             if (split != null) return appendSplit(fs, split);
         }
-        long words = (end >>> 6) + 1L;
         if (words > values) {
             // Translate each signed position to a nonnegative contribution t_i.
             // For a_i = u*q_i+r_i, m <= sum r_i*t_i <= M. Replacing [L,H]
@@ -400,6 +408,13 @@ final class CountMessageSearch implements CountContinuation {
             }
             return complete;
         } finally { work += charges.add(budget, before); }
+    }
+
+    // Carry a real improvement through the unbiased restart and one
+    // decision per free root coordinate. Backtracking spends these same
+    // opportunities. The original work account and turn length still apply.
+    boolean improvingRoot() {
+        return bestUnsatisfied < initialUnsatisfied && branches <= rootChoices;
     }
 
     private void propagate() {
@@ -500,7 +515,10 @@ final class CountMessageSearch implements CountContinuation {
                 }
             }
         }
-        boolean improved = bad < bestUnsatisfied;
+        if (rounding != null && branches == 0) {
+            if (sweeps == 0) initialUnsatisfied = bad;
+            stale = bad < bestUnsatisfied ? 0 : stale + 1;
+        }
         sweeps++; bestUnsatisfied = Math.min(bestUnsatisfied, bad); sweepsLeft--;
         if (bad == 0) { propose(false); return; }
         if (rounding != null && branches == 0) {
@@ -515,9 +533,10 @@ final class CountMessageSearch implements CountContinuation {
                     feedbackAt = (int) sweeps;
                     correction = feedback;
                 }
-                // Continue root sweeps while improving or warming the feedback
-                // update. Oscillating beliefs must eventually yield to branching.
-                if (movement >= 1 && improved || feedbackAt != 0 && sweeps - feedbackAt < ROOT_SWEEPS)
+                // One changed coordinate may temporarily violate adjacent rows.
+                // Allow at most one stale sweep per remaining violation from
+                // the best assignment, then leave oscillating beliefs to DFS.
+                if (movement >= 1 && stale < bestUnsatisfied || feedbackAt != 0 && sweeps - feedbackAt < ROOT_SWEEPS)
                     sweepsLeft = 1;
             }
             if (sweeps % (ROOT_SWEEPS / 2) == 0 || sweeps == 1 && initialSweeps == 0 || sweepsLeft == 0) {
@@ -562,10 +581,11 @@ final class CountMessageSearch implements CountContinuation {
     }
 
     private void afterSweep() {
-        // If synchronous sweeps stall, reuse the same live supports and try
-        // sequential updates before committing a coordinate to a branch.
-        if (rounding != null && initialSweeps == 0 && branches == 0 && sweepsLeft == 0 && correction == 0) {
-            sequential = true;
+        // A sequential update may overshoot. Retry synchronously from the
+        // same exact supports before committing a coordinate to a branch.
+        if (sequential && branches == 0 && sweepsLeft == 0 && correction == 0) {
+            sequential = false;
+            bestUnsatisfied = Integer.MAX_VALUE;
             initialSweeps = sweeps;
             sweeps = 0;
             cursor = feedbackAt = 0;
@@ -594,8 +614,10 @@ final class CountMessageSearch implements CountContinuation {
 
     private void select() {
         int selected = -1; double best = Double.NEGATIVE_INFINITY;
+        boolean firstProbe = branches == 0 && improvingRoot();
         for (int i = 0; i < masks.length; i++) {
             budget.check(); if (Integer.bitCount(masks[i]) <= 1) continue;
+            if (firstProbe) rootChoices++;
             double score = 0; budget.charge(belief[i].length);
             for (double p : belief[i]) if (p > 0) score += p * StrictMath.log(p);
             if (score > best) { best = score; selected = i; }

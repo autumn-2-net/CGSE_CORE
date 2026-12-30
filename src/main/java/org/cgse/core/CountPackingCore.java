@@ -152,7 +152,9 @@ final class CountPackingCore implements CountContinuation {
         WIDE, RELAXATION, CENTER, SLACK, DISTANT, DISTANCE
     }
 
-    boolean pricing() { return ranked == null; }
+    private boolean prefixTested;
+
+    boolean pricing() { return !prefixTested; }
 
     private void start() {
         // Pay for substituting the LP rounding in every row once.
@@ -215,7 +217,9 @@ final class CountPackingCore implements CountContinuation {
 
         Frontier(Trial[] trials) { this.trials = trials; }
 
-        boolean priced() { return trials[current] == Trial.PAIRS || trials[current] == Trial.CENTER; }
+        boolean priced() {
+            return trials[current] == Trial.PAIRS || trials[current] == Trial.CENTER || trials[current] == Trial.FLIPS;
+        }
 
         boolean step() {
             if (free == null) {
@@ -268,6 +272,7 @@ final class CountPackingCore implements CountContinuation {
         }
 
         private boolean advance() {
+            if (trials[current] == Trial.FLIPS) prefixTested = true;
             if (trials[current] == Trial.PAIRS && probing && counts == null) startBroad();
             boolean grow = exact != null && !explored && counts == null &&
                     size < Math.min(Long.SIZE, columns.length);
@@ -444,6 +449,17 @@ final class CountPackingCore implements CountContinuation {
             propagation = null;
             a = null; b = null; free = null;
             budget.release(owned); owned = 0;
+        }
+    }
+
+    // A sibling already has a count witness and needs room for its
+    // physical replay. Drop only enough scratch tables to retry the
+    // allocation. A paused lane reopens its current trial on its next turn.
+    void makeRoom(long request) {
+        for (var frontier : frontiers) {
+            if (budget.shortage(request) == 0) break;
+            // The exact lane owns a growing proof prefix, not a cache.
+            if (frontier.exact == null) frontier.close();
         }
     }
 

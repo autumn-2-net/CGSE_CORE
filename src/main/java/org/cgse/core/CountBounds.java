@@ -27,6 +27,11 @@ final class CountBounds implements AutoCloseable {
     private CountRatioForest.Proposal proposal, candidate;
     private CountParameterSearch parameters;
     private boolean offerCounts;
+    private java.util.function.Consumer<CountParameterSearch> finiteSearch;
+
+    void deferFiniteSearch(java.util.function.Consumer<CountParameterSearch> sink) {
+        finiteSearch = sink;
+    }
     private int checkedRows;
 
     void enableCandidates() { offerCounts = true; }
@@ -813,6 +818,16 @@ final class CountBounds implements AutoCloseable {
                 if (ratios.hasEqualities()) proposal = endpoint;
                 if (offerCounts) {
                     parameters = ratios.candidate(endpoint);
+                    // A finite box can reach the ordinary propagation fixed
+                    // point without a parameter witness. Its view owner can
+                    // interleave this proposal with the other count searches.
+                    if (parameters != null && finiteSearch != null) {
+                        budget.operations(PlanningBudget.Operation.SCAN, 0, upper.length);
+                        if (!Arrays.asList(upper).contains(null)) {
+                            finiteSearch.accept(parameters);
+                            parameters = null;
+                        }
+                    }
                     if (parameters != null) return false;
                 }
             }

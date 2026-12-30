@@ -62,6 +62,8 @@ final class CountVectorPartition implements CountContinuation {
                 "; bins=" + bins.size() + "; dimensions=" + dimensions.size());
     }
 
+    boolean initial() { return !complete && attempt == 0; }
+
     private void prepare(CountAllocationLayout layout) {
         // Use the same dimension order for grouping, targets and the rows
         // intersected by each residual basis. Sorting columns alone still
@@ -185,6 +187,9 @@ final class CountVectorPartition implements CountContinuation {
                         closeBin(); retry(); return complete;
                     }
                 } else if (strategy == Strategy.AFFINE) {
+                    // When the compact neighborhood already saves space
+                    // over the full basis, let it compete from the first visit.
+                    if (repairsDeferred && !affine.recovering()) turn.focus();
                     if (!affine.step()) {
                         if (affine.recovering()) offerRepairs();
                         return false;
