@@ -467,8 +467,16 @@ public final class PlanningBudget {
         return exhausted(Limit.SEARCH_LIMIT, rejectionDetail(total, compilation));
     }
 
+    /** Prefix actually accepted, excluding rejected attempts in the diagnostic counters.
+     * The crossing CAS publishes its prefix before any reader sees an over-limit total. */
+    long admittedTicks(boolean compilation) {
+        long total = (compilation ? compilationNodes : nodes).get();
+        if (total <= tickLimit(compilation)) return total;
+        return compilation ? admittedCompilationTicks : admittedSearchTicks;
+    }
+
     private String rejectionDetail(long total, boolean compilation) {
-        long admitted = compilation ? admittedCompilationTicks : admittedSearchTicks;
+        long admitted = admittedTicks(compilation);
         String reason = total == Long.MAX_VALUE ?
                 (compilation ? "compilation_work_accounting_overflow" : "work_accounting_overflow") :
                 (compilation ? "compilation_work=" : "search_work=") + units(total) + "/" +
@@ -626,6 +634,13 @@ public final class PlanningBudget {
             this.nanos = nanos;
         }
 
+        private boolean partition;
+
+        Visit beginPartition(PlanningBudget account) {
+            partition = true;
+            return begin(account);
+        }
+
         Visit begin(PlanningBudget initial) {
             if (accounts != null) throw new IllegalStateException("Overlapping worker visits");
             startSteps = steps;
@@ -690,6 +705,11 @@ public final class PlanningBudget {
 
     // A turn lives only on its executing worker. Continuations move between
     // workers with the ticket's measured service, never with a clock mark.
+    AnytimeQueue.Route route() {
+        var turn = workerWork().turn;
+        return turn == null ? null : turn.route();
+    }
+
     AnytimeQueue.Turn enterTurn(AnytimeQueue.Turn turn) {
         var worker = measuredWorker();
         var outer = worker.turn;
@@ -716,7 +736,7 @@ public final class PlanningBudget {
     /** A standalone step has no owner to schedule its next operation. */
     boolean continueTurn() {
         var worker = workerWork();
-        return worker.turn != null && !worker.yielded(worker.turn);
+        return (worker.turn != null || worker.visit != null && worker.visit.partition) && !worker.yielded(worker.turn);
     }
 
     /** Cumulative display units. Do not subtract two rounded readings. */

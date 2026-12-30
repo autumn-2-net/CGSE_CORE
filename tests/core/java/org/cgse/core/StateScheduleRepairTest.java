@@ -87,9 +87,12 @@ public final class StateScheduleRepairTest {
             } while (emitted <= blocked.length && work.reject("r" + blocked[emitted - 1]));
         } catch (PlanningBudget.Exhausted limited) {
             if (limit >= 50_000 || limited.limit() != PlanningBudget.Limit.SEARCH_LIMIT || emitted == 0) throw limited;
+            check(budget.workRejected() && budget.searchWork() > limit, "Order repair stopped before global denial");
         }
         check(emitted > 0, "Lost a known small material witness");
-        check(budget.reservedBytes() == 0 && budget.searchWork() <= limit, "Order feedback renewed work or retained memory");
+        // A rejected block counts in searchWork() but cannot advance a resumed repair.
+        check(budget.reservedBytes() == 0 && budget.admittedTicks(false) <= limit * PlanningBudget.WORK_SCALE,
+                "Order feedback renewed work or retained memory");
     }
 
     private static void wide() {

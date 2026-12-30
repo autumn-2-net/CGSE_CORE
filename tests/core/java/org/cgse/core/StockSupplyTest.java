@@ -63,7 +63,7 @@ public final class StockSupplyTest {
             try (var cover = DisjointSupply.begin(graph.producers("T"), "T", amount, stock, b)) {
                 check(cover != null);
                 cover.checkScope(graph);
-                while (!cover.step(null, null)) {}
+                while (!cover.step(null)) {}
                 var picked = cover.selection();
                 check(!picked.isEmpty() == expected);
                 check(cover.exhaustedStock() != expected);
@@ -120,10 +120,10 @@ public final class StockSupplyTest {
         var stop = new AtomicBoolean();
         var b = new PlanningBudget(0, 1_000_000, 1_000_000, 0, 1 << 20, stop::get, System::nanoTime);
         try (var cover = DisjointSupply.begin(family, "T", 90, stock, b)) {
-            check(!cover.step(null, null) && b.searchWork() > 0);
+            check(!cover.step(null) && b.searchWork() > 0);
             stop.set(true);
             try {
-                while (!cover.step(null, null)) {}
+                while (!cover.step(null)) {}
                 throw new AssertionError("cancelled mask load completed");
             } catch (CancellationException expected) {
                 check(cover.selection().isEmpty());
@@ -133,7 +133,7 @@ public final class StockSupplyTest {
 
         stock.put("a1", 2L);
         try (var cover = DisjointSupply.begin(family, "T", 90, stock, b = budget(2_000_000, 1 << 20))) {
-            while (!cover.step(null, null)) {}
+            while (!cover.step(null)) {}
             check(cover.selection().isEmpty());
         }
         check(b.reservedBytes() == 0);
@@ -142,9 +142,9 @@ public final class StockSupplyTest {
     private static long coverCost(List<GraphRecipe<String>> family, Map<String, Long> stock, long work, long foreign) {
         var b = budget(work, 1 << 20);
         try (var cover = DisjointSupply.begin(family, "T", 90, stock, b)) {
-            check(cover != null && !cover.step(null, null));
+            check(cover != null && !cover.step(null));
             b.charge(foreign);
-            while (!cover.step(null, null)) {}
+            while (!cover.step(null)) {}
             var word = cover.selection().stream().<PlanStep>map(r -> new PlanStep.Batch(r.id(), 1)).toList();
             replay(new PlanStep.Sequence(word), family, stock, 90);
         }
@@ -268,7 +268,7 @@ public final class StockSupplyTest {
             try (var cover = DisjointSupply.begin(graph.producers("T"), "T", 2, held, b)) {
                 check(cover != null);
                 cover.checkScope(graph);
-                while (!cover.step(null, null)) {}
+                while (!cover.step(null)) {}
                 check(cover.selection().isEmpty() && !cover.exhaustedStock());
             }
             check(b.reservedBytes() == 0);

@@ -283,8 +283,9 @@ final class IntegerCountSearch<K> implements AutoCloseable {
 
     private boolean stepMeasured(PlanningScheduler.Slice slice) {
         if (complete) return true;
-        if (running != null) {
-            if (!running.isDone()) return false;
+        var returning = running;
+        if (returning != null) {
+            if (!returning.isDone()) return false;
             harvest(true);
         }
         if (partitionComplete()) return finish(true);
@@ -308,6 +309,10 @@ final class IntegerCountSearch<K> implements AutoCloseable {
             deferred.removeIf(this::retireUnpriced);
             if (pending.isEmpty() && deferred.isEmpty()) return finish(false);
         }
+        // The return path settles a previously won turn. Finish any
+        // conclusive result above, but do not bypass the parent queue
+        // to start another search or fork a second wave.
+        if (returning != null) return false;
         budget.requireSearchRoom();
         budget.dispatch();
         if (best == null && executionScoutRequested && !executionScoutAssessed && !reachabilityAttempted && rounds != 0) {
@@ -441,8 +446,7 @@ final class IntegerCountSearch<K> implements AutoCloseable {
         private Boolean service(IntegerCountBranch<K> branch) {
             long start = System.nanoTime();
             long before = budget.serviceTicks();
-            try (var retained = budget.retained(checkpoints);
-                 var turn = tree.delegated(slice.workerQuantum() * PlanningBudget.WORK_SCALE)) {
+            try (var retained = budget.retained(checkpoints)) {
                 while (true) {
                     guidance.visit(branch);
                     // Completed witnesses are already visible to the anytime
@@ -512,8 +516,7 @@ final class IntegerCountSearch<K> implements AutoCloseable {
         }
         // Children still own the proof after a root split. Leave them a
         // residency slot even if every optional search can suspend forever.
-        boolean split = rootSplit && outstanding.get() > 0;
-        boolean needPartition = split && !partition;
+        boolean needPartition = !partition && outstanding.get() > 0;
         // Both classes advance on actual service. A newly created sibling
         // cannot dilute the credit of the retained continuation queue.
         if (!deferred.isEmpty() && service.preferContinuation())
@@ -524,8 +527,11 @@ final class IntegerCountSearch<K> implements AutoCloseable {
         int scanned = pending.size();
         while (selected.size() < width && scanned-- > 0) {
             var branch = pending.removeFirst();
-            if (!branch.initialized && (resident >= residentLimit ||
-                    needPartition && !branch.ownsPartition && resident == residentLimit - 1)) {
+            // Retained split parents and already-initialized proposals
+            // can fill every nominal slot without owning any proof domain.
+            // Pace optional opens, but keep one funded proof lane live.
+            if (!branch.initialized && !(needPartition && branch.ownsPartition) &&
+                    resident >= residentLimit - (needPartition ? 1 : 0)) {
                 pending.addLast(branch);
                 continue;
             }
@@ -556,6 +562,7 @@ final class IntegerCountSearch<K> implements AutoCloseable {
         var future = running;
         running = null;
         waveOwner = null;
+        long before = budget.serviceTicks();
         try {
             // The drain has stopped every child. Recover independently
             // verified siblings even if another worker hit a limit.
@@ -570,6 +577,9 @@ final class IntegerCountSearch<K> implements AutoCloseable {
             throw failure;
         } finally {
             dispatched = List.of();
+            // Asynchronous harvest is outside the tree lease. The workers
+            // have already returned their own ticks via delegation.
+            tree.account(budget.serviceTicks() - before);
         }
     }
 
@@ -634,10 +644,10 @@ final class IntegerCountSearch<K> implements AutoCloseable {
         private long frontier, continuation, total;
 
         void collect(IntegerCountBranch<?> branch) {
-            long ticks = branch.drainWorkTicks();
-            if (branch.deferredVisit) continuation += ticks;
-            else frontier += ticks;
-            total += charges.addTicks(ticks);
+            long paid = branch.drainServiceTicks();
+            if (branch.deferredVisit) continuation += paid;
+            else frontier += paid;
+            total += charges.addTicks(branch.drainWorkTicks());
         }
 
         void account(PlanningBudget budget, long mark) {

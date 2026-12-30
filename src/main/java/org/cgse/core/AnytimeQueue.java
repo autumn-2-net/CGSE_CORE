@@ -59,6 +59,7 @@ final class AnytimeQueue {
         if (best == null) return null;
         floor = Math.max(floor, best.service);
         best.leased = true;
+        best.contested = other != Long.MAX_VALUE;
         // Catch up to the next live peer. At equality give one observed
         // unit of service, initially a single operation. Always yield at a
         // continuation boundary, never abort a cursor to enforce fairness.
@@ -69,9 +70,13 @@ final class AnytimeQueue {
     final class Ticket {
         private final Object key;
         private long service = floor, order = sequence++, cost = 1, quantum;
-        private boolean ready = true, leased, active, done, progress;
+        private boolean ready = true, contested, leased, active, done, progress;
 
         private Ticket(Object key) { this.key = key; }
+
+        private Turn receive(Route route, long ticks) {
+            return new Turn(this, ticks, route);
+        }
 
         Object key() { return key; }
 
@@ -118,7 +123,7 @@ final class AnytimeQueue {
                 if (active || !leased || done) throw new IllegalStateException("No continuation lease");
                 active = true;
             }
-            return new Turn(this, quantum, false);
+            return new Turn(this, quantum, null);
         }
 
         /**
@@ -128,14 +133,23 @@ final class AnytimeQueue {
          */
         Turn delegated(long sliceTicks) {
             if (sliceTicks <= 0) throw new IllegalArgumentException("Empty worker slice");
-            return new Turn(this, sliceTicks, true);
+            return new Route(this, null).enter(sliceTicks);
         }
+    }
+
+    /**
+     * A donation is a receipt address, never a thread clock or an
+     * invitation to lease another cursor. All workers of a fork reuse
+     * the same immutable route, even after the dispatch turn returns.
+     */
+    record Route(Ticket ticket, Route parent) {
+        Turn enter(long ticks) { return ticket.receive(this, ticks); }
     }
 
     final class Turn implements AutoCloseable {
         private final Ticket ticket;
         private final long quantum;
-        private final boolean delegated;
+        private final Route remote;
         private final long start = budget.serviceTicks();
         private final Turn outer;
         private boolean progress, closed;
@@ -147,19 +161,30 @@ final class AnytimeQueue {
         // prevents a finished child from retaining a vote.
         void shareService(int children) { participants = Math.max(1, children); }
 
-        private Turn(Ticket ticket, long quantum, boolean delegated) {
+        private Turn(Ticket ticket, long quantum, Route remote) {
             this.ticket = ticket;
-            this.quantum = quantum;
-            this.delegated = delegated;
+            this.remote = remote;
             outer = budget.enterTurn(this);
+            if (outer == null) {
+                this.quantum = quantum;
+            } else {
+                long elapsed = start - outer.start;
+                long left = Long.compareUnsigned(elapsed, outer.quantum) >= 0 ? 0 : outer.quantum - elapsed;
+                // A sole child has no peer to yield to. Inherit the
+                // existing owner's remaining visit without restarting it.
+                this.quantum = remote == null && !ticket.contested ? left : Math.min(quantum, left);
+            }
+        }
+
+        Route route() {
+            if (remote != null) return remote;
+            return new Route(ticket, outer == null ? null : outer.route());
         }
 
         boolean yielded() { return budget.yieldRequested(this); }
 
         boolean spent(long now) {
-            for (Turn t = this; t != null; t = t.outer)
-                if (Long.compareUnsigned(now - t.start, t.quantum) >= 0) return true;
-            return false;
+            return Long.compareUnsigned(now - start, quantum) >= 0;
         }
 
         void progress() { progress = true; }
@@ -170,11 +195,15 @@ final class AnytimeQueue {
             budget.leaveTurn(this, outer);
             closed = true;
             long used = budget.serviceTicks() - start;
-            if (delegated) {
-                // Inline execution already contributes these ticks to the
-                // enclosing donor's meter, possibly through nested portfolios.
-                for (Turn t = outer; t != null; t = t.outer) if (t.ticket == ticket) return;
-                ticket.account(used < 0 ? Long.MAX_VALUE : used);
+            if (remote != null) {
+                // Local ancestors observe this interval on the same
+                // clock. A remote owner receives exactly one debit per
+                // participating worker before the barrier is released.
+                next: for (var r = remote; r != null; r = r.parent()) {
+                    for (Turn t = outer; t != null; t = t.outer)
+                        if (t.ticket == r.ticket()) continue next;
+                    r.ticket().account(used < 0 ? Long.MAX_VALUE : used);
+                }
                 return;
             }
             synchronized (AnytimeQueue.this) {

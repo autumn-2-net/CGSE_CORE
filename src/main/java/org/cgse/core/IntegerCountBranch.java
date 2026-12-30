@@ -178,7 +178,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
     private boolean measuringRun;
     private final PlanningBudget.Charges charges = new PlanningBudget.Charges();
     private String measuredStrategy;
-    private long unmergedTicks;
+    private long unmergedTicks, unmergedServiceTicks;
     long memory, workspace, work;
     private long assemblyMemory, programEdges;
 
@@ -195,6 +195,12 @@ final class IntegerCountBranch<K> implements AutoCloseable {
     }
 
     /** Only the owner of a completed wave can consume this outbox. */
+    long drainServiceTicks() {
+        long ticks = unmergedServiceTicks;
+        unmergedServiceTicks = 0;
+        return ticks;
+    }
+
     long drainWorkTicks() {
         long ticks = unmergedTicks;
         unmergedTicks = work = 0;
@@ -353,6 +359,9 @@ final class IntegerCountBranch<K> implements AutoCloseable {
         } finally {
             long ticks = budget.threadTicks() - before;
             unmergedTicks += ticks;
+            // A completed visit yields a place even on a control-only
+            // transition. Never add virtual service to search diagnostics.
+            unmergedServiceTicks += Math.max(1, budget.serviceTicks() - turn);
             long spent = charges.addTicks(ticks);
             work += spent;
             observedWork += spent;

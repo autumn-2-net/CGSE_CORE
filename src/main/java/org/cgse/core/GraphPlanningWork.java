@@ -410,10 +410,10 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
             if (!programs.primary(slice, !searchDone)) return false;
         }
         if (!searchDone) {
-            long dispatch = programs == null ? 0 : budget.serviceTicks();
-            searchDone = drive(slice, costs);
+            try (var turn = programs == null ? null : programs.searchTurn()) {
+                searchDone = drive(slice, costs);
+            }
             if (published != null && published == result) return true;
-            if (programs != null) programs.charged(budget.serviceTicks() - dispatch);
             if (completeDomain() && waitingFor() == null) {
                 var paid = searchDone && PlanRetention.usable(result) ? result : latest().plan();
                 if (paid != null && paid.amount() == amount && (programs != null || ProgramPortfolio.applicable(paid))) {
@@ -533,7 +533,14 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         // Drain that handoff before testing whether stock search is blocked.
         if (countSearch != null && (countSearch.waitingFor() != null || countSearch.confirmedInfeasible())) {
             if (dispatch == null) dispatch = new SearchDispatch();
-            return dispatch.counts(slice, costs);
+            // Only the mandatory handoff bypasses SearchDispatch.next().
+            // Regular count turns already own a running integer ticket.
+            long before = budget.serviceTicks();
+            try {
+                return dispatch.counts(slice, costs);
+            } finally {
+                dispatch.integer.account(budget.serviceTicks() - before);
+            }
         }
         if (waves != null || phase == 4 || phase == 8 || phase == 10 ||
                 phase == 3 && candidate.feasible()) return stepSource(slice, costs);
@@ -632,7 +639,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
                 }
                 if (chosen == stockSupply) {
                     if (costs != null) costs.select(PlanningCostTrace.Origin.ALLOCATION, PlanningCostTrace.Stage.SEARCH);
-                    stepStockSupply(slice, stockSupply);
+                    stepStockSupply(slice);
                     if (stockTrial != null) turn.progress();
                     return false;
                 }
@@ -774,10 +781,10 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
     // This optional stock-only strategy owns neither the source cursor
     // nor the priced opening. A proposal borrows the common verifier and
     // returns the interrupted source unchanged on rejection.
-    private void stepStockSupply(PlanningScheduler.Slice slice, AnytimeQueue.Ticket ticket) {
+    private void stepStockSupply(PlanningScheduler.Slice slice) {
         String previous = budget.failureDetail();
         try {
-            if (!tryStockSupply(slice, ticket)) return;
+            if (!tryStockSupply(slice)) return;
         } catch (PlanningBudget.Exhausted limit) {
             if (limit.limit() != PlanningBudget.Limit.MEMORY_LIMIT) throw limit;
             budget.failureDetail(previous);
@@ -818,7 +825,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         phase = 4;
     }
 
-    private boolean tryStockSupply(PlanningScheduler.Slice slice, AnytimeQueue.Ticket ticket) {
+    private boolean tryStockSupply(PlanningScheduler.Slice slice) {
         if (stockAssembly == null && backchain != null) {
             if (!backchain.step()) return false;
             if (!backchain.funded()) return true;
@@ -827,7 +834,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
                     .startupCatalog(compiler.verificationCatalog(), Set.of());
         }
         if (stockAssembly == null) {
-            if (!disjoint.step(slice, ticket)) return false;
+            if (!disjoint.step(slice)) return false;
             if (disjoint.exhaustedStock()) return true;
             var selection = disjoint.selection();
             disjoint.close();

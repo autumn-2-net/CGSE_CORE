@@ -28,7 +28,7 @@ public final class DisjointSupplyStealTest {
                 pressure = false;
             }
             try {
-                boolean complete = supply.step(slice, null);
+                boolean complete = supply.step(slice);
                 var projection = supply.waitingFor();
                 if (fill > 0) check(projection == null && !complete, "donation ignored pressure or lost the donor");
                 if (projection != null) {

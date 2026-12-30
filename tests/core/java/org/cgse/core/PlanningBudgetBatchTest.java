@@ -124,6 +124,7 @@ public final class PlanningBudgetBatchTest {
             long ticks = accepted * PlanningBudget.WORK_SCALE + PlanningBudget.Operation.SCAN.ticks;
             check(accepted <= 256 && accepted >= 250, "Granted a partial or over-cap block");
             check(failures.size() == 4 && b.workRejected(), "Reopened a rejected account");
+            check(b.admittedTicks(compile) == ticks, "Rejected work reported as admitted");
             check(b.nodes() == accepted + 1 + 2 + 3 + 5 + 7, "Rejected blocks disappeared from diagnostics");
             for (String detail : failures)
                 check(detail.contains("admitted_ticks=" + ticks + ";"), "Workers saw different committed prefixes: " + detail);

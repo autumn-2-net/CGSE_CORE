@@ -147,8 +147,8 @@ final class ProgramPortfolio<K> implements AutoCloseable {
         }
     }
 
-    /** Returns true if normal search should run. Its time is measured at
-     * the owner, without limiting the nested solver to a new work grant. */
+    /** Select one owner. Search borrows the same worker and fork
+     * accounting as the order trials. Idle observation costs no turn. */
     boolean primary(PlanningScheduler.Slice slice, boolean searching) {
         if (wave != null) {
             if (!wave.isDone()) return false;
@@ -160,10 +160,7 @@ final class ProgramPortfolio<K> implements AutoCloseable {
         if (idle()) return true;
         primary.ready(searching);
         var next = queue.select();
-        if (next == primary) {
-            primary.release();
-            return true;
-        }
+        if (next == primary) return true;
         if (next == null) return false;
         if (next == indexing) {
             generate();
@@ -187,7 +184,7 @@ final class ProgramPortfolio<K> implements AutoCloseable {
         return false;
     }
 
-    void charged(long service) { primary.account(Math.max(1, service)); }
+    AnytimeQueue.Turn searchTurn() { return idle() ? null : primary.begin(); }
 
     boolean idle() { return index == null && trials.isEmpty() && wave == null; }
 

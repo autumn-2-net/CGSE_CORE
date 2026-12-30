@@ -297,9 +297,9 @@ final class DisjointSupply<K> implements AutoCloseable {
         return true;
     }
 
-    boolean step(PlanningScheduler.Slice slice, AnytimeQueue.Ticket ticket) {
+    boolean step(PlanningScheduler.Slice slice) {
         try {
-            boolean done = advance(slice, ticket);
+            boolean done = advance(slice);
             if (done && whole != null && loaded == sources.size() && witness.get() == null && wave == null) {
                 // Every key can occur at most once. Too few distinct keys
                 // are sufficient by themselves. Otherwise require the root.
@@ -312,7 +312,7 @@ final class DisjointSupply<K> implements AutoCloseable {
         }
     }
 
-    private boolean advance(PlanningScheduler.Slice slice, AnytimeQueue.Ticket ticket) {
+    private boolean advance(PlanningScheduler.Slice slice) {
         if (ids != null) {
             if (!load()) return true;
             if (ids != null) return false;
@@ -332,14 +332,7 @@ final class DisjointSupply<K> implements AutoCloseable {
         boolean canShare = lanes.size() < width;
         if (lanes.size() > 1 && lanes.size() <= workers) {
             var tasks = new ArrayList<Supplier<Boolean>>(lanes.size());
-            long ticks = slice.workerQuantum() * PlanningBudget.WORK_SCALE;
-            for (var lane : lanes) tasks.add(() -> {
-                // A partition runs after the owner's turn has ended.
-                // Attribute its service to the same competing strategy.
-                try (var service = ticket == null ? null : ticket.delegated(ticks)) {
-                    return lane.run(slice, canShare);
-                }
-            });
+            for (var lane : lanes) tasks.add(() -> lane.run(slice, canShare));
             owner = slice;
             wave = slice.fork(PlanningBudget.Phase.SOLVE, tasks);
         } else {

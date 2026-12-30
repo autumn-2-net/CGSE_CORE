@@ -314,6 +314,7 @@ public final class PlanningScheduler implements AutoCloseable {
             if (size > workers) throw new IllegalArgumentException("Too many parallel partitions");
             // Only immutable labels cross workers, never an active timing scope.
             var context = account.traceContext();
+            var route = account.route();
             var children = new ArrayList<CompletableFuture<R>>(size);
             for (int i = 0; i < size; i++) children.add(new CompletableFuture<>());
             // Register before submitting. A cancelled public future is not a
@@ -351,7 +352,8 @@ public final class PlanningScheduler implements AutoCloseable {
                             try {
                                 R value;
                                 try (var timing = account.work(phase); var costs = account.trace(context);
-                                     var visit = new PlanningBudget.Visit(stepsPerSlice, nanosPerSlice).begin(account)) {
+                                     var visit = new PlanningBudget.Visit(stepsPerSlice, nanosPerSlice).beginPartition(account);
+                                     var service = route == null ? null : route.enter((long) stepsPerSlice * PlanningBudget.WORK_SCALE)) {
                                     checkOwner();
                                     account.checkPartition(phase);
                                     value = partition.get();
