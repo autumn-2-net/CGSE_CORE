@@ -4,14 +4,16 @@ import org.gtlcore.gtlcore.integration.ae2.graph.*;
 import org.cgse.core.*;
 
 import net.minecraft.server.level.ServerLevel;
-import net.minecraft.world.entity.player.Inventory;
+import org.gtlcore.gtlcore.integration.ae2.common.ILongCraftConfirmMenu;
 import net.minecraftforge.common.util.FakePlayerFactory;
 
 import appeng.api.networking.IGrid;
+import appeng.api.networking.IGridNode;
+import appeng.api.networking.crafting.ICraftingService;
 import appeng.api.networking.crafting.CalculationStrategy;
 import appeng.menu.me.crafting.*;
 
-import java.lang.reflect.*;
+import java.lang.reflect.Proxy;
 import java.util.*;
 
 /** Actual menu injections and addon summary serialization on isolated Forge. */
@@ -19,24 +21,33 @@ public final class PlanningUiProbe {
 
     static final class Host extends appeng.api.implementations.menuobjects.ItemMenuHost implements appeng.api.storage.ISubMenuHost, appeng.api.networking.security.IActionHost {
 
-        final ReturnRoutingProbe fixture;
+        private final IGridNode node;
+        private GraphPlanningRequest failure;
+        private GraphPlanningRequest retry;
+        private int requests;
 
         Host(net.minecraft.world.entity.player.Player player, ReturnRoutingProbe fixture) {
             super(player, null, fixture.patterns.get(0).getDefinition().toStack());
-            this.fixture = fixture;
+            var loader = getClass().getClassLoader();
+            var service = Proxy.newProxyInstance(loader, new Class<?>[]{ICraftingService.class}, (p, method, args) -> {
+                if (!method.getName().equals("beginCraftingCalculation"))
+                    return method.invoke(fixture.grid.getCraftingService(), args);
+                check(fixture.target.equals(args[2]) && (long) args[3] == Long.MAX_VALUE, "menu changed long order");
+                check(args[4] == CalculationStrategy.REPORT_MISSING_ITEMS, "menu changed missing strategy");
+                if (++requests == 1) return failure;
+                check(requests == 2, "duplicate retry launched another calculation");
+                return retry = (GraphPlanningRequest) method.invoke(fixture.grid.getCraftingService(), args);
+            });
+            var grid = Proxy.newProxyInstance(loader, new Class<?>[]{IGrid.class}, (p, method, args) ->
+                    method.getName().equals("getCraftingService") ? service : method.invoke(fixture.grid, args));
+            node = (IGridNode) Proxy.newProxyInstance(loader, new Class<?>[]{IGridNode.class}, (p, method, args) ->
+                    method.getName().equals("getGrid") ? grid : method.invoke(fixture.mounted, args));
         }
 
-        @Override
-        public appeng.api.networking.IGridNode getActionableNode() {return fixture.mounted;}
+        @Override public IGridNode getActionableNode() { return node; }
         @Override public void returnToMainMenu(net.minecraft.world.entity.player.Player player, appeng.menu.ISubMenu menu) {}
         @Override public net.minecraft.world.item.ItemStack getMainMenuIcon() {return getItemStack();}
         @Override public boolean onBroadcastChanges(net.minecraft.world.inventory.AbstractContainerMenu menu) {return true;}
-    }
-
-    static Field field(String name) throws Exception {
-        var f = CraftConfirmMenu.class.getDeclaredField(name);
-        f.setAccessible(true);
-        return f;
     }
 
     static void check(boolean value, String message) {
@@ -46,42 +57,44 @@ public final class PlanningUiProbe {
     public static void run(ServerLevel level, ReturnRoutingProbe fixture) throws Exception {
         var player = FakePlayerFactory.getMinecraft(level);
         var previous = player.f_36096_;
-        var menu = new CraftConfirmMenu(991, player.m_150109_(), new Host(player, fixture));
-        player.f_36096_ = menu;
-        try {
-            var job = field("job");
-            var constructor = GraphPlanningRequest.class.getDeclaredConstructor(PlanningBudget.class);
-            constructor.setAccessible(true);
-            field("whatToCraft").set(menu, fixture.target);
-            field("amount").setInt(menu, Integer.MAX_VALUE);
-            field("gtlcore$longAmount").setLong(menu, Long.MAX_VALUE);
-            field("gtlcore$calculationStrategy").set(menu, CalculationStrategy.REPORT_MISSING_ITEMS);
-            for (var error : List.of(new GraphPlanningFailure(GraphPlan.Result.INFEASIBLE, "checked"),
-                    new GraphPlanningFailure(GraphPlan.Result.UNKNOWN, "unresolved"),
-                    new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT))) {
-                var request = constructor.newInstance(new PlanningBudget(0, 1_000_000, () -> false));
-                request.completeExceptionally(error);
-                job.set(menu, request);
+        // Only a GraphPlanningRequest exercises the host's classified failure path.
+        // Script its first failure, then forward the retry to the actual AE planner.
+        var constructor = GraphPlanningRequest.class.getDeclaredConstructor(PlanningBudget.class);
+        constructor.setAccessible(true);
+        for (var error : List.of(new GraphPlanningFailure(GraphPlan.Result.INFEASIBLE, "checked"),
+                new GraphPlanningFailure(GraphPlan.Result.UNKNOWN, "unresolved"),
+                new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT))) {
+            var host = new Host(player, fixture);
+            var menu = new CraftConfirmMenu(991, player.m_150109_(), host);
+            var budget = new PlanningBudget(0, 1_000_000, () -> false);
+            player.f_36096_ = menu;
+            try {
+                host.failure = constructor.newInstance(budget);
+                host.failure.completeExceptionally(error);
+                check(((ILongCraftConfirmMenu) menu).gtlcore$planLongAmountJob(
+                        fixture.target, Long.MAX_VALUE, CalculationStrategy.REPORT_MISSING_ITEMS), "menu rejected long order");
                 menu.m_38946_();
                 var view = (GraphPlanMenu) menu;
                 check(view.gtlcore$planningFailure().equals(GraphPlanningFailure.messageKey(error)), "menu lost classified failure");
-                check(job.get(menu) == null && menu.getPlan() == null, "failed calculation remained submit-ready");
+                check(host.requests == 1 && menu.getPlan() == null && view.gtlcore$graphPlan() == null,
+                        "failed calculation remained submit-ready");
                 view.gtlcore$retryPlanning();
-                Object retry = job.get(menu);
-                check(retry instanceof GraphPlanningRequest && retry != request, "retry did not restart calculation");
-                check(field("gtlcore$longAmount").getLong(menu) == Long.MAX_VALUE, "retry narrowed long order");
-                check(field("gtlcore$calculationStrategy").get(menu) == CalculationStrategy.REPORT_MISSING_ITEMS, "retry changed missing strategy");
+                check(host.requests == 2 && host.retry != null && host.retry != host.failure,
+                        "retry did not restart calculation");
                 view.gtlcore$retryPlanning();
-                check(job.get(menu) == retry, "duplicate retry cancelled new job");
-                ((GraphPlanningRequest) retry).cancel(true);
-                job.set(menu, null);
+                check(!host.retry.isCancelled() && host.requests == 2, "duplicate retry cancelled new job");
                 menu.clearError();
                 check(view.gtlcore$planningFailure().isEmpty(), "failure not reset");
+            } finally {
+                try { menu.m_6877_(player); }
+                finally {
+                    player.f_36096_ = previous;
+                    if (host.retry != null) host.retry.cancel(true);
+                    budget.closeMemory();
+                }
             }
-        } finally {
-            menu.m_6877_(player);
-            player.f_36096_ = previous;
         }
+
         var pattern = fixture.patterns.get(0);
         String binding = PatternFingerprint.of(pattern);
         var recipe = new GraphRecipe<>(binding, binding, List.of(new GraphRecipe.Slot<>(fixture.raw, 1)), Map.of(fixture.plate, 1L, fixture.target, 1L));

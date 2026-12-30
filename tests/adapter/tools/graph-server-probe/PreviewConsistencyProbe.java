@@ -2,6 +2,10 @@ package org.gtlcore.test;
 
 import org.gtlcore.gtlcore.integration.ae2.graph.*;
 import org.cgse.core.*;
+import org.gtlcore.gtlcore.config.AEGraphInventoryLockBehavior;
+import org.gtlcore.gtlcore.integration.ae2.common.IConfirmStartMenu;
+import org.gtlcore.gtlcore.integration.ae2.common.ILongCraftConfirmMenu;
+import org.gtlcore.gtlcore.integration.ae2.crafting.ManualCraftingInventoryLock;
 import appeng.api.config.Actionable;
 import appeng.api.crafting.*;
 import appeng.api.networking.*;
@@ -11,17 +15,19 @@ import appeng.api.networking.storage.IStorageService;
 import appeng.api.stacks.*;
 import appeng.api.storage.MEStorage;
 import appeng.menu.me.crafting.*;
+import appeng.me.service.CraftingService;
+import appeng.crafting.execution.CraftingSubmitResult;
+import com.google.common.collect.ImmutableSet;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.item.Items;
-import java.lang.reflect.*;
+import java.lang.reflect.InvocationHandler;
+import java.lang.reflect.Proxy;
+import java.util.concurrent.CompletableFuture;
 import java.math.BigInteger;
 import java.util.*;
 
 public final class PreviewConsistencyProbe {
     static int problems, queries, mutations, submissions, calculations;
-    static ICraftingSubmitResult forcedSubmitError;
-    static long requestedAmount;
-    static CalculationStrategy requestedStrategy;
     static long stock;
     static boolean strict;
     static IGridNode actualNode;
@@ -34,7 +40,7 @@ public final class PreviewConsistencyProbe {
         com.neuvillette.ae2ct.Config.CONFIG.setConfig(com.electronwill.nightconfig.core.CommentedConfig.inMemory());
         var storage=new MEStorage(){
             public net.minecraft.network.chat.Component getDescription(){return raw.getDisplayName();}
-            public void getAvailableStacks(KeyCounter counter){counter.add(raw,stock);}
+            public void getAvailableStacks(KeyCounter counter){queries++;counter.add(raw,stock);}
             public long extract(AEKey key,long amount,Actionable mode,IActionSource source){queries++;if(mode==Actionable.MODULATE)mutations++; return key.equals(raw)?Math.max(0,Math.min(stock,amount)):0;}
         };
         var service=(IStorageService)proxy(IStorageService.class,(p,m,x)->{
@@ -42,22 +48,7 @@ public final class PreviewConsistencyProbe {
             if(m.getName().equals("getCachedInventory")){var counter=new KeyCounter();storage.getAvailableStacks(counter);return counter;}
             return null;
         });
-        var crafting=(ICraftingService)proxy(ICraftingService.class,(p,m,x)->switch(m.getName()) {
-            case "canEmitFor" -> false;
-            case "getCpus" -> com.google.common.collect.ImmutableSet.of();
-            case "beginCraftingCalculation" -> {calculations++;requestedAmount=(Long)x[3];requestedStrategy=(CalculationStrategy)x[4];yield new java.util.concurrent.CompletableFuture<ICraftingPlan>();}
-            case "submitJob" -> {
-                submissions++;
-                if(forcedSubmitError!=null) yield forcedSubmitError;
-                var p1=(ICraftingPlan)x[0];var src=(IActionSource)x[4];
-                long need=p1.usedItems().get(raw);
-                long available=org.gtlcore.gtlcore.integration.ae2.crafting.ManualCraftingInventoryLock.limitExtraction(storage,raw,Math.min(stock,need),src);
-                if(available<need)yield appeng.crafting.execution.CraftingSubmitResult.missingIngredient(new GenericStack(raw,need-available));
-                stock-=need;mutations++;
-                yield appeng.crafting.execution.CraftingSubmitResult.successful(null);
-            }
-            default -> null;
-        });
+        var crafting = new Service(service, storage);
         var grid=(IGrid)proxy(IGrid.class,(p,m,x)->m.getName().equals("getStorageService")?service:m.getName().equals("getCraftingService")?crafting:m.invoke(actualNode.getGrid(),x));
         var source=(IActionSource)proxy(IActionSource.class,(p,m,x)->Optional.empty());
         var max=BigInteger.valueOf(Long.MAX_VALUE);
@@ -83,12 +74,67 @@ public final class PreviewConsistencyProbe {
             check(queries==before,"summary does not resample inventory kind="+kind+" queries="+(queries-before));
             GraphPacketProbe.roundTrip(summary);
         }
-        if(strict)try { menu(level,grid,storage,source); } catch(Throwable e){e.printStackTrace();throw new RuntimeException(e);}
-        check(mutations==1,"only the accepted submission transfers inventory");
+        if(strict)try { menu(level,grid,storage,source,crafting); } catch(Throwable e){e.printStackTrace();throw new RuntimeException(e);}
+        check(mutations==(strict?1:0),"only the accepted submission transfers inventory");
         System.out.println("[Preview Consistency] COMPLETE problems="+problems+" strict="+strict);
         if(strict&&problems>0)throw new AssertionError("preview inconsistencies="+problems);
     }
-    static Field field(String name)throws Exception {var f=CraftConfirmMenu.class.getDeclaredField(name);f.setAccessible(true);return f;}
+    // Confirmation validates registered providers through CraftingService. Keep that
+    // real service and control only asynchronous planning and physical acceptance.
+    static final class Service extends CraftingService {
+        private final MEStorage inventory;
+        private CompletableFuture<ICraftingPlan> pending;
+        private ICraftingSubmitResult forcedError;
+        private long requestedAmount;
+        private CalculationStrategy requestedStrategy;
+
+        Service(IStorageService storage, MEStorage inventory) {
+            super(actualNode.getGrid(), storage, actualNode.getGrid().getEnergyService());
+            this.inventory = inventory;
+        }
+
+        @Override public ImmutableSet<ICraftingCPU> getCpus() { return ImmutableSet.of(); }
+
+        @Override
+        public CompletableFuture<ICraftingPlan> beginCraftingCalculation(net.minecraft.world.level.Level level,
+                ICraftingSimulationRequester requester, AEKey key, long amount, CalculationStrategy strategy) {
+            check(output.equals(key) && (pending == null || pending.isDone()), "one active calculation for the requested output");
+            calculations++;
+            requestedAmount = amount;
+            requestedStrategy = strategy;
+            return pending = new CompletableFuture<>();
+        }
+
+        @Override
+        public ICraftingSubmitResult submitJob(ICraftingPlan plan, ICraftingRequester requester,
+                ICraftingCPU cpu, boolean prioritizePower, IActionSource source) {
+            submissions++;
+            if (forcedError != null) return forcedError;
+            long need = plan.usedItems().get(raw);
+            long available = ManualCraftingInventoryLock.limitExtraction(inventory, raw, Math.min(stock, need), source);
+            if (available < need) return CraftingSubmitResult.missingIngredient(new GenericStack(raw, need - available));
+            stock -= need;
+            mutations++;
+            return CraftingSubmitResult.successful(null);
+        }
+
+        void finishProviderScan(CraftConfirmMenu menu) {
+            // A cold provider check may span broadcasts. Stop as soon as the menu
+            // requests fresh stock or the provider check releases the submission.
+            long start = System.nanoTime();
+            while (pending.isDone() && ((IConfirmStartMenu) menu).gtlcore$isSubmitting()) {
+                if (System.nanoTime() - start > 5_000_000_000L) throw new AssertionError("Provider scan stalled");
+                menu.m_38946_();
+            }
+        }
+
+        void deliver(CraftConfirmMenu menu, AeGraphPlan plan) {
+            if (pending == null || plan.finalOutput().amount() != requestedAmount || !pending.complete(plan))
+                throw new AssertionError("Menu lost, cancelled, or resized its pending request");
+            menu.m_38946_();
+        }
+    }
+
     static final class Host extends appeng.api.implementations.menuobjects.ItemMenuHost implements appeng.api.storage.ISubMenuHost,appeng.api.networking.security.IActionHost {
         final IGridNode node;
         Host(net.minecraft.world.entity.player.Player player,IGrid grid){super(player,null,((AEItemKey)raw).toStack());node=(IGridNode)proxy(IGridNode.class,(p,m,x)->m.getName().equals("getGrid")?grid:m.invoke(actualNode,x));}
@@ -103,60 +149,107 @@ public final class PreviewConsistencyProbe {
         var graph=new GraphPlan<AEKey>(output,used+missing,true,new PlanStep.Batch("r",used+missing),Map.of("r",recipe),Map.of(raw,used+missing),Map.of(),missing==0?Map.of():Map.of(raw,missing),missing==0?GraphPlan.Result.FEASIBLE:GraphPlan.Result.MISSING_INPUT,0,0);
         return new AeGraphPlan(graph,Map.of("r",pattern),Set.of(),Map.of(raw,used));
     }
-    static void menu(ServerLevel level,IGrid grid,MEStorage storage,IActionSource source)throws Exception {
-        var cfg=org.gtlcore.gtlcore.config.ConfigHolder.INSTANCE.ae;
-        boolean previousLock=cfg.enableAe2ManualCraftingInventoryLock;
-        boolean previousMissing=cfg.enableAe2MissingCrafting;
-        var player=net.minecraftforge.common.util.FakePlayerFactory.getMinecraft(level);
-        var previousMenu=player.f_36096_;
-        var menu=new CraftConfirmMenu(991,player.m_150109_(),new Host(player,grid));
-        player.f_36096_=menu;
-        stock=10;
-        var request=new KeyCounter();request.add(raw,7);
-        var lock=org.gtlcore.gtlcore.integration.ae2.crafting.ManualCraftingInventoryLock.tryAcquire(storage,request,source);
+    static void menu(ServerLevel level, IGrid grid, MEStorage storage, IActionSource source, Service crafting) {
+        var cfg = org.gtlcore.gtlcore.config.ConfigHolder.INSTANCE.ae;
+        boolean previousLock = cfg.enableAe2ManualCraftingInventoryLock;
+        boolean previousMissing = cfg.enableAe2MissingCrafting;
+        var behavior = cfg.ae2GraphInventoryLockBehavior;
+        var player = net.minecraftforge.common.util.FakePlayerFactory.getMinecraft(level);
+        var previousMenu = player.f_36096_;
+        var menu = new CraftConfirmMenu(991, player.m_150109_(), new Host(player, grid));
+        var planner = (ILongCraftConfirmMenu) menu;
+        var view = (GraphPlanMenu) menu;
+        var confirmation = (IConfirmStartMenu) menu;
+        player.f_36096_ = menu;
+        stock = 10;
+        var request = new KeyCounter();
+        request.add(raw, 7);
+        var lock = ManualCraftingInventoryLock.tryAcquire(storage, request, source);
         try {
-            cfg.enableAe2ManualCraftingInventoryLock=true;
-            cfg.enableAe2MissingCrafting=false;
-            field("whatToCraft").set(menu,output);field("amount").setInt(menu,10);
-            var job=field("job");var graph=plan(level,10,0);
-            job.set(menu,java.util.concurrent.CompletableFuture.completedFuture(graph));menu.m_38946_();
-            var originalSummary=menu.getPlan();
-            check(originalSummary!=null&&((GraphPlanMenu)menu).gtlcore$graphPlan()==graph,"conflicting reservation does not block graph preview");
-            for(long available:new long[]{0,3,10,Long.MAX_VALUE,10}) { stock=available; for(int i=0;i<25;i++)menu.m_38946_(); }
-            check(menu.getPlan()==originalSummary&&job.get(menu)==null&&calculations==0&&submissions==0&&mutations==0,"preview remains stable and never recalculates, submits, or extracts");
-            check(((GraphPlanMenu)menu).gtlcore$planningFailure().isEmpty(),"no reservation planning error");
-            check(org.gtlcore.gtlcore.integration.ae2.crafting.ManualCraftingInventoryLock.limitExtraction(storage,raw,10,source)==3,"preview does not acquire a lock");
+            if (lock == null) throw new AssertionError("Foreign reservation failed");
+            cfg.enableAe2ManualCraftingInventoryLock = true;
+            cfg.ae2GraphInventoryLockBehavior = AEGraphInventoryLockBehavior.DYNAMIC;
+            cfg.enableAe2MissingCrafting = false;
+            var strategy = CalculationStrategy.REPORT_MISSING_ITEMS;
+            check(planner.gtlcore$planLongAmountJob(output, 10, strategy), "menu accepted initial order");
+            var graph = plan(level, 10, 0);
+            crafting.deliver(menu, graph);
+            var originalSummary = menu.getPlan();
+            check(originalSummary != null && view.gtlcore$graphPlan() == graph, "conflicting reservation does not block graph preview");
+            int previewReads = queries;
+            for (long available : new long[]{0, 3, 10, Long.MAX_VALUE, 10}) {
+                stock = available;
+                for (int i = 0; i < 25; i++) menu.m_38946_();
+            }
+            check(menu.getPlan() == originalSummary && calculations == 1 && submissions == 0 && mutations == 0,
+                    "preview remains stable and never recalculates, submits, or extracts");
+            check(previewReads == queries && confirmation.gtlcore$getLiveStored() == null,
+                    "graph preview does not stream changing live inventory");
+            check(view.gtlcore$planningFailure().isEmpty(), "no reservation planning error");
+            check(ManualCraftingInventoryLock.limitExtraction(storage, raw, 10, source) == 3, "preview does not acquire a lock");
             menu.startJob();
-            check(submissions==1&&calculations==1&&mutations==0,"only clicking Start checks stock and requests one refresh");
-            check(job.get(menu)!=null&&menu.getPlan()==null&&!menu.isAutoStart()&&((GraphPlanMenu)menu).gtlcore$planningFailure().isEmpty(),"short submit refreshes instead of showing a planning error or auto-starting");
-            var pending=job.get(menu);menu.startJob();menu.m_38946_();
-            check(job.get(menu)==pending&&calculations==1&&submissions==1,"duplicate Start does not cancel the active refresh");
-            graph=plan(level,3,7);
-            job.set(menu,java.util.concurrent.CompletableFuture.completedFuture(graph));menu.m_38946_();
-            check(((GraphPlanMenu)menu).gtlcore$graphPlan()==graph&&menu.getPlan()!=null,"refreshed missing preview publishes normally");
-            check(((GraphPlanSummaryView)menu.getPlan()).gtlcore$graphPlanId().equals(graph.id()),"menu result and summary share one identity");
-            var entry=menu.getPlan().getEntries().stream().filter(e->e.getWhat().equals(raw)).findFirst().orElseThrow();
-            check(entry.getStoredAmount()==3&&entry.getMissingAmount()==7,"locked preview preserves captured available/missing split");
-            check(field("gtlcore$lastSentStored").get(menu)==null,"graph preview does not stream changing live inventory");
-            check(org.gtlcore.gtlcore.integration.ae2.crafting.ManualCraftingInventoryLock.limitExtraction(storage,raw,10,source)==3,"missing preview does not hold inventory");
-            stock=20;graph=plan(level,10,0);job.set(menu,java.util.concurrent.CompletableFuture.completedFuture(graph));menu.m_38946_();
+            crafting.finishProviderScan(menu);
+            check(submissions == 1 && calculations == 2 && mutations == 0,
+                    "only clicking Start checks stock and requests one refresh");
+            check(!crafting.pending.isDone() && menu.getPlan() == null && !menu.isAutoStart() && view.gtlcore$planningFailure().isEmpty(),
+                    "short submit refreshes instead of showing a planning error or auto-starting");
+            var pending = crafting.pending;
             menu.startJob();
-            check(stock==10&&submissions==2&&mutations==1&&calculations==1,"successful Start consumes exactly once without recalculation");
-            check(org.gtlcore.gtlcore.integration.ae2.crafting.ManualCraftingInventoryLock.limitExtraction(storage,raw,10,source)==3,"submission lock is released while foreign reservation remains");
-            forcedSubmitError=appeng.crafting.execution.CraftingSubmitResult.CPU_BUSY;
-            menu.startJob();forcedSubmitError=null;
-            check(calculations==1,"CPU errors are not treated as inventory changes");
-            field("gtlcore$longAmount").setLong(menu,Long.MAX_VALUE);
-            stock=0;menu.setAutoStart(true);job.set(menu,java.util.concurrent.CompletableFuture.completedFuture(graph));menu.m_38946_();
-            check(calculations==2&&job.get(menu)!=null&&!menu.isAutoStart(),"auto-start shortage retains one refresh and disables further auto-start");
-            check(requestedAmount==Long.MAX_VALUE&&requestedStrategy==CalculationStrategy.REPORT_MISSING_ITEMS,"refresh preserves long order and strategy");
-            graph=plan(level,0,10);job.set(menu,java.util.concurrent.CompletableFuture.completedFuture(graph));menu.m_38946_();
-            for(int i=0;i<30;i++)menu.m_38946_();
-            check(calculations==2&&job.get(menu)==null&&menu.getPlan().isSimulation(),"refreshed missing preview requires confirmation and remains stable");
-            stock=10;
-            menu.m_6877_(player);
-            check(org.gtlcore.gtlcore.integration.ae2.crafting.ManualCraftingInventoryLock.limitExtraction(storage,raw,10,source)==3,"close releases own reservation and keeps foreign reservation");
-        } finally {menu.m_6877_(player);lock.close();player.f_36096_=previousMenu;cfg.enableAe2ManualCraftingInventoryLock=previousLock;cfg.enableAe2MissingCrafting=previousMissing;forcedSubmitError=null;}
-    }
+            menu.m_38946_();
+            check(pending == crafting.pending && !pending.isDone() && calculations == 2 && submissions == 1,
+                    "duplicate Start does not cancel the active refresh");
+            graph = plan(level, 3, 7);
+            crafting.deliver(menu, graph);
+            check(view.gtlcore$graphPlan() == graph && menu.getPlan() != null && !confirmation.gtlcore$isSubmitting(),
+                    "refreshed missing preview publishes normally");
+            check(((GraphPlanSummaryView) menu.getPlan()).gtlcore$graphPlanId().equals(graph.id()),
+                    "menu result and summary share one identity");
+            var entry = menu.getPlan().getEntries().stream().filter(e -> e.getWhat().equals(raw)).findFirst().orElseThrow();
+            check(entry.getStoredAmount() == 3 && entry.getMissingAmount() == 7, "locked preview preserves captured available/missing split");
+            check(ManualCraftingInventoryLock.limitExtraction(storage, raw, 10, source) == 3, "missing preview does not hold inventory");
 
+            stock = 20;
+            check(planner.gtlcore$planLongAmountJob(output, 10, strategy), "menu accepted replenished order");
+            crafting.deliver(menu, plan(level, 10, 0));
+            crafting.forcedError = CraftingSubmitResult.CPU_BUSY;
+            menu.startJob();
+            crafting.finishProviderScan(menu);
+            crafting.forcedError = null;
+            check(submissions == 2 && calculations == 3 && mutations == 0, "CPU errors do not consume inventory or force a refresh");
+            menu.clearError();
+            menu.startJob();
+            crafting.finishProviderScan(menu);
+            check(stock == 10 && submissions == 3 && mutations == 1 && calculations == 3,
+                    "successful Start consumes exactly once without recalculation");
+            check(ManualCraftingInventoryLock.limitExtraction(storage, raw, 10, source) == 3,
+                    "submission lock is released while foreign reservation remains");
+
+            stock = 0;
+            check(planner.gtlcore$planLongAmountJob(output, Long.MAX_VALUE, strategy), "menu accepted long order");
+            menu.setAutoStart(true);
+            crafting.deliver(menu, plan(level, Long.MAX_VALUE, 0));
+            crafting.finishProviderScan(menu);
+            check(submissions == 4 && calculations == 5 && !crafting.pending.isDone() && !menu.isAutoStart(),
+                    "auto-start shortage retains one refresh and disables further auto-start");
+            check(crafting.requestedAmount == Long.MAX_VALUE && crafting.requestedStrategy == strategy,
+                    "refresh preserves long order and strategy");
+            crafting.deliver(menu, plan(level, 0, Long.MAX_VALUE));
+            for (int i = 0; i < 30; i++) menu.m_38946_();
+            check(calculations == 5 && submissions == 4 && !confirmation.gtlcore$isSubmitting() && menu.getPlan().isSimulation(),
+                    "refreshed missing preview requires confirmation and remains stable");
+        } finally {
+            try { menu.m_6877_(player); }
+            finally {
+                player.f_36096_ = previousMenu;
+                cfg.enableAe2ManualCraftingInventoryLock = previousLock;
+                cfg.ae2GraphInventoryLockBehavior = behavior;
+                cfg.enableAe2MissingCrafting = previousMissing;
+                try {
+                    stock = 10;
+                    check(ManualCraftingInventoryLock.limitExtraction(storage, raw, 10, source) == 3,
+                            "close releases own reservation and keeps foreign reservation");
+                } finally { if (lock != null) lock.close(); }
+            }
+        }
+    }
 }
