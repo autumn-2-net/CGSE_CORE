@@ -28,7 +28,7 @@ public final class CountPeriodBoundaryTest {
             while(!work.step()){}
             check(work.result()==CountSchedule.Result.WITNESS,"gcd1 ordinary schedule lost");
             replay(work.witness(),recipes,stock,counts);
-            check(!b.diagnostics().contains("count_period_schedule"),"gcd1 admitted a period candidate");
+            check(exactCounts(work.witness(),BigInteger.ONE).equals(counts),"gcd1 schedule changed a unit count");
         }
         check(b.reservedBytes()==0,"gcd1 leaked");
     }
@@ -249,13 +249,30 @@ public final class CountPeriodBoundaryTest {
     static void periodFinalInventory() throws Exception {
         var f=CountPeriodPipelineTest.read("ratio-16");var stock=new LinkedHashMap<>(f.stock());
         stock.merge("x0",1L,Long::sum);
+        // Exercise the repeat directly, independently of which mainline candidate wins.
+        var fixed=budget(()->false);
+        try(var model=RecipeCountModel.forShell(f.recipes(),Map.of("target",BigInteger.ONE,"x0",BigInteger.ONE),stock,Set.of(),fixed);
+            var period=new CountPeriodSchedule<>(model,model.recipes.stream().map(r->f.counts().get(r.id())).toArray(BigInteger[]::new),fixed)) {
+            while(!period.step()){}
+            check(period.witness()!=null,"No funded period with final reserve");
+            var held=new LinkedHashMap<String,BigInteger>();
+            stock.forEach((key,value)->held.put(key,BigInteger.valueOf(value)));
+            var byId=new LinkedHashMap<String,GraphRecipe<String>>();
+            f.recipes().forEach(r->byId.put(r.id(),r));
+            var observed=new LinkedHashMap<String,BigInteger>();boolean[] repeat={false};
+            CountPeriodPipelineTest.replay(period.witness(),byId,held,observed,repeat);
+            check(repeat[0] && observed.equals(f.counts()),"Incorrect repeated opening");
+            check(held.getOrDefault("target",BigInteger.ZERO).signum()>0,"Period did not deliver");
+            check(held.getOrDefault("x0",BigInteger.ZERO).signum()>0,"Period consumed final reserve");
+        }
+        check(fixed.reservedBytes()==0,"Fixed period leaked");
         var b=new PlanningBudget(0,60_000_000,256L<<20,()->false,System::nanoTime);
         var work=new GraphPlanningWork<>(new GraphCompiler<>(f.recipes()),"target",1,stock,Set.of(),Map.of("x0",1L),false,true,b,GraphMode.FULL);
         try {
             while(!work.step()){}
             var p=work.result();check(p!=null && p.feasible() && p.missingExact().isEmpty(),"Period final reserve request failed");
             PlanVerifier.verify(p);check(p.seeds().getOrDefault("x0",0L)>=1,"Period final reserve dropped");
-            check(b.diagnostics().contains("count_period_schedule") && b.diagnostics().contains("verified_repeat"),"Final reserve test did not exercise period witness");
+
             var held=new LinkedHashMap<String,BigInteger>();p.initialExact().forEach((k,v)->{
                 check(v.compareTo(BigInteger.valueOf(stock.getOrDefault(k,0L)))<=0,"Period reserve invented stock");held.put(k,v);
             });

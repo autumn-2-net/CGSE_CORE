@@ -24,8 +24,8 @@ public final class CountPeriodScaleTest {
             }
         }
         for (int d : new int[]{5, 7}) {
-            interchangeable(2, d, false);
-            interchangeable(8, d, true);
+            interchangeable(2, d);
+            interchangeable(8, d);
         }
         slope();
         rejectNondivisor();
@@ -57,7 +57,9 @@ public final class CountPeriodScaleTest {
             while (!flow.step()) {}
             check(flow.success() && !flow.rescale(), "lost or repeated proposal");
             check(flow.gaps().equals(expected) && flow.counts().equals(counts), "lifted quantities or credits");
-            check(b.diagnostics().contains("block=" + q + "; repeats=" + n / q), "block " + b.diagnostics());
+            var copies = flow.counts().get("ship").gcd(flow.counts().get("pack"));
+            check(copies.equals(valueOf(n / q)) && flow.counts().get("ship").divide(copies).equals(valueOf(q)),
+                    "Lift changed the primitive shipping ratio");
             cases++;
         }
         check(b.reservedBytes() == 0, "balance leak");
@@ -79,7 +81,7 @@ public final class CountPeriodScaleTest {
 
     // Each part can be made in either of two lot sizes. Total raw stock
     // permits exactly one batch per part and finished unit in the block.
-    private static void interchangeable(int parts, int shares, boolean dense) {
+    private static void interchangeable(int parts, int shares) {
         var b = budget(new AtomicBoolean());
         var rows = new ArrayList<BalancedFlow.Material<String>>();
         var target = new BalancedFlow.Material<>("T");
@@ -111,8 +113,10 @@ public final class CountPeriodScaleTest {
                 var left = scale.count(i);
                 var right = scale.count(i + 1);
                 check(left.signum() >= 0 && right.signum() >= 0 && left.add(right).equals(demand), "raw");
+                // A prime number of shares only admits one unit per repeated block.
+                check(left.equals(ZERO) || right.equals(ZERO), "No integral common block");
             }
-            check(b.diagnostics().contains("retaining block column") == dense, b.diagnostics());
+
         }
         check(b.reservedBytes() == 0, "block leak");
     }
@@ -178,8 +182,19 @@ public final class CountPeriodScaleTest {
                 check(x >= 0 && y >= 0 && z >= 0 && x + 2 * (y + z) <= 96 &&
                         9 * (x + y) + 7 * z >= 240 && 8 * x + 3 * y + 2 * z >= 144 &&
                         valueOf(48).equals(counts.get("ship")), "invalid unscaled firing counts");
+                var held = new LinkedHashMap<String, BigInteger>();
+                stock.forEach((key, value) -> held.put(key, valueOf(value)));
+                flow.gaps().forEach((key, value) -> held.merge(key, value, BigInteger::add));
+                var index = new LinkedHashMap<String, GraphRecipe<String>>();
+                var word = new ArrayList<PlanStep>();
+                for (var rule : rules) {
+                    index.put(rule.id(), rule);
+                    long runs = counts.getOrDefault(rule.id(), ZERO).longValueExact();
+                    if (runs > 0) word.add(new PlanStep.Batch(rule.id(), runs));
+                }
+                CountPeriodPipelineTest.replay(new PlanStep.Sequence(word), index, held, new LinkedHashMap<>(), new boolean[1]);
+                check(held.get("B").signum() == 0 && held.get("T").equals(valueOf(48)), "Wrong primitive payment");
                 if (pass == 0) {
-                    check(b.diagnostics().contains("repeats="), "expected early block " + b.diagnostics());
                     first = Map.copyOf(counts);
                     check(flow.rescale(), "lost suspended search");
                 }

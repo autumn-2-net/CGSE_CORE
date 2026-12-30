@@ -195,7 +195,7 @@ public final class CountPeriodWindowTest {
              var probe = new CountPeriodSchedule<>(model, counts, b)) {
             check(probe.probeWindow(ONE), "primitive probe was skipped");
             while (!probe.step()) b.check();
-            check(probe.witness() == null && b.diagnostics().contains("blocked_endpoint"),
+            check(probe.witness() == null && probe.blockedEndpoint(),
                     "did not detect absent starter " + b.diagnostics());
         }
         check(b.reservedBytes() == 0, "endpoint leak");
@@ -472,8 +472,8 @@ public final class CountPeriodWindowTest {
             for (var rule : recipes) expected.put(rule.id(), q);
             try (var model = CountScheduleInput.fixed(recipes, Map.of("T", q), stock, Set.of(), b);
                  var work = new CountSchedule<>(model, counts, b).preferComponents().retainWitnessForAssembly()) {
-                while (!b.diagnostics().contains("deferred_expansion"))
-                    check(!work.step(), "missed cheap scan");
+                while (work.completedPasses() == 0)
+                    check(!work.step(), "No resumable ordering prefix");
                 if (cancel) {
                     stop.set(true);
                     try {
@@ -484,7 +484,7 @@ public final class CountPeriodWindowTest {
                     }
                 } else {
                     while (!work.step()) {}
-                    check(work.completedPasses() > 0 && b.diagnostics().contains("verified_repeat"),
+                    check(work.result() == CountSchedule.Result.WITNESS && work.witness() != null,
                             "stalled scan lost the pending window");
                     CountPeriodBoundaryTest.replay(work.witness(), recipes, stock, expected);
                     check(work.retryAfterRejectedWitness(), "lost the interrupted scan");
