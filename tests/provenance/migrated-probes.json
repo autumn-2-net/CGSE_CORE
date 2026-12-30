@@ -1567,6 +1567,26 @@
       "source_artifact_sha256": "c2de3c6b1be131885de2a4fdd21fda5e79bac6c9f86e7d9111d5285da5508e99",
       "original_sha256_lf": "e9ecc5ed47c9c2c2ec822d74fd75ddbc3af15d598722387e71753bc8b6ad4a7e",
       "isolated": true
+    },
+    {
+      "id": "CountPartitionTest-c29dd5580051",
+      "original_path": "probes/java/cp-sat-repro-20260925/CountPartitionTest-c29dd5580051/CountPartitionTest.java",
+      "replacement": "probes/maintained/CountPartitionTest.java",
+      "class": "org.cgse.core.CountPartitionTest",
+      "migration": "Retain signed interval, complementary face and independent row checks. Check both the pinned minimum and the original free column through the joint solver. Require the affordable witness and low-memory refusal separately.",
+      "source_artifact_sha256": "c29dd5580051db43490bb279c91e0c78dc3391a3d76b4b8199fa77c2be5bdb70",
+      "original_sha256_lf": "5b2ffec98ab9ea795d3a1a1ecad8adeb8da5316ccaa33c451d587bc3b59839b9",
+      "isolated": true
+    },
+    {
+      "id": "ParallelBudgetPolicyProbe-4218b883c438",
+      "original_path": "probes/java/solver-weakness-20261003/ParallelBudgetPolicyProbe-4218b883c438/ParallelBudgetPolicyProbe.java",
+      "replacement": "probes/maintained/ParallelBudgetPolicyProbe.java",
+      "class": "org.cgse.core.ParallelBudgetPolicyProbe",
+      "migration": "Check linear, saturating work across the actual worker grant instead of the historical capped bonus. Keep the original shared rejection races and fixed-budget controls.",
+      "source_artifact_sha256": "4218b883c438d37e32f6fca758561b46044965e4290bb51515986acfeb0178d9",
+      "original_sha256_lf": "d024cdf4b5cb2d0215b23a94840a7c0cfd190e8d014b9caea37f712e2b910bf4",
+      "isolated": true
     }
   ]
 }
