@@ -63,6 +63,18 @@ final class CountVectorPartition implements CountContinuation {
     }
 
     private void prepare(CountAllocationLayout layout) {
+        // Use the same dimension order for grouping, targets and the rows
+        // intersected by each residual basis. Sorting columns alone still
+        // left affine elimination sensitive to the input row permutation.
+        var spread = new IdentityHashMap<List<BigInteger>, BigInteger>();
+        for (var vector : dimensions) {
+            BigInteger greatest = BigInteger.ZERO;
+            for (var x : vector) {
+                layout.prepareCheck(); greatest = greatest.max(x);
+            }
+            spread.put(vector, greatest);
+        }
+        dimensions.sort((x, y) -> spread.get(y).compareTo(spread.get(x)));
         for (var target : bins) target.target = new BigInteger[dimensions.size()];
         var totals = new BigInteger[dimensions.size()];
         for (int d = 0; d < dimensions.size(); d++) {
@@ -105,21 +117,10 @@ final class CountVectorPartition implements CountContinuation {
             integer(x.target[i], totals[j], y.target[j], totals[i]);
             return x.target[i].multiply(totals[j]).compareTo(y.target[j].multiply(totals[i]));
         });
-        var spread = new java.util.IdentityHashMap<List<BigInteger>, BigInteger>();
-        for (var vector : dimensions) {
-            BigInteger greatest = BigInteger.ZERO;
-            for (var x : vector) {
-                layout.prepareCheck(); greatest = greatest.max(x);
-            }
-            spread.put(vector, greatest);
-        }
-        // Stable ties persist, otherwise larger normalized coefficients first.
-        var dimensionOrder = new ArrayList<>(dimensions);
-        dimensionOrder.sort((x,y) -> spread.get(y).compareTo(spread.get(x)));
         var sorted = new Integer[groups.size()]; for (int g = 0; g < sorted.length; g++) sorted[g] = g;
         Arrays.sort(sorted, (a, b) -> {
             layout.prepareCheck();
-            for (var vector : dimensionOrder) { int cmp = vector.get(a).compareTo(vector.get(b)); if (cmp != 0) return cmp; }
+            for (var vector : dimensions) { int cmp = vector.get(a).compareTo(vector.get(b)); if (cmp != 0) return cmp; }
             return groups.get(a).capacity.compareTo(groups.get(b).capacity);
         });
         order = Arrays.stream(sorted).mapToInt(Integer::intValue).toArray();
