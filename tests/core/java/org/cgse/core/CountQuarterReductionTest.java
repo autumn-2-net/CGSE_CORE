@@ -12,11 +12,8 @@ public final class CountQuarterReductionTest {
     public static void main(String[] args) {
         finiteOracles();
         denseOddQuarters();
-        // A long-span instance may be solved before the residue join.
-        // Also exercise repeated quarter sums below the closest-vector
-        // crossover without suppressing any algorithm in the engine.
-        retainedOriginalCoordinates(new long[]{3456789012345L, 1987654321099L, 2876543210113L, 4765432101237L}, false);
-        retainedOriginalCoordinates(new long[]{345679L, 198769L, 287659L, 476543L}, true);
+        retainedOriginalCoordinates(new long[]{3456789012345L, 1987654321099L, 2876543210113L, 4765432101237L});
+        retainedOriginalCoordinates(new long[]{345679L, 198769L, 287659L, 476543L});
         cancellationDuringReduction();
         System.out.println("Quarter reduction: finite signed/zero oracles, dense scratch refusal, " +
                 "large-offset reconstruction, identical sliced work and cancellation passed");
@@ -74,7 +71,7 @@ public final class CountQuarterReductionTest {
         }
     }
 
-    private static void retainedOriginalCoordinates(long[] types, boolean expectReduction) {
+    private static void retainedOriginalCoordinates(long[] types) {
         int n = 48;
         BigInteger[] low = new BigInteger[n], high = new BigInteger[n];
         var positive = new LinkedHashMap<Integer, BigInteger>();
@@ -90,6 +87,24 @@ public final class CountQuarterReductionTest {
         }
         var rows = List.of(new ExactLinearProgram.Constraint(positive, target),
                 new ExactLinearProgram.Constraint(negative, target.negate()));
+        // Exercise the repeated sums even if a different matching strategy
+        // wins the full problem. A mask selects a unit increment from each lower bound.
+        long[] values = new long[n];
+        BigInteger residual = target;
+        for (int i = 0; i < n; i++) {
+            values[i] = positive.get(i).longValueExact();
+            residual = residual.subtract(positive.get(i).multiply(low[i]));
+        }
+        var direct = budget(1_000_000);
+        try (var join = new CountResidueJoin(values, residual.longValueExact(), direct, shape(values))) {
+            int pauses = CountFrontierChecks.finish(direct, 37, join::step);
+            check(pauses > 100 && join.candidate() >= 0 && join.candidate() < 1L << n &&
+                    sum(values, join.candidate()).equals(residual), "Repeated quarter mask failed its original equation");
+            check(direct.diagnostics().contains("duplicates=") && !direct.diagnostics().contains("duplicates=0"),
+                    "Quarter table recorded no exact duplicate");
+        }
+        check(direct.reservedBytes() == 0, "Repeated-quarter scratch leaked");
+
         BigInteger[] previous = null;
         long previousWork = -1;
         for (long quantum : new long[] {1_000_000, 37}) {
@@ -105,11 +120,9 @@ public final class CountQuarterReductionTest {
                     actual = actual.add(positive.get(i).multiply(answer[i]));
                 }
                 check(actual.equals(target), "Large-offset original equation rejected the witness");
-                if (expectReduction) check(budget.diagnostics().contains("duplicates=") && !budget.diagnostics().contains("duplicates=0"),
-                        "Repeated-coordinate boundary bypassed quarter reduction");
                 if (previous != null) {
                     check(Arrays.equals(previous, answer) && previousWork == budget.searchWork(), "Sliced reduction rebuilt its table");
-                    check(pauses > 100, "Insufficient collision/quarter continuation coverage");
+                    check(pauses > 100, "Insufficient retained matching handoffs");
                 }
                 previous = answer;
                 previousWork = budget.searchWork();

@@ -48,9 +48,9 @@ public final class CountComplementJoinTest {
         for (int target = 0; target < 4096; target += 17) {
             Result result = solve(powers, target);
             check(result.candidate == target, "Lost a unique finite subset");
-            if (!result.trace.contains("reused=0")) reflected++;
+            if (result.trace.contains("reused=") && !result.trace.contains("reused=0")) reflected++;
         }
-        check(reflected > 100, "Complement path not exercised");
+        check(reflected > 100, "Not enough complete tables reported actual reuse");
         check(solve(powers, 4096).candidate < 0, "Accepted an out-of-range target");
         // Reversed and signed coefficients change both the residue pairing and
         // the reconstruction mask. Enumerate the original coordinates afresh.

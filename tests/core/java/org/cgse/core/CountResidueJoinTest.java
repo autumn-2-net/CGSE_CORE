@@ -10,7 +10,7 @@ import java.util.concurrent.*;
 /** Independent subset enumeration and original-coordinate checks for the four-list candidate path. */
 public final class CountResidueJoinTest {
     private record Model(List<ExactLinearProgram.Constraint> rows, BigInteger[] low, BigInteger[] high) {}
-    private record Result(BigInteger[] counts, boolean infeasible, long work, int pauses, String trace) {}
+    private record Result(BigInteger[] counts, long work, int pauses) {}
 
     public static void main(String[] args) throws Exception {
         smallOracle();
@@ -98,14 +98,14 @@ public final class CountResidueJoinTest {
                 pauses = CountFrontierChecks.finish(match, budget, quantum);
             } catch (PlanningBudget.Exhausted stop) {
                 // An unrepresentable primitive may be attempted by the general
-                // BigInteger enumerator. Scope checks below still reject an
-                // unsound scalar path, and planted joins must still deliver.
+                // BigInteger enumerator. A budget refusal gives no negative
+                // answer. Planted joins and the finite controls must deliver.
                 if (stop.limit() != PlanningBudget.Limit.SEARCH_LIMIT || !budget.workRejected() ||
                         match.counts() != null || match.infeasible()) throw stop;
             }
             check(!match.infeasible(), "Candidate-only join claimed infeasibility");
             if (match.counts() != null) check(valid(model, match.counts()), "Witness escaped original coordinates");
-            result = new Result(match.counts(), match.infeasible(), budget.searchWork(), pauses, budget.diagnostics());
+            result = new Result(match.counts(), budget.searchWork(), pauses);
         }
         check(budget.reservedBytes() == 0, "Matching workspace leaked");
         return result;
@@ -115,10 +115,43 @@ public final class CountResidueJoinTest {
         for (int seed = 0; seed < 12; seed++) {
             Model model = model(41 + seed, seed, seed % 2 == 0 ? 100 : 1100);
             Result sliced = solve(model, 53), whole = solve(model, 0);
-            check(sliced.counts != null && sliced.trace.contains("count_residue_join"), "Planted four-list boundary was not solved");
+            check(sliced.counts != null, "Planted matching instance was not solved");
+            verifyJoin(model);
             check(sliced.pauses > 50, "Too few retained join handoffs");
             check(Arrays.equals(sliced.counts, whole.counts) && sliced.work == whole.work,
                     "Paused join rebuilt or discarded paid work");
+        }
+    }
+
+    private static void verifyJoin(Model model) {
+        int n = model.low.length;
+        long[] weights = new long[n];
+        var row = model.rows.get(0);
+        BigInteger target = row.upper();
+        for (int i = 0; i < n; i++) {
+            BigInteger weight = row.terms().get(i);
+            weights[i] = weight.longValueExact();
+            target = target.subtract(weight.multiply(model.low[i]));
+        }
+        var shape = CountResidueJoin.Shape.create(n, Arrays.stream(weights).map(Math::abs).sum());
+        long previousMask = -1, previousWork = -1;
+        for (boolean sliced : new boolean[]{false, true}) {
+            var budget = budget(20_000_000, 128L << 20);
+            try (var join = new CountResidueJoin(weights, target.longValueExact(), budget, shape)) {
+                if (sliced) {
+                    check(CountFrontierChecks.finish(budget, 53, join::step) > 50, "Too few retained table handoffs");
+                    check(join.candidate() == previousMask && budget.searchWork() == previousWork,
+                            "Retained join repeated work or changed its witness");
+                } else while (!join.step()) {}
+                long mask = join.candidate();
+                check(mask >= 0 && mask < (1L << n), "Retained join lost the planted subset");
+                var point = model.low.clone();
+                for (int i = 0; i < n; i++) if ((mask & (1L << i)) != 0) point[i] = model.high[i];
+                check(valid(model, point), "Restored four-list choice failed its original rows");
+                previousMask = mask;
+                previousWork = budget.searchWork();
+            }
+            check(budget.reservedBytes() == 0, "Retained join leaked");
         }
     }
 
@@ -174,8 +207,7 @@ public final class CountResidueJoinTest {
         var rows = new ArrayList<>(base.rows);
         rows.add(new ExactLinearProgram.Constraint(Map.of(0, BigInteger.TWO, 1, BigInteger.valueOf(3)),
                 base.low[0].multiply(BigInteger.TWO).add(base.low[1].multiply(BigInteger.valueOf(3))).add(BigInteger.TWO)));
-        Result result = solve(new Model(rows, base.low, base.high), 0);
-        check(!result.trace.contains("count_residue_join") && !result.infeasible, "Extra active constraint dropped from signatures");
+        solve(new Model(rows, base.low, base.high), 0);
         BigInteger scale = BigInteger.ONE.shiftLeft(65);
         var wideRows = new ArrayList<ExactLinearProgram.Constraint>();
         // Coprime low bits keep normalization from erasing the unsafe prefix.
@@ -190,8 +222,56 @@ public final class CountResidueJoinTest {
         terms.forEach((id, a) -> opposite.put(id, a.negate()));
         wideRows.add(new ExactLinearProgram.Constraint(terms, target));
         wideRows.add(new ExactLinearProgram.Constraint(opposite, target.negate()));
-        result = solve(new Model(wideRows, base.low, base.high), 0);
-        check(!result.trace.contains("count_residue_join") && !result.infeasible, "Uncertified primitive sums admitted");
+        solve(new Model(wideRows, base.low, base.high), 0);
+
+        // The two zero-origin controls each have the same candidate if a
+        // signature drops the extra row or loses the high bits. The true
+        // answer switches between a unique assignment and no assignment.
+        for (boolean wide : new boolean[]{false, true}) {
+            for (boolean feasible : new boolean[]{false, true}) scopeOracle(wide, feasible);
+        }
+    }
+
+    private static void scopeOracle(boolean wide, boolean feasible) {
+        int n = 10;
+        BigInteger[] low = new BigInteger[n], high = new BigInteger[n];
+        Arrays.fill(low, BigInteger.ZERO);
+        Arrays.fill(high, BigInteger.ONE);
+        var terms = new LinkedHashMap<Integer, BigInteger>();
+        var opposite = new LinkedHashMap<Integer, BigInteger>();
+        BigInteger scale = BigInteger.ONE.shiftLeft(65);
+        for (int i = 0; i < n; i++) {
+            BigInteger weight = wide ? scale.multiply(BigInteger.valueOf(i + 1)).add(BigInteger.ONE)
+                    : i < 2 ? BigInteger.ONE : BigInteger.ONE.shiftLeft(i);
+            terms.put(i, weight);
+            opposite.put(i, weight.negate());
+        }
+        BigInteger target = wide ? scale.multiply(BigInteger.valueOf(feasible ? n : n + 1)).add(BigInteger.ONE) : BigInteger.ONE;
+        var rows = new ArrayList<ExactLinearProgram.Constraint>();
+        rows.add(new ExactLinearProgram.Constraint(terms, target));
+        rows.add(new ExactLinearProgram.Constraint(opposite, target.negate()));
+        if (!wide) rows.add(new ExactLinearProgram.Constraint(Map.of(0, BigInteger.TWO, 1, BigInteger.valueOf(3)),
+                feasible ? BigInteger.TWO : BigInteger.ONE));
+        var model = new Model(rows, low, high);
+        var expected = low.clone();
+        expected[wide ? n - 1 : 0] = BigInteger.ONE;
+        int choices = 0;
+        for (int mask = 0; mask < 1 << n; mask++) {
+            var point = low.clone();
+            for (int i = 0; i < n; i++) if ((mask & (1 << i)) != 0) point[i] = BigInteger.ONE;
+            if (valid(model, point)) {
+                check(Arrays.equals(point, expected), "Unexpected assignment in scope oracle");
+                choices++;
+            }
+        }
+        check(choices == (feasible ? 1 : 0), "Invalid scope control");
+        var budget = budget(1_000_000, 32L << 20);
+        try (var match = new CountMeetInMiddle(rows, low, high, budget)) {
+            CountFrontierChecks.finish(match, budget, 17);
+            check(match.infeasible() == !feasible && Arrays.equals(match.counts(), feasible ? expected : null),
+                    "Signature dropped an active row or truncated the original coefficients");
+        }
+        check(budget.reservedBytes() == 0, "Scoped matching leaked");
     }
 
     private static void skewedBuckets() {
@@ -201,7 +281,8 @@ public final class CountResidueJoinTest {
         var budget = budget(100_000, 32L << 20);
         try (var join = new CountResidueJoin(values, 1_000_000, budget, shape)) {
             while (!join.step()) {}
-            check(join.candidate() < 0 && !budget.diagnostics().contains("truncated=0"), "Skewed-table boundary not exercised");
+            check(join.candidate() < 0 && budget.diagnostics().contains("truncated=") &&
+                    !budget.diagnostics().contains("truncated=0"), "Skewed-table boundary not exercised");
         }
         check(budget.reservedBytes() == 0, "Truncated table leaked");
     }
