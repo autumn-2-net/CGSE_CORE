@@ -55,11 +55,11 @@ public final class RepairSafetyProbe {
         if (sat) oracleSat++;
         var budget = new PlanningBudget(0, 4_000_000, 32L << 20, () -> false, System::nanoTime);
         try (var candidate = model.repair(budget)) {
-            var owner = new AnytimeQueue(budget).add(model);
+            var owner = new AnytimeQueue.Route(new AnytimeQueue(budget).add(model), null);
             boolean done = false;
             if (id % 2 == 0) {
                 while (!done) {
-                    try (var turn = owner.delegated(64 * PlanningBudget.WORK_SCALE)) {
+                    try (var turn = owner.enter(64 * PlanningBudget.WORK_SCALE)) {
                         do { done = candidate.step(); } while (!done && !turn.yielded());
                     }
                 }

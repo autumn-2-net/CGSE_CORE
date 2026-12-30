@@ -68,11 +68,11 @@ public final class CountMonotoneCyclesTest {
         Arrays.fill(low, BigInteger.ZERO); Arrays.fill(high, BigInteger.ZERO);
         Arrays.fill(high, 0, k, BigInteger.TEN.pow(12));
         var budget = new PlanningBudget(0, 200_000, bytes, () -> false, System::nanoTime);
-        var worker = new AnytimeQueue(budget).add(rows);
+        var worker = new AnytimeQueue.Route(new AnytimeQueue(budget).add(rows), null);
         try (var search = new CountLcg(rows, low, high, budget, true)) {
             while (true) {
                 if (!sliced) { if (search.step()) break; }
-                else try (var turn = worker.delegated(PlanningBudget.WORK_SCALE)) {
+                else try (var turn = worker.enter(PlanningBudget.WORK_SCALE)) {
                     if (search.step()) break;
                 }
             }

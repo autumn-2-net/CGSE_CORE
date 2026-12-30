@@ -145,12 +145,12 @@ public final class VerificationContinuationTest {
         }
     }
     private static long drive(PlanningBudget b, int units, java.util.function.BooleanSupplier step) throws Exception {
-        var owner = new AnytimeQueue(b).add("verification");
+        var owner = new AnytimeQueue.Route(new AnytimeQueue(b).add("verification"), null);
         try (var scheduler = new PlanningScheduler(1, 1, units, Long.MAX_VALUE)) {
             return scheduler.submit(new PlanningScheduler.Work<Long>() {
                 public boolean advance(PlanningScheduler.Slice slice) {
                     long start = b.serviceTicks();
-                    try (var turn = owner.delegated(Long.MAX_VALUE)) {
+                    try (var turn = owner.enter(Long.MAX_VALUE)) {
                         while (slice.nextUncharged()) if (step.getAsBoolean()) return true;
                         return false;
                     } finally {

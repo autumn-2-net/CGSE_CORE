@@ -26,10 +26,10 @@ public final class NeighborhoodReviewProbe {
             // ranking scan to yield, then resume the same cursor.
             long allowance = Math.min(131072, limit / 16);
             var budget = new PlanningBudget(0, limit, 128L << 20, () -> false, System::nanoTime);
-            var owner = new AnytimeQueue(budget).add(model);
+            var owner = new AnytimeQueue.Route(new AnytimeQueue(budget).add(model), null);
             try (var search = model.repair(budget)) {
                 boolean done;
-                try (var turn = owner.delegated(allowance * PlanningBudget.WORK_SCALE)) {
+                try (var turn = owner.enter(allowance * PlanningBudget.WORK_SCALE)) {
                     do { done = search.step(); } while (!done && !turn.yielded());
                 }
                 if (budget.nodes() > allowance || budget.nodes() == 0)
