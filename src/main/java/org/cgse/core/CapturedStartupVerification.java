@@ -108,7 +108,9 @@ final class CapturedStartupVerification<K> implements AutoCloseable {
                 inspectFixedSource();
                 return done;
             }
-            budget.check();
+            // SummaryComputation meters each frame and each physical port
+            // itself. The yielding caller does not make another visit.
+            if (otherKeys != null || phase != 0) budget.check();
             if (otherKeys != null) {
                 if (!roots.hasNext()) {
                     accepted = done = true;

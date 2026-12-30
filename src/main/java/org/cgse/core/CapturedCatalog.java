@@ -461,7 +461,7 @@ public final class CapturedCatalog<K> {
                 // Direct step users have the same guarantee as the scheduler:
                 // a cut in the optional verifier cannot erase a paid result.
                 boolean retained = inventoryProof || certification != null && PlanRetention.usable(publication.result().plan()) ||
-                        symbolic != null && (symbolic.savedPreview != null || symbolic.verified != null) ||
+                        symbolic != null && (symbolic.savedPreview != null || symbolic.verified != null || symbolic.supportReceipt != null) ||
                         startupChoices != null && startupChoices.result() != null || refillCandidate != null ||
                         !preserve && reachable != null && reachable.result() != null;
                 if (!retained || PlanRetention.inFlight(waitingFor())) throw limit;
@@ -1484,6 +1484,9 @@ public final class CapturedCatalog<K> {
             void reject(String cause) { reject(cause, false); }
 
             private void reject(String cause, boolean orderRejected) {
+                // Only the published proposal was declined. Its owner may
+                // still find a different word on the same support.
+                if (from(Source.SUPPORT) && solving != null) return;
                 // A rejected startup returns the trial to its producing arm.
                 if (stage == Stage.RESUME_STOCK || stage == Stage.RESUME_SUPPORT) stage = Stage.VERIFY;
                 if (orderRejected && from(Source.BALANCE) && !loans.isEmpty()) paidRejected = true;
@@ -1551,9 +1554,30 @@ public final class CapturedCatalog<K> {
                 }
             }
 
+            private GraphPlan<K> supportSample, supportReceipt;
+
             private GraphPlan<K> supportProposal(PlanningScheduler.Slice slice) {
                 if (solving != null) {
-                    if (!solving.stepAdmitted(slice)) return null;
+                    boolean settled = solving.stepAdmitted(slice);
+                    // A child may settle its own receipt on a denied charge.
+                    // Drain the verified prefix instead of starting another
+                    // full-catalogue replay on the rejected account.
+                    if (budget.workRejected() && !PlanRetention.inFlight(solving.waitingFor())) {
+                        requestStop = PlanningBudget.Limit.SEARCH_LIMIT;
+                        interrupted(new PlanningBudget.Exhausted(requestStop), null);
+                        return null;
+                    }
+                    if (!settled) {
+                        if (!previews || savedPreview != null || stateFamilies) return null;
+                        var word = solving.latest().plan();
+                        if (!PlanRetention.preview(word) || word.amount() != amount ||
+                                PlanRetention.sameWitness(supportSample, word)) return null;
+                        // Only the physical proposal crosses domains. Reuse the
+                        // normal bill and startup gates while the owner is live.
+                        // Its archive and proof still belong to the support.
+                        supportSample = word.restrictedChoice();
+                        return supportSample;
+                    }
                     var plan = solving.result();
                     var stop = solving.domainStop();
                     solving.close();
@@ -1693,7 +1717,10 @@ public final class CapturedCatalog<K> {
                 int debts = plan.missingExact().size();
                 if (debts == 0) return null;
                 long bytes = 128L * debts;
-                boolean explain = budget.tryReserve(bytes);
+                // In-flight reports are provisional. Build source metadata
+                // only for the settled archive, without retaining a fresh
+                // annotation map for every intermediate improvement.
+                boolean explain = solving == null && budget.tryReserve(bytes);
                 var sources = new LinkedHashMap<K, GraphPlan.MissingSource>();
                 boolean accepted = false;
                 try {
@@ -1744,6 +1771,13 @@ public final class CapturedCatalog<K> {
             }
 
             void ready(GraphPlan<K> plan, GraphPlan.Result reason) {
+                if (from(Source.SUPPORT) && solving != null && !limitedHandoff) {
+                    // Keep this fallback separate from savedPreview. A pending
+                    // support does not settle the other payment producers.
+                    supportReceipt = plan.restrictedChoice();
+                    outcomes.improve(supportReceipt, false);
+                    return;
+                }
                 if (exchanges != null && trial != null && !plan.feasible() && plan != savedPreview) {
                     // Reused recipe objects stay owned by the first trial. Retain the
                     // changed bindings and the receipt, not its transient funded stock.
@@ -2274,6 +2308,7 @@ public final class CapturedCatalog<K> {
                 return result;
             }
             var saved = symbolic == null ? null : symbolic.savedPreview;
+            var support = symbolic == null ? null : symbolic.supportReceipt;
             if (refillCandidate != null && (saved == null || !preserve)) {
                 // accept() publishes only after fully recomputing the
                 // original-stock deficits. Source annotations are optional.
@@ -2284,10 +2319,10 @@ public final class CapturedCatalog<K> {
             // only after the full request contract has been checked. A pending
             // original-network startup guard cannot run on an exhausted budget.
             GraphPlan<K> retained = null;
-            if (solving != null && (saved == null || !preserve)) {
+            if (solving != null && (saved == null && support == null || !preserve)) {
                 try { retained = fault == null ? solving.limited(limit) : solving.afterFailure(fault); }
                 catch (RuntimeException failed) {
-                    if (saved == null) throw failed;
+                    if (saved == null && support == null) throw failed;
                     PlanRetention.secondaryFailure(budget, "capture_refinement", failed);
                 }
             }
@@ -2299,6 +2334,10 @@ public final class CapturedCatalog<K> {
                 deliverFeasible(retained);
             }
             else if (saved != null) completeVerified(saved, GraphPlan.Result.INCOMPLETE_MODEL);
+            else if (support != null) {
+                if (symbolic.supportTrial != null) symbolic.claimSupport();
+                completeVerified(support, GraphPlan.Result.INCOMPLETE_MODEL);
+            }
             else if (canPreview() && PlanRetention.preview(retained))
                 finish(retained, coverage.complete() ? retained.result() : GraphPlan.Result.INCOMPLETE_MODEL);
             // Only the canonical model with complete relevant capture coverage
