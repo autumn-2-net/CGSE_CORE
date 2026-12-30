@@ -17,8 +17,6 @@ interface CountContinuation extends AutoCloseable {
     BigInteger[] counts();
     boolean matches(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower, BigInteger[] upper);
     long work();
-    /** Independent ready solvers, with alternative views of one solver counted once. */
-    default int serviceWidth() { return 1; }
     default long progress() { return 0; }
     @Override void close();
 }

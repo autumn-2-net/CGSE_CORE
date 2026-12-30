@@ -71,25 +71,39 @@ public final class AnytimeQueueTest {
     // Each visit still pays in full. When two children leave there must be
     // no leftover priority on the next turn or starvation of the main path.
     private static void sharedService() {
+        int independent = exerciseFamily(false, false);
+        if (independent != exerciseFamily(false, true)) throw new AssertionError("A wrapper diluted child service");
+        int alternatives = exerciseFamily(true, true);
+        if (independent <= alternatives || independent >= 3 * alternatives / 2)
+            throw new AssertionError("Independent work starved or monopolized the queue: " + independent);
+    }
+
+    private static int exerciseFamily(boolean variants, boolean wrap) {
         var budget = new PlanningBudget(0, 768, () -> false);
         var queue = new AnytimeQueue(budget);
         var family = queue.add("decomposed");
         var peer = queue.add("main");
-        var children = new AnytimeQueue(budget);
+        var wrapper = new AnytimeQueue(budget);
+        wrapper.add("relay");
+        var children = variants ? AnytimeQueue.variants(budget) : new AnytimeQueue(budget);
         children.add("first");
         var second = children.add("second");
         var third = children.add("third");
-        int a = 0, b = 0;
+        int a = 0, b = 0, early = 0, retiredSkew = 0;
         for (int i = 0; i < 256; i++) {
             if (i == 128) {
+                early = a;
+                retiredSkew = a - b;
                 second.finish();
                 third.ready(false);
             }
             var choice = queue.select();
             try (var turn = choice.begin()) {
                 if (choice == family) {
-                    turn.shareService(children.readyPeers());
-                    try (var child = children.select().begin()) { budget.charge(3); }
+                    try (var relay = wrap ? wrapper.select().begin() : null;
+                         var child = children.select().begin()) {
+                        budget.charge(3);
+                    }
                     a++;
                 } else {
                     if (choice != peer) throw new AssertionError("Missing independent ticket");
@@ -98,16 +112,16 @@ public final class AnytimeQueueTest {
                 }
             }
             if (budget.searchWork() != 3L * (i + 1)) throw new AssertionError("Lost shared work");
-            int balance = i < 128 ? a - 3 * b : (a - 96) - (b - 32);
-            if (Math.abs(balance) > (i < 128 ? 3 : 1)) throw new AssertionError("Service starvation");
+            if ((variants || i >= 128) && Math.abs(a - b - retiredSkew) > 1)
+                throw new AssertionError("Inactive children or equivalent views kept extra priority");
         }
-        if (a != 160 || b != 96) throw new AssertionError("Wrong service weights " + a + "/" + b);
         try {
             budget.charge(1);
             throw new AssertionError("Weight increased the request budget");
         } catch (PlanningBudget.Exhausted exhausted) {
             if (exhausted.limit() != PlanningBudget.Limit.SEARCH_LIMIT) throw exhausted;
         }
+        return early;
     }
 
     private static void exclusivity() throws Exception {
@@ -184,13 +198,14 @@ public final class AnytimeQueueTest {
         var peer = queue.add("peer");
         var ready = new CountDownLatch(1);
         var exit = new CountDownLatch(1);
+        var route = new AnytimeQueue.Route(tree, null);
         var delayed = new FutureTask<Void>(() -> {
-            try (var turn = tree.delegated(4L * unit)) {
+            try (var turn = route.enter(4L * unit)) {
                 ready.countDown();
                 exit.await();
                 if (budget.yieldRequested()) throw new AssertionError("foreign service in worker slice");
                 budget.charge(3);
-                try (var child = tree.delegated(unit)) {
+                try (var child = route.enter(unit)) {
                     budget.charge(1);
                     if (!child.yielded()) throw new AssertionError("lost nested slice");
                 }
@@ -202,7 +217,7 @@ public final class AnytimeQueueTest {
         try (var owner = queue.select().begin()) {
             new Thread(delayed).start();
             ready.await();
-            try (var inline = tree.delegated(2L * unit)) {
+            try (var inline = route.enter(2L * unit)) {
                 budget.charge(2);
                 if (!inline.yielded() || owner.yielded()) throw new AssertionError("wrong inline boundary");
             }

@@ -19,10 +19,21 @@ import java.util.Objects;
 final class AnytimeQueue {
     private final PlanningBudget budget;
     private final ArrayList<Ticket> tasks = new ArrayList<>();
-    private long floor, sequence;
+    private final boolean variants;
+    private long floor, sequence, runnable;
 
     AnytimeQueue(PlanningBudget budget) {
+        this(budget, false);
+    }
+
+    /** Alternative encodings spend their owner's share, regardless of their multiplicity. */
+    static AnytimeQueue variants(PlanningBudget budget) {
+        return new AnytimeQueue(budget, true);
+    }
+
+    private AnytimeQueue(PlanningBudget budget, boolean variants) {
         this.budget = Objects.requireNonNull(budget);
+        this.variants = variants;
     }
 
     Ticket add(Object key) {
@@ -37,6 +48,7 @@ final class AnytimeQueue {
         ticket.cost = Math.max(1, estimatedVisitTicks);
         ticket.service += Math.min(paidTicks, Long.MAX_VALUE - floor);
         tasks.add(ticket);
+        runnable++;
         return ticket;
     }
 
@@ -69,7 +81,7 @@ final class AnytimeQueue {
 
     final class Ticket {
         private final Object key;
-        private long service = floor, order = sequence++, cost = 1, quantum;
+        private long service = floor, order = sequence++, cost = 1, quantum, breadth = 1;
         private boolean ready = true, contested, leased, active, done, progress;
 
         private Ticket(Object key) { this.key = key; }
@@ -98,13 +110,16 @@ final class AnytimeQueue {
         void ready(boolean value) {
             synchronized (AnytimeQueue.this) {
                 if (value && !ready) service = Math.max(service, floor);
-                ready = value && !done;
+                boolean next = value && !done;
+                if (next != ready) runnable += next ? breadth : -breadth;
+                ready = next;
             }
         }
 
         void finish() {
             synchronized (AnytimeQueue.this) {
                 if (done) return;
+                if (ready) runnable -= breadth;
                 done = true;
                 ready = false;
                 tasks.remove(this);
@@ -125,16 +140,6 @@ final class AnytimeQueue {
             }
             return new Turn(this, quantum, null);
         }
-
-        /**
-         * Bind a worker slice for a donated partition. The donor remains the
-         * sole owner of its cursor. A delayed worker can finish after that
-         * cursor's dispatch turn has closed, without moving a clock mark.
-         */
-        Turn delegated(long sliceTicks) {
-            if (sliceTicks <= 0) throw new IllegalArgumentException("Empty worker slice");
-            return new Route(this, null).enter(sliceTicks);
-        }
     }
 
     /**
@@ -143,7 +148,10 @@ final class AnytimeQueue {
      * the same immutable route, even after the dispatch turn returns.
      */
     record Route(Ticket ticket, Route parent) {
-        Turn enter(long ticks) { return ticket.receive(this, ticks); }
+        Turn enter(long ticks) {
+            if (ticks <= 0) throw new IllegalArgumentException("Empty worker slice");
+            return ticket.receive(this, ticks);
+        }
     }
 
     final class Turn implements AutoCloseable {
@@ -153,13 +161,7 @@ final class AnytimeQueue {
         private final long start = budget.serviceTicks();
         private final Turn outer;
         private boolean progress, closed;
-        private int participants = 1;
-
-        // Charge the owner queue the mean cost per independent child.
-        // This changes only virtual time, never the work ledger, measured
-        // quantum, enclosing turn or worker debit. Sampling it per turn
-        // prevents a finished child from retaining a vote.
-        void shareService(int children) { participants = Math.max(1, children); }
+        private long participants = 1;
 
         private Turn(Ticket ticket, long quantum, Route remote) {
             this.ticket = ticket;
@@ -213,8 +215,17 @@ final class AnytimeQueue {
                 long paid = used < 0 ? Long.MAX_VALUE : Math.max(1, used);
                 if (quantum == ticket.cost) ticket.cost += (paid - ticket.cost) / 2;
                 else if (paid > quantum) ticket.cost += (paid - quantum) / 2;
-                // Round up so even a one-tick visit makes progress.
-                long service = 1 + (paid - 1) / participants;
+                // Publish the last observed ready breadth once per ticket. Siblings
+                // add, serial handoffs use the widest live queue, and wrappers
+                // with just one child forward its breadth without multiplying it.
+                if (ticket.ready) runnable += participants - ticket.breadth;
+                ticket.breadth = participants;
+                if (outer != null && outer.remote == null && !variants)
+                    outer.participants = Math.max(outer.participants, runnable);
+                // Logarithmic weight rewards independent leaves but limits the
+                // influence of speculative fan-out. No discount to the worker's
+                // quantum, remote work, or the global budget. Round up for progress.
+                long service = 1 + (paid - 1) / (Long.SIZE - Long.numberOfLeadingZeros(participants));
                 ticket.service += Math.min(service, Long.MAX_VALUE - ticket.service);
                 ticket.order = sequence++;
                 ticket.progress = progress && used > 0;

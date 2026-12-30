@@ -30,7 +30,7 @@ final class CountVectorPartition implements CountContinuation {
     private CountAffineLattice alternatives;
     private enum Strategy { AFFINE, MATCH, RELAXED, CENTERED }
     private AnytimeQueue choices;
-    private boolean repairsDeferred, pairedRepairs;
+    private boolean repairsDeferred;
     record Residual(int destination, List<BigInteger> capacities) {
         Residual { capacities = List.copyOf(capacities); }
         Residual(int destination, BigInteger[] remaining) { this(destination, List.of(remaining)); }
@@ -198,7 +198,6 @@ final class CountVectorPartition implements CountContinuation {
                     }
                     var search = strategy == Strategy.RELAXED ? relaxed : centered;
                     if (search != null && !search.step()) return false;
-                    pairedRepairs = false;
                     found = search == null ? null : search.counts();
                 }
                 ticket.finish();
@@ -270,7 +269,6 @@ final class CountVectorPartition implements CountContinuation {
         if (!repairsDeferred) return;
         choices.add(Strategy.CENTERED);
         choices.add(Strategy.RELAXED);
-        pairedRepairs = true;
         repairsDeferred = false;
     }
 
@@ -318,11 +316,6 @@ final class CountVectorPartition implements CountContinuation {
     }
     @Override public BigInteger[] counts() { return counts == null ? null : counts.clone(); }
     @Override public long work() { return work; }
-    @Override public int serviceWidth() {
-        // Affine search and exact matching are independent. The two
-        // neighbourhood starts share one vote even before lazy construction.
-        return choices == null ? 1 : Math.max(1, choices.readyPeers() - (pairedRepairs ? 1 : 0));
-    }
     @Override public long progress() {
         long progress = completedProgress + (matching == null ? 0 : matching.progress()) +
                 (affine == null ? 0 : affine.progress()) + (alternatives == null ? 0 : alternatives.progress());
@@ -341,7 +334,6 @@ final class CountVectorPartition implements CountContinuation {
     }
     private void closeBin() {
         choices = null;
-        pairedRepairs = false;
         if (matching != null) { completedProgress += matching.progress(); matching.close(); matching = null; }
         if (affine != null) { completedProgress += affine.progress(); affine.close(); affine = null; }
         if (centered != null) { completedProgress += centered.progress(); centered.close(); centered = null; }

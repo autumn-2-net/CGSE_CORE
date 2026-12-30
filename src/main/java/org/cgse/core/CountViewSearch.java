@@ -24,7 +24,7 @@ final class CountViewSearch implements AutoCloseable, PlanningBudget.Reclaimable
     // algorithm. Compiling it must not multiply that algorithm's vote.
     // Both clocks follow the frontiers across outer turns and workers.
     private final class Family {
-        final AnytimeQueue variants = new AnytimeQueue(budget);
+        final AnytimeQueue variants = AnytimeQueue.variants(budget);
         final AnytimeQueue.Ticket ticket;
         int live;
 
@@ -338,7 +338,7 @@ final class CountViewSearch implements AutoCloseable, PlanningBudget.Reclaimable
     CountViewSearch(CountModelViews models, PlanningBudget budget) {
         this.models = models;
         this.budget = budget;
-        queue = new AnytimeQueue(budget);
+        queue = AnytimeQueue.variants(budget);
     }
 
     /** Start the original resource relaxation without waiting for reduction. */
@@ -680,7 +680,6 @@ final class CountViewSearch implements AutoCloseable, PlanningBudget.Reclaimable
             else {
                 var variant = families.get((Engine) ticket.key()).variants.select();
                 search = (Search) variant.key();
-                if (search.specialist != null) outer.shareService(search.specialist.serviceWidth());
                 long previous = search.progress;
                 try (var turn = variant.begin()) { serve(search, turn); }
                 if (search.progress > previous) outer.progress();
