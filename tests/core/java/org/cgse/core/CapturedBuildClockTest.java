@@ -27,8 +27,8 @@ public final class CapturedBuildClockTest {
         var producers = Map.of("T", List.of(0), "U", List.of(0));
         var stock = Map.of("ore", 1L);
         if (before) b.compilationCharge(16_384);
-        try (var flow = new CapturedFlowAllocation<>(entries, producers, "T", 1, stock, Set.of(),
-                Map.of(), true, b).symbolic(GraphMode.FULL, false)) {
+        try (var flow = new CapturedFlowAllocation<>(GraphMode.FULL, entries, producers, "T", 1, stock, Set.of(),
+                Map.of(), true, b)) {
             if (split) check(!flow.step(), "fixture did not start building");
             if (search) b.charge(65_536 / 3);
             else if (!before) b.compilationCharge(16_384);

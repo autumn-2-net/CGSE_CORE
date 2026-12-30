@@ -68,8 +68,8 @@ public final class CapturedWindowClockTest {
         var blocked = new CapturedRecipe<>(List.of(slot(1, -2)), outputs, true, false);
         var entries = List.of(new CapturedCatalog.Entry<>("order", "order", order),
                 new CapturedCatalog.Entry<>("blocked", "blocked", blocked));
-        try (var flow = new CapturedFlowAllocation<>(entries, Map.of(-1, List.of(0, 1)), -1, 1,
-                stock, Set.of(), Map.of(), false, b).symbolic(GraphMode.FULL, false)) {
+        try (var flow = new CapturedFlowAllocation<>(GraphMode.FULL, entries, Map.of(-1, List.of(0, 1)), -1, 1,
+                stock, Set.of(), Map.of(), false, b)) {
             if (migrate) {
                 check(!flow.step(), "one step completed the migration fixture");
                 peer(() -> { while (!flow.step()) {} });

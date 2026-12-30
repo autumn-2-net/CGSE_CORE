@@ -1033,6 +1033,9 @@ public final class CapturedCatalog<K> {
             private CapturedBindingTrial<K> supportTrial;
             private CapturedRecipeDomain<K>.Endpoints endpoints;
             private RefillPublication<K> merged;
+            private RefillPreviewSelection.Display<K> display;
+            private GraphPlan<K> repriced;
+            private CapturedBounds.Floor<K> priceFloor;
 
             void start() {
                 phase = 13;
@@ -1168,8 +1171,8 @@ public final class CapturedCatalog<K> {
                         case SUPPORT -> { return supportProposal(slice); }
                         case COUNTS -> {
                             if (counts == null) {
-                                counts = supplying ? allocationModel().symbolicSupply(graphMode, relaxFirst) :
-                                        allocationModel().symbolic(graphMode, false);
+                                counts = supplying ? allocationModel().symbolicSupply(relaxFirst) :
+                                        allocationModel();
                                 if (canSupply() && canProbeStartup() && captureComplete && active.size() == entries.size())
                                     counts.openFrontier(discovered);
                             }
@@ -1185,7 +1188,7 @@ public final class CapturedCatalog<K> {
             }
 
             private CapturedFlowAllocation<K> allocationModel() {
-                return new CapturedFlowAllocation<>(entries, producers, target, amount, stock, external, requiredSeeds,
+                return new CapturedFlowAllocation<>(graphMode, entries, producers, target, amount, stock, external, requiredSeeds,
                         forceCraft, budget);
             }
 
@@ -1281,7 +1284,15 @@ public final class CapturedCatalog<K> {
 
             GraphPlan<K> step(PlanningScheduler.Slice slice) {
                 if (merged != null) {
-                    if (merged.step()) completeMerge();
+                    if (!merged.step()) return null;
+                    var archive = merged.result();
+                    if (display == null && publication != null && publication.facts().floor() != null &&
+                            !certified(CapturedProof.Claim.SEED_TYPES) && !certified(CapturedProof.Claim.SEED_PARETO) &&
+                            !archive.alternatives().isEmpty() && archive.missingExact().size() > 1) {
+                        priceFloor = publication.facts().floor();
+                        display = new RefillPreviewSelection.Display<>(archive, producers::containsKey, stock, budget, priceFloor);
+                    }
+                    if (display == null || display.step()) completeMerge();
                     return null;
                 }
                 if (stage == Stage.RESUME_SUPPORT) {
@@ -1763,7 +1774,11 @@ public final class CapturedCatalog<K> {
                 var checked = supportChecks.result();
                 // Original stock has been reconciled for this prefix.
                 // Preserving orders still owe the full startup check.
-                if (!preserve) refillCandidate = checked;
+                // A live support keeps its own binding session and receipt.
+                // A projection in progress can change owners on the next
+                // turn. Do not also release it through state recovery,
+                // which has no reference to those physical bindings.
+                if (!preserve && solving == null) refillCandidate = checked;
                 if (!done) return;
                 supportChecks = null;
                 if (checked == null) reject("unfunded_support");
@@ -1810,7 +1825,9 @@ public final class CapturedCatalog<K> {
             }
 
             private void completeMerge() {
-                var plan = merged.result();
+                var plan = display == null ? merged.result() : display.result();
+                if (plan != merged.result()) repriced = plan;
+                display = null;
                 merged.close();
                 merged = null;
                 if (accountedStartup != null && !PlanRetention.sameWitness(plan, accountedStartup)) accountedStartup = null;
@@ -2132,7 +2149,10 @@ public final class CapturedCatalog<K> {
                 // word. Only the original-stock result applies to a replacement.
                 if (certified(CapturedProof.Claim.ORIGINAL_INFEASIBLE)) {
                     var bill = CapturedProof.refillBill(plan.missingExact(), target);
-                    publishBound(restrict(plan, reason), publication.facts().inventory().funded(bill));
+                    var facts = publication.facts().inventory().funded(bill);
+                    if (!bill.isEmpty() && PlanRetention.sameWitness(symbolic.repriced, plan))
+                        facts = facts.tight(symbolic.priceFloor);
+                    publishBound(restrict(plan, reason), facts);
                     settlePublication();
                     return;
                 }

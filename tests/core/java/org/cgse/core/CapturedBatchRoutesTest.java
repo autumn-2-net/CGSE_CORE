@@ -274,8 +274,7 @@ public final class CapturedBatchRoutesTest {
         if (b.reservedBytes() != 0) throw new AssertionError("retired storage");
         // A refusal before the first model row cannot expose uninitialized stock.
         var small = budget(1023, new AtomicBoolean());
-        try (var cold = new CapturedFlowAllocation<>(entries, Map.of(), "T", 2, stock, Set.of(), Map.of(), true, small)
-                .symbolic(GraphMode.FULL, false)) {
+        try (var cold = new CapturedFlowAllocation<>(GraphMode.FULL, entries, Map.of(), "T", 2, stock, Set.of(), Map.of(), true, small)) {
             if (!cold.step() || cold.tryDirectStock())
                 throw new AssertionError("started stock from an incomplete index");
         }

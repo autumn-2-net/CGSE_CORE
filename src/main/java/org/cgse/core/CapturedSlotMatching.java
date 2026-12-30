@@ -22,7 +22,6 @@ final class CapturedSlotMatching<K> implements AutoCloseable {
         final BigInteger size;
         BigInteger left;
         int parent;
-        boolean ordered = true;
 
         Slot(int parent, long size) { this.parent = parent; this.size = BigInteger.valueOf(size); }
     }
@@ -33,9 +32,7 @@ final class CapturedSlotMatching<K> implements AutoCloseable {
     private final PlanningBudget budget;
     private final List<Slot<K>> slots = new ArrayList<>();
     private final Map<Set<K>, Integer> equivalent = new HashMap<>();
-    private final Map<K, BigInteger> refill = new LinkedHashMap<>();
-    private record Owner(int slot, int order) {}
-    private final Map<K, Owner> owners = new LinkedHashMap<>();
+    private final Map<K, Integer> owners = new LinkedHashMap<>();
     private final Map<K, Integer> quotients = new HashMap<>();
     private final Map<Integer, List<K>> keys = new HashMap<>();
     private final Map<Integer, List<Integer>> groups = new LinkedHashMap<>();
@@ -45,8 +42,7 @@ final class CapturedSlotMatching<K> implements AutoCloseable {
     private BigInteger[] counts;
     private long memory;
     private long cuts, rounds, before;
-    private boolean declined, terminalPreview, exactKeysOnly;
-    private List<Integer> matchingIds;
+    private boolean declined, exactKeysOnly;
     private int occurrences;
 
     CapturedSlotMatching(Map<K, Map<Integer, BigInteger>> resources, Function<K, BigInteger> available,
@@ -74,7 +70,7 @@ final class CapturedSlotMatching<K> implements AutoCloseable {
     // Matching a fixed number of explicitly captured choices spends each
     // exact key separately (including its tag). Combining different resource
     // rows into a producer cut additionally requires the host unit contract.
-    static <K> boolean unitChoices(CapturedRecipe.Input<K> input, boolean mixed, Set<K> external, PlanningBudget budget) {
+    private static <K> boolean unitChoices(CapturedRecipe.Input<K> input, boolean mixed, Set<K> external, PlanningBudget budget) {
         if ((!mixed && input.multiplier() != 1) || input.multiplier() < 1 ||
                 input.candidates().size() < 2) return false;
         for (var item : input.candidates()) {
@@ -103,7 +99,7 @@ final class CapturedSlotMatching<K> implements AutoCloseable {
                     !budget.sameUnit(first.what(), key)) return 0;
             if (existing != null) {
                 var owner = existing.owners.get(key);
-                if (owner != null && existing.slots.get(owner.slot()).size.longValueExact() != size) return 0;
+                if (owner != null && existing.slots.get(owner).size.longValueExact() != size) return 0;
             }
         }
         return size;
@@ -152,34 +148,29 @@ final class CapturedSlotMatching<K> implements AutoCloseable {
         }
         slot.demand.put(variable, copies);
         slots.add(slot);
-        int order = -1;
         for (K key : slot.choices) {
             budget.compilationCheck();
             var other = owners.get(key);
             if (other == null) {
-                order = owners.size();
-                owners.put(key, new Owner(id, order));
+                owners.put(key, id);
                 discover.accept(key);
             } else {
-                slot.ordered &= order < other.order();
-                order = other.order();
-                int a = root(other.slot()), b = root(id);
+                int a = root(other), b = root(id);
                 if (a != b) slots.get(Math.max(a, b)).parent = Math.min(a, b);
             }
         }
         return id;
     }
 
-    boolean prepare(boolean terminalPreview) {
-        this.terminalPreview = terminalPreview;
-        if (!terminalPreview && exactKeysOnly) return false;
+    boolean prepare() {
+        if (exactKeysOnly) return false;
         for (int i = 0; i < slots.size(); i++) {
             budget.compilationCheck();
             groups.computeIfAbsent(root(i), k -> new ArrayList<>()).add(i);
         }
         for (var entry : owners.entrySet()) {
             budget.compilationCheck();
-            keys.computeIfAbsent(root(entry.getValue().slot()), k -> new ArrayList<>()).add(entry.getKey());
+            keys.computeIfAbsent(root(entry.getValue()), k -> new ArrayList<>()).add(entry.getKey());
         }
         pending = groups.values().iterator();
         return !declined;
@@ -189,9 +180,7 @@ final class CapturedSlotMatching<K> implements AutoCloseable {
     boolean prepareStep(IntSupplier variable) {
         if (!pending.hasNext()) return true;
         var ids = pending.next();
-        // For mandatory terminal demand, stock cannot affect any producer
-        // choice. Allocate the available units first and bill the exact residual.
-        if (!terminalPreview) addBalance(ids, keys.get(ids.get(0)), variable);
+        addBalance(ids, keys.get(ids.get(0)), variable);
         return false;
     }
 
@@ -279,7 +268,6 @@ final class CapturedSlotMatching<K> implements AutoCloseable {
 
     void begin(BigInteger[] point) {
         counts = point;
-        refill.clear();
         before = cuts;
         rounds++;
         pending = groups.values().iterator();
@@ -293,17 +281,6 @@ final class CapturedSlotMatching<K> implements AutoCloseable {
             try {
                 if (matching.declined() != null) declined = true;
                 else if (matching.deficit() != null) separate(matching.deficit(), null);
-                else if (terminalPreview) {
-                    // Bill only the units left unpaid after the last alternating path.
-                    for (int id : matchingIds) {
-                        var slot = slots.get(id);
-                        for (var part : slot.picks.values()) {
-                            budget.check();
-                            slot.left = slot.left.subtract(part);
-                        }
-                    }
-                    chargeMissing(matchingIds);
-                }
             } finally {
                 closeMatching();
             }
@@ -334,13 +311,12 @@ final class CapturedSlotMatching<K> implements AutoCloseable {
                     if (count.signum() > 0) assign(slot, key, count.min(slot.left));
                     if (slot.left.signum() == 0) return false;
                 }
-                if (terminalPreview) chargeMissing(ids);
-                else declined = true;
+            declined = true;
                 return false;
             }
             edges += slot.choices.size();
             active.add(id);
-            if (!terminalPreview) need = need.add(slot.left);
+            need = need.add(slot.left);
         }
         if (active.isEmpty()) return false;
         var component = keys.get(ids.get(0));
@@ -367,57 +343,29 @@ final class CapturedSlotMatching<K> implements AutoCloseable {
                 left.put(key, count);
                 if (filter && need.signum() > 0) need = need.subtract(count);
             }
-            if (filter && !terminalPreview && need.signum() > 0) {
+            if (filter && need.signum() > 0) {
                 separate(active, left.keySet());
                 return false;
-            }
-            if (terminalPreview) {
-                // Preserve the previous maximum-flow priority. A different
-                // order can buy a different key at the same total shortage.
-                active.sort((a, b) -> {
-                    budget.check();
-                    return slots.get(b).left.compareTo(slots.get(a).left);
-                });
             }
             matching = new CapturedStackMatching<>(left, budget);
             for (int id : active) {
                 budget.check();
                 var slot = slots.get(id);
-                if (!matching.add(choices(slot), BigInteger.ONE, slot.left, slot.picks)) {
+                if (!matching.add(slot.choices, BigInteger.ONE, slot.left, slot.picks)) {
                     declined = true;
                     return true;
                 }
             }
-            if (terminalPreview) {
-                matchingIds = active;
-                matching.maximizeAvailable();
-            } else matching.requireStock(active::get);
+            matching.requireStock(active::get);
             return false;
         } finally {
             if (matching == null) closeMatching();
         }
     }
 
-    // Terminal stock was historically visited in first-source order, even
-    // when a later slot lists the same keys in a different order. Leave the
-    // original ordinals intact for binding and for an unpaid first choice.
-    private Collection<K> choices(Slot<K> slot) {
-        if (!terminalPreview || slot.ordered) return slot.choices;
-        long bytes = 80L + 16L * slot.choices.size();
-        if (!budget.tryReserveSpare(bytes)) return slot.choices;
-        matchingBytes += bytes;
-        var ordered = new ArrayList<>(slot.choices);
-        ordered.sort((a, b) -> {
-            budget.check();
-            return Integer.compare(owners.get(a).order(), owners.get(b).order());
-        });
-        return ordered;
-    }
-
     private void closeMatching() {
         if (matching != null) matching.close();
         matching = null;
-        matchingIds = null;
         budget.release(matchingBytes);
         matchingBytes = 0;
     }
@@ -433,19 +381,6 @@ final class CapturedSlotMatching<K> implements AutoCloseable {
         slot.left = slot.left.subtract(quantity);
         slot.picks.merge(key, quantity, BigInteger::add);
     }
-
-    private void chargeMissing(List<Integer> ids) {
-        for (int id : ids) {
-            budget.check();
-            var slot = slots.get(id);
-            if (slot.left.signum() == 0) continue;
-            K key = slot.choices.iterator().next();
-            refill.merge(key, slot.left, BigInteger::add);
-            assign(slot, key, slot.left);
-        }
-    }
-
-    Map<K, BigInteger> refill() { return refill; }
 
     boolean declined() { return declined; }
     boolean retry() { return !declined && cuts > before; }
@@ -476,7 +411,7 @@ final class CapturedSlotMatching<K> implements AutoCloseable {
     @Override public void close() {
         closeMatching();
         pending = null; counts = null;
-        equivalent.clear(); refill.clear();
+        equivalent.clear();
         owners.clear(); quotients.clear(); slots.clear(); groups.clear(); keys.clear();
         budget.release(memory);
         memory = 0;

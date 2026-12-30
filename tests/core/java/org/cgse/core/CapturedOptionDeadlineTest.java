@@ -31,21 +31,24 @@ public final class CapturedOptionDeadlineTest {
     }
 
     private static Debit calibrate(List<CapturedCatalog.Entry<String>> rows, Map<String, Long> stock,
-                                    long search, boolean guard, boolean primary) {
+                                    long search, boolean guard, boolean primary, boolean beforeOptions) {
         var measure = new Calibration();
         var b = new PlanningBudget(1, search, 4_000_000, 8192, 64L << 20, () -> false, measure);
         measure.budget = b;
-        Debit last = null;
+        Debit last = null, prior = null;
         try (var work = new CapturedCatalog<>(rows).begin("P", 1, stock, guard, true, b)
                 .conditionalPreviews(true)) {
             for (;;) {
                 long before = b.compilationWork();
                 measure.turn = null;
                 boolean done = work.step();
-                if (b.compilationWork() > before && measure.turn != null) last = measure.turn;
+                if (b.compilationWork() > before && measure.turn != null) {
+                    prior = last;
+                    last = measure.turn;
+                }
                 var seen = work.latest().plan();
                 if (seen != null && (guard || primary || !seen.alternatives().isEmpty()))
-                    return Objects.requireNonNull(last);
+                    return Objects.requireNonNull(beforeOptions ? prior : last);
                 if (done) throw new AssertionError("No verified reference option");
             }
         } finally {
@@ -57,7 +60,8 @@ public final class CapturedOptionDeadlineTest {
         Debit cut;
         PlanningBudget budget;
         boolean fired;
-        long held;
+        final PlanningMemory pool = new PlanningMemory(64L << 20);
+        boolean pressure;
         final String mode;
         Clock(String mode) {
             this.mode = mode;
@@ -68,8 +72,8 @@ public final class CapturedOptionDeadlineTest {
                         budget.reservedBytes() <= cut.memory();
                 if (fired) switch (mode) {
                     case "memoryPrimary", "memoryOption", "guardMemory" -> {
-                        held = budget.availableBytes();
-                        budget.reserve(held);
+                        pool.limit(1);
+                        pressure = true;
                     }
                     case "cut", "guard", "unpaid" -> { return 1_000_001L; }
                     case "wrapped" -> throw new CompletionException(new Probe());
@@ -79,7 +83,7 @@ public final class CapturedOptionDeadlineTest {
                     default -> throw new Probe();
                 }
             }
-            return fired && held == 0 ? 1_000_001L : 1L;
+            return fired && !pressure ? 1_000_001L : 1L;
         }
     }
 
@@ -120,7 +124,7 @@ public final class CapturedOptionDeadlineTest {
     private static void run(String id, int tokens, long search) {
         boolean preserve = id.startsWith("guard");
         var clock = new Clock(id);
-        var b = new PlanningBudget(1, search, 4_000_000, 8192, 64L << 20, () -> false, clock);
+        var b = new PlanningBudget(1, search, 4_000_000, 8192, 64L << 20, () -> false, clock).memory(clock.pool);
         clock.budget = b;
         var candidates = new ArrayList<Candidate<String>>();
         var stock = new LinkedHashMap<String,Long>();
@@ -134,7 +138,7 @@ public final class CapturedOptionDeadlineTest {
         var rows = List.of(goal, recipe("b2a", "A", fixed("B",1)), recipe("c2a", "A", fixed("C",1)));
         var catalog = new CapturedCatalog<>(rows);
         if (!id.equals("control")) clock.cut = calibrate(rows, stock, search, preserve,
-                id.startsWith("unpaid") || id.equals("memoryPrimary"));
+                id.startsWith("unpaid"), id.equals("memoryPrimary"));
 
         try (var work = catalog.begin("P", 1, stock, preserve, true, b).conditionalPreviews(true)) {
             GraphPlan<String> plan;
@@ -142,7 +146,7 @@ public final class CapturedOptionDeadlineTest {
                 while (!work.step()) {}
                 plan = work.result().plan();
             } catch (PlanningBudget.Exhausted stop) {
-                if (!clock.fired || stop.limit() != (clock.held == 0 ? PlanningBudget.Limit.TIMEOUT :
+                if (!clock.fired || stop.limit() != (!clock.pressure ? PlanningBudget.Limit.TIMEOUT :
                         PlanningBudget.Limit.MEMORY_LIMIT)) throw stop;
                 plan = work.limited(stop).plan();
             } catch (RuntimeException | Fatal error) {
@@ -160,7 +164,7 @@ public final class CapturedOptionDeadlineTest {
                 if (!plan.missingExact().isEmpty()) throw new AssertionError("escaped before validation");
                 return;
             }
-            boolean pressure = clock.held > 0;
+            boolean pressure = clock.pressure;
             boolean primary = id.equals("memoryPrimary");
             verifyBill(plan, stock, primary);
             if (!plan.missingExact().values().stream().reduce(BigInteger.ZERO, BigInteger::add).equals(BigInteger.ONE))
@@ -194,7 +198,8 @@ public final class CapturedOptionDeadlineTest {
             if (work.limited(new PlanningBudget.Exhausted()).plan() != plan || !work.step() || work.result().plan() != plan)
                 throw new AssertionError("Changed receipt after result");
         } finally {
-            b.release(clock.held);
+            if (clock.pool.used() != 0) throw new AssertionError("unreleased global memory");
+            b.closeMemory();
             if (b.reservedBytes() != 0) throw new AssertionError("unreleased support bytes");
         }
     }

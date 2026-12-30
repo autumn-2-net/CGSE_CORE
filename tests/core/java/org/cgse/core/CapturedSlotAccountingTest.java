@@ -61,8 +61,8 @@ public final class CapturedSlotAccountingTest {
         int[] price = new int[27];
         for (int i = 0; i < price.length; i++) price[i] = minimum(slots, demand, stock(i), 0);
         for (int i = 0; i < price.length; i++) {
-            test(slots, demand, i, price, true);
-            test(slots, demand, i, price, false);
+            priced(slots, demand, stock(i), price[i]);
+            stockOnly(slots, demand, i, price);
         }
     }
 
@@ -81,28 +81,68 @@ public final class CapturedSlotAccountingTest {
         return true;
     }
 
-    private static void test(List<Input<Integer>> slots, int[] demand, int sample, int[] price, boolean terminal) {
+    private static void priced(List<Input<Integer>> slots, int[] demand, int[] stock, int minimum) {
+        var budget = new PlanningBudget(0, 100_000, 2L << 20, () -> false, () -> 0)
+                .unitCompatibility((a, b) -> true);
+        var left = new LinkedHashMap<Integer, BigInteger>();
+        for (int i = 0; i < KEYS; i++) left.put(i, valueOf(stock[i]));
+        try (var work = new CapturedStackMatching<>(left, budget)) {
+            var picks = new ArrayList<Map<Integer, BigInteger>>();
+            for (int i = 0; i < slots.size(); i++) {
+                picks.add(new LinkedHashMap<>());
+                if (demand[i] > 0) check(work.add(slots.get(i).candidates().stream()
+                        .map(c -> c.stack().what()).toList(), ONE, valueOf(demand[i]), picks.get(i)), "Refused matching");
+            }
+            while (!work.step()) {}
+            check(work.declined() == null, "Declined priced assignment");
+            int[] used = new int[KEYS];
+            for (int i = 0; i < slots.size(); i++) {
+                int bound = 0;
+                for (var pick : picks.get(i).entrySet()) {
+                    int count = pick.getValue().intValueExact();
+                    check(count > 0 && slots.get(i).candidates().stream()
+                            .anyMatch(c -> c.stack().what().equals(pick.getKey())), "Invalid selection");
+                    used[pick.getKey()] += count;
+                    bound += count;
+                }
+                check(bound == demand[i], "Wrong selection count");
+            }
+            int paid = 0;
+            for (int i = 0; i < KEYS; i++) {
+                check(left.get(i).equals(valueOf(stock[i] - used[i])), "Wrong invoice per key");
+                paid += left.get(i).min(ZERO).negate().intValueExact();
+            }
+            check(paid == minimum, "Did not maximize use of stock");
+            if (paid == 0) funded++;
+            else billed++;
+        } finally {
+            check(budget.reservedBytes() == 0, "Leaked priced matching");
+            budget.closeMemory();
+        }
+    }
+
+    private static void stockOnly(List<Input<Integer>> slots, int[] demand, int sample, int[] price) {
         var budget = new PlanningBudget(0, 100_000, 2L << 20, () -> false, () -> 0)
                 .unitCompatibility((a, b) -> true);
         var rows = new ArrayList<ExactLinearProgram.Constraint>();
         var stock = stock(sample);
         var producers = new LinkedHashMap<Integer, Map<Integer, BigInteger>>();
-        if (!terminal) for (int i = 0; i < KEYS; i++) producers.put(i, Map.of(3 + i, ONE.negate()));
-        try (var work = new CapturedSlotMatching<>(producers, i -> terminal ? valueOf(stock[i]) : ZERO, rows, budget)) {
+        for (int i = 0; i < KEYS; i++) producers.put(i, Map.of(3 + i, ONE.negate()));
+        try (var work = new CapturedSlotMatching<>(producers, i -> ZERO, rows, budget)) {
             int[] ids = new int[slots.size()];
             for (int i = 0; i < ids.length; i++) ids[i] = work.add(i, slots.get(i), key -> {});
-            check(work.prepare(terminal), "Preparation");
+            check(work.prepare(), "Preparation");
             while (!work.prepareStep(() -> { throw new AssertionError("Unexpected quotient"); })) {}
             var point = point(demand, stock);
             if (!feasible(rows, point)) {
-                check(!terminal && price[sample] > 0, "Original row rejected funded assignment");
+                check(price[sample] > 0, "Original row rejected funded assignment");
                 return;
             }
             work.begin(point);
             while (!work.step()) {}
             check(!work.declined(), "Declined tiny matching");
             if (work.retry()) {
-                check(!terminal && price[sample] > 0 && !feasible(rows, point), "Invalid deficit cut");
+                check(price[sample] > 0 && !feasible(rows, point), "Invalid deficit cut");
                 for (int i = 0; i < price.length; i++) if (price[i] == 0) {
                     check(feasible(rows, point(demand, stock(i))), "Removed another funded stock vector");
                     checks++;
@@ -124,15 +164,9 @@ public final class CapturedSlotAccountingTest {
                 }
                 check(bound == demand[i], "Wrong selection count");
             }
-            int total = 0;
-            for (int i = 0; i < KEYS; i++) {
-                int paid = work.refill().getOrDefault(i, ZERO).intValueExact();
-                check(paid == Math.max(0, used[i] - stock[i]), "Wrong invoice per key");
-                total += paid;
-            }
-            check(total == price[sample] && (terminal || total == 0), "Maximum stock usage");
-            if (total == 0) funded++;
-            else billed++;
+            for (int i = 0; i < KEYS; i++) check(used[i] <= stock[i], "Overspent original stock");
+            check(price[sample] == 0, "Missed invoice");
+            funded++;
         } finally {
             check(budget.reservedBytes() == 0, "Leaked matching");
             budget.closeMemory();
@@ -146,7 +180,7 @@ public final class CapturedSlotAccountingTest {
         try (var work = new CapturedSlotMatching<Integer>(Map.of(), key -> ONE, rows, budget)) {
             work.add(0, input(3), key -> {});
             work.add(0, input(6), key -> {});
-            check(work.prepare(false), "Interruption setup");
+            check(work.prepare(), "Interruption setup");
             while (!work.prepareStep(() -> -1)) {}
             work.begin(new BigInteger[]{ONE});
             if (cancel) {
@@ -198,7 +232,7 @@ public final class CapturedSlotAccountingTest {
                 key -> key % width == rounds + 1 ? valueOf(rounds + 1) : ZERO, rows, budget)) {
             for (int i = 0; i < inputs.size(); i++)
                 check(work.add(0, inputs.get(i), key -> {}) == i, "Slot identity");
-            check(work.prepare(false), "Prepare connected choices");
+            check(work.prepare(), "Prepare connected choices");
             while (!work.prepareStep(() -> -1)) {}
             for (int r = 0; r < rounds; r++) {
                 var point = solution.clone();

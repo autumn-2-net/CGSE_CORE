@@ -62,19 +62,19 @@ public final class NextTerminalFlowTest {
             }
             layer = next;
         }
-        replay(layer.get(0), 1, shared ? entries.size() + 4 : 2001);
+        replay(layer.get(0), 1, shared ? 4L << 20 : 12L << 20);
         catalog(layer.get(0));
     }
 
-    private static PlanningBudget budget() {
-        var budget = new PlanningBudget(0, 60_000_000, 60_000_000, 60_000_000, 128L << 20,
+    private static PlanningBudget budget(long memory) {
+        var budget = new PlanningBudget(0, 60_000_000, 60_000_000, 60_000_000, memory,
                 () -> false, System::nanoTime);
         budget.enableMetrics();
         return budget;
     }
 
     private void catalog(String target) {
-        var budget = budget();
+        var budget = budget(128L << 20);
         var result = new CapturedCatalog<>(entries).plan(target, 1, stock, false, true, budget);
         var plan = result.plan();
         System.out.println("catalog=" + entries.size() + " result=" + plan.result() +
@@ -97,9 +97,9 @@ public final class NextTerminalFlowTest {
         // Both occurrences need Long.MAX_VALUE copies. No expanded replay.
         add("target", List.of(options("a", "b"), options("a", "b")));
         for (long b : new long[]{Long.MAX_VALUE, Long.MAX_VALUE - 1}) {
-            var budget = budget();
+            var budget = budget(128L << 20);
             var available = Map.of("a", Long.MAX_VALUE, "b", b);
-            try (var flow = new CapturedFlowAllocation<>(entries, producers, "target", Long.MAX_VALUE,
+            try (var flow = new CapturedFlowAllocation<>(GraphMode.FULL, entries, producers, "target", Long.MAX_VALUE,
                     available, Set.of(), Map.of(), true, budget)) {
                 while (!flow.step()) {}
                 if (b < Long.MAX_VALUE) {
@@ -129,21 +129,21 @@ public final class NextTerminalFlowTest {
         add("target", List.of(mixed, whole, mixed));
         stock.put("a", 8L);
         stock.put("b", 15L);
-        replay("target", 1, 5);
+        replay("target", 1, 64L << 10);
     }
 
-    private void replay(String target, long amount, int variables) {
-        var budget = budget();
+    private void replay(String target, long amount, long memory) {
+        var budget = budget(memory);
         var byPattern = new TreeMap<Integer, CapturedFlowAllocation.Variant>();
-        try (var flow = new CapturedFlowAllocation<>(entries, producers, target, amount, stock, Set.of(), Map.of(), true, budget)) {
+        try (var flow = new CapturedFlowAllocation<>(GraphMode.FULL, entries, producers, target, amount, stock, Set.of(), Map.of(), true, budget)) {
             while (!flow.step()) {}
             for (var v : flow.results()) {
                 if (byPattern.put(v.entry(), v) != null || !v.firings().equals(BigInteger.ONE)) throw new AssertionError(v);
             }
         }
         System.out.println("patterns=" + entries.size() + " restored=" + byPattern.size() + " " + budget.diagnostics());
-        if (byPattern.size() != entries.size() || !budget.diagnostics().contains("variables=" + variables + ";"))
-            throw new AssertionError("Wrong flow shape");
+        if (byPattern.size() != entries.size() || budget.peakBytes() > memory)
+            throw new AssertionError("Incomplete or oversized allocation");
         var inventory = new HashMap<>(stock);
         for (var variant : byPattern.values()) {
             try (var domain = entries.get(variant.entry()).recipe().domain(budget)) {

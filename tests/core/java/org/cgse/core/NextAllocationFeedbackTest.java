@@ -220,38 +220,61 @@ public final class NextAllocationFeedbackTest {
         check(b.candidates().firstVerifiedElapsedNanos() < 0, b.diagnostics());
         check(b.reservedBytes() == 0, "period trial leak");
 
-        // Interrupt at the first confirmed original-stock shortfall and paid order. The
-        // handoff must keep all quantities of the accepted bill together.
+        // Cut every exposed receipt and the following turns, including
+        // while a different producer owns the dispatch ticket. Later
+        // progress is allowed to reduce the price of the first offer.
         var mix = new ArrayList<>(recipes);
         mix.set(3, entry("grow", List.of(fixed("A", 3)), Map.of("A", 4L)));
         Collections.reverse(mix);
         var sparse = Map.of("B", 2L, "C", 1L, "D", 1L);
         b = budget();
-        GraphPlan<String> saved;
-        try (var work = new CapturedCatalog<>(mix).begin("P", 3, sparse, false, true, b)) {
-            while (work.latest().plan() == null || !work.latest().originalInfeasible())
-                check(!work.step(), "no verified handoff");
-            saved = work.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.MEMORY_LIMIT)).plan();
-            check(saved.result() == GraphPlan.Result.MISSING_INPUT, saved.result());
-            NextBindingSessionTest.evidence(work, GraphMode.FULL, true, false);
+        var cuts = new TreeSet<Integer>();
+        GraphPlan<String> less;
+        try (var full = new CapturedCatalog<>(mix).begin("P", 3, sparse, false, true, b)) {
+            long revision = -1;
+            int step = 0;
+            while (!full.step()) {
+                step++;
+                var snapshot = full.latest();
+                if (snapshot.plan() == null || !snapshot.originalInfeasible() || snapshot.revision() == revision) continue;
+                revision = snapshot.revision();
+                cuts.add(step);
+                cuts.add(step + 1);
+            }
+            check(!cuts.isEmpty(), "no published prefixes");
+            cuts.add(step);
+            less = full.result().plan();
+            NextBindingSessionTest.evidence(full, GraphMode.FULL, true, false);
         }
-        check(b.reservedBytes() == 0, "interrupted multi-key trial leak");
-        b = budget();
-        var full = new CapturedCatalog<>(mix).begin("P", 3, sparse, false, true, b);
-        var less = PlanRetention.solve(full, b).plan();
-        NextBindingSessionTest.evidence(full, GraphMode.FULL, true, false);
-        check(saved.missingExact().equals(less.missingExact()) && saved.initialExact().equals(less.initialExact()),
-                "interrupted publication changed the bill");
+        check(b.reservedBytes() == 0, "multi-key trial leak");
+        boolean retainedFinal = false;
+        for (int cut : cuts) {
+            b = budget();
+            try (var work = new CapturedCatalog<>(mix).begin("P", 3, sparse, false, true, b)) {
+                for (int i = 0; i < cut; i++) if (work.step()) break;
+                var current = work.latest().plan();
+                check(current != null && work.latest().originalInfeasible(), "missing paid order at " + cut);
+                var saved = work.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.MEMORY_LIMIT)).plan();
+                check(saved.result() == GraphPlan.Result.MISSING_INPUT, saved.result());
+                NextBindingSessionTest.evidence(work, GraphMode.FULL, true, false);
+                check(saved.missingExact().equals(current.missingExact()) && saved.initialExact().equals(current.initialExact()),
+                        "interrupted publication changed the bill at " + cut);
+                check(saved.alternatives().size() >= current.alternatives().size() || saved.alternativesLimited(),
+                        "silently dropped a verified receipt");
+                retainedFinal |= saved.missingExact().equals(less.missingExact()) && saved.initialExact().equals(less.initialExact());
+            }
+            check(b.reservedBytes() == 0, "interrupted multi-key trial leak");
+        }
+        check(retainedFinal, "no interruption preserved the final bill");
         // Either choice strictly reduces the old bill. Neither dominates the other.
         check(less.missingExact().equals(Map.of("raw", BigInteger.TWO)) ||
                 less.missingExact().equals(Map.of("B", BigInteger.ONE, "raw", BigInteger.ONE)), less.missingExact());
-        check(b.reservedBytes() == 0, "multi-key trial leak");
 
         // A declined search owns no variable arrays. Priority setup must
         // leave that outcome inconclusive and release all memory.
         b = new PlanningBudget(0, 16384, 512, () -> false, System::nanoTime);
         try (var declined = new CountLcg(List.of(), new BigInteger[]{BigInteger.ZERO},
-                new BigInteger[]{BigInteger.ONE}, b).lowFirstColumns(1)) {
+                new BigInteger[]{BigInteger.ONE}, b).lowFirstRange(0, 1)) {
             check(declined.step() && declined.counts() == null && !declined.infeasible(), "declined search");
         }
         check(b.reservedBytes() == 0, "declined search leak");
@@ -341,22 +364,26 @@ public final class NextAllocationFeedbackTest {
         var slots = Collections.nCopies(12, one("a", "b", "c", "d", "e", "f"));
         var methods = List.of(entry("finish", slots, Map.of("P", 1L)));
         var producers = Map.of("P", List.of(0));
-        // The discovery snapshot already includes the two units on loan.
-        // A strict reduction can supply only one of them to the 24 slots.
-        for (boolean enough : List.of(false, true)) {
+        // The same stock must not fund two different slots, including
+        // assignments repaired with a new terminal purchase.
+        for (long held : List.of(22L, 23L)) {
             var b = budget();
-            var potential = Map.of("a", 2L, "b", enough ? 23L : 22L);
-            try (var flow = new CapturedFlowAllocation<>(methods, producers, "P", 2, potential,
-                    Set.of(), Map.of(), true, b, Map.of("a", BigInteger.TWO))) {
-                while (!flow.step()) {}
-                check(!flow.results().isEmpty() == enough, "loan credited twice in shared slots");
+            var work = new CapturedCatalog<>(methods).begin("P", 2, Map.of("b", held), false, true, b);
+            var plan = PlanRetention.solve(work, b).plan();
+            check(!plan.feasible() && plan.missingExact().values().stream().reduce(BigInteger.ZERO, BigInteger::add)
+                    .equals(BigInteger.valueOf(24 - held)), "wrong shared slot payment " + plan.missingExact());
+            for (var row : plan.initialExact().entrySet()) {
+                var have = "b".equals(row.getKey()) ? BigInteger.valueOf(held) : BigInteger.ZERO;
+                check(row.getValue().compareTo(have.add(plan.missingExact().getOrDefault(row.getKey(), BigInteger.ZERO))) <= 0,
+                        "shared slot credited twice " + row);
             }
+            PlanVerifier.verifyRuntimeInventory(plan.fundedForVerification());
             check(b.reservedBytes() == 0, "shared slot loan leak");
         }
         for (boolean enough : List.of(false, true)) {
             var stock = Map.of("a", 10L, "b", enough ? 16L : 15L);
             var b = budget();
-            try (var flow = new CapturedFlowAllocation<>(methods, producers, "P", 2, stock,
+            try (var flow = new CapturedFlowAllocation<>(GraphMode.FULL, methods, producers, "P", 2, stock,
                     Set.of(), Map.of("b", 2L), true, b)) {
                 while (!flow.step()) {}
                 check(!flow.results().isEmpty() == enough, "counted a final reserve as free stock");
@@ -365,7 +392,7 @@ public final class NextAllocationFeedbackTest {
         }
         var cancel = new java.util.concurrent.atomic.AtomicBoolean();
         var account = new PlanningBudget(0, WORK, WORK, 8192, 128L << 20, cancel::get, System::nanoTime);
-        try (var flow = new CapturedFlowAllocation<>(methods, producers, "P", 1, Map.of("a", 12L),
+        try (var flow = new CapturedFlowAllocation<>(GraphMode.FULL, methods, producers, "P", 1, Map.of("a", 12L),
                 Set.of(), Map.of(), true, account)) {
             while (account.searchWork() == 0) check(!flow.step(), "never reached count");
             cancel.set(true);

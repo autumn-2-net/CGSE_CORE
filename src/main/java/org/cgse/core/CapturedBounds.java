@@ -55,10 +55,19 @@ final class CapturedBounds<K> {
 
     record LotCut<K>(Price<K> price, BigInteger gap, Map<K, BigInteger> loss) {}
 
+    /** A verified linear obligation on all purchases in the order, before
+     * lot rounding. Reusable on another physical word without retaining
+     * the mutable proof model. Only positive weights imply necessity. */
+    record Floor<K>(Price<K> price, BigInteger lower) {
+        BigInteger debit(K key, BigInteger amount) {
+            return price.of(key).signum() <= 0 ? null : price.supplied(key).multiply(amount);
+        }
+    }
+
     /** The immutable, order-scoped part of a live publication. */
     record Facts<K>(Set<CapturedProof.Claim> claims, List<Price<K>> prices,
-                    List<CapturedProof.Projection<K>> projections) {
-        Facts(Set<CapturedProof.Claim> claims, List<Price<K>> prices) { this(claims, prices, List.of()); }
+                    List<CapturedProof.Projection<K>> projections, Floor<K> floor) {
+        Facts(Set<CapturedProof.Claim> claims, List<Price<K>> prices) { this(claims, prices, List.of(), null); }
         Facts {
             claims = Set.copyOf(claims);
             prices = List.copyOf(prices);
@@ -71,7 +80,7 @@ final class CapturedBounds<K> {
             // At most one stock discharge, always before any bill obligations.
             return new Facts<>(Set.of(original), prices.isEmpty() ? List.of() : List.of(prices.get(0)),
                     prices.isEmpty() && !projections.isEmpty() && projections.get(0).claim() == original
-                            ? List.of(projections.get(0)) : List.of());
+                            ? List.of(projections.get(0)) : List.of(), floor);
         }
         // The immutable empty snapshot contains no K and is also the
         // initial publication token. A step that earned nothing must not
@@ -89,7 +98,14 @@ final class CapturedBounds<K> {
                     has(CapturedProof.Claim.REFILL_TYPES)) return this;
             var joined = EnumSet.copyOf(claims);
             joined.add(CapturedProof.Claim.REFILL_TYPES);
-            return new Facts<>(joined, prices, projections);
+            return new Facts<>(joined, prices, projections, floor);
+        }
+
+        Facts<K> tight(Floor<K> checked) {
+            if (floor == null || floor != checked) throw new PlanChannel.Conflict();
+            var joined = EnumSet.copyOf(claims);
+            joined.add(CapturedProof.Claim.REFILL_PARETO);
+            return new Facts<>(joined, prices, projections, floor);
         }
     }
 
@@ -345,7 +361,10 @@ final class CapturedBounds<K> {
         }
 
         BigInteger gap(Price<K> price) {
-            var value = deficit(price);
+            return gap(price, deficit(price));
+        }
+
+        BigInteger gap(Price<K> price, BigInteger value) {
             for (var e : price.keys.entrySet()) {
                 tick.run();
                 value = value.add(e.getValue().multiply(unusable(e.getKey(), ZERO)));

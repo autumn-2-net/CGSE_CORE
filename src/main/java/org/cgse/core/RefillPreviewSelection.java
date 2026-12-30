@@ -45,7 +45,9 @@ final class RefillPreviewSelection<K> extends RefillComparison<K> {
     // incumbent. No scores, proofs or states are shared across orders.
     static final class Display<K> {
         private final GraphPlan<K> original;
-        private final GraphCompiler<K> compiler;
+        private final Predicate<K> producer;
+        private final CapturedBounds.Floor<K> floor;
+        private BigInteger due;
         private final Map<K, Long> stock;
         private final PlanningBudget budget;
         private GraphPlan<K> member, selected;
@@ -54,8 +56,14 @@ final class RefillPreviewSelection<K> extends RefillComparison<K> {
         private java.util.Iterator<Map.Entry<K, BigInteger>> remaining;
 
         Display(GraphPlan<K> plan, GraphCompiler<K> compiler, Map<K, Long> stock, PlanningBudget budget) {
+            this(plan, compiler::hasRegisteredProducer, stock, budget, null);
+        }
+
+        Display(GraphPlan<K> plan, Predicate<K> producer, Map<K, Long> stock, PlanningBudget budget,
+                CapturedBounds.Floor<K> floor) {
+            this.floor = floor;
             original = selected = plan;
-            this.compiler = compiler;
+            this.producer = producer;
             this.stock = stock;
             this.budget = budget;
         }
@@ -66,25 +74,35 @@ final class RefillPreviewSelection<K> extends RefillComparison<K> {
                 budget.dispatch();
                 if (remaining == null) {
                     member = index < 0 ? original : original.alternatives().get(index);
-                    if (index >= 0 && (!PlanRetention.preview(member) ||
-                            member.conditionalPreview() != original.conditionalPreview() ||
-                            member.missingExact().size() > selected.missingExact().size() ||
-                            RefillFrontier.provesMore(selected, member))) {
+                    if (index >= 0 && !comparable(member)) {
                         index++;
                         continue;
                     }
                     remaining = member.missingExact().entrySet().iterator();
+                    if (floor != null) due = floor.lower();
                     fraction = new Share();
                     absent = 0;
                 }
                 var value = remaining.next();
-                if (compiler.hasRegisteredProducer(value.getKey())) {
+                if (producer.test(value.getKey())) {
                     if (index < 0) return true;
                 } else {
+                    if (floor != null) {
+                        budget.check();
+                        var cost = floor.debit(value.getKey(), value.getValue());
+                        if (cost == null || cost.compareTo(due) > 0) {
+                            if (index < 0) return true;
+                            remaining = null;
+                            index++;
+                            continue;
+                        }
+                        due = due.subtract(cost);
+                    }
                     var have = PlanningInventory.exactAmount(stock, value.getKey());
                     if (have.signum() == 0) absent++;
                     else fraction.observe(value.getValue(), have);
                     if (remaining.hasNext()) continue;
+                    if (floor != null && due.signum() != 0) throw new PlanChannel.Conflict();
                     if (index < 0 || member.missingExact().size() < selected.missingExact().size() ||
                             absent < bestAbsent || absent == bestAbsent && absent == 0 &&
                                     fraction.smallerThan(bestFraction)) {
@@ -98,6 +116,16 @@ final class RefillPreviewSelection<K> extends RefillComparison<K> {
                 index++;
             } while (budget.continueTurn());
             return false;
+        }
+
+        private boolean comparable(GraphPlan<K> option) {
+            if (!PlanRetention.preview(option)) return false;
+            int types = Integer.compare(option.missingExact().size(), selected.missingExact().size());
+            if (types > 0) return false;
+            // Only a checked, transferable stock inequality allows us
+            // to re-prove a smaller support across conditional receipts.
+            if (floor == null && option.conditionalPreview() != original.conditionalPreview()) return false;
+            return floor != null && types < 0 || !RefillFrontier.provesMore(selected, option);
         }
 
         GraphPlan<K> result() {

@@ -29,7 +29,7 @@ public final class CapturedActiveSlotsTest {
         System.out.println("CapturedActiveSlotsTest passed");
     }
 
-    // Leaving unit-only preview must reconsider the same slot for hard matching.
+    // Both direct and preview-enabled searches must fund a whole stack.
     // All keys have stock. A much wider slot must fit the original work and memory limits.
     private static void firstStackWithPreview(int width) {
         var choices = new ArrayList<Candidate<String>>();
@@ -44,15 +44,22 @@ public final class CapturedActiveSlotsTest {
                 entry("blocked", "A", List.of(new Input<>(1, List.of(unit("absent"))))),
                 entry("funded", "A", List.of(new Input<>(1, List.of(unit("raw"))))));
         var budget = new PlanningBudget(0, 100_000, 100_000, 8192, 8L << 20, () -> false, System::nanoTime);
-        try (var flow = new CapturedFlowAllocation<>(entries, Map.of("T", List.of(0), "A", List.of(1, 2)),
+        try (var flow = new CapturedFlowAllocation<>(GraphMode.FULL, entries, Map.of("T", List.of(0), "A", List.of(1, 2)),
                 "T", 1, stock, Set.of(), Map.of(), true, budget)) {
-            flow.allowTerminalPreview();
             while (!flow.step()) {}
             var expected = Set.of(new CapturedFlowAllocation.Variant(0, valueOf(width - 1), ONE),
                     new CapturedFlowAllocation.Variant(2, ZERO, ONE));
             check(flow.refill().isEmpty() && flow.results().size() == 2 && flow.results().containsAll(expected),
                     "expected one funded stack and one raw via A " + flow.results());
         }
+        check(budget.reservedBytes() == 0, "matching leak");
+        budget.closeMemory();
+        budget = new PlanningBudget(0, 100_000, 100_000, 8192, 8L << 20, () -> false, System::nanoTime);
+        var work = new CapturedCatalog<>(entries).begin("T", 1, stock, false, true, budget).conditionalPreviews(true);
+        var plan = PlanRetention.solve(work, budget).plan();
+        check(plan.feasible() && plan.missingExact().isEmpty() &&
+                plan.initial().equals(Map.of("raw", 1L, "k" + (width - 1), 2L)), "preview used split stock");
+        PlanVerifier.verifyRuntimeInventory(plan);
         check(budget.reservedBytes() == 0, "preview transition leak");
         budget.closeMemory();
     }
@@ -70,7 +77,7 @@ public final class CapturedActiveSlotsTest {
             slots.add(0, second, k -> {}, 2, 1);
             check(CapturedSlotMatching.hardSize(new Input<>(1, List.of(unit("B"), unit("D"))),
                     false, Set.of(), budget, slots) == 0, "joined incompatible sizes");
-            check(slots.prepare(false), "quotient prepare");
+            check(slots.prepare(), "quotient prepare");
             while (!slots.prepareStep(() -> 2)) {}
             check(rows.size() == 3, "one dynamic capacity");
             // A has 1+x1 items. Both directions of the quotient constraint
@@ -155,7 +162,7 @@ public final class CapturedActiveSlotsTest {
             producers.computeIfAbsent(entries.get(i).recipe().outputs().get(0).what(), k -> new ArrayList<>()).add(i);
         var recipes = new ArrayList<GraphRecipe<String>>();
         var counts = new LinkedHashMap<String, BigInteger>();
-        try (var flow = new CapturedFlowAllocation<>(entries, producers, "T", 1,
+        try (var flow = new CapturedFlowAllocation<>(GraphMode.FULL, entries, producers, "T", 1,
                 stock, Set.of(), Map.of(), true, budget)) {
             while (!flow.step()) {}
             check(!flow.results().isEmpty() == funded, "unexpected funding " + stock + budget.diagnostics());
@@ -208,7 +215,7 @@ public final class CapturedActiveSlotsTest {
             for (int i = 1; i <= 128; i++) alternatives.add(unit("d" + i));
             var backup = new Input<>(1, alternatives);
             check(slots.add(1, backup, key -> {}) == size, "alternate slot");
-            check(slots.prepare(false), "prepare");
+            check(slots.prepare(), "prepare");
             while (!slots.prepareStep(() -> { throw new AssertionError("unexpected unit column"); })) {}
             check(rows.size() == 1, "one connected component");
             point(slots, ONE, ZERO, ZERO);

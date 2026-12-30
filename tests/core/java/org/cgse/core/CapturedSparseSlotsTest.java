@@ -168,7 +168,7 @@ public final class CapturedSparseSlotsTest {
     }
 
     private static void prepare(CapturedSlotMatching<Integer> slots) {
-        check(slots.prepare(false), "prepare");
+        check(slots.prepare(), "prepare");
         while (!slots.prepareStep(() -> 2)) {}
     }
 

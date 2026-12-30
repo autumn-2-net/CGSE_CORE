@@ -416,11 +416,6 @@ final class CountLcg implements AutoCloseable {
         zeroEnd = end;
     }
 
-    /** Search finite prefix domains from below before applying activity or rounding hints. */
-    CountLcg lowFirstColumns(int count) {
-        return lowFirstRange(0, count);
-    }
-
     /** Prefer the specified half-open column range, leaving earlier recipe
      * counts free to increase when that reduces a bounded supply credit. */
     CountLcg lowFirstRange(int start, int end) {

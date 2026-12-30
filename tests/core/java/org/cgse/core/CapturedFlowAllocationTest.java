@@ -44,8 +44,8 @@ public final class CapturedFlowAllocationTest {
             var entries = order < 4 ? List.of(p, q) : List.of(q, p);
             var stock = Map.of("A", 1L, "D", 1L);
             var budget = nextBudget();
-            try (var flow = new CapturedFlowAllocation<>(entries, producers(entries), "T", 2,
-                    stock, Set.of(), Map.of(), true, budget).symbolic(GraphMode.FULL, true)) {
+            try (var flow = new CapturedFlowAllocation<>(GraphMode.FULL, entries, producers(entries), "T", 2,
+                    stock, Set.of(), Map.of(), true, budget)) {
                 GraphPlan<String> plan;
                 do {
                     while (!flow.step()) {}
@@ -73,8 +73,8 @@ public final class CapturedFlowAllocationTest {
             long needed = 4L + seeds.getOrDefault("X", 0L);
             var stock = Map.of("X", needed - shortage);
             var budget = nextBudget();
-            try (var flow = new CapturedFlowAllocation<>(entries, producers(entries), "T", 2, stock,
-                    Set.of(), seeds, true, budget).symbolic(mode, true)) {
+            try (var flow = new CapturedFlowAllocation<>(mode, entries, producers(entries), "T", 2, stock,
+                    Set.of(), seeds, true, budget).symbolicSupply(false)) {
                 while (!flow.step()) {}
                 check(flow.refill().equals(shortage == 0 ? Map.of() : Map.of("X", BigInteger.valueOf(shortage))), budget.diagnostics());
                 var funded = Map.of("X", needed);
@@ -127,7 +127,7 @@ public final class CapturedFlowAllocationTest {
             var budget = budget();
             List<CapturedFlowAllocation.Variant> selected;
             Set<String> external = infinite ? Set.of("raw0") : Set.of();
-            try (var flow = new CapturedFlowAllocation<>(entries, producers(entries), "out", requested, stock, external, Map.of(), true, budget)) {
+            try (var flow = new CapturedFlowAllocation<>(GraphMode.FULL, entries, producers(entries), "out", requested, stock, external, Map.of(), true, budget)) {
                 while (!flow.step()) {}
                 selected = flow.results();
             }
@@ -243,7 +243,7 @@ public final class CapturedFlowAllocationTest {
         var entries = List.of(entry("make", recipe(List.of(new CapturedRecipe.Input<>(1, cs)), "out", 1, true)),
                 entry("recycle", recipe(List.of(single("b", 1)), "a", 1, true)));
         var budget = budget();
-        try (var flow = new CapturedFlowAllocation<>(entries, producers(entries), "out", 7, Map.of(), Set.of(), Map.of(), true, budget)) {
+        try (var flow = new CapturedFlowAllocation<>(GraphMode.FULL, entries, producers(entries), "out", 7, Map.of(), Set.of(), Map.of(), true, budget)) {
             while (!flow.step()) {}
             check(flow.refill().isEmpty(), "stock-only proposal borrowed startup stock");
             if (flow.results().isEmpty()) check(flow.unreachable(), "flow lost the startup counterexample without a reachability cut");
@@ -273,7 +273,7 @@ public final class CapturedFlowAllocationTest {
         var returnEntries = List.of(entry("empty", new CapturedRecipe<>(List.of(new CapturedRecipe.Input<>(2,
                 List.of(candidate("filled", 3, "can")))), List.of(new CapturedRecipe.Amount<>("junk", 1)), true, false)));
         var returnBudget = budget();
-        try (var flow = new CapturedFlowAllocation<>(returnEntries, producers(returnEntries), "can", 6,
+        try (var flow = new CapturedFlowAllocation<>(GraphMode.FULL, returnEntries, producers(returnEntries), "can", 6,
                 Map.of("filled", 18L), Set.of(), Map.of(), true, returnBudget)) {
             while (!flow.step()) {}
             var plan = witness(returnEntries, flow.results(), "can", 6, Map.of("filled", 18L), Set.of(), Map.of(), false, true, returnBudget);
@@ -289,7 +289,7 @@ public final class CapturedFlowAllocationTest {
                 entry("join", recipe(List.of(single("a", 1), single("b", 1)), "out", 1, true)));
         for (int available : new int[]{1, 2, 3}) {
             var budget = budget(); var stock = Map.of("raw", (long) available, "out", 100L);
-            try (var flow = new CapturedFlowAllocation<>(entries, producers(entries), "out", 1, stock, Set.of(), Map.of("raw", 1L), true, budget)) {
+            try (var flow = new CapturedFlowAllocation<>(GraphMode.FULL, entries, producers(entries), "out", 1, stock, Set.of(), Map.of("raw", 1L), true, budget)) {
                 while (!flow.step()) {}
                 check(!flow.results().isEmpty() == (available == 3), "shared resource, force or explicit reserve was ignored");
                 if (available == 3) {
@@ -301,7 +301,7 @@ public final class CapturedFlowAllocationTest {
         }
         var targetSeeds = List.of(entry("r", recipe(List.of(single("raw", 1)), "out", 1, true)));
         var seedBudget = budget();
-        try (var flow = new CapturedFlowAllocation<>(targetSeeds, producers(targetSeeds), "out", 1,
+        try (var flow = new CapturedFlowAllocation<>(GraphMode.FULL, targetSeeds, producers(targetSeeds), "out", 1,
                 Map.of("out", 10L, "raw", 1L), Set.of(), Map.of("out", 10L), true, seedBudget)) {
             while (!flow.step()) {}
             check(!flow.results().isEmpty(), "forced growth unnecessarily reproduced existing target seeds");
@@ -314,7 +314,7 @@ public final class CapturedFlowAllocationTest {
                     List.of(new CapturedRecipe.Amount<>("a299", 1)), true, false);
             var catalogEntries = List.of(entry("make", recipe(List.of(input("a", 300, 1)), "out", 1, true)), entry("flagged", flagged));
             var budget = budget();
-            try (var flow = new CapturedFlowAllocation<>(catalogEntries, producers(catalogEntries), "out", 2, Map.of("raw", 1L), Set.of(), Map.of(), true, budget)) {
+            try (var flow = new CapturedFlowAllocation<>(GraphMode.FULL, catalogEntries, producers(catalogEntries), "out", 2, Map.of("raw", 1L), Set.of(), Map.of(), true, budget)) {
                 while (!flow.step()) {}
                 check(flow.stockUnresolved() && !flow.coveredStock(), "dispatch/read arc silently certified");
                 if (reusable) check(!flow.results().isEmpty(), "ignored reusable proposal");
@@ -397,13 +397,13 @@ public final class CapturedFlowAllocationTest {
         var entries = List.of(entry("r", recipe(List.of(single("raw", 1)), "out", 1, true)));
         for (long bytes : new long[]{1, 1024, 4096, 16384}) {
             var small = new PlanningBudget(0, 200000, bytes, () -> false, System::nanoTime);
-            try (var flow = new CapturedFlowAllocation<>(entries, producers(entries), "out", 1, Map.of("raw", 1L), Set.of(), Map.of(), true, small)) {
+            try (var flow = new CapturedFlowAllocation<>(GraphMode.FULL, entries, producers(entries), "out", 1, Map.of("raw", 1L), Set.of(), Map.of(), true, small)) {
                 while (!flow.step()) {}
             } catch (PlanningBudget.Exhausted limit) { check(limit.limit() == PlanningBudget.Limit.MEMORY_LIMIT, "wrong flow limit"); }
             check(small.reservedBytes() == 0, "refused flow memory leak: " + bytes);
         }
         var cancelled = budget();
-        try (var flow = new CapturedFlowAllocation<>(entries, producers(entries), "out", 1, Map.of("raw", 1L), Set.of(), Map.of(), true, cancelled)) {
+        try (var flow = new CapturedFlowAllocation<>(GraphMode.FULL, entries, producers(entries), "out", 1, Map.of("raw", 1L), Set.of(), Map.of(), true, cancelled)) {
             flow.step(); cancelled.cancel(); expect(CancellationException.class, flow::step);
         }
         check(cancelled.reservedBytes() == 0, "cancelled flow leaked");
