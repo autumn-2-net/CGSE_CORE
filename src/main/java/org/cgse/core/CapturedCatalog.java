@@ -319,6 +319,7 @@ public final class CapturedCatalog<K> {
         private boolean allocationView, coProducts, feedChoices;
         private CatalogIndex<K> indexing;
         private GraphPlanningWork<K> solving;
+        private boolean expandAllocations;
         private GraphPlan<K> reuseCandidate;
         private boolean allowRebind;
         private CapturedPlanReuse<K> replay;
@@ -384,6 +385,14 @@ public final class CapturedCatalog<K> {
             graphMode = Objects.requireNonNull(mode);
             bindSubject();
             if (mode == GraphMode.ACYCLIC) catalystPolicy = CatalystPolicy.MINIMAL;
+            return this;
+        }
+
+        /** Explore additional integer splits among compatible concrete
+         * sources. Subject and coverage remain those of this capture. */
+        public Work exploreRefillAllocations() {
+            requireConfigurable();
+            expandAllocations = true;
             return this;
         }
 
@@ -670,7 +679,7 @@ public final class CapturedCatalog<K> {
                     finishRecovery(recovered);
                 }
             } else {
-                if (solving.stepAdmitted(slice)) acceptSolve(solving.result());
+                if (stepSolver(slice)) acceptSolve(solving.result());
             }
             return result != null;
         }
@@ -1569,15 +1578,8 @@ public final class CapturedCatalog<K> {
 
             private GraphPlan<K> supportProposal(PlanningScheduler.Slice slice) {
                 if (solving != null) {
-                    boolean settled = solving.stepAdmitted(slice);
-                    // A child may settle its own receipt on a denied charge.
-                    // Drain the verified prefix instead of starting another
-                    // full-catalogue replay on the rejected account.
-                    if (budget.workRejected() && !PlanRetention.inFlight(solving.waitingFor())) {
-                        requestStop = PlanningBudget.Limit.SEARCH_LIMIT;
-                        interrupted(new PlanningBudget.Exhausted(requestStop), null);
-                        return null;
-                    }
+                    boolean settled = stepSolver(slice);
+                    if (result != null) return null;
                     if (!settled) {
                         if (!previews || savedPreview != null || stateFamilies) return null;
                         var word = solving.latest().plan();
@@ -1970,6 +1972,7 @@ public final class CapturedCatalog<K> {
                         preserve, forceCraft, budget, graphMode).catalysts(catalystPolicy)
                         .missingPreview(symbolic != null ? symbolic.previews :
                                 canPreview());
+                if (expandAllocations) solving.exploreRefillAllocations();
                 attachSolver();
                 indexing = null;
                 if (symbolic == null) phase = 3;
@@ -2008,6 +2011,17 @@ public final class CapturedCatalog<K> {
             // Only a reduction in domain coverage weakens its receipt here.
             finish(plan, coverage.complete() && !allocationView ?
                     plan.result() : GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL);
+        }
+
+        // A child can seal a witness on a rejected debit. Apply the
+        // same handoff to both concrete and symbolic support trials,
+        // before releasing the child or starting a paid proof pass.
+        private boolean stepSolver(PlanningScheduler.Slice slice) {
+            boolean done = solving.stepAdmitted(slice);
+            if (!budget.workRejected() || PlanRetention.inFlight(solving.waitingFor())) return done;
+            requestStop = PlanningBudget.Limit.SEARCH_LIMIT;
+            interrupted(new PlanningBudget.Exhausted(requestStop), null);
+            return false;
         }
 
         private void acceptSolve(GraphPlan<K> plan) {

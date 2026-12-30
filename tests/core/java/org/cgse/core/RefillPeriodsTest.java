@@ -41,8 +41,7 @@ public final class RefillPeriodsTest {
         return new PlanningBudget(0, 1_000_000, 1_000_000, 8192, 32L << 20, () -> false, System::nanoTime);
     }
 
-    private static GraphPlan<String> request(List<GraphRecipe<String>> rules, long amount,
-                                              Map<String, Long> stock, boolean preserve, PlanningBudget b) throws Exception {
+    static CapturedCatalog<String> capture(List<GraphRecipe<String>> rules) {
         var entries = new ArrayList<CapturedCatalog.Entry<String>>();
         for (var r : rules) {
             var inputs = r.slots().stream().map(s -> new Input<>(1,
@@ -50,7 +49,12 @@ public final class RefillPeriodsTest {
             var outputs = r.outputs().entrySet().stream().map(e -> new Amount<>(e.getKey(), e.getValue())).toList();
             entries.add(new CapturedCatalog.Entry<>(r.id(), r.binding(), new CapturedRecipe<>(inputs, outputs, true, false)));
         }
-        var job = new RequestPlanningWork<>(null, new CapturedCatalog<>(entries), TARGET, amount, stock, Set.of(),
+        return new CapturedCatalog<>(entries);
+    }
+
+    private static GraphPlan<String> request(List<GraphRecipe<String>> rules, long amount,
+                                              Map<String, Long> stock, boolean preserve, PlanningBudget b) throws Exception {
+        var job = new RequestPlanningWork<>(null, capture(rules), TARGET, amount, stock, Set.of(),
                 null, preserve, false, "REPORT_MISSING_ITEMS", CatalystPolicy.MINIMAL, true, false, b, () -> false, p -> {});
         try (var scheduler = new PlanningScheduler(2, 1, 64, 2_000_000)) {
             var plan = scheduler.submit(job, b).get(30, TimeUnit.SECONDS);

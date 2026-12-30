@@ -92,9 +92,33 @@ public final class RefillAllocationFamilyTest {
         return actual;
     }
 
+    // Compare the archive at the two public order boundaries with
+    // direct graph search. A proof on a single paid word, or a selected
+    // display word, does not authorize dropping other checked choices.
+    private static Set<Map<String, Long>> request(int n, int[] sizes, int goal, int order, long work,
+                                                  long bytes, boolean capture, boolean pressure) {
+        var rules = graph(n, sizes, order);
+        var b = new PlanningBudget(0, work, bytes, () -> false, System::nanoTime);
+        var job = new RequestPlanningWork<>(capture ? null : new GraphCompiler<>(rules),
+                capture ? RefillPeriodsTest.capture(rules) : null, "product", goal, Map.<String, Long>of(), Set.of(),
+                null, false, false, "REPORT_MISSING_ITEMS", CatalystPolicy.MINIMAL, true, false, b, () -> false, p -> {});
+        var p = PlanRetention.solve(job.exploreRefillAllocations(), b);
+        var actual = replay(p);
+        check(b.reservedBytes() == 0 && b.peakBytes() <= bytes, "request workspace");
+        check(b.searchWork() <= work + 1, "a second debit after the cut");
+        check(actual.contains(p.missing()), "lead was not a raw payment");
+        check(p.alternativesLimited() == pressure, "unreported eviction");
+        check(!job.fallbackMode(), "misattributed archive");
+        return actual;
+    }
+
     private static void test(int n, int goal, int... sizes) {
         var expected = oracle(n, sizes, goal);
         for (int k = 0; k < 4; k++) {
+            for (boolean capture : new boolean[]{false, true}) {
+                var archive = request(n, sizes, goal, k, 1_000_000, 32L << 20, capture, false);
+                check(expected.equals(archive), "order handoff n=" + n + " order=" + k + " capture=" + capture);
+            }
             var answer = solve(n, sizes, goal, k, 1_000_000, 32L << 20, true);
             var actual = replay(answer);
             check(!answer.alternativesLimited() && answer.alternativesCompared(), "archive flags");
@@ -126,6 +150,17 @@ public final class RefillAllocationFamilyTest {
             var p = solve(8, binary, 1, 2, work, 32L << 20, true);
             var subset = replay(p);
             check(all.contains(p.missing()) && all.containsAll(subset), "handoff at " + work);
+        }
+        for (boolean capture : new boolean[]{false, true}) {
+            var paid = Set.<Map<String, Long>>of();
+            for (long cut : new long[]{2_500, 6_000, 12_000, 25_000, 65_000, 150_000}) {
+                var now = request(8, binary, 1, 2, cut, 32L << 20, capture, false);
+                check(now.containsAll(paid) && all.containsAll(now), "lost a paid prefix at " + cut);
+                paid = now;
+            }
+            check(paid.equals(all), "incomplete independent family");
+            var small = request(8, binary, 1, 0, 1_000_000, 512L << 10, capture, true);
+            check(all.containsAll(small) && small.size() > binary.length, "memory coverage");
         }
         var pressure = solve(8, binary, 1, 0, 1_000_000, 512L << 10, true);
         var retained = replay(pressure);
