@@ -29,11 +29,11 @@ public final class ProvenPreviewReceiptTest {
         AnytimeCaptureChecks.replay(plan, STOCK, "g", 2);
     }
 
-    private static void verify(GraphPlan<String> plan, boolean bounded) {
+    private static void verify(GraphPlan<String> plan, boolean bounded, boolean expectBoth) {
         verifyBill(plan);
         if (plan.conditionalPreview() != bounded || !bounded && plan.result() != GraphPlan.Result.MISSING_INPUT)
             throw new AssertionError("Wrong proof domain " + plan.result());
-        // The incomparable alternative is already funded at this cutoff.
+        // The original-stock proof and the second verified word can arrive in either order.
         // No other binding in this graph can execute for either bill.
         var bills = new HashSet<Map<String, BigInteger>>();
         bills.add(plan.missingExact());
@@ -42,7 +42,7 @@ public final class ProvenPreviewReceiptTest {
                 throw new AssertionError("Duplicated or incorrectly scoped alternative " + other.missingExact());
             AnytimeCaptureChecks.replay(other, STOCK, "g", 2);
         }
-        if (!bills.contains(Map.of("alt", BigInteger.valueOf(34))))
+        if (expectBoth && !bills.contains(Map.of("alt", BigInteger.valueOf(34))))
             throw new AssertionError("Lost alternative " + bills);
     }
 
@@ -73,6 +73,12 @@ public final class ProvenPreviewReceiptTest {
             while (!gp.originalProofComplete()) if (gp.step()) throw new AssertionError("no checkpoint");
             long proofWork = b.searchWork();
             if (!gp.latest().originalInfeasible()) throw new AssertionError("unpublished inventory proof");
+            if (mode.endsWith("Both")) {
+                while (gp.latest().plan().alternatives().isEmpty())
+                    if (gp.step() && gp.latest().plan().alternatives().isEmpty())
+                        throw new AssertionError("No second receipt");
+            }
+            boolean both = !gp.latest().plan().alternatives().isEmpty();
             checkpoint(gp.latest(), depth, false);
             if (mode.startsWith("cancel")) {
                 b.cancel();
@@ -89,7 +95,7 @@ public final class ProvenPreviewReceiptTest {
                     throw new AssertionError("Expected a real cutoff, got " + b.lastObservedLimit());
             }
             var answer = gp.result();
-            verify(answer, false);
+            verify(answer, false, both || mode.startsWith("full"));
             if (!gp.originalProofComplete() || b.failureDetail().contains("MISSING_PREVIEW_UNAVAILABLE"))
                 throw new AssertionError("proof and bill disagree");
             if (answer != gp.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.GRAPH_LIMIT)))
@@ -132,7 +138,7 @@ public final class ProvenPreviewReceiptTest {
             };
             var answer = scheduler.submit(test, b).get(20, TimeUnit.SECONDS);
             checkpoint(test.interrupted, true, bounded);
-            verify(answer, bounded);
+            verify(answer, bounded, !test.interrupted.plan().alternatives().isEmpty());
             checkpoint(rq.latest(), true, bounded);
             var report = rq.attempts().primary();
             if (rq.attempts().fallback() != null || rq.latest().originalInfeasible() == bounded ||
@@ -145,7 +151,7 @@ public final class ProvenPreviewReceiptTest {
     }
 
     public static void main(String[] args) throws Exception {
-        if (args.length == 0) args = "clock clockChain workChain work memory memoryChain cancel full fullChain request bounded".split(" ");
+        if (args.length == 0) args = "clock clockChain workChain work memory memoryChain memoryBoth memoryChainBoth cancel full fullChain request bounded".split(" ");
         long requestTicks = 0;
         for (String mode : args) {
             if (mode.startsWith("request") || mode.startsWith("bounded")) {

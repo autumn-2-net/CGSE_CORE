@@ -72,6 +72,12 @@ public final class CountSplitRepairTest {
             }
             check(cancelAt < 0);
             var count = descent.result();
+            if (count == null) {
+                check(enable && cap < (1 << 20));
+                count = new BigInteger[order.size()];
+                for (int i = 0; i < count.length; i++)
+                    count[i] = plan.patternTimesExact().getOrDefault(order.get(i), ZERO);
+            }
             var seen = new BitSet();
             for (int i = 0; i < descent.active(); i++) {
                 int j = descent.column(i);

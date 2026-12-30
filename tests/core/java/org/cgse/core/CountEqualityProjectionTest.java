@@ -39,7 +39,19 @@ public final class CountEqualityProjectionTest {
             check(!weak.negative && weak.cuts.isEmpty(), "invented a missing opposite");
             var rows = input(N, 1025, 1, true);
             var shortRun = run(rows, N, c, budget(c ? 32767 : 262143, BYTES), null);
-            check(!shortRun.negative && shortRun.cuts.isEmpty(), "short budget created evidence");
+            var reference = run(rows, N, c, budget(GRANT, BYTES), null);
+            check(shortRun.negative == reference.negative && shortRun.cuts.equals(reference.cuts),
+                    "paid projection differs from the verified reference");
+            var refused = budget(1, BYTES);
+            var journal = new CountProof.Journal(1L << 20);
+            try {
+                var stopped = run(rows, N, c, refused, journal);
+                check(!stopped.negative && stopped.cuts.isEmpty(), "unpaid projection");
+            } catch (PlanningBudget.Exhausted exhausted) {
+                check(exhausted.limit() == PlanningBudget.Limit.SEARCH_LIMIT, "unexpected refusal");
+            }
+            check(journal.divisibility().isEmpty() && journal.derivations().isEmpty() &&
+                    refused.reservedBytes() == 0, "interrupted projection retained evidence or memory");
             var tight = run(rows, N, c, budget(GRANT, 1024), null);
             check(!tight.negative && tight.cuts.isEmpty(), "memory refusal created evidence");
             cancellation(rows, c);

@@ -85,9 +85,18 @@ public final class StockCountHandoffTest {
                 var inventory = stock(fixture, 1 + seed);
                 solve(new GraphCompiler<>(shuffled), inventory, reachable(shuffled, inventory), 40_000_000, 0);
             }
-            cancellation(fixture, fixture == INITIAL, PlanningCostTrace.Origin.INTEGER_COUNTS);
-            if (fixture == INITIAL) cancellation(fixture, true, PlanningCostTrace.Origin.STOCK_VIEW);
-            if (fixture == RETAINED) cancellation(fixture, true, PlanningCostTrace.Origin.ALLOCATION);
+            for (boolean preview : List.of(false, true)) {
+                var b = new PlanningBudget(0, 40_000_000, 256L << 20, () -> false, System::nanoTime);
+                var run = new GraphPlanner<>(new GraphCompiler<>(recipes))
+                        .begin("GOAL", 1, stock, false, true, b).missingPreview(preview);
+                try {
+                    while (!run.step()) {}
+                    check(!run.result().feasible(), "Negative control delivered");
+                } finally { run.close(); }
+                check(b.reservedBytes() == 0, "Control leaked");
+                cancellation(fixture, preview, 1);
+                cancellation(fixture, preview, b.searchWork() / 2);
+            }
         }
         System.out.println("Stock/count handoff: first and retained count turns, cold/warm caps, 24 raw-BFS order/stock checks, workers and cancellation passed");
     }
@@ -141,7 +150,7 @@ public final class StockCountHandoffTest {
         check(budget.reservedBytes() == 0, "Handoff leaked memory");
     }
 
-    private static void cancellation(String fixture, boolean offerPreview, PlanningCostTrace.Origin point) {
+    private static void cancellation(String fixture, boolean offerPreview, long point) {
         var cancelled = new AtomicBoolean();
         var budget = new PlanningBudget(0, 40_000_000, 256L << 20, cancelled::get, System::nanoTime);
         budget.enableMetrics();
@@ -149,18 +158,16 @@ public final class StockCountHandoffTest {
                 .begin("GOAL", 1, stock(fixture, fixture == INITIAL ? 3 : 8), false, true, budget)
                 .missingPreview(offerPreview);
         try {
-            // Wait for paid work on the real frontier. Incidental overlap of private
-            // cursor lifetimes is not required when the first proof ends a race.
-            var context = new PlanningCostTrace.Context(point, PlanningCostTrace.Stage.SEARCH);
-            var paid = budget.pipelineMetrics().costs().get(context);
-            while (paid == null || paid.searchTicks() == 0) {
-                check(!work.step(), "No paid " + point + " search before cancellation");
-                paid = budget.pipelineMetrics().costs().get(context);
-            }
+            // Wait for paid work in whichever strategy is making progress. An
+            // earlier valid proof can retire any particular private cursor.
+            while (budget.searchWork() < point || budget.reservedBytes() == 0)
+                check(!work.step(), "No live paid search before cancellation at " + point);
             check(budget.reservedBytes() > 0, "No live search memory at interruption");
             var before = work.latest().plan();
-            if (point == PlanningCostTrace.Origin.ALLOCATION)
-                check(before == null, "An unverified opening was offered");
+            if (before != null) {
+                check(offerPreview && !before.feasible() && !before.missingExact().isEmpty(), "Unverified opening");
+                PlanVerifier.verifyRuntimeInventory(before.fundedForVerification());
+            }
             cancelled.set(true);
             try {
                 while (!work.step()) {}

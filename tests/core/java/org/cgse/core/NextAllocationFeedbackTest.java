@@ -59,6 +59,7 @@ public final class NextAllocationFeedbackTest {
     // The same physical oracle applies in both registration orders.
     private static int combined(int seed, int size, long limit, long memory, boolean shuffle) {
         int positive = 0;
+        AssertionError failures = null;
         var random = new Random(seed);
         for (int i = 0; i < size; i++) {
             int a = random.nextInt(6), b = random.nextInt(5), c = random.nextInt(5), d = random.nextInt(5);
@@ -81,6 +82,12 @@ public final class NextAllocationFeedbackTest {
                 var work = new CapturedCatalog<>(entries).begin("P", n, stock, false, true, budget);
                 var plan = PlanRetention.solve(work, budget).plan();
                 check(!plan.feasible() && !plan.missingExact().isEmpty(), "unfunded " + i);
+                // Always check the submitted word and the proof in its own
+                // scope, even when a stronger bill should have been found.
+                PlanVerifier.initialExact(plan.steps(), plan.recipes(), "P", n, plan.seeds()).forEach((key, amount) ->
+                        check(amount.compareTo(BigInteger.valueOf(stock.getOrDefault(key, 0L))
+                                .add(plan.missingExact().getOrDefault(key, BigInteger.ZERO))) <= 0, "incomplete refill"));
+                check(budget.reservedBytes() == 0, "preview leak");
                 int startup = f - (b + c + raw);
                 int delivery = n - (c + d + raw);
                 int joint = f + n - (b + c + d + raw);
@@ -88,8 +95,6 @@ public final class NextAllocationFeedbackTest {
                 // this many raw satisfies all three. Keep the per-key oracle below.
                 int minimum = Math.max(joint, Math.max(startup, delivery));
                 var total = plan.missingExact().values().stream().reduce(BigInteger.ZERO, BigInteger::add);
-                check(minimum > 0 && total.equals(BigInteger.valueOf(minimum)),
-                        "wrong refill size at " + i + " expected=" + minimum + " " + plan.missingExact());
 
                 // A shared startup deficit is just as conclusive as
                 // either single-slot cut. Require the independent replay.
@@ -105,9 +110,15 @@ public final class NextAllocationFeedbackTest {
                             " result=" + plan.result() + " bill=" + plan.missingExact() + " replay=" +
                             NextBindingSessionTest.replay(work, GraphMode.FULL) + " " + budget.diagnostics());
                 }
-                NextBindingSessionTest.evidence(work, GraphMode.FULL, true, true);
-                check(plan.refillOptimality().cardinalityProven() && plan.missingExact().size() == 1,
-                        "one upstream raw covers both pressures " + i);
+                NextBindingSessionTest.evidence(work, GraphMode.FULL, true, false);
+                var proof = plan.refillOptimality();
+                if (minimum <= 0 || !total.equals(BigInteger.valueOf(minimum)) || proof == null ||
+                        !proof.quantitiesParetoProven() || !proof.cardinalityProven() || plan.missingExact().size() != 1) {
+                    var miss = new AssertionError("sample=" + i + " expected one key, size=" + minimum +
+                            " with types and Pareto evidence, got " + plan.missingExact() + " " + proof);
+                    if (failures == null) failures = miss;
+                    else failures.addSuppressed(miss);
+                }
                 check(budget.peakBytes() < 8L << 20, "unexpected inventory search " + i);
                 check(Set.of("B", "D", "raw").containsAll(plan.missingExact().keySet()), plan.missingExact());
                 // Each key must be necessary given the others. Do not price
@@ -117,15 +128,17 @@ public final class NextAllocationFeedbackTest {
                     plan.missingExact().forEach((item, q) -> paid.merge(item, q.longValueExact(), Long::sum));
                     paid.merge(key, -1L, Long::sum);
                     long fillOnly = paid.get("B"), deliveryOnly = paid.get("D"), shared = c + paid.get("raw");
-                    check(fillOnly + shared < f || deliveryOnly + shared < n ||
-                            fillOnly + deliveryOnly + shared < f + n, "removable " + key + " at " + i);
+                    if (fillOnly + shared >= f && deliveryOnly + shared >= n &&
+                            fillOnly + deliveryOnly + shared >= f + n) {
+                        check(proof == null || !proof.quantitiesParetoProven(), "false Pareto proof at " + i);
+                        var excess = new AssertionError("removable " + key + " at " + i);
+                        if (failures == null) failures = excess;
+                        else failures.addSuppressed(excess);
+                    }
                 }
-                PlanVerifier.initialExact(plan.steps(), plan.recipes(), "P", n, plan.seeds()).forEach((key, amount) ->
-                        check(amount.compareTo(BigInteger.valueOf(stock.getOrDefault(key, 0L))
-                                .add(plan.missingExact().getOrDefault(key, BigInteger.ZERO))) <= 0, "incomplete refill"));
-                check(budget.reservedBytes() == 0, "preview leak");
             }
         }
+        if (failures != null) throw failures;
         return positive;
     }
 
@@ -193,9 +206,11 @@ public final class NextAllocationFeedbackTest {
         try (var work = new CapturedCatalog<>(entries).begin("P", 6, stock, false, true, interrupted)) {
             while (work.latest().plan() == null || !work.latest().originalInfeasible())
                 check(!work.step(), "no verified handoff");
+            var issued = work.latest().plan();
+            PlanVerifier.verifyRuntimeInventory(issued.fundedForVerification());
             var retained = work.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT)).plan();
             NextBindingSessionTest.evidence(work, GraphMode.FULL, true, false);
-            check(retained.result() == bill.result() && retained.missingExact().equals(bill.missingExact()),
+            check(retained.result() == bill.result() && retained.missingExact().equals(issued.missingExact()),
                     "interruption lost the originally verified supply bill");
         }
         check(interrupted.reservedBytes() == 0, "interrupted trial leak");

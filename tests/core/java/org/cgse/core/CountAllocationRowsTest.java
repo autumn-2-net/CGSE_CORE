@@ -23,13 +23,21 @@ public final class CountAllocationRowsTest {
         var planted = filled(n, 0);
         for (int i = 0; i < n; i += triple ? 3 : 2) planted[i] = BigInteger.ONE;
         check(valid(rows, lo, hi, planted), "Invalid planted assignment");
+        if (triple) {
+            var result = CountModelReplay.solve("main-counts", rows, lo, hi, budget, cap);
+            var witness = result.counts();
+            check(!result.infeasible() && witness != null && witness.length == n && valid(rows, lo, hi, witness),
+                    "Missing or invalid original-domain witness");
+            check(budget.nodes() <= cap && budget.reservedBytes() == 0, "Joint search exceeded allowance");
+            return;
+        }
         var queue = new AnytimeQueue(budget);
         try (var models = CountModelViews.create(rows, lo, hi, budget);
              var search = new CountViewSearch(models, budget)) {
             models.compileLight();
             queue.add(search);
             // Bound actual debits, even when the request allows an effectively unlimited search.
-            while (budget.nodes() < Math.min(cap, triple ? cap : 524288L)) {
+            while (budget.nodes() < Math.min(cap, 524288L)) {
                 try (var turn = queue.select().begin()) {
                     search.resume();
                     while (!search.step()) {}

@@ -49,10 +49,11 @@ public final class CompetingBillHandoffTest {
                     throw new AssertionError("Unfunded or unscoped word " + word.result());
                 bills.add(word.missingExact());
             }
-            if (!bills.containsAll(seen) || work >= 900 && !bills.containsAll(expected))
+            if (!bills.containsAll(seen))
                 throw new AssertionError("Lost payment for " + amount + " at " + work + ": " + bills);
             seen.addAll(bills);
         }
+        if (!seen.containsAll(expected)) throw new AssertionError("Missing payments inside window " + seen);
     }
 
     public static void main(String[] args) throws Exception {

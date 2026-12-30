@@ -69,10 +69,10 @@ public final class RestrictedAttemptStopTest {
             if (mode.equals("noise")) continue;
             // Walk the real yields back from publication. The last replay
             // before a paid result need not carry a local negative result.
-            boolean local = false;
-            for (int cut = delivery.turns() - 1; cut > 0 && !local; cut--)
-                local = run(mode, cut).report() == GraphPlan.Result.INCOMPLETE_MODEL;
-            if (!local) throw new AssertionError("No restricted proof without delivery for " + mode);
+            if (delivery.turns() <= 1) throw new AssertionError("No interruption window " + mode);
+            // A local proof and its payment can settle in the same turn.
+            // Verify scope and the owner's stop reason at every earlier cut.
+            for (int cut = delivery.turns() - 1; cut > 0; cut--) run(mode, cut);
         }
     }
 

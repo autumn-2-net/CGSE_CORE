@@ -94,6 +94,11 @@ public final class SettledWaveReceiptTest {
             if (!clock.fired.get() || !clock.paid)
                 throw new AssertionError("No paid wave boundary " + b.diagnostics());
             if (mode.startsWith("control")) {
+                if (plan.conditionalPreview()) {
+                    PlanVerifier.verify(plan.fundedForVerification());
+                    throw new AssertionError("Expected funded route for " + mode + ", got " + plan.result() +
+                            " with " + plan.missingExact());
+                }
                 PlanVerifier.verifyRuntimeInventory(plan);
                 var expected = pinned ? Map.of("ore", BigInteger.ONE, "kept", BigInteger.ONE) : Map.of("ore", BigInteger.ONE);
                 if (!plan.feasible() || !plan.initialExact().equals(expected))
@@ -125,6 +130,16 @@ public final class SettledWaveReceiptTest {
 
     public static void main(String[] args) throws Exception {
         if (args.length == 0) args = "control fault wrapped memory early cancel fatal controlLong controlCycle controlWave faultWave wrappedWave memoryWave cancelWave fatalWave".split(" ");
-        for (String mode : args) test(mode);
+        // A missed long route must not skip the cancellation and
+        // fault-injection checks that follow it.
+        AssertionError failures = null;
+        for (String mode : args) {
+            try { test(mode); }
+            catch (AssertionError failure) {
+                if (failures == null) failures = failure;
+                else failures.addSuppressed(failure);
+            }
+        }
+        if (failures != null) throw failures;
     }
 }

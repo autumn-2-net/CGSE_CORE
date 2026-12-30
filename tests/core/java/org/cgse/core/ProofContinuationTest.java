@@ -42,12 +42,12 @@ public final class ProofContinuationTest {
         return new CapturedCatalog.Entry<>(name, name, new CapturedRecipe<>(inputs, List.of(output), true, false));
     }
 
-    private static CapturedCatalog<String> model() {
-        return new CapturedCatalog<>(List.of(
+    private static List<CapturedCatalog.Entry<String>> model() {
+        return List.of(
                 rule("grow", List.of(pick(4, "A")), new Amount<>("A", 5)),
                 rule("fill", List.of(pick(1, "B", "C")), new Amount<>("A", 1)),
                 rule("P", List.of(pick(1, "A"), pick(1, "C", "D")), new Amount<>("T", 1)),
-                rule("feed", List.of(pick(1, "raw")), new Amount<>("C", 1))));
+                rule("feed", List.of(pick(1, "raw")), new Amount<>("C", 1)));
     }
 
     private static Certificate resume(Certificate base, Target input) throws Exception {
@@ -103,12 +103,26 @@ public final class ProofContinuationTest {
     public static void main(String[] args) throws Exception {
         var stock = Map.of("A", 1L, "B", 1L, "C", 2L, "D", 2L, "X", 1L);
         var billBudget = account(WORK);
-        var owner = model().begin("T", 4, stock, Set.of(), Map.of("X", 1L), true, true, billBudget);
+        var entries = model();
+        var owner = new CapturedCatalog<>(entries).begin("T", 4, stock, Set.of(), Map.of("X", 1L), true, true, billBudget).exploreRefillAllocations();
         var input = owner.proofTarget(WORK, BYTES);
         try (owner) {
             while (!owner.step()) {}
         }
-        var out = owner.certificate(WORK, BYTES);
+        // A two-key payment may lead while a one-key payment is archived.
+        // Only the latter supports the types claim. Replay its own word, then
+        // derive all bounds against the original, independently frozen target.
+        var primary = owner.result().plan();
+        var earned = EnumSet.copyOf(ALL);
+        if (primary.missingExact().size() > 1) earned.remove(REFILL_TYPES);
+        checkEvidence(owner.certificate(WORK, BYTES), input, earned);
+        var cheapest = java.util.stream.Stream.concat(java.util.stream.Stream.of(primary), primary.alternatives().stream())
+                .filter(p -> p.missingExact().size() == 1).findFirst().orElseThrow();
+        AnytimeCaptureChecks.replay(cheapest, stock, "T", 4);
+        var selected = new CapturedCatalog.Result<>(cheapest, owner.result().coverage());
+        var offered = CapturedProof.capture(entries, true, "T", 4, stock, Set.of(), Map.of("X", 1L),
+                true, true, GraphMode.FULL, selected, CapturedBounds.Facts.empty(), WORK, BYTES);
+        var out = resume(offered, input);
         checkEvidence(out, input, ALL);
         var bare = new Certificate(out.snapshot(), out.request(), out.coverage(), null,
                 new Evidence(GraphMode.FULL, out.evidence().conditional(), out.evidence().bill(), Set.of(), List.of()));

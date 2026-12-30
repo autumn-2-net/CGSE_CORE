@@ -62,7 +62,14 @@ public final class CountPairedRefundTest {
             step.priceRawInputs();
             while (!step.step()) {}
             var x = step.result();
-            require(x != null);
+            // The operator only emits a changed vector. A failed refund
+            // leaves the verified incumbent available to the caller.
+            require((x != null) == possible);
+            if (x == null) {
+                x = new BigInteger[list.size()];
+                for (int i = 0; i < list.size(); i++)
+                    x[i] = paid.patternTimesExact().getOrDefault(list.get(i).id(), ZERO);
+            }
             var balances = new HashMap<>(STOCK);
             for (int j = 0; j < x.length; j++) {
                 var r = list.get(j);

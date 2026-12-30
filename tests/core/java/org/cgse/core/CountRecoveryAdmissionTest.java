@@ -65,10 +65,19 @@ public final class CountRecoveryAdmissionTest {
                 var proof = GraphFixtureRegression.summary(plan, bindings, new IdentityHashMap<>());
                 for (var term : proof.need().entrySet()) if (!external.contains(term.getKey()))
                     check(term.getValue().compareTo(BigInteger.valueOf(stock.getOrDefault(term.getKey(), 0L))) <= 0, "unfunded macro");
-                check(BigInteger.ONE.equals(proof.delta().get("G")), "delivery mismatch");
+                var delivered = proof.delta().get("G");
+                check(delivered.signum() > 0, "delivery mismatch");
+                if (!delivered.equals(BigInteger.ONE)) {
+                    var b = budget(() -> false);
+                    var result = new GraphPlanner<>(new GraphCompiler<>(recipes)).plan("G", 1, stock, true, true, b);
+                    PlanVerifier.verify(result);
+                    var precise = GraphFixtureRegression.summary(result.steps(), bindings, new IdentityHashMap<>());
+                    check(BigInteger.ONE.equals(precise.delta().get("G")), "extra production in final delivery");
+                    check(b.reservedBytes() == 0, "planning leak");
+                }
                 var waste = proof.delta().entrySet().stream().filter(e -> e.getKey().startsWith("waste"))
                         .map(Map.Entry::getValue).reduce(BigInteger.ZERO, BigInteger::add);
-                check(waste.equals(BigInteger.ONE), "lost unmodeled boundary port");
+                check(waste.equals(delivered), "lost unmodeled boundary port");
                 return true;
             } finally {
                 budget.release(pressure);

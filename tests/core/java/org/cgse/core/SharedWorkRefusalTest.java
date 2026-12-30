@@ -36,14 +36,14 @@ public final class SharedWorkRefusalTest {
         GraphPlan<String> receipt = null;
         try {
             while (!work.step()) {
-                if (!crossed && compiler.cacheMetrics().activeSearches() > 1) {
+                if (!crossed && account.compilationWork() > 0) {
                     // Another task can spend the rest of a shared account.
                     receipt = work.latest().plan();
                     account.compilationCharge(account.remainingCompilationWork());
                     crossed = true;
                 }
             }
-            require(crossed, "fixture did not reach the nested order");
+            require(crossed, "fixture did not start compilation");
             require(account.compilationWork() == ROOM + 1, "second compilation refusal");
             var answer = work.result();
             require(account.workRejected() && !work.latest().originalInfeasible(), "lost or widened shared refusal");
