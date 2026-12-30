@@ -85,7 +85,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
     private CatalystWaves<K> waves;
     private PlanningBudget.CandidateOrigin candidateOrigin = PlanningBudget.CandidateOrigin.SOURCE_GRAPH;
     private ForceCraftProof<K> productionProof;
-    private GraphPlan<K> productionVerified, alternativesVerified, supplyReceipt, published;
+    private GraphPlan<K> productionVerified, alternativesVerified, supplyReceipt, retainedSupply, published;
     private PlanVerification<K> finalVerification;
     private ForceCraftProof<K> finalProductionProof;
     private GraphPlan<K> finalProductionPlan;
@@ -1807,7 +1807,8 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         if (refillChoice != null && !refillChoice.alternatives().isEmpty() && !alternativesApproved(refillChoice)) return;
         if (!bill.alternatives().isEmpty() && !alternativesApproved(bill)) return;
         refillChoice = refillChoice == null ? bill : combineBills(refillChoice, bill);
-        alternativesVerified = refillChoice;
+        // Expansion has its own checked prefix and can advance independently.
+        retainedSupply = refillChoice;
     }
 
     private boolean offeredOpening;
@@ -1977,8 +1978,14 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
                 !assembly.checkedBill(plan, compiler, stock, external) ||
                 !returnPool && !assembly.terminalDeficits()) return;
         var bill = assembly.terminalDeficits() ? PlanRetention.terminalResult(plan) : plan;
-        if (verified != null && productionApproved(verified) && refillBoundaryReady(verified))
-            bill = PlanRetention.interruptedRefill(bill, verified, budget);
+        if (verified != null && productionApproved(verified) && refillBoundaryReady(verified)) {
+            // Ranking two checked words does not prove that one purchase
+            // dominates the other. Keep both through a cut before pricing.
+            var leader = PlanRetention.interruptedRefill(bill, verified, budget);
+            var other = leader == verified ? bill : verified;
+            if (!PlanRetention.sameArchive(leader, other)) retainVerifiedSupply(other);
+            bill = leader;
+        }
         approve(bill);
         admitBill(bill);
         refillBoundaryPending = false;
@@ -2435,7 +2442,8 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
 
     private boolean alternativesApproved(GraphPlan<K> plan) {
         if (refillPublication != null && plan == refillPublication.result()) return true;
-        return PlanRetention.sameArchive(alternativesVerified, plan) || PlanRetention.sameArchive(supplyReceipt, plan) ||
+        return PlanRetention.sameArchive(retainedSupply, plan) || PlanRetention.sameArchive(alternativesVerified, plan) ||
+                PlanRetention.sameArchive(supplyReceipt, plan) ||
                 PlanRetention.sameArchive(positiveOptionsApproved, plan);
     }
 
@@ -3128,6 +3136,9 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         if (refillChoice == null || refillChoice == previous) {
             refillChoice = positiveRefillVerified;
             inheritApproval();
+        } else {
+            // Another paid frontier can already own the retained archive.
+            retainVerifiedSupply(positiveRefillVerified);
         }
         // Keep physical storage charged alongside the normalized output maps.
         if (positiveRefill != null) positiveRefillRetained = positiveRefill;

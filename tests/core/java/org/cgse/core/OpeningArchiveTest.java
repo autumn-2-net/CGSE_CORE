@@ -49,7 +49,7 @@ public final class OpeningArchiveTest {
             GraphPlan<String> previous = null;
             boolean appeared = false, compared = false;
             for (boolean done = false; !done; ) {
-                done = search.step();
+                done = OpeningLifecycle.fundedTurn(search, budget);
                 var next = search.result();
                 if (previous == next) continue;
                 previous = next;

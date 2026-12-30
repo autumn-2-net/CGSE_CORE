@@ -75,11 +75,13 @@ final class RefillPublication<K> implements AutoCloseable {
         try {
             var original = ReceiptOptions.copy(preferred.alternatives());
             var options = original;
-            if (!shared && !matches(preferred, other, budget) && indexOf(options, other, budget) < 0)
+            if (!shared && !covers(preferred, other, budget) &&
+                    indexOf(options, other, budget, retained -> covers(retained, other, budget)) < 0)
                 options = options.append(RefillFrontier.flat(other));
             var incoming = ReceiptOptions.copy(other.alternatives());
             if (!incoming.isEmpty() && original != incoming) {
-                int at = indexOf(incoming, preferred, budget);
+                var primary = preferred;
+                int at = indexOf(incoming, primary, budget, sibling -> covers(primary, sibling, budget));
                 if (at >= 0) incoming = incoming.range(0, at).concat(incoming.range(at + 1, incoming.size()));
                 options = options.overlay(incoming, budget);
             }
@@ -91,19 +93,23 @@ final class RefillPublication<K> implements AutoCloseable {
         }
     }
 
-    private static int indexOf(ReceiptOptions<?> options, GraphPlan<?> plan, PlanningBudget budget) {
+    private static int indexOf(ReceiptOptions<?> options, GraphPlan<?> plan, PlanningBudget budget,
+                               java.util.function.Predicate<GraphPlan<?>> match) {
         int last = options.size() - 1;
         if (last < 0) return -1;
-        if (matches(options.get(last), plan, budget)) return last;
-        if (last > 0 && matches(options.get(0), plan, budget)) return 0;
+        if (match.test(options.get(last))) return last;
+        if (last > 0 && match.test(options.get(0))) return 0;
         return last <= 1 ? -1 : options.matching(plan, budget,
-                at -> at > 0 && at < last && matches(options.get(at), plan, budget));
+                at -> at > 0 && at < last && match.test(options.get(at)));
     }
 
-    private static boolean matches(GraphPlan<?> a, GraphPlan<?> b, PlanningBudget budget) {
+    // A conditional copy of the same vector carries no additional
+    // shortage evidence. Never remove the firmer one for the conditional
+    // one, or move an optimality certificate between different words.
+    private static boolean covers(GraphPlan<?> a, GraphPlan<?> b, PlanningBudget budget) {
         // Pending unions cannot transfer proofs across representatives.
         if (RefillFrontier.provesMore(a, b) || RefillFrontier.provesMore(b, a) ||
-                a.conditionalPreview() != b.conditionalPreview()) return false;
+                a.conditionalPreview() && !b.conditionalPreview()) return false;
         if (PlanRetention.sameWitness(a, b)) return true;
         if (a.feasible() != b.feasible()) return false;
         try {
