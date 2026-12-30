@@ -79,6 +79,7 @@ final class CountPrefix<K> implements AutoCloseable {
 
     private boolean simpleSourcesOnly;
     private boolean choiceFork, alternate, pinned;
+    private int firstPartial, nextPartial;
     private boolean protectProductionCredit;
     private boolean goalConstruction;
     private final Set<K> crossedCycle = new HashSet<>();
@@ -526,6 +527,7 @@ final class CountPrefix<K> implements AutoCloseable {
                     entries = required.entrySet().iterator(); phase = Phase.DEFICITS;
                 } else {
                     expanding = pending.remove(); queued.remove(expanding);
+                    if (!expanding.equals(original.target())) firstPartial = 0;
                     if (deficit(expanding, required.getOrDefault(expanding, BigInteger.ZERO), targetDelta).signum() == 0) break;
                     var node = order.get(expanding);
                     if (node == null || node.sources.isEmpty()) break;
@@ -584,7 +586,13 @@ final class CountPrefix<K> implements AutoCloseable {
                     // In particular, a later fully funded source must still win.
                     // Complete covers already account for stock. Replacing a
                     // cover with a partial source would lose its allocation.
-                    mixing = true; sources = order.get(expanding).sources.iterator();
+                    mixing = true;
+                    // After a pure delivery lot the target gap only shrinks
+                    // and free inputs cannot grow. Resume the partial pass
+                    // only. A whole lot may now fit and is always retested.
+                    nextPartial = simpleSourcesOnly && jointChoice == null && expanding.equals(original.target())
+                            ? firstPartial : -1;
+                    sources = order.get(expanding).sources.listIterator(Math.max(0, nextPartial));
                 } else if (selected != null && selected.funded || !sources.hasNext()) {
                     if ((selected == null || !selected.funded) && !pairTried && jointChoice != null &&
                             expanding.equals(jointChoice.key()) && preferred(expanding, jointChoice.first())) {
@@ -601,6 +609,10 @@ final class CountPrefix<K> implements AutoCloseable {
                     applySelected();
                 } else {
                     source = sources.next().recipe;
+                    if (mixing && nextPartial >= 0) {
+                        if (source.outputs().size() != 1 || source.inputs().containsKey(expanding)) nextPartial = -1;
+                        else nextPartial++;
+                    }
                     if (simpleSourcesOnly && source.batchSensitiveInputs()) break;
                     GraphRecipe<K> existing = recipes.get(source.id());
                     if (existing != null && !existing.equals(source)) break;
@@ -793,6 +805,16 @@ final class CountPrefix<K> implements AutoCloseable {
             proposal.needs.put(input, need);
             BigInteger previous = deficit(input, required.getOrDefault(input, BigInteger.ZERO), targetDelta);
             BigInteger next = deficit(input, need, proposal.delta);
+            // An unpreferred whole or partial proposal cannot win once
+            // it both needs credit and loses a coordinate. The ordinary
+            // pass still inspects all inputs for partial opportunities.
+            if (allowMixed && selected != null && !selected.funded && proposal.pair == null &&
+                    !preferred(expanding, proposal.recipe)) {
+                proposal.losesMaterial |= need.compareTo(selected.need(input)) > 0;
+                if (proposal.losesMaterial && (!proposal.funded || next.compareTo(previous) > 0)) {
+                    finishComparison(false); return;
+                }
+            }
             if (next.compareTo(previous) > 0) {
                 proposal.funded = false;
                 if (displaced != null && (input.equals(displaced) || expanding.equals(refillInput))) {
@@ -838,6 +860,9 @@ final class CountPrefix<K> implements AutoCloseable {
         boolean stockSplit = pinned && mixing && selected != null && !selected.funded && proposal.funded;
         if (displacesCompleteTarget || stockSplit) {
             choiceFork = true;
+            // This pass keeps the pinned whole lot. One funded split
+            // establishes the fork. Its other arm scans from the start.
+            if (stockSplit && !alternate) sources = Collections.emptyIterator();
             // Start with the bound lot for a split, the funded lot
             // for competing whole sources. Visit the opposite choice
             // once the first word has been offered to the archive.
@@ -885,6 +910,10 @@ final class CountPrefix<K> implements AutoCloseable {
         else phase = Phase.SOURCE;
     }
     private void applySelected() {
+        // A maximal funded partial either exhausts an input or leaves at
+        // most one lot of that source. Neither permits another partial.
+        firstPartial = mixing && nextPartial > 0 && selected != null && selected.funded &&
+                selected.recipe == source ? nextPartial : 0;
         mixtureOpportunity |= partialOpportunity && (selected == null || !selected.funded);
         sources = null; source = null;
         if (selected == null) phase = Phase.SELECT;
@@ -979,7 +1008,7 @@ final class CountPrefix<K> implements AutoCloseable {
         final BigInteger runs, delta;
         final RefillCover<K> pair;
         final Map<K, BigInteger> needs = new LinkedHashMap<>();
-        boolean funded = true, crossedCycle;
+        boolean funded = true, crossedCycle, losesMaterial;
         int bindingAt;
         BigInteger partialRuns, output;
         long bytes;
