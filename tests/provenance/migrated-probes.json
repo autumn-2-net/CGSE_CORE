@@ -560,7 +560,7 @@
       "original_path": "probes/java/solver-next-20261004/PbFrontierProbe-9b1b82956888/PbFrontierProbe.java",
       "replacement": "probes/maintained/PbFrontierProbe.java",
       "class": "org.cgse.core.PbFrontierProbe",
-      "migration": "Check each arm against the exhaustive oracle on 4000 models. Independently replay both journals and refute any learned conflict that excludes an actual satisfying assignment. Retain incremental propagation and backtracking checks.",
+      "migration": "Check both arms against enumeration on 4000 models, replay both journals and reject learned clauses covering feasible points. Exercise 96 prefixes of the archived weighted row through equivalent branch constraints and independently verify the feasible suffix box.",
       "source_artifact_sha256": "9b1b8295688810a0cab6f187afcae0f0eeef6e2fa764d4854e1a03857d16e071",
       "original_sha256_lf": "434e54611d286fab8d3c3d50984afb18cbdcf7a7090fd7d70d92333fc886efe9",
       "isolated": true
@@ -1465,6 +1465,107 @@
       "class": "org.cgse.core.JumpZeroTermProbe",
       "source_artifact_sha256": "f8eebc3857da46ade55f261565e2a7d63399b804bd769d24963a1f2e3a1783f1",
       "original_sha256_lf": "f045216c6eaa12fbabd7d2bf6d3317c0d6177ffc3ad7d278aa8180e3e61b5524",
+      "isolated": true
+    },
+    {
+      "id": "CnfReview-30de94fdf36b",
+      "original_path": "probes/java/next-solvers-20260928/CnfReview-30de94fdf36b/CnfReview.java",
+      "replacement": "probes/maintained/CnfReview.java",
+      "class": "org.cgse.core.CnfReview",
+      "migration": "Recreate 192 planted 3-SAT instances in the archived draw order. Check both backends against the original clauses and report work to a common 250k checkpoint under the 2M request cap.",
+      "source_artifact_sha256": "30de94fdf36bce4ad1c534d1b93c379bc7bcfab175262a105525aa4d1bc4ef3e",
+      "original_sha256_lf": "54a9a3662cd952cc296c4df2d8c3b09379a1dcee5dfd5814ed573982ee974345",
+      "isolated": true
+    },
+    {
+      "id": "ZeroBudgetProbe-2e11ad9058d5",
+      "original_path": "probes/java/solver-benchmarks-20261003/ZeroBudgetProbe-2e11ad9058d5/ZeroBudgetProbe.java",
+      "replacement": "probes/maintained/ZeroBudgetProbe.java",
+      "class": "org.cgse.core.ZeroBudgetProbe",
+      "migration": "Pause the archived five-pigeon model on a scheduler turn. Check request exhaustion, three rejected admissions without further spending, workspace release and a funded contradiction.",
+      "source_artifact_sha256": "2e11ad9058d505fc924b8a6c224025d7230ae9f67ba5c879e35d68f5927f0b13",
+      "original_sha256_lf": "ca5d5f2a39d9c483885cad4d2dd19be14d4d6f1b314eda76ffef9315ca6d6e4a",
+      "isolated": true
+    },
+    {
+      "id": "CountBoundsChecks-76cc8a63973d",
+      "original_path": "probes/java/dispatch-regression/CountBoundsChecks-76cc8a63973d/CountBoundsChecks.java",
+      "replacement": "probes/maintained/CountBoundsChecks.java",
+      "class": "org.cgse.core.CountBoundsChecks",
+      "migration": "Enumerate every point in each of 5000 original boxes and ensure propagation never discards a feasible count. Retain the historical request limit without an unrelated coverage helper.",
+      "source_artifact_sha256": "76cc8a63973da1e37a4b2aa8fb0595e4fa895971c141ba038aa4f308d99e3dc6",
+      "original_sha256_lf": "b00974043311aa2939720ef127e337aa9cab1b9b74eac1fc5edb3011d93a6531",
+      "isolated": true
+    },
+    {
+      "id": "CountStrategyChecks-929511a70e75",
+      "original_path": "probes/java/dispatch-regression/CountStrategyChecks-929511a70e75/CountStrategyChecks.java",
+      "replacement": "probes/maintained/CountStrategyChecks.java",
+      "class": "org.cgse.core.CountStrategyChecks",
+      "migration": "Run the nine original orders, including both Long.MAX_VALUE loans, in the integer engine. Replay the compressed word on the original recipes with independent exact stock and seed checks.",
+      "source_artifact_sha256": "929511a70e7534c11348a2f1692a3b25f8df3d7831ae5a17033c953cd22fc8d9",
+      "original_sha256_lf": "3e47191b724cf99224fd61e2ef87285704141f56a50546b4c9ddc5ded5adf856",
+      "isolated": true
+    },
+    {
+      "id": "LcgBlockerProbe-848ea80d264f",
+      "original_path": "probes/java/solver-next-20261004/LcgBlockerProbe-848ea80d264f/LcgBlockerProbe.java",
+      "replacement": "probes/maintained/LcgBlockerProbe.java",
+      "class": "org.cgse.core.LcgBlockerProbe",
+      "migration": "Compare 48000 signed interval states with independent literal truth tables, shared conflict propagation and LCG root bounds. Check 20000 wide scans and both clause delivery orders without private state access.",
+      "source_artifact_sha256": "848ea80d264fabb5d3993b454099d6a82b3ba1aba699c2f7b7a8402b4369eb7f",
+      "original_sha256_lf": "ae8bc5e92934fabd7b4d996eecb205a861afb6b1705e71f64d467ad1f7a9670e",
+      "isolated": true
+    },
+    {
+      "id": "DomainOracle-8c8db91eebd1",
+      "original_path": "probes/java/next-solvers-20260928/DomainOracle-8c8db91eebd1/DomainOracle.java",
+      "replacement": "probes/maintained/DomainOracle.java",
+      "class": "org.cgse.core.DomainOracle",
+      "migration": "Check 3000 finite domains by exhaustive enumeration, guard the unbounded trial and exercise 511 cancellation boundaries. Share only the generator and independent oracle with the MDD and LCG campaigns.",
+      "source_artifact_sha256": "8c8db91eebd1719941f6df266dcc433b46691226131c43e940923c37038db634",
+      "original_sha256_lf": "1424045a98bac2fe3c0516b5f620087b4fda0cf77379529a25cbc712b5a78446",
+      "isolated": true,
+      "provides_helper": true
+    },
+    {
+      "id": "MddOracle-9268c5ef6e1b",
+      "original_path": "probes/java/algorithm-review-20260928/MddOracle-9268c5ef6e1b/MddOracle.java",
+      "replacement": "probes/maintained/MddOracle.java",
+      "class": "org.cgse.core.MddOracle",
+      "migration": "Check all 4000 archived shifted-domain models against exact enumeration, independently replay diagram certificates and exercise 1023 cancellation boundaries.",
+      "source_artifact_sha256": "9268c5ef6e1b254fd5e7b82a8a66d5a1bc8ba3cdbd2545ecad80447b8f3cdf67",
+      "original_sha256_lf": "2f6bc377d48c0fa293785d250231c23c21a8258bf813c60d36a14acda37cb83c",
+      "isolated": true
+    },
+    {
+      "id": "LcgOracle-cacb7ee9ea90",
+      "original_path": "probes/java/algorithm-review-20260928/LcgOracle-cacb7ee9ea90/LcgOracle.java",
+      "replacement": "probes/maintained/LcgOracle.java",
+      "class": "org.cgse.core.LcgOracle",
+      "migration": "Check 4000 finite-domain models against exact enumeration and every exported conflict against the feasible set. Replay certificates and retain ten unbounded 100-bit cases and 1023 cancellation boundaries.",
+      "source_artifact_sha256": "cacb7ee9ea906b142321aa4373c5de356694bb0067f3da7b6a7ee45067b25cbd",
+      "original_sha256_lf": "e331780db1c0bd7452dfdebeb0112774d5356b472c0c596b1128b4df2ab9c059",
+      "isolated": true
+    },
+    {
+      "id": "CombinatorialProbe-8239805b886c",
+      "original_path": "probes/java/solver-hardcases-20261003/CombinatorialProbe-8239805b886c/CombinatorialProbe.java",
+      "replacement": "probes/maintained/CombinatorialProbe.java",
+      "class": "org.cgse.core.CombinatorialProbe",
+      "migration": "Retain the 3003 cardinality and packing trials with bit enumeration and independent packing recursion. Exercise cancellation, memory, interrupt and request-wide work rejection with unresolved trials reported separately.",
+      "source_artifact_sha256": "8239805b886cfe5a1e8c50458d48667f9ac30174660089ce12bf1931a3cee53c",
+      "original_sha256_lf": "5c15dd920f8f85437fff0ae2d009f32ee1aee7d6e494ae2ef3a4e36aa18ee287",
+      "isolated": true
+    },
+    {
+      "id": "CycleLifecycleProbe-c2de3c6b1be1",
+      "original_path": "probes/java/mixed-jei-fix-20261007/CycleLifecycleProbe-c2de3c6b1be1/CycleLifecycleProbe.java",
+      "replacement": "probes/maintained/CycleLifecycleProbe.java",
+      "class": "org.cgse.core.CycleLifecycleProbe",
+      "migration": "Use the archived impossible bound cycle at 180 cancellation points and eight memory limits. Deliver certified rows to a sibling with and without journaling and replay the contradiction.",
+      "source_artifact_sha256": "c2de3c6b1be131885de2a4fdd21fda5e79bac6c9f86e7d9111d5285da5508e99",
+      "original_sha256_lf": "e9ecc5ed47c9c2c2ec822d74fd75ddbc3af15d598722387e71753bc8b6ad4a7e",
       "isolated": true
     }
   ]
