@@ -36,6 +36,7 @@ final class StockLanes<K> {
 
     static final class Demand {
         long unit, largest;
+        long minDebit = Long.MAX_VALUE, maxGain;
         int payments;
         boolean produced;
 
@@ -50,7 +51,7 @@ final class StockLanes<K> {
     // A later carry drops that candidate only and cannot prove a deficit.
     // Residue below the gcd of all ports is invariant. The target starts
     // empty, so its required number of units rounds up.
-    boolean encodeStock(Map<K, Demand> keys, K target, long amount, int size) {
+    boolean encodeStock(Map<K, Demand> keys, K target, long amount, int size, BigInteger limit) {
         int shift = 0;
         for (var entry : keys.entrySet()) {
             budget.compilationCheck();
@@ -60,6 +61,13 @@ final class StockLanes<K> {
             long need = key.equals(target) ? 1 + (amount - 1) / span.unit : 0;
             int width = Math.max(have.bitLength(), Long.SIZE - Long.numberOfLeadingZeros(
                     Math.max(need, span.largest / span.unit)));
+            if (limit != null && span.maxGain > 0) {
+                // At most limit further firings. Every change is divisible
+                // by this lane's gcd, even when a key is returned.
+                budget.compilationCheck();
+                var gain = BigInteger.valueOf(span.maxGain / span.unit);
+                width = Math.max(width, have.add(limit.multiply(gain)).bitLength());
+            }
             if (have.signum() < 0 || width > 31 || shift + width > 63) return false;
             long flag = 1L << (shift + width - 1);
             lanes.put(key, new Lane(shift, span.unit, (1L << width) - 1));

@@ -29,15 +29,18 @@ public final class StockMeteredTest {
             throw new AssertionError(summary);
     }
 
-    private static long opening(GraphCompiler<String> graph, Map<String, Long> stock, long amount, boolean required) {
+    private enum Expect { FUNDED, EXHAUSTED, OPEN }
+
+    private static long opening(GraphCompiler<String> graph, Map<String, Long> stock, long amount, Expect expected) {
         var b = budget(120_000, 1L << 20);
         long admission;
         try (var walk = CapturedStockFrontier.metered(graph, "T", amount, stock, b)) {
             if (walk == null) throw new AssertionError("stock frontier declined");
             admission = b.compilationWork();
             while (!walk.step()) {}
-            if (walk.stockExhausted() || !walk.refill().isEmpty()) throw new AssertionError("stock-only scope");
-            if (required && walk.steps() == null) throw new AssertionError(b.diagnostics());
+            if (walk.stockExhausted() != (expected == Expect.EXHAUSTED) || !walk.refill().isEmpty()) throw new AssertionError("stock-only scope");
+            if (expected == Expect.FUNDED && walk.steps() == null ||
+                    expected == Expect.EXHAUSTED && walk.steps() != null) throw new AssertionError(b.diagnostics());
             if (walk.steps() != null) replay(walk.steps(), graph, stock, amount);
         }
         if (b.reservedBytes() != 0) throw new AssertionError("stock frontier leak");
@@ -67,8 +70,8 @@ public final class StockMeteredTest {
         for (int i = 0; i < recipes.size(); i++) {
             Collections.rotate(recipes, 1);
             var graph = new GraphCompiler<>(recipes);
-            opening(graph, Map.of("fuel", 7L, "A", 1L, "B", 1L), 2, true);
-            opening(graph, Map.of("fuel", 5L, "A", 1L, "B", 1L), 2, false);
+            opening(graph, Map.of("fuel", 7L, "A", 1L, "B", 1L), 2, Expect.FUNDED);
+            opening(graph, Map.of("fuel", 5L, "A", 1L, "B", 1L), 2, Expect.EXHAUSTED);
         }
     }
 
@@ -81,7 +84,7 @@ public final class StockMeteredTest {
                 rule("deliver", Map.of("fuel", 1L, "W", 1L, "X", 1L), Map.of("T", 1L)),
                 rule("back", Map.of("fuel", 1L, "T", 1L), Map.of("X", 1L))));
         var stock = Map.of("fuel", 4L, "U", 2L);
-        opening(graph, stock, 1, false);
+        opening(graph, stock, 1, Expect.OPEN);
         plan(graph, stock, true);
     }
 
@@ -97,7 +100,7 @@ public final class StockMeteredTest {
         }
         recipes.add(rule("finish", finish, Map.of("T", 1L)));
         var graph = new GraphCompiler<>(recipes);
-        long compilation = opening(graph, stock, 1, true);
+        long compilation = opening(graph, stock, 1, Expect.FUNDED);
         plan(graph, stock, false);
         plan(graph, stock, true);
         if (compilation <= 1) throw new AssertionError("missing admission boundary");
@@ -125,7 +128,35 @@ public final class StockMeteredTest {
         }
     }
 
+    private static void meteredDeliveries() {
+        // A completed cycle consumes exactly three fuel and recovers the
+        // carrier. Delaying the refund cannot make a cheaper delivery.
+        var rows = new ArrayList<>(List.of(
+                rule("start", Map.of("F", 1L, "tool", 1L), Map.of("loaded", 1L)),
+                rule("end", Map.of("F", 2L, "loaded", 1L), Map.of("tool", 1L, "T", 1L)),
+                rule("undo", Map.of("F", 1L, "loaded", 1L), Map.of("tool", 1L))));
+        for (int count = 1; count <= 7; count++) {
+            Collections.rotate(rows, 1);
+            var graph = new GraphCompiler<>(rows);
+            for (int delta = -1; delta <= 1; delta++) {
+                var stock = Map.of("tool", 1L, "F", 3L * count + delta);
+                var b = budget(120_000, 1L << 20);
+                try (var walk = CapturedStockFrontier.metered(graph, "T", count, stock, b)) {
+                    if (walk == null) throw new AssertionError("finite sweep declined");
+                    while (!walk.step()) {}
+                    if (walk.stockExhausted() != (delta < 0) || !walk.refill().isEmpty())
+                        throw new AssertionError("incorrect fuel boundary");
+                    if (delta < 0) {
+                        if (walk.steps() != null) throw new AssertionError("unpaid prefix");
+                    } else replay(Objects.requireNonNull(walk.steps()), graph, stock, count);
+                }
+                if (b.reservedBytes() != 0) throw new AssertionError("metered sweep leak");
+            }
+        }
+    }
+
     public static void main(String[] args) {
+        meteredDeliveries();
         independentDebits();
         narrowProjection();
         sharedTool();

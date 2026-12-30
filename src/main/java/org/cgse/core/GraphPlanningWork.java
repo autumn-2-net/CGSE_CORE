@@ -748,9 +748,10 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         if (sourceAttempts == 0 && firstSupply == null && graphMode == GraphMode.FULL &&
                 forceCraft && external.isEmpty() && requiredSeeds.isEmpty() &&
                 compiler.catalog() == compiler.verificationCatalog()) {
-            if (graph.recipes().size() == 1)
+            if (graph.recipes().size() == 1) {
                 disjoint = DisjointSupply.begin(compiler.producers(target), target, amount, stock, budget);
-            else if (!stock.isEmpty() && graph.regions().stream().anyMatch(GraphCompiler.Region::cyclic))
+                if (disjoint != null) disjoint.checkScope(compiler);
+            } else if (!stock.isEmpty() && graph.regions().stream().anyMatch(GraphCompiler.Region::cyclic))
                 backchain = new StockBackchain<>(compiler, target, amount, stock, catalystPolicy, budget);
             return checkFirstSupply();
         }
@@ -781,6 +782,14 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
             if (limit.limit() != PlanningBudget.Limit.MEMORY_LIMIT) throw limit;
             budget.failureDetail(previous);
             closeStockSupply();
+            return;
+        }
+        if (disjoint != null && disjoint.exhaustedStock()) {
+            budget.checkCancellation();
+            closeStockSupply();
+            blockInventory();
+            budget.note("stock_boundary", "all physical suppliers exhaust exclusive raw inputs");
+            beginMissingPreview();
             return;
         }
         if (stockAssembly == null || stockAssembly.plan == null || !stockAssembly.plan.feasible()) {
@@ -819,6 +828,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         }
         if (stockAssembly == null) {
             if (!disjoint.step(slice, ticket)) return false;
+            if (disjoint.exhaustedStock()) return true;
             var selection = disjoint.selection();
             disjoint.close();
             disjoint = null;
@@ -1096,7 +1106,15 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
     private boolean tryOpening() {
         if (openingPlan == null) {
             if (!opening.step()) return false;
-            if (opening.path().isEmpty()) { closeOpening(); return true; }
+            if (opening.path().isEmpty()) {
+                boolean covered = opening.meteredExhausted();
+                closeOpening();
+                if (!covered) return true;
+                // Coverage belongs to this stock layer. Keep the payment
+                // continuation alive without another stock-only search.
+                beginMissingPreview();
+                return false;
+            }
             long bytes = 512L + 256L * opening.path().size();
             if (!budget.tryReserve(bytes)) { closeOpening(); return true; }
             openingBytes = bytes;

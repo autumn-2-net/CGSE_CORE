@@ -8,7 +8,7 @@ import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
 
-/** Raw execution, exhaustive small covers and interruptions of the positive-only stock probes. */
+/** Raw execution, exhaustive small covers, proof scope and interruptions of stock probes. */
 public final class StockSupplyTest {
     private static PlanningBudget budget(long work, long bytes) {
         return new PlanningBudget(0, work, work, 0, bytes, () -> false, System::nanoTime);
@@ -59,11 +59,14 @@ public final class StockSupplyTest {
             if (expected) positives++; else negatives++;
             var b = budget(5_000_000, 1 << 20);
             long amount = batches * 7L - 2;
-            try (var cover = DisjointSupply.begin(recipes, "T", amount, stock, b)) {
+            var graph = new GraphCompiler<>(recipes);
+            try (var cover = DisjointSupply.begin(graph.producers("T"), "T", amount, stock, b)) {
                 check(cover != null);
+                cover.checkScope(graph);
                 while (!cover.step(null, null)) {}
                 var picked = cover.selection();
                 check(!picked.isEmpty() == expected);
+                check(cover.exhaustedStock() != expected);
                 if (expected) {
                     check(picked.size() == batches);
                     var word = new ArrayList<PlanStep>();
@@ -250,7 +253,61 @@ public final class StockSupplyTest {
                 Map.of("raw", demand, "spare", demand), demand, 5000, true);
     }
 
+    private static void coverScope() {
+        var left = rule("left", Map.of("T", 1L), "a", "b");
+        var right = rule("right", Map.of("T", 1L), "a", "c");
+        var omitted = rule("other", Map.of("T", 1L), "c", "d");
+        var feed = rule("supply", Map.of("a", 1L), "d");
+        var held = Map.of("a", 1L, "b", 1L, "c", 1L, "d", 1L);
+        var subset = List.of(left, right);
+        for (var graph : List.of(
+                new GraphCompiler<>(List.of(left, right, omitted), Map.of("T", subset)),
+                new GraphCompiler<>(List.of(left, right, feed)),
+                new GraphCompiler<>(subset, GraphMode.ACYCLIC, List.of(left, right, omitted)))) {
+            var b = budget(200_000, 1 << 20);
+            try (var cover = DisjointSupply.begin(graph.producers("T"), "T", 2, held, b)) {
+                check(cover != null);
+                cover.checkScope(graph);
+                while (!cover.step(null, null)) {}
+                check(cover.selection().isEmpty() && !cover.exhaustedStock());
+            }
+            check(b.reservedBytes() == 0);
+        }
+    }
+
+    private static void wholeOrder() {
+        var rows = new ArrayList<>(List.of(
+                rule("left", Map.of("T", 1L), "a", "b"),
+                rule("right", Map.of("T", 1L), "a", "c"),
+                rule("below", Map.of("T", 1L), "b", "c")));
+        var stock = Map.of("a", 1L, "b", 1L, "c", 1L, "d", 1L);
+        for (boolean connected : new boolean[] { false, true }) {
+            if (connected) rows.add(rule("more", Map.of("a", 1L), "d"));
+            var graph = new GraphCompiler<>(rows);
+            for (boolean show : new boolean[] { true, false }) {
+                var b = budget(300_000, 8 << 20);
+                var job = new GraphPlanner<>(graph).begin("T", 2, stock, false, true, b).missingPreview(show);
+                try {
+                    while (!job.step()) {}
+                    check(job.latest().originalInfeasible() != connected);
+                    var plan = job.result();
+                    check(plan.feasible() == connected);
+                    if (connected) replay(plan.steps(), rows, stock, 2);
+                    else if (show) {
+                        check(!plan.missingExact().isEmpty());
+                        var paid = new HashMap<>(stock);
+                        plan.missingExact().forEach((k, v) -> paid.merge(k, v.longValueExact(), Math::addExact));
+                        replay(plan.steps(), rows, paid, 2);
+                    } else check(plan.missingExact().isEmpty());
+                } finally { job.close(); }
+                check(b.reservedBytes() == 0);
+            }
+        }
+    }
+
     public static void main(String[] args) throws Exception {
+        wholeOrder();
+        coverScope();
         partialOffers();
         workingCapital();
         prefixes();

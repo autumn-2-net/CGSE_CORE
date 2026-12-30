@@ -6,7 +6,7 @@ package org.cgse.core;
 import java.util.*;
 import java.util.concurrent.*;
 
-/** Only positive, physically replayed candidates may escape a stock cover. */
+/** The whole cover tree must drain before exclusions can be exported. */
 public final class DisjointSupplyStealTest {
     private final class Cover implements PlanningScheduler.Work<List<GraphRecipe<String>>> {
         final DisjointSupply<String> supply;
@@ -89,13 +89,16 @@ public final class DisjointSupplyStealTest {
     void run(PlanningScheduler scheduler, boolean pressure, boolean feasible, long work) throws Exception {
         long memory = 1L << 20;
         var b = new PlanningBudget(0, work, work, 0, memory, () -> false, System::nanoTime);
-        var cover = new Cover(DisjointSupply.begin(rows, "out", stock.size() / 2, stock, b), pressure);
+        var graph = new GraphCompiler<>(rows);
+        var cover = new Cover(DisjointSupply.begin(graph.producers("out"), "out", stock.size() / 2, stock, b), pressure);
+        if (!pressure) cover.supply.checkScope(graph);
         var chosen = scheduler.submit(cover, b).get(10, TimeUnit.SECONDS);
         check(!cover.pressure && cover.waves >= (forced ? 1 : 2), "missed a parallel donation");
         if (pressure) check(b.peakBytes() == memory, "pressure never filled the ledger");
         check(b.reservedBytes() == 0 && b.peakBytes() <= memory && b.searchWork() <= work,
                 "cover accounting");
         check(feasible == !chosen.isEmpty(), "incorrect cover");
+        check(cover.supply.exhaustedStock() == (!pressure && !feasible), "wrong parallel exhaustion");
         if (feasible) {
             var unused = new HashSet<>(stock.keySet());
             for (var row : chosen) {
@@ -108,7 +111,9 @@ public final class DisjointSupplyStealTest {
 
     private void interrupted(PlanningScheduler scheduler) throws Exception {
         var b = new PlanningBudget(0, 2_000, () -> false);
-        var cover = new Cover(DisjointSupply.begin(rows, "out", stock.size() / 2, stock, b), false);
+        var graph = new GraphCompiler<>(rows);
+        var cover = new Cover(DisjointSupply.begin(graph.producers("out"), "out", stock.size() / 2, stock, b), false);
+        cover.supply.checkScope(graph);
         try {
             scheduler.submit(cover, b).get(10, TimeUnit.SECONDS);
             throw new AssertionError("Unpaid cover completed");
@@ -117,6 +122,7 @@ public final class DisjointSupplyStealTest {
                     && ex.limit() == PlanningBudget.Limit.SEARCH_LIMIT, "Expected a global work interruption");
         }
         check(b.reservedBytes() == 0 && cover.supply.selection().isEmpty(), "Interrupted cut exposed a choice");
+        check(!cover.supply.exhaustedStock(), "interrupted tree exposed a proof");
     }
 
     public static void main(String[] args) throws Exception {

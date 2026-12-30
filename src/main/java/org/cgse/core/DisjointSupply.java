@@ -14,11 +14,11 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 
 /**
- * Positive-only stock allocation. If every supplier consumes d exclusive
- * keys, and the k batches need all k*d keys, its physical choices form an
+ * If each direct supplier consumes d exclusive keys and k batches
+ * need all k*d keys, its physical choices form an
  * exact cover. Branch on the least supported free key and remove intersecting
- * recipes by word. An unsuccessful projection says nothing about the order:
- * a different supplier, upstream production or returns could still fund it.
+ * recipes by word. Exhaustion requires complete physical suppliers
+ * and unreplenishable inputs. Every partial view is positive-only.
  */
 final class DisjointSupply<K> implements AutoCloseable {
     private final List<GraphRecipe<K>> sources;
@@ -35,6 +35,24 @@ final class DisjointSupply<K> implements AutoCloseable {
     private Iterator<Map.Entry<K, Long>> inputs;
     private int loaded, entry;
     private long memory;
+    private GraphCompiler<K> whole;
+    private boolean rootAllocated, exhaustedStock;
+
+    // Coverage is optional. A preferred ordering may omit physical rules.
+    // Only borrow the actual full list of target producers for this claim.
+    void checkScope(GraphCompiler<K> compiler) {
+        if (loaded != 0 || entry != 0 || inputs != null || memory == 0)
+            throw new IllegalStateException("Scope must precede the first row");
+        if (compiler.mode() == GraphMode.FULL && !PlanningInventory.hasWideAmounts(stock) &&
+                !stock.containsKey(target) && compiler.catalog() == compiler.verificationCatalog() &&
+                compiler.catalog() instanceof GraphRecipeCatalog<K> indexed && indexed.producerIndexAvailable() &&
+                indexed.producerIndex().get(target) == sources)
+            whole = compiler;
+    }
+
+    // A retiring lane can be off-queue. Only a normal, fully drained
+    // terminal return can commit its exhaustion.
+    boolean exhaustedStock() { return exhaustedStock; }
     private CompletableFuture<?> wave;
     private PlanningScheduler.Slice owner;
     private final AtomicReference<int[]> witness = new AtomicReference<>();
@@ -85,6 +103,10 @@ final class DisjointSupply<K> implements AutoCloseable {
                 inputs = recipe.inputs().entrySet().iterator();
             } else {
                 var input = inputs.next();
+                if (whole != null) {
+                    budget.operation(PlanningBudget.Operation.SCAN, 64);
+                    if (whole.hasVerificationProducer(input.getKey())) whole = null;
+                }
                 long have = stock.getOrDefault(input.getKey(), 0L), cost = input.getValue();
                 if (have < cost || have - cost >= cost) return false;
                 int column = ids.computeIfAbsent(input.getKey(), ignored -> ids.size());
@@ -276,12 +298,28 @@ final class DisjointSupply<K> implements AutoCloseable {
     }
 
     boolean step(PlanningScheduler.Slice slice, AnytimeQueue.Ticket ticket) {
+        try {
+            boolean done = advance(slice, ticket);
+            if (done && whole != null && loaded == sources.size() && witness.get() == null && wave == null) {
+                // Every key can occur at most once. Too few distinct keys
+                // are sufficient by themselves. Otherwise require the root.
+                exhaustedStock = ids != null ? ids.size() < columns : rootAllocated && lanes.isEmpty();
+            }
+            return done;
+        } catch (RuntimeException | Error failure) {
+            whole = null;
+            throw failure;
+        }
+    }
+
+    private boolean advance(PlanningScheduler.Slice slice, AnytimeQueue.Ticket ticket) {
         if (ids != null) {
             if (!load()) return true;
             if (ids != null) return false;
             var first = workspace();
             if (first == null) return true;
             lanes.add(first);
+            rootAllocated = true;
             return false;
         }
         if (!drain()) return false;
