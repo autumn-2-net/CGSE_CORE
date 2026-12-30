@@ -31,6 +31,7 @@ final class CountNetwork implements CountContinuation.WithProof {
     private final List<ExactLinearProgram.Constraint> original, rows = new ArrayList<>();
     private final BitSet equalities = new BitSet();
     private final BigInteger[] lower, upper;
+    private final int columns;
     private final PlanningBudget budget;
     private final List<List<Edge>> graph = new ArrayList<>();
     private Edge[] variables;
@@ -52,7 +53,7 @@ final class CountNetwork implements CountContinuation.WithProof {
 
     /** Costs are a caller-defined objective in this model, never a sum of unlike material units. */
     CountNetwork minimize(BigInteger[] value) {
-        if (value.length != lower.length) throw new IllegalArgumentException("Network objective dimension");
+        if (value.length != columns) throw new IllegalArgumentException("Network objective dimension");
         // A nonnegative objective needs no redundant circulations. Reuse
         // the shortest augmenting paths of resource pricing. If that
         // extra workspace is unavailable, keep the original feasible flow.
@@ -84,6 +85,8 @@ final class CountNetwork implements CountContinuation.WithProof {
     private CountNetwork(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower, BigInteger[] upper,
                          PlanningBudget budget, int pricedRow, int[] from, int[] to) {
         original = rows;
+        // Failed admission uses empty workspace arrays, not an empty model.
+        columns = lower.length;
         this.budget = budget;
         resource = pricedRow < 0 ? null : rows.get(pricedRow);
         long terms = rows.stream().mapToLong(row -> row.terms().size()).sum();

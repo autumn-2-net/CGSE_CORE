@@ -241,7 +241,50 @@ public final class CountResourceFlowTest {
         }
     }
 
+    private static void deniedWorkspace() {
+        long bytes = 1L << 20;
+        var budget = new PlanningBudget(0, 10000, bytes, () -> false, System::nanoTime);
+        // x + y >= 1, with both counts in [0, 1].
+        var rows = List.of(new ExactLinearProgram.Constraint(Map.of(0, ONE.negate(), 1, ONE.negate()), ONE.negate()));
+        var low = new BigInteger[] {ZERO, ZERO};
+        var high = new BigInteger[] {ONE, ONE};
+        var objective = new BigInteger[] {ONE, BigInteger.TWO};
+        if (!budget.tryReserve(bytes)) throw new AssertionError("Unable to apply memory pressure");
+        try (var declined = new CountNetwork(rows, low, high, budget)) {
+            declined.minimize(objective);
+            wrongDimension(declined);
+            if (!declined.step() || declined.counts() != null || declined.infeasible()) {
+                throw new AssertionError("A denied workspace must not decide the model");
+            }
+        }
+        if (budget.reservedBytes() != bytes) throw new AssertionError("Decline disturbed another owner's reservation");
+        budget.release(bytes);
+        try (var fresh = new CountNetwork(rows, low, high, budget)) {
+            wrongDimension(fresh);
+            fresh.minimize(objective);
+            while (!fresh.step()) budget.check();
+            var v = fresh.counts();
+            if (v == null || fresh.infeasible() || v.length != 2 || v[0].signum() < 0 || v[0].compareTo(ONE) > 0 ||
+                    v[1].signum() < 0 || v[1].compareTo(ONE) > 0 || v[0].add(v[1]).compareTo(ONE) < 0) {
+                throw new AssertionError("Missing or invalid result after releasing the competing reservation");
+            }
+        }
+        if (budget.reservedBytes() != 0) throw new AssertionError("Leaked network workspace");
+    }
+
+    private static void wrongDimension(CountNetwork network) {
+        for (int n : new int[] {0, 1, 3}) {
+            try {
+                network.minimize(new BigInteger[n]);
+                throw new AssertionError("Accepted a " + n + "-column objective for two variables");
+            } catch (IllegalArgumentException expected) {
+                // The original dimension is still available even if the workspace is not.
+            }
+        }
+    }
+
     public static void main(String[] args) {
+        deniedWorkspace();
         var random = new Random(4816101);
         int conclusive = 0, payable = 0;
         for (int trial = 0; trial < 1024; trial++) {
