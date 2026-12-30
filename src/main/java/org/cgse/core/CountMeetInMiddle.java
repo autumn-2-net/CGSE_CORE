@@ -618,6 +618,11 @@ final class CountMeetInMiddle implements CountContinuation.WithProof {
         boolean residue = shape != null && (!addressable || tableBytes > budget.availableBytes() ||
                 shape.work() < tableCost && shape.bytes() < tableBytes);
         long estimate = (long) n * n * (Long.SIZE - Long.numberOfLeadingZeros(span));
+        // Compare initial work at the same boundary. A row in the
+        // exact index serves both a subset and its complement. If we
+        // can fill that table sooner than prepare the heuristic, use it.
+        if (trials == 0 && !residue && addressable && tableBytes <= budget.availableBytes() &&
+                (leftStates >>> 1) <= estimate && startScalar()) return true;
         if (sparse && estimate < (residue ? shape.work() : tableCost)) {
             closest = CountSubsetClosest.create(weights, compactGoalHigh[0], budget);
             if (closest != null) {
