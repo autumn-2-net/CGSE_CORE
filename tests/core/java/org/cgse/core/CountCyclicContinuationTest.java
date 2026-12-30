@@ -27,11 +27,13 @@ public final class CountCyclicContinuationTest {
         demand.put("feed", 1L);
         var recipes = List.of(r("left", Map.of("a", 6L), Map.of("b", 3L)),
                 r("right", Map.of("a", 5L), Map.of("c", 3L)),
-                r("return", demand, Map.of("a", 9L, "goal", 1L)));
+                r("return", demand, Map.of("a", 9L, "goal", 1L)),
+                // The exclusion changes the proof domain. A cache hit alone cannot finish this guard.
+                r("blocked", Map.of("feed", 1L), Map.of("goal", 1L)));
         var stock = Map.of("a", 15L, "feed", 122L);
         var budget = budget();
         var search = new CountCyclicStockSearch<>(new GraphCompiler<>(recipes), "goal", 61,
-                stock, Set.of(), Map.of(), Set.of(), true, true, budget, System.nanoTime());
+                stock, Set.of(), Map.of(), Set.of("blocked"), true, true, budget, System.nanoTime());
         long held = 0;
         try {
             while (search.assembly() == null || search.assembly().startupGuard == null)
@@ -40,7 +42,11 @@ public final class CountCyclicContinuationTest {
             budget.failureDetail("prior detail");
             held = budget.availableBytes();
             budget.reserve(held);
-            check(!search.step() && search.assembly() == null && search.result() == null,
+            var active = search.assembly();
+            do {
+                check(!search.step(), "Order ended while the candidate needed unavailable memory");
+            } while (search.assembly() == active);
+            check(search.assembly() == null && search.result() == null,
                     "Workspace refusal did not preserve the competing order");
             check(budget.failureDetail().equals("prior detail"), "Optional memory failure replaced request evidence");
             check(budget.searchWork() >= work, "Continuation replenished its account");

@@ -638,6 +638,11 @@ final class CountDemandSearch<K> implements AutoCloseable {
         return true;
     }
 
+    boolean reordering() {
+        return candidate == null && result == null && schedule != null && schedule.reconsiderOrder()
+                && !schedule.deliveringOrder();
+    }
+
     GraphPlan<K> result() { return result; }
 
     @Override public void close() {

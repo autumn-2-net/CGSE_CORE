@@ -288,6 +288,10 @@ final class QuantityAnalysis<K> {
         return readyForHeavyAnalysis() || phase == 5 && conservation != null && conservation.readyForElimination();
     }
 
+    boolean eliminating() {
+        return phase == 5 && conservation != null && conservation.eliminating();
+    }
+
     boolean readyForHeavyAnalysis() {
         return phase == 8;
     }

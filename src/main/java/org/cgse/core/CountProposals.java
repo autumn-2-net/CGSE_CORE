@@ -83,6 +83,8 @@ final class CountProposals<K> implements AutoCloseable {
         return result != null || amounts == null && cycles == null;
     }
 
+    boolean reordering() { return amounts != null && amounts.reordering() && cycles == null; }
+
     GraphPlan<K> result() { return result; }
     AllocationSearch.Candidate<K> assembly() { return assembly; }
 

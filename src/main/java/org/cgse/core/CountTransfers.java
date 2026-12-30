@@ -20,7 +20,8 @@ final class CountTransfers<K> implements AutoCloseable {
     private final Map<K, Long> stock, mandatory;
     private final Set<K> external;
     private final Set<String> excluded;
-    private final boolean force, explore, exchangeOnly;
+    private final boolean force, explore;
+    private boolean exchangeOnly;
     private final PlanningBudget budget;
     private final Iterator<K> roots;
     private Phase phase = Phase.ROOT;
@@ -89,6 +90,20 @@ final class CountTransfers<K> implements AutoCloseable {
         phase = Phase.SEARCH;
     }
 
+    void prioritize(RefillEffort effort) {
+        if (effort == RefillEffort.OPEN) return;
+        if (effort != RefillEffort.EXCHANGE &&
+                !(phase == Phase.SEARCH && recovery != null && race.readyPeers() == 1)) return;
+        exchangeOnly = true;
+        if (phase == Phase.SEARCH && searching != null) stopRecovery();
+    }
+
+    private void exchanges() {
+        race = new AnytimeQueue(budget);
+        exchange = race.add(cycling);
+        phase = Phase.SEARCH;
+    }
+
     boolean step() {
         budget.checkpoint();
         if (offered) throw new IllegalStateException("Unreviewed transfer");
@@ -96,12 +111,7 @@ final class CountTransfers<K> implements AutoCloseable {
             case DONE -> { return true; }
             case CYCLES -> {
                 if (!cycling.step()) return false;
-                if (exchangeOnly) {
-                    race = new AnytimeQueue(budget);
-                    exchange = race.add(cycling);
-                    phase = Phase.SEARCH;
-                    return false;
-                }
+                if (exchangeOnly) { exchanges(); return false; }
                 reserve(1024L + 384L * domain.size());
                 supplied = new LinkedHashMap<>();
                 goals = new LinkedHashMap<>();
@@ -201,6 +211,7 @@ final class CountTransfers<K> implements AutoCloseable {
                     } else phase = Phase.DISCOVER;
                 }
                 case SUPPLY -> {
+                    if (exchangeOnly) { exchanges(); return false; }
                     if (ports.hasNext()) {
                         K key = ports.next();
                         BigInteger have = available(key).add(key.equals(root)

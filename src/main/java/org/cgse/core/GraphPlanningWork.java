@@ -549,6 +549,16 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         boolean funding = supplySearch != null && (phase == 31 || phase == 32);
         if (refining && !pricing && (!funding || balance == null)) return stepSource(slice, costs);
         boolean waitingStock = stockViewDelayed || stockView != null && phase != 19;
+        // A paid word proves delivery on extra inputs, not impossibility on
+        // current stock. A surviving supply cursor can also outlive the
+        // balancing pass with no such word. Give the shared quantity proof
+        // its ordinary ticket in both cases, without changing the phase.
+        if (!refining && pricingDomain() && !waitingStock && stockResumePhase < 0 &&
+                quantities == null && quantityBlocked == null && !countAttempted &&
+                (balance == null || PlanRetention.preview(latest().plan())) && !capturedShortage()) {
+            beginQuantity();
+            quantityDeferred = true;
+        }
         if (countSearch == null && countDemand == null && allocating == null && !waitingStock &&
                 !quantityDeferred && sourceScout == null && initialSources == null && !stockSupplyActive() &&
                 !funding && !pricing)
@@ -657,8 +667,9 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
                     }
                     stockResumePhase = resume;
                 } else if (chosen == quantity) {
-                    if (!countAttempted && quantities.readyForHeavyAnalysis() &&
-                            (catalystPolicy.maxExtraCopies() == 0 || candidate.seeds().isEmpty()))
+                    if (!countAttempted && (quantities.readyForHeavyAnalysis() ||
+                            (phase == 31 || phase == 32) && quantities.eliminating()) &&
+                            (catalystPolicy.maxExtraCopies() == 0 || candidate == null || candidate.seeds().isEmpty()))
                         startCountSearch();
                     if (costs != null) costs.select(PlanningCostTrace.Origin.COORDINATOR,
                             PlanningCostTrace.Stage.SEARCH);
@@ -1273,6 +1284,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
                 if (waves != null) return acceptVerified();
                 if (validatingStockProposal) {
                     if (stockView != null) stockView.feedback(feedback);
+                    if (activationAssembly != null && activationAssembly.plan == candidate) closeActivation();
                     candidate = stockInterruptedCandidate;
                     candidateOrigin = stockInterruptedOrigin;
                     stockInterruptedCandidate = null;
@@ -1463,10 +1475,24 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         }
         if (activationAssembly.plan == null) { closeActivation(); return false; }
         budget.note("quantity", "activated_sources; count=" + activationAssembly.plan.recipes().size());
+        if (pricingDomain()) {
+            // This is still a proposal. A failed forced-production check
+            // must return to the same source cursor and its previous bill.
+            stockResumePhase = phase;
+            saveStockProposal();
+        }
         candidate = activationAssembly.plan;
         beginVerification(PlanningBudget.CandidateOrigin.ALLOCATION);
         phase = 4;
         return false;
+    }
+
+    private boolean pricingDomain() {
+        return (phase == 31 || phase == 32) && (supplySearch != null || balance != null);
+    }
+
+    private void beginQuantity() {
+        quantities = new QuantityAnalysis<>(compiler, target, amount, stock, external, requiredSeeds, Set.of(), budget, forceCraft);
     }
 
     private boolean stepQuantityBounds() {
@@ -1489,7 +1515,10 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         quantities = null;
         boolean deferred = quantityDeferred;
         quantityDeferred = false;
-        if (quantityBlocked) beginMissingPreview();
+        if (quantityBlocked) {
+            if (missingPreview && pricingDomain()) return false;
+            beginMissingPreview();
+        }
         else if (!deferred) afterSolve();
         return result != null && finishResult();
     }
@@ -1566,8 +1595,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
             // Closing the zero-credit domain says nothing about either
             // price cursor. Their current lower bounds and trial vectors
             // remain valid under precisely the same inventory.
-            if (missingPreview && (supplySearch != null || balance != null) &&
-                    (phase == 31 || phase == 32)) return false;
+            if (missingPreview && pricingDomain()) return false;
             if (best != null && !best.missingExact().isEmpty()) candidate = best;
             beginMissingPreview();
         } else if (balance == null && !allocationAttempted) {
@@ -1839,6 +1867,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
     private boolean offeredOpening;
 
     private void stepSupplySearch() {
+        if (completeDomain() && originalProofComplete()) supplySearch.originalClosed();
         if (!supplySearch.step() && (missingPreview || !supplySearch.blocked())) {
             // The price and balance passes can outlive the first fully
             // checked bill. Publish that word now, without claiming that
@@ -1931,6 +1960,12 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         if (balance == null) {
             if (supplySearch != null) stepSupplySearch();
             else resumeAfterBalance();
+            return;
+        }
+        if (RefillEffort.assess(completeDomain() && inventoryBlocked(), expandAllocations, latest().plan(), null).stop(balance)) {
+            balance.close();
+            balance = null;
+            if (supplySearch == null) beginMissingPreview();
             return;
         }
         if (!inventoryBlocked() && balance.preferCounts() && !balance.checking() &&
@@ -2256,6 +2291,12 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         return true;
     }
 
+    private void saveStockProposal() {
+        stockInterruptedCandidate = candidate;
+        stockInterruptedOrigin = candidateOrigin;
+        validatingStockProposal = true;
+    }
+
     private boolean stepStockView() {
         if (!stockView.step()) {
             resumeSource();
@@ -2275,9 +2316,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
             stockView = null;
         }
         if (proposal != null) {
-            stockInterruptedCandidate = candidate;
-            stockInterruptedOrigin = candidateOrigin;
-            validatingStockProposal = true;
+            saveStockProposal();
             if (stockView.verifiedSupport() == proposal) {
                 beginVerifiedProposal(proposal, PlanningBudget.CandidateOrigin.SUPPORT_NEIGHBORHOOD);
             } else {
@@ -2327,6 +2366,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         // credit is a separate constraint, including when borrowing the target.
         if (deferRefillView || graphMode == GraphMode.ACYCLIC || refillChoice != null || displacedSource != null)
             missingExpansion.deferDiagnostics();
+        if (completeDomain() && outcomes.latest().originalInfeasible()) missingExpansion.originalBlocked();
         if (!missingExpansion.step()) return false;
         result = missingExpansion.result();
         if (result == null) {
@@ -3058,7 +3098,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
                     Set.of(), preserve, forceCraft, !stock.isEmpty() && !cyclicStockTried, budget, started);
         }
         if (!candidate.feasible() && quantityBlocked == null && quantities == null) {
-            quantities = new QuantityAnalysis<>(compiler, target, amount, stock, external, requiredSeeds, Set.of(), budget, forceCraft);
+            beginQuantity();
             phase = 12;
             return;
         }
@@ -3126,6 +3166,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
     private void stepPositiveRefill() {
         String previous = budget.failureDetail();
         try {
+            if (completeDomain() && outcomes.latest().originalInfeasible()) positiveRefill.originalBlocked();
             boolean done = positiveRefill.step();
             var proposal = positiveRefill.result();
             if (!done && (proposal == null || !proposal.netProductionVerified())) return;

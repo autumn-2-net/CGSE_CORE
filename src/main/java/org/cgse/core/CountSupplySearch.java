@@ -486,7 +486,9 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
         AllocationSearch.Candidate<K> assembly;
         if (cyclic != null) {
             if (mixTerms != null) return compareMix();
-            if (!cyclic.step()) {
+            // A pure stock proposal cannot pay this order. Take the usual
+            // no-word exit so deferred proofs and relaxed requests resume.
+            if (!(originalClosed && !blocked && cyclic.pendingStockOnly()) && !cyclic.step()) {
                 // A joint projection may improve a mixed-source surplus.
                 // A rejected proposal can still try the other ordering.
                 if (!mixCompared && blocked && bulkShortfall &&
@@ -1055,6 +1057,11 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
                 "; tight=" + tight() + "; tight_transfer=" + tightTransfer() + "; work=" + work);
         return true;
     }
+
+    // The owner closed only the unrelaxed inventory domain. Keep this
+    // signal independent of the price vector and its own floor proofs.
+    private boolean originalClosed;
+    void originalClosed() { originalClosed = true; }
 
     boolean fundedStockTried() { return fundedStockTried; }
     boolean blocked() { return blocked; }

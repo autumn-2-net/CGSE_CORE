@@ -411,6 +411,12 @@ final class ConservationAnalysis<K> implements AutoCloseable {
         memory = 0;
     }
 
+    boolean eliminating() {
+        // A deferred elimination cannot hold back the sparse bounds.
+        // Wake a competing search only once this pass entered the matrix.
+        return phase == 2 && matrix != null || phase == 3;
+    }
+
     boolean readyForElimination() {
         return phase == 1 && ready.isEmpty();
     }

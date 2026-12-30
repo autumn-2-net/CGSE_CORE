@@ -344,6 +344,8 @@ final class CountFunding<K> implements AutoCloseable {
         queue.add("integer tree");
     }
 
+    boolean reordering() { return queue == null && demand != null && demand.reordering(); }
+
     private boolean solveBox() {
         var lane = queue.select();
         if (lane == null) return true;

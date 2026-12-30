@@ -85,6 +85,9 @@ final class CountCyclicStockSearch<K> implements AutoCloseable {
         this.pricedInput = pricedInput;
     }
 
+    // Never withdraw a paid attempt or skip an assembly already being checked.
+    boolean pendingStockOnly() { return physicalSupply == null && candidate == null && result == null; }
+
     boolean exactDebitRow() { return pricedInput != null; }
 
     private AllocationSearch.Candidate<K> assemble(PlanStep word) {

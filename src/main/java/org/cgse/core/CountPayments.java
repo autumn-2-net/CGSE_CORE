@@ -37,7 +37,7 @@ final class CountPayments<K> implements AutoCloseable {
     private boolean ownOrder, ranked, initial, imported, active, closed;
     private final boolean feedback;
     private boolean minimum, defer, unchanged, unitMinimum;
-    private boolean exploreAllocations;
+    private boolean exploreAllocations, stockClosed;
     private RefillBoundaryDiagnostics<K> diagnostics;
     private GraphPlan<K> last, finished, initialResult;
     private Consumer<GraphPlan<K>> publish;
@@ -124,6 +124,8 @@ final class CountPayments<K> implements AutoCloseable {
     boolean incorporated(GraphPlan<K> plan) {
         return consumed != null && !book.busy() && PlanRetention.sameArchive(consumed, plan);
     }
+
+    void originalBlocked() { stockClosed = !ignoreTarget; }
 
     void retainUnchanged(boolean originalInfeasible) {
         unchanged = !prefix.goalConstruction() && !ignoreTarget;
@@ -406,6 +408,10 @@ final class CountPayments<K> implements AutoCloseable {
             return done;
         }
 
+        private RefillEffort effort() {
+            return RefillEffort.assess(stockClosed, exploreAllocations, book.result(), base);
+        }
+
         boolean advance() {
             boolean done;
             switch (kind) {
@@ -449,6 +455,7 @@ final class CountPayments<K> implements AutoCloseable {
                                 base.preserveSeeds(), true, budget, System.nanoTime());
                         balance.improve(base, mandatory);
                     }
+                    if (effort().stop(balance)) return true;
                     if (!balance.step()) return false;
                     return offer(balance.result(), true);
                 }
@@ -497,6 +504,7 @@ final class CountPayments<K> implements AutoCloseable {
                 case TRANSFER -> {
                     if (transfers == null) transfers = new CountTransfers<>(compiler, base, order,
                             held, mandatory, external, excluded, force, exploreAllocations, exchangeOnly, budget);
+                    transfers.prioritize(effort());
                     if (transfers.step()) return true;
                     var assembly = transfers.proposal();
                     if (assembly != null) {
@@ -544,6 +552,12 @@ final class CountPayments<K> implements AutoCloseable {
                                         excluded, force, budget) :
                                 CountFunding.prefix(compiler, book.result(), cell, held, mandatory, external, openings.domain(),
                                         excluded, force, budget);
+                    }
+                    if (effort() != RefillEffort.OPEN && funding.reordering()) {
+                        funding.close();
+                        funding = null;
+                        openings.release();
+                        return false;
                     }
                     if (!funding.step()) return false;
                     var plan = funding.result();
