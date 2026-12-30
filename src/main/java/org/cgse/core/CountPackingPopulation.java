@@ -635,6 +635,10 @@ final class CountPackingPopulation implements CountContinuation {
         }
     }
 
+    // In a single word the exact lane can already cover the full box.
+    // Keep normal priority for repairs while that proof is within reach.
+    boolean wide() { return n > Long.SIZE; }
+
     @Override public boolean step() {
         if (counts != null) return true;
         budget.checkpoint();
@@ -653,7 +657,7 @@ final class CountPackingPopulation implements CountContinuation {
                 } while (!turn.yielded());
                 // A detached parent snapshot can finish a discrete exchange
                 // even when the live population is no longer improving.
-                if (ticket.key() != Service.CROSS && ticket.key() != Service.SAMPLE) turn.focus();
+                if (wide() && ticket.key() != Service.CROSS && ticket.key() != Service.SAMPLE) turn.focus();
                 if (improvements != before) turn.progress();
             }
             return counts != null;

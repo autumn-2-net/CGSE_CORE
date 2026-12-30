@@ -552,7 +552,8 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         // its ordinary ticket in both cases, without changing the phase.
         if (!refining && pricingDomain() && !waitingStock && stockResumePhase < 0 &&
                 quantities == null && quantityBlocked == null && !countAttempted &&
-                (balance == null || !balance.checking() || PlanRetention.preview(latest().plan()))) {
+                (balance == null || PlanRetention.preview(latest().plan()) ||
+                        catalystPolicy.maxExtraCopies() == 0 && !balance.checking())) {
             beginQuantity();
             quantityDeferred = true;
         }
@@ -631,7 +632,8 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
                 if (chosen == integer) {
                     // A bound child shares service with the catalog's own
                     // allocation search. Let it finish pricing a receipt.
-                    if (!pricing && (!paying || receiptOwner == null)) turn.focus();
+                    // Extra catalysts need the source's bootstrap quote too.
+                    if (catalystPolicy.maxExtraCopies() == 0 && !pricing && (!paying || receiptOwner == null)) turn.focus();
                     return counts(slice, costs);
                 }
                 if (chosen == exchange) {
@@ -3033,7 +3035,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         GraphRecipe<K> current;
         Iterator<K> ports;
         int at;
-        boolean inputs, coupled, direct;
+        boolean inputs, coupled, direct, joint;
         boolean terminal = true;
         long memory;
 
@@ -3043,13 +3045,17 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
                 if (ports == null || !ports.hasNext()) {
                     if (at == family.size()) {
                         if (inputs) {
-                            direct = terminal;
+                            direct = terminal && joint;
                             return true;
                         }
+                        // One-resource lots have a direct stock split. Do not
+                        // race that split or reorder equivalent suppliers.
+                        if (!joint && coproducts.isEmpty()) return true;
                         inputs = true;
                         at = 0;
                     }
                     current = family.get(at++);
+                    joint |= current.inputs().size() > 1;
                     ports = (inputs ? current.inputs() : current.executionOutputs()).keySet().iterator();
                     continue;
                 }

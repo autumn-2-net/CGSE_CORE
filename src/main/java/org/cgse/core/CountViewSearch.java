@@ -281,6 +281,11 @@ final class CountViewSearch implements AutoCloseable, PlanningBudget.Reclaimable
             covering = false;
         }
 
+        boolean prioritizeAllocation() {
+            return engine == Engine.GROUPED_PARTITION ||
+                    specialist instanceof CountPackingPopulation population && population.wide();
+        }
+
         boolean step() {
             if (probe != null) return stepLp(this);
             if (proposal != null) return true;
@@ -707,11 +712,11 @@ final class CountViewSearch implements AutoCloseable, PlanningBudget.Reclaimable
                 long previous = search.progress;
                 try (var turn = variant.begin()) {
                     if (search.specialist instanceof CountPackingCore core && core.pricing() ||
-                            search.engine == Engine.GROUPED_PARTITION || search.engine == Engine.POPULATION) turn.focus();
+                            search.prioritizeAllocation()) turn.focus();
                     if (search.specialist instanceof CountMessageSearch messages && messages.improvingRoot()) turn.focus();
                     serve(search, turn);
                 }
-                if (search.engine == Engine.POPULATION || search.engine == Engine.GROUPED_PARTITION) outer.focus();
+                if (search.prioritizeAllocation()) outer.focus();
                 if (search.progress > previous) outer.progress();
             }
         } finally {
