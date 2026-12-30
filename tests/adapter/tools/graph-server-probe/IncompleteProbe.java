@@ -35,7 +35,8 @@ public final class IncompleteProbe implements ICraftingProvider,IPatternProvider
     long available=37,productStock;int phase,ticks,reloads;
     BigInteger supplied=BigInteger.ZERO,consumed=BigInteger.ZERO,produced=BigInteger.ZERO;
     final Map<AEKey,Long> extraStock=new LinkedHashMap<>();final List<IPatternDetails> extraPatterns=new ArrayList<>();AEKey limitGoal;
-    final AECraftingEngine oldEngine;final int oldSteps;
+    final AECraftingEngine oldEngine;
+    final ProbeWork work = new ProbeWork();
     IncompleteProbe(IGrid g,Level l,IActionSource s,AEKey paper)throws Exception {
         network=g;world=l;action=s;
         String tag=UUID.randomUUID().toString();
@@ -52,8 +53,7 @@ public final class IncompleteProbe implements ICraftingProvider,IPatternProvider
             case "equals" -> p==x[0];
             default -> null;
         });
-        oldEngine=ConfigHolder.INSTANCE.ae.ae2CraftingEngine;oldSteps=ConfigHolder.INSTANCE.ae.ae2GraphPlannerMaxSteps;
-        ConfigHolder.INSTANCE.ae.ae2CraftingEngine=AECraftingEngine.GRAPH;
+        oldEngine=ConfigHolder.INSTANCE.ae.ae2CraftingEngine;
         crafting = (CraftingService) g.getCraftingService();
         node=(IGridNode)Proxy.newProxyInstance(getClass().getClassLoader(),new Class[]{IGridNode.class},(p,m,x)->switch(m.getName()){
             case "getService" -> x[0]==ICraftingProvider.class?this:null;
@@ -67,8 +67,15 @@ public final class IncompleteProbe implements ICraftingProvider,IPatternProvider
             public long extract(AEKey k,long n,Actionable mode,IActionSource src){if(extraStock.containsKey(k)){check(mode==Actionable.SIMULATE,"read only limit fixture");return Math.min(n,extraStock.get(k));}long got=k.equals(raw)?Math.min(available,n):0;if(mode==Actionable.MODULATE){available-=got;supplied=supplied.add(BigInteger.valueOf(got));}return got;}
             public long insert(AEKey k,long n,Actionable mode,IActionSource src){if(!k.equals(product))return 0;long got=Math.min(n,Long.MAX_VALUE-productStock);if(mode==Actionable.MODULATE)productStock+=got;return got;}
         });
-        network.getStorageService().addGlobalStorageProvider(store);crafting.refreshNodeCraftingProvider(node);
-        future=calculate(CalculationStrategy.CRAFT_LESS);
+        try {
+            ConfigHolder.INSTANCE.ae.ae2CraftingEngine = AECraftingEngine.GRAPH;
+            network.getStorageService().addGlobalStorageProvider(store);
+            crafting.refreshNodeCraftingProvider(node);
+            future = calculate(CalculationStrategy.CRAFT_LESS);
+        } catch (RuntimeException | Error failure) {
+            close();
+            throw failure;
+        }
     }
     Future<ICraftingPlan> calculate(CalculationStrategy strategy){return network.getCraftingService().beginCraftingCalculation(world,()->action,product,Long.MAX_VALUE,strategy);}
     static void check(boolean ok,String why){if(!ok)throw new AssertionError(why);}
@@ -118,11 +125,21 @@ public final class IncompleteProbe implements ICraftingProvider,IPatternProvider
             extraPatterns.add(PatternDetailsHelper.decodePattern(PatternDetailsHelper.encodeProcessingPattern(in,out),world));
         }
         limitGoal=key.apply("GOAL");crafting.refreshNodeCraftingProvider(node);
-        ConfigHolder.INSTANCE.ae.ae2GraphPlannerMaxSteps=300000;
+        work.limit(300_000);
         future=network.getCraftingService().beginCraftingCalculation(world,()->action,limitGoal,Long.MAX_VALUE,CalculationStrategy.CRAFT_LESS);
     }
     void saveReload(){var parent=new CompoundTag();controller.write(parent);var decoded=GraphJobCodec.read(parent.m_128469_(GraphJobCodec.NBT_KEY));check(decoded.plan().initialExact().get(raw).equals(TOTAL),"NBT truncated exact need");var again=new GraphCpuController(this);again.read(parent);check(again.ownsTask(),"reload lost job");controller=again;reloads++;}
-    void close(){if(controller!=null&&controller.ownsTask())controller.cancel();crafting.removeNode(node);network.getStorageService().removeGlobalStorageProvider(store);ConfigHolder.INSTANCE.ae.ae2CraftingEngine=oldEngine;ConfigHolder.INSTANCE.ae.ae2GraphPlannerMaxSteps=oldSteps;}
+    void close() {
+        try {
+            if (future != null && !future.isDone()) future.cancel(false);
+            if (controller != null && controller.ownsTask()) controller.cancel();
+            crafting.removeNode(node);
+            network.getStorageService().removeGlobalStorageProvider(store);
+        } finally {
+            work.close();
+            ConfigHolder.INSTANCE.ae.ae2CraftingEngine = oldEngine;
+        }
+    }
     public List<IPatternDetails> getAvailablePatterns(){return extraPatterns.isEmpty()?List.of(pattern):extraPatterns;}
     public boolean isBusy(){return false;}
     public boolean pushPattern(IPatternDetails p,KeyCounter[] inputs){long total=0;for(var slot:inputs)for(var e:slot){check(e.getKey().equals(raw),"wrong raw");total=Math.addExact(total,e.getLongValue());}check(total>0&&total%2==0,"bad batch");long output=total/2;consumed=consumed.add(BigInteger.valueOf(total));produced=produced.add(BigInteger.valueOf(output));check(controller.insert(product,output,Actionable.MODULATE)==output,"return refused");return true;}

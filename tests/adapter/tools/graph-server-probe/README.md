@@ -173,3 +173,15 @@ python tools/summarize-graph-stress.py .local/server-stress-final.log .local/gra
   完成后 `asyncgraphcancel` 验证取消及晚到产物，约 10 秒。
 
 以上命令会修改隔离测试世界，禁止复制到实际存档运行。
+
+## 对照口径与快照
+
+每次在隔离服务器上只运行一项探针。配置会影响整个服务器。以下三项固定搜索和编译各自的工作量上限，关闭按工作线程数放大，结束后恢复原配置。
+
+- `EnginePerfProbe` 每项默认 2000 万，`joint_accounts_19_limit10k` 为 1 万。按订单串行发起，各订单仍可并行求解。`FALLBACK_ONLY` 是历史短对照，使用独立的 131072 work、250 ms 和 16 MiB 求解上限。它和正式 `CGSE` 路径的资源不同，不能用于同预算排名。
+- `FallbackLiveProbe` 使用 `fallback-review.json` 和 10 万上限，目标是复现主域达到搜索上限后由受限域提供预览。若主域直接给出方案，需单独核查输入和路径。确定性的路由、错误分类与取消测试见 `GraphFallbackIntegrationTest`。
+- `IncompleteProbe` 仅在最后的 `subset20-review.json` 场景固定为 30 万，检查小单实物回放或原单完整缺料预览。
+
+这些设置不固定额外工作线程内存。测试固定内存拒绝时，使用支持该选项的宿主应在隔离配置中关闭 `ae2GraphPlannerParallelMemoryBudget`，并记录工作线程数和实际内存上限。
+
+`GraphFixtureDump` 只向 `../ae-dumps/sky2-all.json` 新建文件，已有文件会阻止导出。路径沿用历史名称。可用 `-Dcgse.probe.snapshotSource=来源标识` 记录原始网络，省略时来源记为未指定。归档中的 `networkStock` 来自 AE 缓存，`planningStock` 来自规划快照。保留原始文件和输入哈希，回放结果另存。仅在导出时枚举候选，正式生产仍使用符号槽。

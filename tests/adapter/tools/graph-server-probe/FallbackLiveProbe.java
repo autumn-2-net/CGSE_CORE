@@ -25,7 +25,8 @@ public final class FallbackLiveProbe implements ICraftingProvider {
     final Map<AEKey,Long> stock=new LinkedHashMap<>(); final List<IPatternDetails> patterns=new ArrayList<>();
     final CraftingService crafting; final IGridNode node; final IStorageProvider store;
     final AEKey target; final long amount;
-    final AECraftingEngine oldEngine; final boolean oldFallback,oldByproducts; final int oldSteps,oldTimeout;
+    final AECraftingEngine oldEngine; final boolean oldFallback,oldByproducts; final int oldTimeout;
+    final ProbeWork work = new ProbeWork();
     Future<ICraftingPlan> future; int phase,ticks;
 
     FallbackLiveProbe(IGrid grid,Level level,IActionSource source,AEKey paper)throws Exception {
@@ -55,16 +56,22 @@ public final class FallbackLiveProbe implements ICraftingProvider {
             public long extract(AEKey k,long n,Actionable mode,IActionSource src){check(mode==Actionable.SIMULATE,"preview extracted real stock"); return Math.min(n,stock.getOrDefault(k,0L));}
         });
         var c=ConfigHolder.INSTANCE.ae;
-        oldEngine=c.ae2CraftingEngine; oldSteps=c.ae2GraphPlannerMaxSteps; oldTimeout=c.ae2GraphPlannerTimeoutMs;
+        oldEngine=c.ae2CraftingEngine; oldTimeout=c.ae2GraphPlannerTimeoutMs;
         oldFallback=c.ae2GraphFallback; oldByproducts=c.ae2GraphDiscoverByproducts;
-        c.ae2CraftingEngine=AECraftingEngine.GRAPH; c.ae2GraphPlannerMaxSteps=100_000; c.ae2GraphPlannerTimeoutMs=10_000;
+        c.ae2CraftingEngine=AECraftingEngine.GRAPH; work.limit(100_000); c.ae2GraphPlannerTimeoutMs=10_000;
         c.ae2GraphDiscoverByproducts=true; c.ae2GraphFallback=false;
-        network.getStorageService().addGlobalStorageProvider(store); crafting.refreshNodeCraftingProvider(node);
-        future=calculate();
+        try {
+            network.getStorageService().addGlobalStorageProvider(store);
+            crafting.refreshNodeCraftingProvider(node);
+            future = calculate();
+        } catch (RuntimeException | Error failure) {
+            close();
+            throw failure;
+        }
     }
     Future<ICraftingPlan> calculate(){return network.getCraftingService().beginCraftingCalculation(world,()->action,target,amount,CalculationStrategy.REPORT_MISSING_ITEMS);}
     static void check(boolean ok,String why){if(!ok)throw new AssertionError(why);}
-    public static void start(IGrid grid,Level level,IActionSource source,AEKey paper)throws Exception {check(active==null,"already active"); active=new FallbackLiveProbe(grid,level,source,paper); System.out.println("[Fallback Live] START actual providers=19 main_work_limit=100000");}
+    public static void start(IGrid grid,Level level,IActionSource source,AEKey paper)throws Exception {check(active==null,"already active"); active=new FallbackLiveProbe(grid,level,source,paper); System.out.println("[Fallback Live] START patterns=" + active.patterns.size() + " main_work_limit=100000");}
     public static void tick(){if(active==null)return; try{if(active.advance()){active.close();active=null;System.out.println("[Fallback Live] ALL PASS");}}catch(Throwable e){System.out.println("[Fallback Live] FAIL "+e);e.printStackTrace();active.close();active=null;}}
     boolean advance()throws Exception {
         check(++ticks<900,"live timeout phase="+phase);
@@ -89,7 +96,20 @@ public final class FallbackLiveProbe implements ICraftingProvider {
         System.out.println("[Fallback Live] PASS enabled real snapshot/router/packet missing_keys="+p.missingExact().size()+" recipes="+p.recipes().size()+" feasible_claim=false");
         return true;
     }
-    void close(){if(future!=null&&!future.isDone())future.cancel(false); crafting.removeNode(node); network.getStorageService().removeGlobalStorageProvider(store); var c=ConfigHolder.INSTANCE.ae; c.ae2CraftingEngine=oldEngine; c.ae2GraphPlannerMaxSteps=oldSteps; c.ae2GraphPlannerTimeoutMs=oldTimeout; c.ae2GraphFallback=oldFallback; c.ae2GraphDiscoverByproducts=oldByproducts;}
+    void close() {
+        try {
+            if (future != null && !future.isDone()) future.cancel(false);
+            crafting.removeNode(node);
+            network.getStorageService().removeGlobalStorageProvider(store);
+        } finally {
+            work.close();
+            var c = ConfigHolder.INSTANCE.ae;
+            c.ae2CraftingEngine = oldEngine;
+            c.ae2GraphPlannerTimeoutMs = oldTimeout;
+            c.ae2GraphFallback = oldFallback;
+            c.ae2GraphDiscoverByproducts = oldByproducts;
+        }
+    }
     public List<IPatternDetails> getAvailablePatterns(){return patterns;}
     public boolean isBusy(){return false;}
     public boolean pushPattern(IPatternDetails pattern,KeyCounter[] inputs){throw new AssertionError("read-only preview dispatched pattern");}

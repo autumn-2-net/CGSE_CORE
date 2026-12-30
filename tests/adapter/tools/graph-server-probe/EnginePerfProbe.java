@@ -21,11 +21,13 @@ import java.math.BigInteger;
 
 /** Local-only serial benchmark: actual Forge/AE host, never dispatches production. */
 public final class EnginePerfProbe implements ICraftingProvider {
+    private static final int CONTROL_WORK = 131_072;
+    private static final int CONTROL_MS = 250;
     private static EnginePerfProbe active;
-    private static final ExecutorService OLD = Executors.newSingleThreadExecutor(r -> {
+    private final ExecutorService legacyPlanner = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "Engine-Perf-MAX-FAST"); t.setDaemon(true); return t;
     });
-    private final PlanningScheduler fallbackScheduler = new PlanningScheduler(4, 16, 128, 2_000_000);
+    private final PlanningScheduler fallbackScheduler;
     private final IGrid grid;
     private final Level level;
     private final IActionSource source;
@@ -39,9 +41,9 @@ public final class EnginePerfProbe implements ICraftingProvider {
     private IStorageProvider store;
     private GtlPatternCatalog fallbackCatalog = new GtlPatternCatalog();
     private final String nonce = UUID.randomUUID().toString();
-    private final Map<String,Object> saved = new HashMap<>();
+    private final ProbeWork work = new ProbeWork();
+    private final Runnable restore;
     private final boolean diagnostics = ConfigHolder.INSTANCE.diagnostics.ae2GraphDiagnosticLogging;
-    private final List<Sample> records = new ArrayList<>();
     private static final com.google.gson.Gson JSON = new com.google.gson.Gson();
     private record Recipe(String id, Map<String,Long> inputs, Map<String,Long> outputs) {}
     private record Fixture(String name, String target, long amount, Map<String,Long> stock,
@@ -57,7 +59,8 @@ public final class EnginePerfProbe implements ICraftingProvider {
     public static void start(IGrid grid, Level level, IActionSource source, AEKey paper) throws Exception {
         if (active != null) throw new IllegalStateException("Benchmark active");
         active = new EnginePerfProbe(grid, level, source, paper);
-        System.out.println("[Engine Perf] START engine="+EngineInfo.version()+" default_work=20000000 acyclic_control_work=131072 acyclic_control_ms=250 serial=true");
+        System.out.println("[Engine Perf] START engine=" + EngineInfo.version() + " default_work=20000000 acyclic_control_work=" +
+                CONTROL_WORK + " acyclic_control_ms=" + CONTROL_MS + " historical_control=true serial_submissions=true");
     }
     public static void tick() {
         if (active == null) return;
@@ -69,18 +72,6 @@ public final class EnginePerfProbe implements ICraftingProvider {
     }
     private EnginePerfProbe(IGrid grid, Level level, IActionSource source, AEKey paper) throws Exception {
         this.grid=grid; this.level=level; this.source=source; this.paper=paper;
-        var c=ConfigHolder.INSTANCE.ae;
-        for (String name:List.of("ae2CraftingEngine","ae2CalculationMode","ae2GraphSeedPolicy","ae2GraphByteCostMode",
-                "ae2GraphPlannerMaxSteps","ae2GraphPlannerTimeoutMs","ae2GraphFallback","ae2GraphDiscoverByproducts",
-                "ae2GraphPlannerMemoryMiB")) {
-            saved.put(name,c.getClass().getField(name).get(c));
-        }
-        c.ae2CraftingEngine=AECraftingEngine.GRAPH; c.ae2CalculationMode=AE2CalculationMode.MAX_FAST;
-        c.ae2GraphSeedPolicy=AEGraphSeedPolicy.PRESERVE; c.ae2GraphByteCostMode=CraftingCostModel.Mode.LEGACY;
-        c.ae2GraphPlannerMaxSteps=20_000_000; c.ae2GraphPlannerTimeoutMs=0; c.ae2GraphFallback=true;
-        c.ae2GraphDiscoverByproducts=false; c.ae2GraphPlannerMemoryMiB=128; ConfigHolder.INSTANCE.diagnostics.ae2GraphDiagnosticLogging=false;
-        System.out.println("[Engine Perf] JVM="+System.getProperty("java.version")+" workers="+c.ae2GraphPlannerThreads+
-                " heap="+Runtime.getRuntime().maxMemory()+" cpu="+Runtime.getRuntime().availableProcessors());
         chain(32,1,false); chain(256,1,false); chain(1024,1,false);
         chain(256,1_000_000,false); chain(1024,1_000_000_000L,false);
         chain(32,Long.MAX_VALUE,false); chain(256,1_000_000,true);
@@ -104,6 +95,37 @@ public final class EnginePerfProbe implements ICraftingProvider {
         cases.add(new Fixture("missing_chain_profile",missing.target,missing.amount,missing.stock,missing.recipes,missing.truth,0,1,false));
         var large=cases.get(2);
         cases.add(new Fixture("large_chain_profile",large.target,large.amount,large.stock,large.recipes,large.truth,0,1,false));
+
+        // Read all fixtures before changing global options or starting a pool.
+        var c = ConfigHolder.INSTANCE.ae;
+        var engine = c.ae2CraftingEngine;
+        var mode = c.ae2CalculationMode;
+        var seed = c.ae2GraphSeedPolicy;
+        var cost = c.ae2GraphByteCostMode;
+        int timeout = c.ae2GraphPlannerTimeoutMs, memory = c.ae2GraphPlannerMemoryMiB;
+        boolean fallback = c.ae2GraphFallback, byproducts = c.ae2GraphDiscoverByproducts;
+        restore = () -> {
+            work.close();
+            c.ae2CraftingEngine = engine;
+            c.ae2CalculationMode = mode;
+            c.ae2GraphSeedPolicy = seed;
+            c.ae2GraphByteCostMode = cost;
+            c.ae2GraphPlannerTimeoutMs = timeout;
+            c.ae2GraphPlannerMemoryMiB = memory;
+            c.ae2GraphFallback = fallback;
+            c.ae2GraphDiscoverByproducts = byproducts;
+            ConfigHolder.INSTANCE.diagnostics.ae2GraphDiagnosticLogging = diagnostics;
+        };
+        fallbackScheduler = new PlanningScheduler(4, 16, 128, 2_000_000);
+        c.ae2CraftingEngine = AECraftingEngine.GRAPH;
+        c.ae2CalculationMode = AE2CalculationMode.MAX_FAST;
+        c.ae2GraphSeedPolicy = AEGraphSeedPolicy.PRESERVE;
+        c.ae2GraphByteCostMode = CraftingCostModel.Mode.LEGACY;
+        c.ae2GraphPlannerTimeoutMs = 0;
+        c.ae2GraphFallback = true;
+        c.ae2GraphPlannerMemoryMiB = 128;
+        System.out.println("[Engine Perf] JVM=" + System.getProperty("java.version") + " workers=" + c.ae2GraphPlannerThreads +
+                " heap=" + Runtime.getRuntime().maxMemory() + " cpu=" + Runtime.getRuntime().availableProcessors());
     }
     private static LinkedHashMap<String,Long> m(Object... pairs) {
         var result=new LinkedHashMap<String,Long>();
@@ -142,7 +164,7 @@ public final class EnginePerfProbe implements ICraftingProvider {
     private void install(Fixture f) throws Exception {
         remove(); fixture=f; keys.clear(); stock.clear(); patterns.clear(); originals.clear(); fallbackCatalog=new GtlPatternCatalog();
         ConfigHolder.INSTANCE.ae.ae2GraphDiscoverByproducts=f.byproducts;
-        ConfigHolder.INSTANCE.ae.ae2GraphPlannerMaxSteps=f.name.endsWith("limit10k")?10_000:20_000_000;
+        work.limit(f.name.endsWith("limit10k") ? 10_000 : 20_000_000);
         ConfigHolder.INSTANCE.diagnostics.ae2GraphDiagnosticLogging=f.name.endsWith("_profile");
         f.stock.forEach((k,n)->stock.put(key(k),n));
         for(var recipe:f.recipes){
@@ -167,7 +189,7 @@ public final class EnginePerfProbe implements ICraftingProvider {
     private boolean advance() throws Exception {
         if(pending!=null){
             if(!pending.isDone())return false;
-            Sample result=pending.get(); pending=null; report(result); records.add(result);
+            Sample result=pending.get(); pending=null; report(result);
             if(++engineIndex==3){engineIndex=0;sampleIndex++;}
         }
         if(fixture==null || sampleIndex>=1+fixture.warmups+fixture.measured){
@@ -193,7 +215,7 @@ public final class EnginePerfProbe implements ICraftingProvider {
                 try{plan=calc.run();}catch(Throwable t){error=t;}
                 long elapsed=System.nanoTime()-began;
                 return sample("MAX_FAST",start,setup,elapsed,0,setup+elapsed,0,LegacyCalls.maxFast.get()-counter,plan,error);
-            },OLD).orTimeout(30,TimeUnit.SECONDS);
+            },legacyPlanner).orTimeout(30,TimeUnit.SECONDS);
         }catch(Throwable t){return CompletableFuture.completedFuture(sample("MAX_FAST",start,0,0,0,0,0,0,null,t));}
     }
     private CompletableFuture<Sample> graph(){
@@ -218,7 +240,7 @@ public final class EnginePerfProbe implements ICraftingProvider {
                     long began = System.nanoTime();
                     // Preserve the historical short control for comparing old performance traces.
                     // Production ACYCLIC retries use a fresh copy of the primary limits.
-                    var quick = new PlanningBudget(250, 131_072, 131_072, 8192, 16L << 20, () -> false, System::nanoTime);
+                    var quick = new PlanningBudget(CONTROL_MS, CONTROL_WORK, CONTROL_WORK, 8192, 16L << 20, () -> false, System::nanoTime);
                     quick.enableMetrics();
                     var target = key(fixture.target);
                     CompletableFuture<GraphPlan<AEKey>> answer;
@@ -243,6 +265,14 @@ public final class EnginePerfProbe implements ICraftingProvider {
     private void report(Sample s){
         var row=new LinkedHashMap<String,Object>();
         row.put("case",s.caseName);row.put("engine",s.engine);row.put("sample",s.sample);row.put("phase",s.phase);
+        if (s.engine.equals("FALLBACK_ONLY")) {
+            row.put("historical_acyclic_control", true);
+            row.put("solver_work_limit", CONTROL_WORK);
+            row.put("solver_timeout_ms", CONTROL_MS);
+        } else if (s.engine.equals("CGSE")) {
+            row.put("solver_work_limit", ConfigHolder.INSTANCE.ae.ae2GraphPlannerMaxSteps);
+            row.put("solver_timeout_ms", ConfigHolder.INSTANCE.ae.ae2GraphPlannerTimeoutMs);
+        }
         row.put("amount",Long.toString(s.amount));row.put("truth",fixture.truth);row.put("byproducts",fixture.byproducts);
         row.put("wall_ms",s.wallNanos/1e6);row.put("setup_ms",s.setupNanos/1e6);row.put("run_ms",s.runNanos/1e6);
         row.put("snapshot_ms",s.snapshotNanos/1e6);row.put("active_ms",s.activeNanos/1e6);row.put("work",s.work);
@@ -312,17 +342,12 @@ public final class EnginePerfProbe implements ICraftingProvider {
     }
     private void remove(){if(crafting!=null&&node!=null)crafting.removeNode(node);if(store!=null)grid.getStorageService().removeGlobalStorageProvider(store);crafting=null;node=null;store=null;}
     private void close() {
-        remove();
-        fallbackScheduler.close();
-        var c = ConfigHolder.INSTANCE.ae;
-        ConfigHolder.INSTANCE.diagnostics.ae2GraphDiagnosticLogging = diagnostics;
-        saved.forEach((key, value) -> {
-            try {
-                c.getClass().getField(key).set(c, value);
-            } catch (ReflectiveOperationException ex) {
-                throw new IllegalStateException("Failed to restore " + key, ex);
-            }
-        });
+        try { remove(); }
+        finally {
+            restore.run();
+            legacyPlanner.shutdownNow();
+            fallbackScheduler.close();
+        }
     }
     public List<IPatternDetails> getAvailablePatterns(){return patterns;}
     public boolean isBusy(){return false;}

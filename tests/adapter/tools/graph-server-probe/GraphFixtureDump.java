@@ -22,7 +22,7 @@ public final class GraphFixtureDump {
 
     private static CompletableFuture<List<GraphRecipe<AEKey>>> pending;
     private static PlanningScheduler scheduler;
-    private static GtlPatternCatalog.Snapshot snapshot;
+    private static final Path OUTPUT = Path.of("../ae-dumps/sky2-all.json").toAbsolutePath().normalize();
     private static final Map<AEKey, String> ids = new LinkedHashMap<>();
     private static JsonObject root;
     private static long started;
@@ -50,17 +50,19 @@ public final class GraphFixtureDump {
     // conversion in the probe. The production catalog keeps flexible inputs symbolic.
     static List<GraphRecipe<AEKey>> probeRecipes(IPatternDetails pattern, String binding, Level level) throws Exception {
         var budget = new PlanningBudget(0, 200_000, () -> false);
-        var type = Class.forName(GtlPatternCatalog.class.getName() + "$CandidateCapture");
-        var constructor = type.getDeclaredConstructor(IPatternDetails.class, PatternFingerprint.Values.class,
-                KeyCounter.class, Level.class, PlanningBudget.class);
-        constructor.setAccessible(true);
-        var capture = constructor.newInstance(pattern, PatternFingerprint.capture(pattern), new KeyCounter(), level, budget);
-        var step = type.getDeclaredMethod("step");
-        var result = type.getDeclaredMethod("result");
-        step.setAccessible(true);
-        result.setAccessible(true);
-        while (!(boolean) step.invoke(capture)) {}
-        return expand((CapturedPattern) result.invoke(capture), binding, new PatternFingerprint.Context(), budget);
+        try {
+            var type = Class.forName(GtlPatternCatalog.class.getName() + "$CandidateCapture");
+            var constructor = type.getDeclaredConstructor(IPatternDetails.class, PatternFingerprint.Values.class,
+                    KeyCounter.class, Level.class, PlanningBudget.class);
+            constructor.setAccessible(true);
+            var capture = constructor.newInstance(pattern, PatternFingerprint.capture(pattern), new KeyCounter(), level, budget);
+            var step = type.getDeclaredMethod("step");
+            var result = type.getDeclaredMethod("result");
+            step.setAccessible(true);
+            result.setAccessible(true);
+            while (!(boolean) step.invoke(capture)) {}
+            return expand((CapturedPattern) result.invoke(capture), binding, new PatternFingerprint.Context(), budget);
+        } finally { budget.closeMemory(); }
     }
 
     @SuppressWarnings("unchecked")
@@ -80,20 +82,37 @@ public final class GraphFixtureDump {
 
     public static void start(IGrid grid, Level level, IActionSource source) throws Exception {
         if (pending != null) throw new IllegalStateException("Dump already running");
+        if (Files.exists(OUTPUT)) throw new FileAlreadyExistsException(OUTPUT.toString());
+        var budget = new PlanningBudget(0, 32_000_000, 1L << 30, () -> false, System::nanoTime);
+        try {
+            captureNetwork(grid, level, source, budget);
+        } catch (Exception | Error failure) {
+            // Only a submitted task hands budget ownership to the scheduler.
+            if (pending == null) budget.closeMemory();
+            clear();
+            throw failure;
+        }
+    }
+
+    private static void captureNetwork(IGrid grid, Level level, IActionSource source, PlanningBudget budget) throws Exception {
         started = System.nanoTime();
         ids.clear();
         root = new JsonObject();
         keys = new JsonArray();
         root.addProperty("schema", 1);
         root.addProperty("quantityEncoding", "decimal strings");
-        root.addProperty("source", "original GTL-Sky (2).zip, isolated server copy");
+        root.addProperty("source", System.getProperty("cgse.probe.snapshotSource", "Unspecified isolated Forge network"));
         var service = (CraftingService) grid.getCraftingService();
         var targets = new LinkedHashSet<>(service.getCraftables(k -> true));
         if (targets.isEmpty()) throw new IllegalStateException("No craftable targets");
-        var budget = new PlanningBudget(0, 32_000_000, 1L << 30, () -> false, System::nanoTime);
         var capture = new GtlPatternCatalog().begin(grid, service, level, source, targets.iterator().next(), targets, budget);
-        while (!capture.step()) {}
-        snapshot = capture.result();
+        GtlPatternCatalog.Snapshot snapshot;
+        try {
+            while (!capture.step()) {}
+            snapshot = capture.result();
+        } finally {
+            if ((Object) capture instanceof AutoCloseable task) task.close();
+        }
         root.addProperty("providerEpoch", Long.toString(snapshot.epoch()));
         JsonObject allStock = new JsonObject();
         for (var entry : grid.getStorageService().getCachedInventory())
@@ -115,6 +134,8 @@ public final class GraphFixtureDump {
             discovery.add(key(k), bindings);
         });
         root.add("discovery", discovery);
+        // The public compiled catalog retains resolved identities, not all of the
+        // captured alternatives. Export them in the original order before compilation.
         var field = CapturedPatternCatalog.class.getDeclaredField("entries");
         field.setAccessible(true);
         @SuppressWarnings("unchecked")
@@ -142,23 +163,33 @@ public final class GraphFixtureDump {
         root.addProperty("boundedAlternatives", snapshot.structure().boundedAlternatives() ||
                 entries.stream().anyMatch(entry -> entry.pattern().bounded()));
         scheduler = new PlanningScheduler(4, 4, 4096, 2_000_000L);
-        pending = scheduler.submit(snapshot.structure().catalog().build(budget), budget).thenCompose(prepared -> {
-            if (prepared.compiler() != null) return CompletableFuture.completedFuture(prepared.compiler().catalog());
-            return scheduler.submit(new PlanningScheduler.Work<List<GraphRecipe<AEKey>>>() {
-                final Map<String, GraphRecipe<AEKey>> recipes = new LinkedHashMap<>();
-                final PatternFingerprint.Context context = new PatternFingerprint.Context();
-                int index;
-                public boolean advance(PlanningScheduler.Slice slice) {
-                    while (index < entries.size() && slice.nextCompilation()) {
-                        var entry = entries.get(index++);
-                        String binding = context.of(entry.values());
-                        for (var recipe : expand(entry.pattern(), binding, context, budget)) recipes.putIfAbsent(recipe.id(), recipe);
-                    }
-                    return index == entries.size();
+        // Compilation and optional enumeration share one account and a single
+        // scheduler owner. A second job must not reopen a completed job's budget.
+        var build = snapshot.structure().catalog().build(budget);
+        pending = scheduler.submit(new PlanningScheduler.Work<List<GraphRecipe<AEKey>>>() {
+            final Map<String, GraphRecipe<AEKey>> recipes = new LinkedHashMap<>();
+            final PatternFingerprint.Context context = new PatternFingerprint.Context();
+            boolean compiled;
+            int index;
+            public boolean advance(PlanningScheduler.Slice slice) {
+                if (!compiled) {
+                    if (!build.advance(slice)) return false;
+                    compiled = true;
+                    if (build.result().compiler() != null) return true;
                 }
-                public List<GraphRecipe<AEKey>> result() { return List.copyOf(recipes.values()); }
-            }, budget);
-        });
+                while (index < entries.size() && slice.nextCompilation()) {
+                    var entry = entries.get(index++);
+                    String binding = context.of(entry.values());
+                    for (var recipe : expand(entry.pattern(), binding, context, budget)) recipes.putIfAbsent(recipe.id(), recipe);
+                }
+                return index == entries.size();
+            }
+            public List<GraphRecipe<AEKey>> result() {
+                var compiler = build.result().compiler();
+                return compiler != null ? compiler.catalog() : List.copyOf(recipes.values());
+            }
+            @Override public void close() { build.close(); }
+        }, budget);
         System.out.println("[AE Dump] captured targets=" + targets.size() + " patterns=" + raw.size() + " stock=" + snapshot.stock().size() + " bounded=" + root.get("boundedAlternatives"));
     }
 
@@ -189,15 +220,20 @@ public final class GraphFixtureDump {
             root.add("recipes", recipes);
             root.add("keys", keys);
             root.addProperty("wallMs", (System.nanoTime() - started) / 1_000_000.0);
-            Path path = Path.of("../ae-dumps/sky2-all.json").toAbsolutePath().normalize();
-            Files.createDirectories(path.getParent());
-            Files.writeString(path, new GsonBuilder().setPrettyPrinting().disableHtmlEscaping().create().toJson(root));
-            System.out.println("[AE Dump] saved=" + path + " recipes=" + recipes.size() + " keys=" + keys.size());
+            Files.createDirectories(OUTPUT.getParent());
+            Files.writeString(OUTPUT, new GsonBuilder().setPrettyPrinting().disableHtmlEscaping().create().toJson(root),
+                    StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
+            System.out.println("[AE Dump] saved=" + OUTPUT + " recipes=" + recipes.size() + " keys=" + keys.size());
+        } finally { clear(); }
+    }
+
+    private static void clear() {
+        try {
+            if (scheduler != null) scheduler.close();
         } finally {
-            scheduler.close();
             pending = null;
             scheduler = null;
-            snapshot = null;
+            keys = null;
             root = null;
             ids.clear();
         }
