@@ -100,8 +100,17 @@ public final class SeedEntryRepairTest {
              var view = new GraphStockViewWork<>(compiler, "T", 1, stock, Set.of(), Map.of(), Set.of(), preserve, true,
                      CatalystPolicy.MINIMAL, budget, System.nanoTime(), 9, () -> ranking)) {
             while (!view.step()) {}
-            check(budget.diagnostics().contains("funded_seed_entries"), "Fixture bypassed the selected-cycle entry repair");
-            verify(view.result(), stock, budget);
+            var plan = view.result();
+            verify(plan, stock, budget);
+            // The closed loop preserves A+B and scrap contributes at most
+            // one. The remaining deficit must enter through the ore source.
+            var counts = plan.patternTimesExact();
+            var ore = counts.getOrDefault("funded", BigInteger.ZERO).multiply(BigInteger.TWO);
+            var scrap = counts.getOrDefault("scrap", BigInteger.ZERO);
+            check(view.refined() && ore.signum() > 0 && ore.equals(plan.initialExact().get("ore")) &&
+                    ore.add(scrap).compareTo(BigInteger.valueOf(need)) >= 0 &&
+                    counts.getOrDefault("back", BigInteger.ZERO).compareTo(BigInteger.valueOf(need)) >= 0,
+                    "Lost the funded entry or its consumer: " + counts);
         }
         check(budget.reservedBytes() == 0, "Full entry repair leaked");
         // One funded batch is only a proposal. It cannot justify the complete
@@ -136,16 +145,19 @@ public final class SeedEntryRepairTest {
         var compiler = compiler(0, 17);
         var graph = compile(compiler);
         long expectedWork = -1;
-        var pool = Executors.newFixedThreadPool(2);
+        var pool = Executors.newSingleThreadExecutor();
         try {
             for (boolean migrate : new boolean[] { false, true }) {
                 var budget = budget();
                 try (var scan = new GraphSeedEntries<>(compiler, graph, Set.of("A"), Map.of("ore", 1000L),
                         Set.of(), Set.of(), Map.of(), budget)) {
+                    // Alternate with the owner so migration is guaranteed.
+                    boolean worker = false;
                     boolean complete;
                     do {
                         long before = budget.searchWork();
-                        complete = migrate ? pool.submit(scan::step).get() : scan.step();
+                        complete = worker ? pool.submit(scan::step).get() : scan.step();
+                        if (migrate) worker = !worker;
                         check(budget.searchWork() - before <= 1, "Entry scan hid an unbounded loop inside a step");
                     } while (!complete);
                     check(scan.entries().size() == 1 && scan.entries().get(0).recipe().id().equals("funded"), "Paused scan lost its entry");

@@ -17,6 +17,7 @@ public final class NextPreviewPriorityTest {
         for (boolean preview : List.of(false, true)) {
             crossed(preview);
             for (var mode : GraphMode.values()) {
+                for (long raw = 0; raw <= 2; raw++) cyclicAlternative(mode, preview, raw);
                 for (boolean reusable : List.of(false, true)) {
                     paid(configured(reusable), 1, Map.of("A", 1L, "D", 1L), mode, preview, WORK);
                 }
@@ -87,10 +88,40 @@ public final class NextPreviewPriorityTest {
                     throw new AssertionError("unfunded " + key);
             });
             NextBindingSessionTest.evidence(w, mode, false, false);
-            if (mode == GraphMode.ACYCLIC && b.diagnostics().contains("candidate_reachable"))
-                throw new AssertionError("forward search in ACYCLIC");
         } finally {
             if (b.reservedBytes() != 0) throw new AssertionError("reservation leak");
+        }
+    }
+
+    // The first binding can pay for both runs by circulating A. Only the
+    // second belongs to the acyclic domain, where each run spends one raw.
+    private static void cyclicAlternative(GraphMode mode, boolean preview, long raw) {
+        var entries = List.of(recipe("P", List.of(slot("A", "raw")), "T", "A"));
+        var stock = Map.of("A", 1L, "raw", raw);
+        var b = new PlanningBudget(0, WORK, WORK, 8192, MEMORY, () -> false, System::nanoTime);
+        try (var work = new CapturedCatalog<>(entries).begin("T", 2, stock, false, true, b)
+                .graphMode(mode).conditionalPreviews(preview)) {
+            boolean done;
+            do {
+                done = work.step();
+                var update = work.latest();
+                if (update.originalInfeasible() || mode == GraphMode.ACYCLIC && update.plan() != null &&
+                        update.plan().patternTimesExact().containsKey("P#0"))
+                    throw new AssertionError("Cycle or negative claim escaped into a restricted order");
+            } while (!done);
+            var plan = work.result().plan();
+            boolean funded = mode == GraphMode.FULL || raw == 2;
+            if (plan.feasible() != funded || plan.conditionalPreview() != (preview && !funded))
+                throw new AssertionError(mode + " " + raw + " " + plan.result());
+            if (funded || preview) {
+                AnytimeCaptureChecks.replay(plan, stock, "T", 2);
+                if (mode == GraphMode.ACYCLIC && (!plan.initialExact().equals(Map.of("raw", BigInteger.TWO)) ||
+                        !plan.patternTimesExact().equals(Map.of("P#1", BigInteger.TWO))))
+                    throw new AssertionError("Cyclic binding funded a restricted word");
+            } else if (!plan.missingExact().isEmpty()) throw new AssertionError("Unexpected bill");
+            NextBindingSessionTest.evidence(work, mode, false, false);
+        } finally {
+            if (b.reservedBytes() != 0) throw new AssertionError("Restricted witness leak");
         }
     }
 

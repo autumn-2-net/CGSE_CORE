@@ -52,12 +52,19 @@ public final class SourceRefinementTest {
     private static void seedProducer(int order, boolean preserve, long need) {
         var compiler = seedCompiler(order, need);
         var stock = Map.of("ore", need, "A", 1L);
+        var closed = selectedOnly(seedCompiler(order, need), stock, preserve).plan();
+        // The closed recipe pair preserves A+B. Only one A is stocked.
+        var bill = closed.missingExact();
+        check(closed.result() == GraphPlan.Result.MISSING_SEED && Set.of("A", "B").containsAll(bill.keySet()) &&
+                bill.values().stream().reduce(BigInteger.ZERO, BigInteger::add).equals(BigInteger.valueOf(need - 1)),
+                "Wrong startup debt " + closed.result() + " " + bill);
+        AnytimeCaptureChecks.replay(closed, stock, "T", 1);
         var budget = budget();
         try (var view = view(compiler, stock, Set.of(), preserve, budget)) {
             while (!view.step()) {}
-            check(budget.diagnostics().contains("result=MISSING_SEED"), "Fixture did not reach seed repair");
             verify(view.result(), stock, budget);
-            check(view.result().patternTimesExact().containsKey("back") && view.result().patternTimesExact().containsKey("funded"),
+            check(view.refined() && view.result().patternTimesExact().containsKey("back") &&
+                    view.result().patternTimesExact().containsKey("funded"),
                     "Necessary consumer or alternative seed source lost");
         }
         check(budget.reservedBytes() == 0, "Seed repair leaked");
@@ -79,6 +86,24 @@ public final class SourceRefinementTest {
         check(fresh.reservedBytes() == 0, "Restored inventory leaked");
     }
 
+    private record Selection(GraphPlan<String> plan, GraphCompiler.Region<String> region) {}
+
+    // Run the original selected sources in isolation. Their deficit or
+    // inconclusive SCC is a repair hint, never a proof for the full catalog.
+    private static Selection selectedOnly(GraphCompiler<String> compiler, Map<String, Long> stock, boolean preserve) {
+        var b = budget();
+        var graph = compiler.compile("T", Map.of(), Set.of(), b);
+        check(!graph.recipes().containsKey("funded"), "Expected the closed selection");
+        try (var trial = new GraphSolve<>(graph, "T", 1, stock, Set.of(), Map.of(), preserve, true,
+                b, System.nanoTime(), CatalystPolicy.MINIMAL, stock)
+                .startupCatalog(compiler.verificationCatalog(), Set.of()).scoutRegions().deferMissingStartup()) {
+            while (!trial.step()) {}
+            return new Selection(trial.result(), trial.unresolvedRegion());
+        } finally {
+            check(b.reservedBytes() == 0, "Closed selection leaked");
+        }
+    }
+
     private static void unresolvedRegion(int order, boolean preserve) {
         var recipes = new ArrayList<GraphRecipe<String>>();
         var inputs = new LinkedHashMap<String, Long>();
@@ -93,25 +118,24 @@ public final class SourceRefinementTest {
         recipes.add(recipe("funded", Map.of("ore", 1L), Map.of("A0", 2L)));
         var compiler = new GraphCompiler<>(recipes);
         var stock = Map.of("ore", 1000L);
+        var closed = selectedOnly(new GraphCompiler<>(recipes), stock, preserve);
+        var region = closed.region();
+        check(closed.plan().result() == GraphPlan.Result.UNKNOWN && closed.plan().missingExact().isEmpty() &&
+                region != null && region.cyclic() && region.recipes().size() == 8 &&
+                region.recipes().stream().allMatch(r -> r.id().startsWith("cycle")),
+                "Lost the unresolved region or charged an unrelated branch");
         var budget = budget();
         try (var view = view(compiler, stock, Set.of(), preserve, budget)) {
-            boolean observedUnknown = false;
-            boolean complete;
-            do {
-                String before = budget.diagnostics();
-                complete = view.step();
-                String after = budget.diagnostics();
-                if (!after.equals(before) && after.contains("result=UNKNOWN") && !observedUnknown) {
-                    check(view.rankingUseful(), "Inconclusive round did not wake sibling views");
-                    check(Double.isInfinite(view.estimatedRepairCost()),
-                            "An unmeasured round received zero-deficit/stale-deficit priority");
-                    observedUnknown = true;
-                }
-            } while (!complete);
-            check(observedUnknown, "Fixture missed the UNKNOWN feedback boundary");
-            check(budget.diagnostics().contains("repair_unresolved_region"), "Fixture did not retain the unresolved region");
+            while (!view.refined()) check(!view.step(), "Inconclusive round ended without repair");
+            check(view.rankingUseful(), "Inconclusive round did not wake sibling views");
+            check(view.estimatedRepairCost() == Double.POSITIVE_INFINITY,
+                    "An unmeasured round received zero-deficit/stale-deficit priority");
+            while (!view.step()) {}
             verify(view.result(), stock, budget);
-            check(view.result().patternTimesExact().containsKey("independent"), "Unrelated branch lost during local repair");
+            var counts = view.result().patternTimesExact();
+            check(BigInteger.ONE.equals(counts.get("independent")) &&
+                    counts.getOrDefault("funded", BigInteger.ZERO).compareTo(BigInteger.valueOf(8)) >= 0,
+                    "Lost the independent branch or failed to supply all 16 ring tokens");
         }
         check(budget.reservedBytes() == 0, "UNKNOWN repair leaked");
     }
