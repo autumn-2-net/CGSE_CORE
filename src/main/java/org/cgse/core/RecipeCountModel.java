@@ -152,6 +152,17 @@ final class RecipeCountModel<K> extends CountScheduleInput<K> {
         private long bytes, entries;
         private RecipeCountModel<K> result;
         private boolean finiteInputs;
+        private BigInteger residual = BigInteger.ZERO, cost = BigInteger.ZERO;
+        private boolean conserved = true;
+
+        // The sum of the active balance rows is itself a valid row.
+        // If no nonnegative firing can raise this sum of resources,
+        // their total shortfall cannot be repaired within this opening.
+        // Accumulate while visiting the original sparse terms. Dropped
+        // rows (including external supply) must not enter either sum.
+        boolean aggregateConflict() {
+            return result != null && finiteInputs && conserved && residual.signum() < 0;
+        }
 
         /** A funded region has an explicit opening box. Raw ports are
          * constrained too, except those explicitly supplied by the host. */
@@ -201,6 +212,10 @@ final class RecipeCountModel<K> extends CountScheduleInput<K> {
                         } else if ((!outputs || !recipe.inputs().containsKey(key)) && !add(recipe, key)) return true;
                         continue;
                     }
+                    if (finiteInputs && phase == 3 && conserved) {
+                        conserved = cost.signum() >= 0;
+                        cost = BigInteger.ZERO;
+                    }
                     ports = null;
                     outputs = false;
                 } else {
@@ -219,8 +234,9 @@ final class RecipeCountModel<K> extends CountScheduleInput<K> {
                         if (active && !allocate(224)) return true;
                         rows.add(active ? new ExactLinearProgram.RowBuilder() : null);
                     } else if (rows.get(position) != null) {
-                        result.constraints.add(rows.get(position).build(
-                                PlanningInventory.exactAmount(stock, key).subtract(result.goal(key))));
+                        var available = PlanningInventory.exactAmount(stock, key).subtract(result.goal(key));
+                        result.constraints.add(rows.get(position).build(available));
+                        if (finiteInputs && conserved) residual = residual.add(available);
                         result.rowKeys.add(key);
                     }
                 }
@@ -255,6 +271,7 @@ final class RecipeCountModel<K> extends CountScheduleInput<K> {
             BigInteger value = coefficient(recipe, key);
             if (value.signum() != 0) {
                 if (!allocate(128)) return false;
+                if (finiteInputs && conserved) cost = cost.add(value);
                 row.add(position, value);
             }
             return true;

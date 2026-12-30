@@ -18,6 +18,7 @@ final class CountOpeningBounds<K> implements AutoCloseable {
     private CountSupplyBounds floors;
     private final Set<ExactLinearProgram.Constraint> reductions = new HashSet<>();
     private long memory;
+    private boolean aggregate;
 
     CountOpeningBounds(Collection<GraphRecipe<K>> recipes, Map<K, BigInteger> goals,
                        Map<K, BigInteger> opening, Set<K> external, PlanningBudget budget) {
@@ -39,7 +40,8 @@ final class CountOpeningBounds<K> implements AutoCloseable {
     boolean step() {
         if (compile != null) {
             if (!compile.step()) return false;
-            rows = compile.take();
+            aggregate = compile.aggregateConflict();
+            if (!aggregate) rows = compile.take();
             compile.close();
             compile = null;
             if (rows != null) floors = new CountSupplyBounds(rows, budget);
@@ -47,7 +49,7 @@ final class CountOpeningBounds<K> implements AutoCloseable {
         return floors == null || floors.step() || floors.blocked();
     }
 
-    boolean blocked() { return floors != null && floors.blocked(); }
+    boolean blocked() { return aggregate || floors != null && floors.blocked(); }
     int size() { return rows == null ? 0 : rows.rowKeys.size(); }
     K key(int row) { return rows.rowKeys.get(row); }
     boolean usedUp(int row) { return floors.usedUp(row); }
