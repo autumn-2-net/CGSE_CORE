@@ -70,6 +70,19 @@ final class ReceiptAmounts<K, V extends Number> extends AbstractMap<K, V> {
         return Collections.unmodifiableMap(builder);
     }
 
+    // An interrupted comparison can still order possible improvements.
+    // This is monotone for comparable positive vectors:
+    // strict improvement drops a key or decreases the exact total on the
+    // same support. No inference of dominance or equality (even on a hash
+    // match), and no reason to drop the other receipt from an archive.
+    static int provisional(Map<?, ?> next, Map<?, ?> saved) {
+        int byTypes = Integer.compare(next.size(), saved.size());
+        if (byTypes != 0) return byTypes;
+        if (!(next instanceof ReceiptAmounts<?, ?> a && saved instanceof ReceiptAmounts<?, ?> b) ||
+                a.support != b.support || a.nonPositive != 0 || b.nonPositive != 0) return 0;
+        return a.total.compareTo(b.total);
+    }
+
     static boolean distinct(Map<?, ?> a, Map<?, ?> b) {
         if (a == b) return false;
         if (a.size() != b.size()) return true;

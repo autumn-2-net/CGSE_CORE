@@ -8,83 +8,84 @@ import java.util.*;
 import java.util.concurrent.CancellationException;
 import java.util.function.LongSupplier;
 
-/** All arithmetic, plan assembly and verification use a well-behaved key.
- * Simulate a provider's ordinary failure only when the optional post-cut tie-break re-reads it. */
+/** Optional equality failures after publication cannot replace a verified word or hide a control signal. */
 public final class CatalystRefillKeyTest {
-    private static final class Gate implements LongSupplier {
-        final String mode;
-        PlanningBudget b;
-        boolean stopped,hit;
-        Gate(String mode) { this.mode=mode; }
+    enum Fault { NONE, LOOKUP, CANCEL, FATAL }
+
+    private static final class Clock implements LongSupplier {
+        final List<GraphPlanningWork<Key>> children = new ArrayList<>();
+        final Fault fault;
+        boolean expired;
+        Throwable thrown;
+
+        Clock(Fault fault) { this.fault = fault; }
+
         @Override public long getAsLong() {
-            if (!stopped && b!=null && b.diagnostics().contains("attempt=2; extra=0;") &&
-                    StackWalker.getInstance().walk(s->s.anyMatch(f->f.getClassName().equals(RefillPreviewSelection.class.getName()) &&
-                            f.getMethodName().equals("step")))) stopped=true;
-            return stopped?1_000_000_000L:0;
+            if (!expired && children.size() == 2 && children.get(1).latest().plan() != null) expired = true;
+            return expired ? 1_000_000_000L : 0L;
         }
+
         void lookup() {
-            if (!stopped || hit || !StackWalker.getInstance().walk(s->s.anyMatch(f->
-                    f.getClassName().equals(PlanRetention.class.getName())&&f.getMethodName().equals("interruptedRefill")))) return;
-            hit=true;
-            switch(mode) {
-                case "ordinary" -> throw new IllegalStateException("optional key lookup");
-                case "cancel" -> throw new CancellationException("optional key lookup");
-                case "fatal" -> throw new AssertionError("optional key lookup");
-            }
+            if (!expired || thrown != null || fault == Fault.NONE) return;
+            thrown = switch (fault) {
+                case CANCEL -> new CancellationException("cancel");
+                case FATAL -> new AssertionError("fatal");
+                default -> new IllegalStateException("optional equality");
+            };
+            if (thrown instanceof Error fatal) throw fatal;
+            throw (RuntimeException) thrown;
         }
     }
-    private record Key(String id,Gate gate) {
-        @Override public String toString() {return id;}
-        @Override public int hashCode() {if(gate!=null)gate.lookup();return id.hashCode();}
-        @Override public boolean equals(Object other) {if(gate!=null)gate.lookup();return other instanceof Key k && k.id.equals(id);}
+
+    private record Key(String id, Clock clock) {
+        @Override public int hashCode() { return id.hashCode(); }
+        @Override public boolean equals(Object other) {
+            if (this == other) return true;
+            if (clock != null) clock.lookup();
+            return other instanceof Key key && id.equals(key.id);
+        }
     }
-    private static void probe(String mode) {
-        var gate=new Gate(mode);
-        var b=new PlanningBudget(1000,1_000_000,1_000_000,8192,64L<<20,()->false,gate,false);
-        gate.b=b;
-        var raw=new Key("R",gate);
-        var goal=new Key("C",null);
-        // The two immutable catalogs have equal raw keys with distinct identities in the fault cases.
-        var shared=new GraphCompiler<>(List.of(new GraphRecipe<>("make","make",
-                List.of(new GraphRecipe.Slot<>(raw,1)),Map.of(goal,1L))));
-        var trials=new ArrayList<GraphPlanningWork<Key>>();
-        var owner=new CatalystPlanningWork<Key>(new CatalystPolicy(16,10),b,policy->{
-            var inventory = trials.isEmpty() || mode.equals("plain") ? shared :
-                    new GraphCompiler<>(List.of(new GraphRecipe<>("make", "make",
-                            List.of(new GraphRecipe.Slot<>(new Key("R", gate), 1)), Map.of(goal, 1L))));
-            var child=new GraphPlanningWork<>(inventory,goal,1,Map.of(),true,true,b).catalysts(policy);
-            trials.add(child);
-            return child;
+
+    private static void probe(Fault fault) {
+        var clock = new Clock(fault);
+        var b = new PlanningBudget(1000, 1_000_000, 1_000_000, 8192, 64L << 20, () -> false, clock);
+        var goal = new Key("C", null);
+        var raw = new Key("R", clock);
+        var owner = new CatalystPlanningWork<Key>(new CatalystPolicy(16, 10), b, policy -> {
+            var input = clock.children.isEmpty() || fault == Fault.NONE ? raw : new Key("R", clock);
+            var catalog = new GraphCompiler<>(List.of(new GraphRecipe<>("make", "make",
+                    List.of(new GraphRecipe.Slot<>(input, 1)), Map.of(goal, 1L))));
+            var g = new GraphPlanningWork<>(catalog, goal, 1, Map.of(), true, true, b).catalysts(policy);
+            clock.children.add(g);
+            return g;
         });
         try {
-            Throwable fault=null;
-            try { while(!owner.step()) {} }
-            catch(RuntimeException|Error e){fault=e;}
-            System.out.println(mode+" done="+trials.size()+" stop="+gate.stopped+" lookup="+gate.hit+" fault="+fault);
-            if (!gate.stopped || trials.size()!=2) throw new AssertionError("cut missed "+b.diagnostics());
-            for(var trial:trials) {
-                var p=trial.result();
-                if(!p.missingExact().equals(Map.of(raw,BigInteger.ONE)))throw new AssertionError("trial "+p.missingExact());
-                PlanVerifier.verify(p.fundedForVerification());
+            Throwable error = null;
+            try { while (!owner.step()) {} }
+            catch (RuntimeException | Error f) { error = f; }
+            if (!clock.expired || (clock.thrown == null) != (fault == Fault.NONE))
+                throw new AssertionError("handoff not exercised " + fault, error);
+            for (var child : clock.children) replay(child.latest().plan(), goal, raw);
+            if (fault == Fault.CANCEL || fault == Fault.FATAL) {
+                if (error != clock.thrown) throw new AssertionError("lost signal " + fault, error);
+            } else {
+                if (error != null) throw new AssertionError("lost verified bill", error);
+                replay(owner.result(), goal, raw);
             }
-            if (gate.hit == mode.equals("plain")) throw new AssertionError("wrong key comparison path");
-            if(gate.hit && (mode.equals("cancel") || mode.equals("fatal"))) {
-                if (!((mode.equals("cancel") && fault instanceof CancellationException) ||
-                        (mode.equals("fatal") && fault instanceof AssertionError)) ||
-                        !"optional key lookup".equals(fault.getMessage())) throw new AssertionError("lost signal",fault);
-                return;
-            }
-            if(fault!=null)throw new AssertionError("post-cut read dropped both verified witnesses",fault);
-            var answer=owner.result();
-            if(answer.target()!=goal || answer.amount()!=1 || answer.feasible() ||
-                    !answer.missingExact().equals(Map.of(raw,BigInteger.ONE))) throw new AssertionError("lost verified bill");
-            PlanVerifier.verify(answer.fundedForVerification());
         } finally {
             owner.close();
-            if (b.reservedBytes()!=0) throw new AssertionError("reserved="+b.reservedBytes());
+            if (b.reservedBytes() != 0) throw new AssertionError("leaked " + b.reservedBytes());
         }
     }
+
+    private static void replay(GraphPlan<Key> p, Key goal, Key raw) {
+        if (!goal.equals(p.target()) || p.amount() != 1 || p.feasible() ||
+                !p.missingExact().equals(Map.of(raw, BigInteger.ONE)))
+            throw new AssertionError("wrong order");
+        PlanVerifier.verify(p.fundedForVerification());
+    }
+
     public static void main(String[] args) {
-        for (String mode:args.length==0?new String[]{"plain","fatal","cancel","ordinary"}:args)probe(mode);
+        for (Fault f : Fault.values()) probe(f);
     }
 }

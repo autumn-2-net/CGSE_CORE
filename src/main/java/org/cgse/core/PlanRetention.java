@@ -106,7 +106,10 @@ final class PlanRetention {
         // Archive coverage cannot be inferred from list length. The owner
         // joins compatible siblings separately, after selecting the leader.
         if (sameWitness(saved, current) && strongerSeedEvidence(current, saved)) return current;
-        if (saved.missingExact().size() == 1 && current.missingExact().size() == 1) {
+        if (saved.missingExact().size() != 1 || current.missingExact().size() != 1) {
+            int order = ReceiptAmounts.provisional(current.missingExact(), saved.missingExact());
+            if (order != 0) return order < 0 ? current : saved;
+        } else {
             var entry = saved.missingExact().entrySet().iterator().next();
             var other = current.missingExact().entrySet().iterator().next();
             boolean same;
