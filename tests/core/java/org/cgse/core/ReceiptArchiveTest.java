@@ -102,7 +102,45 @@ public final class ReceiptArchiveTest {
         }
     }
 
+    private static void relay(boolean expired, long memory, boolean settled) {
+        boolean[] late = {false};
+        var b = new PlanningBudget(1000, 1, 1000, 8192, memory, () -> false,
+                () -> late[0] ? 1_000_000_000L : 0);
+        var a = make(0);
+        var g = new ArrayList<GraphPlan<String>>();
+        for (int i = 1; i <= 18; i++) g.add(make(i));
+        var left = a.withAlternatives(g.subList(0, 12));
+        var right = a.withAlternatives(g.subList(8, 18));
+        b.check();
+        late[0] = expired;
+        int bound = settled ? g.size() : left.alternatives().size() + right.alternatives().size();
+        var first = RefillPublication.interrupted(left, right, b);
+        var second = RefillPublication.interrupted(right, left, b);
+        for (int round = 0; round < 64; round++) {
+            var prior = first;
+            first = RefillPublication.interrupted(first, second, b);
+            second = prior;
+            if (first.alternatives().size() > bound || !first.alternatives().containsAll(g) ||
+                    first.alternativesCompared() || b.nodes() != 1 || b.reservedBytes() != 0 || first.alternativesLimited())
+                throw new AssertionError("relay duplicated or lost approved witnesses " + first.alternatives().size());
+        }
+    }
+
     public static void main(String[] args) {
+        var plain = share("a", 4, "b", 2).withAlternatives(List.of(make(1)));
+        var cut = new PlanningBudget(0, 1, 1, () -> false, System::nanoTime);
+        cut.check();
+        var cardinality = plain.withRefillOptimality(new GraphPlan.RefillOptimality(true, false));
+        var quantities = plain.withRefillOptimality(new GraphPlan.RefillOptimality(false, true)).withLimitedAlternatives();
+        for (boolean reverse : new boolean[]{false, true}) {
+            var joined = RefillPublication.interrupted(reverse ? quantities : cardinality, reverse ? cardinality : quantities, cut);
+            if (!joined.refillOptimality().equals(new GraphPlan.RefillOptimality(true, true)) ||
+                    joined.alternatives() != plain.alternatives() || !joined.alternativesLimited() || cut.nodes() != 1)
+                throw new AssertionError("metadata-only handoff lost scope-matched evidence");
+        }
+        relay(false, 1L << 20, true);
+        relay(true, 1L << 20, false);
+        relay(false, 1, false);
         payloads(0); // previously transferred to the parent
         payloads(3200);
         families();

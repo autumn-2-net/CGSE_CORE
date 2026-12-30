@@ -59,17 +59,21 @@ final class RefillPublication<K> implements AutoCloseable {
     // Keep both paid archives reachable even when replay used the last tick.
     // This provisional union is allowed to contain unresolved duplicates.
     static <K> GraphPlan<K> interrupted(GraphPlan<K> preferred, GraphPlan<K> other, PlanningBudget budget) {
-        if (PlanRetention.sameArchive(preferred, other)) return preferred;
+        // A publication may add a proof or report memory pressure
+        // without changing the paid archive. Preserve both facts.
+        boolean shared = preferred.conditionalPreview() == other.conditionalPreview() &&
+                PlanRetention.sameWitness(preferred, other);
+        if (shared) preferred = PlanRetention.join(preferred, other);
         try {
             var original = ReceiptOptions.copy(preferred.alternatives());
             var options = original;
-            if (!matches(preferred, other, budget) && indexOf(options, other, budget) < 0)
+            if (!shared && !matches(preferred, other, budget) && indexOf(options, other, budget) < 0)
                 options = options.append(RefillFrontier.flat(other));
             var incoming = ReceiptOptions.copy(other.alternatives());
             if (!incoming.isEmpty() && original != incoming) {
                 int at = indexOf(incoming, preferred, budget);
                 if (at >= 0) incoming = incoming.range(0, at).concat(incoming.range(at + 1, incoming.size()));
-                options = options.concat(incoming);
+                options = options.overlay(incoming, budget);
             }
             var next = options == original ? preferred : preferred.withAlternatives(options);
             return other.alternativesLimited() ? next.withLimitedAlternatives() : next;
@@ -89,6 +93,9 @@ final class RefillPublication<K> implements AutoCloseable {
     }
 
     private static boolean matches(GraphPlan<?> a, GraphPlan<?> b, PlanningBudget budget) {
+        // Pending unions cannot transfer proofs across representatives.
+        if (RefillFrontier.provesMore(a, b) || RefillFrontier.provesMore(b, a) ||
+                a.conditionalPreview() != b.conditionalPreview()) return false;
         if (PlanRetention.sameWitness(a, b)) return true;
         if (a.feasible() != b.feasible()) return false;
         try {

@@ -139,6 +139,65 @@ final class ReceiptOptions<K> extends AbstractList<GraphPlan<K>> implements Rand
 
     @Override public int size() { return count; }
 
+    // No dominance on the interrupted path. Two owners often relay
+    // overlapping ranges of the same persistent archive. Avoid counting
+    // paid objects twice, even across repeated cross-publication.
+    ReceiptOptions<K> overlay(ReceiptOptions<K> incoming, PlanningBudget budget) {
+        if (incoming == this || incoming.isEmpty()) return this;
+        if (isEmpty()) return incoming;
+        if (exposure == Exposure.ORIGINAL && (incoming == left || incoming == right ||
+                left != null && incoming.exposure == Exposure.ORIGINAL &&
+                incoming.left == right && incoming.right == left)) return this;
+        if (incoming.exposure == Exposure.ORIGINAL && (this == incoming.left || this == incoming.right))
+            return incoming;
+        if ((amountBits & incoming.amountBits) == 0 || (supportBits & incoming.supportBits) == 0 ||
+                budget.yieldRequested()) return concat(incoming);
+        // IdentityHashMap uses a power-of-two array of interleaved references.
+        // Index only the smaller half and give the workspace back on yield.
+        var small = count <= incoming.count ? this : incoming;
+        var large = small == this ? incoming : this;
+        long scratch = 128L + 64L * small.count;
+        try {
+            if (!budget.tryReserveSpare(scratch)) return concat(incoming);
+            try {
+                budget.dispatch();
+                var index = new java.util.IdentityHashMap<GraphPlan<K>, Boolean>(small.count);
+                if (small.index(index, budget)) {
+                    var fresh = large.minus(index, budget);
+                    return small == this ? concat(fresh) : fresh.concat(incoming);
+                }
+            } finally {
+                budget.release(scratch);
+            }
+        } catch (PlanningBudget.Exhausted stopped) {
+            // A deadline can interrupt the allocation itself. Both inputs
+            // were approved already, so keep unresolved duplicates.
+        }
+        return concat(incoming);
+    }
+
+    private boolean index(java.util.IdentityHashMap<GraphPlan<K>, Boolean> index, PlanningBudget budget) {
+        if (budget.yieldRequested()) return false;
+        if (value == null) return first().index(index, budget) && last().index(index, budget);
+        budget.dispatch();
+        index.put(get(0), Boolean.TRUE);
+        return true;
+    }
+
+    private ReceiptOptions<K> minus(java.util.IdentityHashMap<GraphPlan<K>, Boolean> index,
+            PlanningBudget budget) {
+        if (budget.yieldRequested()) return this;
+        if (value != null) {
+            budget.dispatch();
+            return index.containsKey(get(0)) ? empty() : this;
+        }
+        var a = first();
+        var b = last();
+        var x = a.minus(index, budget);
+        var y = b.minus(index, budget);
+        return x == a && y == b ? this : x.concat(y);
+    }
+
     // Signatures can exclude a subtree. The two matching bits can also
     // come from different leaves. A false hit on the left must not hide
     // a later equal receipt. Probe on the balanced rope, with no flat index.
