@@ -91,6 +91,7 @@ final class SeedOrderSearch<K> implements AutoCloseable, PlanningBudget.Reclaima
     }
 
     @Override public void close() {
+        if (queue != null) queue.finish();
         if (reschedule != null) reschedule.close();
         reschedule = null;
         general.close();

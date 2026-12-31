@@ -41,6 +41,8 @@ final class PlanReuseVerification<K> implements AutoCloseable {
             }
         }
 
+        void finish() { queue.finish(); }
+
         @Override public void trim(long request, PlanningBudget.Pressure level) {
             if (level == PlanningBudget.Pressure.RETIRE) discard.run();
         }

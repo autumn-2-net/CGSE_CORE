@@ -19,6 +19,8 @@ import java.util.concurrent.CompletableFuture;
  * A fresh finite capture owns all changed ordinals;
  * neither its negative results nor its coverage replace the original capture. */
 final class CapturedStateExpansion<K> implements AutoCloseable {
+    static final String FORWARD = "capture.state.forward";
+    private static final String FINITE = "capture.state.finite";
 
     private static final class Domain<K> {
         final CapturedRecipe.Input<K> original;
@@ -63,6 +65,7 @@ final class CapturedStateExpansion<K> implements AutoCloseable {
     static <K> CapturedStateExpansion<K> create(List<CapturedCatalog.Entry<K>> entries, Iterable<K> known,
             K target, long amount, Map<K, Long> stock, Set<K> external, Map<K, Long> seeds,
             boolean preserve, boolean force, PlanningBudget budget) {
+        if (!budget.algorithmEnabled(FORWARD) && !budget.algorithmEnabled(FINITE)) return null;
         if (!budget.tryReserve(2048)) return null;
         return new CapturedStateExpansion<>(entries, known, target, amount, stock, external, seeds, preserve, force, budget);
     }
@@ -89,7 +92,8 @@ final class CapturedStateExpansion<K> implements AutoCloseable {
                 // An opaque family can produce a distinct state forever. Probe
                 // constructive prefixes at geometric growth, so re-freezing
                 // costs linear total space and work in discovered states.
-                prefix = boundary && added > 0 && state >= nextProbe && state < states.size();
+                prefix = boundary && added > 0 && state >= nextProbe && state < states.size()
+                        && budget.algorithmEnabled(FORWARD);
             } else {
                 long prior = memory;
                 freeze();
@@ -314,9 +318,10 @@ final class CapturedStateExpansion<K> implements AutoCloseable {
         }
         budget.note("candidate_state_boundary", "expanded; states=" + states.size() + "; added=" + added +
                 "; prefix=" + prefix + "; negative_proofs=false");
-        forward = trials.add("forward");
-        if (!prefix) finite = trials.add("finite");
-        reachable = new CapturedReachableWitness<>(expanded, producers, target, amount, stock, external, seeds, preserve, force, budget);
+        forward = trials.optional("forward", FORWARD);
+        if (!prefix) finite = trials.optional("finite", FINITE);
+        if (forward != null)
+            reachable = new CapturedReachableWitness<>(expanded, producers, target, amount, stock, external, seeds, preserve, force, budget);
     }
 
     private void acceptVerified(GraphPlan<K> proposed) {
@@ -335,6 +340,7 @@ final class CapturedStateExpansion<K> implements AutoCloseable {
 
     @Override public void close() {
         if (closed) return; closed = true;
+        trials.finish();
         if (planning != null) planning.close(); planning = null;
         if (reachable != null) reachable.close(); reachable = null;
         split = null; choices = null;

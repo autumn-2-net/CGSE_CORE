@@ -1545,6 +1545,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
     private void dropReplay() {
         if (reuseVerification != null) reuseVerification.close();
         reuseVerification = null;
+        if (replayRace != null) replayRace.finish();
         replayRace = null;
     }
 
@@ -2325,8 +2326,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
     // Remember the generating service before validation takes its own turn.
     // A count child can carry finer attribution than the current graph ticket.
     private GraphPlan<K> offered(GraphPlan<K> plan) {
-        if (plan != null && budget.tracingAlgorithms() && budget.sourceOf(plan) == null)
-            budget.attribute(plan, budget.currentAlgorithmName());
+        if (plan != null && budget.tracingAlgorithms() && !budget.hasSource(plan)) budget.attribute(plan);
         return plan;
     }
 
@@ -3292,6 +3292,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
     @Override
     public void close() {
         outcomes.retire();
+        if (dispatch != null) dispatch.queue.finish();
         receiptOwner = null;
         if (programs != null) { programs.close(); programs = null; }
         closeExchange();

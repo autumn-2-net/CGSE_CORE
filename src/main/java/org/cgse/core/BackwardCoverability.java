@@ -263,7 +263,7 @@ final class BackwardCoverability<K> implements AutoCloseable {
             // Each arm validates and archives its own original-arc closure.
             // A child result cannot certify the unfinished backward antichain.
             witness = path;
-            if (witness != null) budget.attribute(witness, ((Arm) ticket.key()).id);
+            if (witness != null) budget.attribute(witness, ticket);
             result = outcome;
             if (retain && outcome == Result.WITNESS) {
                 childWitness = true;
@@ -537,6 +537,7 @@ final class BackwardCoverability<K> implements AutoCloseable {
     }
 
     private void closePortfolio() {
+        if (portfolio != null) portfolio.finish();
         portfolio = null;
         if (induction != null) induction.close();
         induction = null;

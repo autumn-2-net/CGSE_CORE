@@ -78,8 +78,10 @@ final class CapturedFlowAllocation<K> implements AutoCloseable {
     private long rowTerms;
     private CapturedPoolBounds<K> pools;
     private CapturedStockFrontier<K> frontier, parkedFrontier;
+    static final String COUNTS = "capture.counts";
     static final String STOCK_FRONTIER = "capture.stock_frontier";
     private AnytimeQueue race;
+    private AnytimeQueue.Ticket stockTurn, countTurn;
     private boolean frontierTried;
     private Map<K, Long> units = Map.of();
     private List<Integer> reversible = List.of();
@@ -187,6 +189,18 @@ final class CapturedFlowAllocation<K> implements AutoCloseable {
     boolean hasPhysicalOrder() {
         return frontier != null && !frontier.path().isEmpty();
     }
+    void transferSource(Object trial, AnytimeQueue.Ticket owner) {
+        if (hasPhysicalOrder()) {
+            if (stockTurn != null) budget.attribute(trial, stockTurn);
+            else budget.attribute(trial, STOCK_FRONTIER);
+            return;
+        }
+        if (counts != null) budget.inherit(trial, counts);
+        if (budget.hasSource(trial)) return;
+        if (owner != null) budget.attribute(trial, owner);
+        else budget.attribute(trial, COUNTS);
+    }
+
     boolean unreachable() { return support != null && !support.supports(target); }
 
     CapturedFlowAllocation<K> symbolicSupply(boolean relaxFirst) {
@@ -210,18 +224,21 @@ final class CapturedFlowAllocation<K> implements AutoCloseable {
 
     boolean step() {
         if (frontier == null) return advanceCounts();
-        if (done || countExitPending || frontier.assembling()) {
+        if (!frontier.path().isEmpty()) return true;
+        boolean activeCounts = !done && !countExitPending && !frontier.assembling();
+        if (race == null && !activeCounts) {
             try (var scope = budget.algorithm(STOCK_FRONTIER)) { return advanceStock(); }
         }
         // A physical walk and an integer attempt can both make progress.
         // Keep the losing cursor until a proposal survives physical replay.
         if (race == null) {
             race = new AnytimeQueue(budget);
-            race.add(frontier, STOCK_FRONTIER);
+            stockTurn = race.add(frontier, STOCK_FRONTIER);
             // The count engine is the current owner's continuation. Keep its
             // attribution while letting this independent payment walk race it.
-            race.add(this);
+            countTurn = race.add(this);
         }
+        countTurn.ready(activeCounts);
         var ticket = race.select();
         try (var turn = ticket.begin()) {
             return ticket.key() == frontier ? advanceStock() : advanceCounts();
@@ -231,7 +248,14 @@ final class CapturedFlowAllocation<K> implements AutoCloseable {
     private boolean advanceStock() {
         try (var costs = budget.trace(PlanningCostTrace.Origin.ALLOCATION, PlanningCostTrace.Stage.SEARCH)) {
             if (!frontier.step()) return false;
-            if (!frontier.path().isEmpty()) return true;
+            if (!frontier.path().isEmpty()) {
+                // The proposal must be checked before its owner can resume.
+                if (race != null) {
+                    stockTurn.ready(false);
+                    countTurn.ready(false);
+                }
+                return true;
+            }
             closeFrontier();
             if (!done || hasCountTurn() || retry(true)) return false;
             results.clear();
@@ -264,6 +288,7 @@ final class CapturedFlowAllocation<K> implements AutoCloseable {
         if (parkedFrontier != null) {
             frontier = parkedFrontier;
             parkedFrontier = null;
+            if (stockTurn != null) stockTurn.ready(true);
             return true;
         }
         if (!done || results.isEmpty() || counts == null)
@@ -528,9 +553,15 @@ final class CapturedFlowAllocation<K> implements AutoCloseable {
         }
     }
 
-    private void closeFrontier() {
-        if (frontier == null) return;
+    private void finishRace() {
+        if (race != null) race.finish();
         race = null;
+        stockTurn = countTurn = null;
+    }
+
+    private void closeFrontier() {
+        finishRace();
+        if (frontier == null) return;
         frontier.close();
         frontier = null;
     }
@@ -565,8 +596,10 @@ final class CapturedFlowAllocation<K> implements AutoCloseable {
         } else if (frontier != null) {
             parkedFrontier = frontier;
             frontier = null;
+            // Keep the paid cursor and its scheduling history until rejection.
+            if (stockTurn != null) stockTurn.ready(false);
         }
-        race = null;
+        if (countTurn != null) countTurn.ready(false);
         search.close(); search = null;
         return !countExitPending;
     }

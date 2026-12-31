@@ -10,6 +10,7 @@ import java.util.*;
 public final class StockViewFeedbackTest {
     public static void main(String[] args) throws Exception {
         disabledVariants();
+        closedViewsStopWaiting();
         rejectedProposalContinues();
         sameViewChangesSource();
         sameSourcesDifferentExecution();
@@ -68,6 +69,24 @@ public final class StockViewFeedbackTest {
                 work.feedback(CandidateFeedback.ACCEPTED);
             }
             check(budget.reservedBytes() == 0, "Disabled sibling retained workspace");
+        }
+    }
+
+    private static void closedViewsStopWaiting() {
+        for (int steps : new int[]{0, 1, 8, Integer.MAX_VALUE}) {
+            var budget = budget();
+            budget.enableAlgorithmMetrics();
+            try (var work = portfolio(compiler(), budget)) {
+                for (int i = 0; i < steps && !work.step(); i++) {}
+                if (steps == Integer.MAX_VALUE) {
+                    check(work.result() != null, "The portfolio lost its deliverable");
+                    verify(work.result(), budget);
+                } else budget.cancel();
+            }
+            var retired = budget.algorithmMetrics();
+            check(retired.instances().stream().anyMatch(x -> x.id() != 0), "No tickets in cancellation fixture");
+            check(retired.instances().equals(budget.algorithmMetrics().instances()), "Closed stock views still accrue wait");
+            check(budget.reservedBytes() == 0, "Closed stock views retained memory");
         }
     }
 

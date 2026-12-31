@@ -64,6 +64,11 @@ public final class GraphServiceIsolationTest {
         } finally {
             work.close();
             if (budget.reservedBytes() != 0) throw new AssertionError("Unreleased service");
+            if (trace) {
+                var retired = budget.algorithmMetrics().instances();
+                if (!retired.equals(budget.algorithmMetrics().instances()))
+                    throw new AssertionError("Retired graph tickets continue accruing wait");
+            }
         }
     }
 

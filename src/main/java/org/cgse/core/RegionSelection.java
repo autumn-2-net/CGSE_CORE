@@ -29,7 +29,9 @@ public final class RegionSelection<K> implements AutoCloseable {
     private final Set<K> external;
     private final Map<String, GraphRecipe<K>> byId = new LinkedHashMap<>();
     private final Set<K> produced = new LinkedHashSet<>();
-    private int phase, index, order;
+    private enum Stage { INDEX, ROTATE, BUILD, SUMMARY, SCALE, STARTUP, DEBIT, TAIL, ORDER, SINGLE, DONE }
+    private Stage phase = Stage.INDEX;
+    private int index, order;
     private int missing;
     private BigInteger runs;
     private List<PlanStep> children;
@@ -52,7 +54,7 @@ public final class RegionSelection<K> implements AutoCloseable {
     private RegionOrder<K> ordering;
     private List<GraphRecipe<K>> preferredOrder;
     private AnytimeQueue frontier;
-    private AnytimeQueue.Ticket countTicket, periodTicket;
+    private AnytimeQueue.Ticket orderTicket, countTicket, periodTicket;
     private Choice<K> counted;
     private boolean complete;
     private RegionCounts<K> counts;
@@ -64,14 +66,14 @@ public final class RegionSelection<K> implements AutoCloseable {
     private boolean regionScout;
 
     RegionSelection<K> scoutRegions(boolean enabled) {
-        if (phase != 0 || index != 0) throw new IllegalStateException("Region search already started");
+        if (phase != Stage.INDEX || index != 0) throw new IllegalStateException("Region search already started");
         regionScout = enabled;
         return this;
     }
 
     /** Explicit final reserves are already included in the incoming demand. */
     RegionSelection<K> seedCredits(Map<K, Long> credits) {
-        if (phase != 0 || index != 0) throw new IllegalStateException("Region search already started");
+        if (phase != Stage.INDEX || index != 0) throw new IllegalStateException("Region search already started");
         seedCredits = credits;
         return this;
     }
@@ -105,7 +107,7 @@ public final class RegionSelection<K> implements AutoCloseable {
     }
 
     RegionSelection<K> allowTargetSeedConsumption(boolean allow) {
-        if (phase != 0) throw new IllegalStateException("Region search already started");
+        if (phase != Stage.INDEX) throw new IllegalStateException("Region search already started");
         consumeTargetSeed = allow;
         return this;
     }
@@ -193,21 +195,22 @@ public final class RegionSelection<K> implements AutoCloseable {
     }
 
     private void startOrders() {
-        phase = 1;
+        phase = Stage.ROTATE;
         if (waves != null || !region.cyclic() || region.recipes().size() == 1) return;
         // The full-support order, balanced counts and unique-period replay
         // offer candidates independently. None can reject another support.
         frontier = new AnytimeQueue(budget);
-        if (!regionScout && seedCredits.isEmpty()) periodTicket = frontier.add(UniqueRegionPeriod.class);
-        else startAlternatives();
+        if (!regionScout && seedCredits.isEmpty())
+            periodTicket = frontier.optional(UniqueRegionPeriod.class, "graph.region.period");
+        if (periodTicket == null) startAlternatives();
     }
 
     private void startAlternatives() {
-        if (countTicket != null) return;
-        frontier.add(this);
-        countTicket = frontier.add(RegionCounts.class);
+        if (orderTicket != null) return;
+        orderTicket = frontier.add(this, "graph.region.order");
+        countTicket = frontier.optional(RegionCounts.class, "graph.region.counts");
         // Two rotations already cover both orders of a pair.
-        if (region.recipes().size() > 2) phase = 9;
+        if (region.recipes().size() > 2) phase = Stage.ORDER;
     }
 
     private GraphRecipeCatalog<?> startupSources;
@@ -219,7 +222,7 @@ public final class RegionSelection<K> implements AutoCloseable {
     void regroup(CatalystWaves<K> schedule) {
         waves = schedule;
         var order = schedule.order(region);
-        if (order.size() != region.recipes().size()) phase = 8;
+        if (order.size() != region.recipes().size()) phase = Stage.DONE;
         else preferredOrder = order;
     }
 
@@ -228,22 +231,22 @@ public final class RegionSelection<K> implements AutoCloseable {
         budget.phase(PlanningBudget.Phase.SOLVE);
         List<GraphRecipe<K>> recipes = region.recipes();
         switch (phase) {
-            case 0 -> {
+            case INDEX -> {
                 if (index < recipes.size()) {
                     GraphRecipe<K> recipe = recipes.get(index++);
                     byId.put(recipe.id(), recipe);
                     produced.addAll(recipe.outputs().keySet());
                 } else startOrders();
             }
-            case 1 -> {
+            case ROTATE -> {
                 children = new ArrayList<>();
                 unitProduced = BigInteger.ZERO;
                 scaled = false;
                 workingCopies = 1;
                 index = 0;
-                phase = 2;
+                phase = Stage.BUILD;
             }
-            case 2 -> {
+            case BUILD -> {
                 if (index < recipes.size()) {
                     int trial = order - (preferredOrder == null ? 0 : 1);
                     GraphRecipe<K> recipe = trial < 0 ? preferredOrder.get(index) :
@@ -254,10 +257,10 @@ public final class RegionSelection<K> implements AutoCloseable {
                 } else {
                     body = children.size() == 1 ? children.get(0) : new PlanStep.Sequence(children);
                     computation = SummaryComputation.borrowed(body, byId, budget);
-                    phase = 3;
+                    phase = Stage.SUMMARY;
                 }
             }
-            case 3 -> {
+            case SUMMARY -> {
                 if (computation.step()) {
                     summary = computation.result();
                     if (!scaled) unitSummary = summary;
@@ -290,10 +293,10 @@ public final class RegionSelection<K> implements AutoCloseable {
                     count = BigInteger.ZERO;
                     possible = true;
                     needsWork = false;
-                    phase = 4;
+                    phase = Stage.SCALE;
                 }
             }
-            case 4 -> {
+            case SCALE -> {
                 if (keys.hasNext()) {
                     K key = keys.next();
                     // Supply covers working inventory and any retained seed.
@@ -327,7 +330,7 @@ public final class RegionSelection<K> implements AutoCloseable {
                     // Rotation changes the opening prefix but never the net
                     // vector or gross production of this multiset.
                     if (count.signum() == 0 && needsWork || forceTarget && produced.contains(target) &&
-                            (unitSummary.delta(target).signum() <= 0 || unitProduced.signum() == 0)) phase = 8;
+                            (unitSummary.delta(target).signum() <= 0 || unitProduced.signum() == 0)) phase = Stage.DONE;
                     else nextTrial();
                     return orderDone();
                 }
@@ -335,15 +338,15 @@ public final class RegionSelection<K> implements AutoCloseable {
                         workingCopies = count.intValueExact();
                         body = parallelBody(workingCopies);
                         computation = SummaryComputation.borrowed(body, byId, budget);
-                        phase = 3;
+                        phase = Stage.SUMMARY;
                         return false;
                     }
                     reserve = new LinkedHashMap<>();
                     keys = produced.iterator();
-                    phase = 5;
+                    phase = Stage.STARTUP;
                 }
             }
-            case 5 -> {
+            case STARTUP -> {
                 if (count.signum() > 0 && region.cyclic() && preserve && keys.hasNext()) {
                     K key = keys.next();
                     if (summary.delta(key).signum() >= 0 && summary.required(key).signum() > 0) {
@@ -360,7 +363,7 @@ public final class RegionSelection<K> implements AutoCloseable {
                                 body = children.size() == 1 ? children.get(0) : new PlanStep.Sequence(children);
                                 computation.close();
                                 computation = SummaryComputation.borrowed(body, byId, budget);
-                                phase = 3;
+                                phase = Stage.SUMMARY;
                             } else nextTrial();
                             return orderDone();
                         }
@@ -387,7 +390,7 @@ public final class RegionSelection<K> implements AutoCloseable {
                             body = new PlanStep.Sequence(waves);
                             computation = SummaryComputation.borrowed(body, byId, budget);
                             runs = BigInteger.ONE;
-                            phase = 7;
+                            phase = Stage.TAIL;
                             return false;
                         }
                         runs = full;
@@ -395,7 +398,7 @@ public final class RegionSelection<K> implements AutoCloseable {
                     beginValidation();
                 }
             }
-            case 6 -> {
+            case DEBIT -> {
                 if (keys.hasNext()) {
                     K key = keys.next();
                     BigInteger required = runs.signum() == 0 ? BigInteger.ZERO : summary.required(key)
@@ -406,19 +409,19 @@ public final class RegionSelection<K> implements AutoCloseable {
                     }
                 } else {
                     var choice = new Choice<>(body, summary, runs, PlanningInventory.orderedCopy(reserve));
-                if (waves != null) { best = choice; phase = 8; return true; }
-                consider(choice);
-                    if (missing == 0 || fundedStartup != null) phase = 8;
+                    if (waves != null) { best = choice; phase = Stage.DONE; return true; }
+                    consider(choice);
+                    if (missing == 0 || fundedStartup != null) phase = Stage.DONE;
                     else nextTrial();
                 }
             }
-            case 7 -> {
+            case TAIL -> {
                 if (computation.step()) {
                     summary = computation.result();
                     beginValidation();
                 }
             }
-            case 9 -> {
+            case ORDER -> {
                 if (ordering == null) ordering = new RegionOrder<>(recipes, produced, stock, external, budget);
                 if (ordering.step()) {
                     preferredOrder = ordering.result();
@@ -427,14 +430,14 @@ public final class RegionSelection<K> implements AutoCloseable {
                     singlesFirst = preferredOrder == null && ordering.blockedSupport();
                     ordering.close();
                     ordering = null;
-                    phase = singlesFirst ? 11 : 1;
+                    phase = singlesFirst ? Stage.SINGLE : Stage.ROTATE;
                     triedSingles = singlesFirst;
                     index = 0;
                 }
             }
-            case 11 -> {
+            case SINGLE -> {
                 if (index >= recipes.size()) {
-                    phase = singlesFirst ? 1 : 8;
+                    phase = singlesFirst ? Stage.ROTATE : Stage.DONE;
                     return orderDone();
                 }
                 if (single == null) {
@@ -462,10 +465,10 @@ public final class RegionSelection<K> implements AutoCloseable {
                     // traversal has zero net gain. The caller proves missing
                     // stock independently and verifies the complete program.
                     consider(choice);
-                    if (fundedStartup != null) phase = 8;
+                    if (fundedStartup != null) phase = Stage.DONE;
                 }
             }
-            default -> {
+            case DONE -> {
                 return true;
             }
         }
@@ -473,10 +476,10 @@ public final class RegionSelection<K> implements AutoCloseable {
     }
 
     private boolean orderDone() {
-        if (phase != 8) return false;
+        if (phase != Stage.DONE) return false;
         if (frontier == null || triedSingles || best != null && regionFunded(best)) return true;
         triedSingles = true;
-        phase = 11;
+        phase = Stage.SINGLE;
         index = 0;
         return false;
     }
@@ -495,7 +498,7 @@ public final class RegionSelection<K> implements AutoCloseable {
         // Parallel working copies are a separate, deliberate recovery contract.
         // Only the minimum-startup strategy may shrink its seed set here.
         if (preserve && catalystPolicy.parallelism() == 1 && best != null && best.runs().signum() > 0 &&
-                region.cyclic() && missingSeed(best)) {
+                region.cyclic() && missingSeed(best) && RegionBootstrap.enabled(budget)) {
             bootstrap = new RegionBootstrap<>(byId, produced, best, stock, external, budget);
             return false;
         }
@@ -565,13 +568,13 @@ public final class RegionSelection<K> implements AutoCloseable {
     private void beginValidation() {
         keys = produced.iterator();
         missing = 0;
-        phase = 6;
+        phase = Stage.DEBIT;
     }
 
     private void nextTrial() {
-        if (waves != null) { phase = 8; return; }
+        if (waves != null) { phase = Stage.DONE; return; }
         int rotations = region.recipes().size() + (preferredOrder == null ? 0 : 1);
-        phase = ++order < rotations ? 1 : 8;
+        phase = ++order < rotations ? Stage.ROTATE : Stage.DONE;
     }
 
     public Choice<K> result() {
@@ -580,6 +583,7 @@ public final class RegionSelection<K> implements AutoCloseable {
     }
 
     private void closeTrials() {
+        if (frontier != null) frontier.finish();
         if (computation != null) computation.close();
         computation = null;
         if (ordering != null) ordering.close();

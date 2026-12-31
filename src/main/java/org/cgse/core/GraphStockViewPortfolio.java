@@ -169,8 +169,7 @@ final class GraphStockViewPortfolio<K> implements AutoCloseable, PlanningBudget.
                 return false;
             }
             proposalView = id;
-            if (budget.tracingAlgorithms() && budget.sourceOf(result) == null)
-                budget.attribute(result, view.serviceId());
+            if (budget.tracingAlgorithms() && !budget.hasSource(result)) budget.attribute(result, ticket);
             return true;
         }
     }
@@ -287,6 +286,8 @@ final class GraphStockViewPortfolio<K> implements AutoCloseable, PlanningBudget.
     @Override
     public void close() {
         complete = true;
+        queue.finish();
+        rankings.finish();
         for (var view : views) view.close();
         if (ranking != null) ranking.close();
         ranking = null;

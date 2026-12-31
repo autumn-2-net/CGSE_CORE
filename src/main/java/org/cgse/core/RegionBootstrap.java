@@ -10,6 +10,13 @@ import java.util.*;
  * against held stock, or make its opening before the original word. Neither
  * search prices hypothetical seed subsets or closes the production domain. */
 final class RegionBootstrap<K> implements AutoCloseable {
+    private static final String REORDER = "graph.region.reorder";
+    private static final String PREFIX = "graph.region.prefix";
+
+    static boolean enabled(PlanningBudget budget) {
+        return budget.algorithmEnabled(REORDER) || budget.algorithmEnabled(PREFIX);
+    }
+
     private final Map<String, GraphRecipe<K>> bindings;
     private final Set<K> produced;
     private final Map<K, Long> stock;
@@ -120,10 +127,14 @@ final class RegionBootstrap<K> implements AutoCloseable {
             if (summary.required(key).signum() > 0) goals.put(key, summary.required(key));
         }
         if (goals.isEmpty()) return done = true;
-        fixed = new IncumbentOrder<>(program, bindings, opening, Map.of(), supplied, GraphMode.FULL, budget);
-        orders.add(fixed);
-        prefix = new DemandExpansion<>(bindings, opening, goals, supplied, budget).protectFinalGoals();
-        orders.add(prefix);
+        if (budget.algorithmEnabled(REORDER)) {
+            fixed = new IncumbentOrder<>(program, bindings, opening, Map.of(), supplied, GraphMode.FULL, budget);
+            orders.add(fixed, REORDER);
+        }
+        if (budget.algorithmEnabled(PREFIX)) {
+            prefix = new DemandExpansion<>(bindings, opening, goals, supplied, budget).protectFinalGoals();
+            orders.add(prefix, PREFIX);
+        }
         return false;
     }
 
@@ -149,6 +160,7 @@ final class RegionBootstrap<K> implements AutoCloseable {
     RegionSelection.Choice<K> result() { return result; }
 
     @Override public void close() {
+        orders.finish();
         if (check != null) check.close();
         if (fixed != null) fixed.close();
         if (prefix != null) prefix.close();

@@ -517,9 +517,9 @@ public final class CapturedCatalog<K> {
         private boolean forwardSampled;
 
         boolean stepForWitness() {
-            // The finite state owner already ran the stock-forward pass
-            // over these exact transitions. Try the other frontiers first.
-            forwardSampled = true;
+            // Avoid duplicating the stock-forward trial of the finite
+            // state owner on these exact transitions.
+            forwardSampled = budget.algorithmEnabled(CapturedStateExpansion.FORWARD);
             try {
                 if (stepAuxiliary()) return true;
             } catch (PlanningBudget.Exhausted limit) {
@@ -618,6 +618,7 @@ public final class CapturedCatalog<K> {
         private void dropReplay() {
             if (replay != null) replay.close();
             replay = null;
+            if (replayRace != null) replayRace.finish();
             replayRace = null;
         }
 
@@ -1057,7 +1058,7 @@ public final class CapturedCatalog<K> {
             private CapturedStartupPath<K> startup;
             private CapturedDemandClosure<K> demand;
             private enum Source {
-                DEMAND("capture.demand"), BALANCE("capture.balance"), COUNTS("capture.counts"),
+                DEMAND("capture.demand"), BALANCE("capture.balance"), COUNTS(CapturedFlowAllocation.COUNTS),
                 FORWARD("capture.forward"), SUPPORT("capture.support"), PRICE("capture.provisional_price");
                 final String id;
                 Source(String id) { this.id = id; }
@@ -1132,6 +1133,7 @@ public final class CapturedCatalog<K> {
             private void startFlow() {
                 if (terminal != null) terminal.close();
                 terminal = null;
+                finishQueue();
                 producersQueue = new AnytimeQueue(budget);
                 if (!forwardSampled && hasTransition && canProbeStartup() && !forwardTried)
                     Source.FORWARD.offer(producersQueue);
@@ -1142,6 +1144,12 @@ public final class CapturedCatalog<K> {
                     Source.BALANCE.offer(producersQueue);
                 Source.COUNTS.offer(producersQueue);
                 stage = Stage.STOCK;
+            }
+
+            private void finishQueue() {
+                if (producersQueue != null) producersQueue.finish();
+                producersQueue = null;
+                source = supportTicket = null;
             }
 
             private boolean from(Source kind) {
@@ -1186,7 +1194,7 @@ public final class CapturedCatalog<K> {
             private GraphPlan<K> stockStep(PlanningScheduler.Slice slice) {
                 source = producersQueue.select();
                 if (source == null) {
-                    producersQueue = null;
+                    finishQueue();
                     if (supplying) unknown();
                     else if (canSupply() && budget.algorithmEnabled(Source.COUNTS.id)) startSupply();
                     else openAlternatives(false);
@@ -1296,6 +1304,7 @@ public final class CapturedCatalog<K> {
             // Neither owns the rest of the budget or disproves the other.
             private void openAlternatives(boolean credit) {
                 supplying = true;
+                finishQueue();
                 producersQueue = new AnytimeQueue(budget);
                 alternativesOpened = true;
                 var forward = graphMode == GraphMode.FULL && !forwardTried && !inventoryProof && stockUnresolved ?
@@ -1547,11 +1556,10 @@ public final class CapturedCatalog<K> {
                 loans = bill;
                 trial = new CapturedBindingTrial<>(budget);
                 if (budget.tracingAlgorithms()) {
-                    String producer = exchanges != null ? EXCHANGES : terminal != null ? TERMINAL :
-                            source == null ? Source.COUNTS.id : ((Source) source.key()).id;
-                    if (counts != null && counts.hasPhysicalOrder() && (source == null || from(Source.COUNTS)))
-                        producer = CapturedFlowAllocation.STOCK_FRONTIER;
-                    budget.attribute(trial, producer);
+                    if (counts != null && (source == null || from(Source.COUNTS)) && exchanges == null && terminal == null)
+                        counts.transferSource(trial, source);
+                    else if (source != null) budget.attribute(trial, source);
+                    else budget.attribute(trial, exchanges != null ? EXCHANGES : terminal != null ? TERMINAL : Source.COUNTS.id);
                 }
                 if (from(Source.DEMAND) || (source == null || from(Source.COUNTS)) && counts != null && counts.hasPhysicalOrder() ||
                         terminal != null) trial.retainOrder();
@@ -2060,6 +2068,7 @@ public final class CapturedCatalog<K> {
             }
 
             @Override public void close() {
+                finishQueue();
                 if (terminal != null) terminal.close();
                 if (witness != null) witness.close();
                 releaseDemand();

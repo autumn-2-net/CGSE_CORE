@@ -77,10 +77,10 @@ final class GraphStockViewWork<K> implements AutoCloseable {
     String serviceId() { return variant.id; }
 
     private boolean multipleSources;
-    private int rounds;
+    private long rounds;
     private final PlanningBudget.Meter service = new PlanningBudget.Meter();
-    private long completedWork, roundCost;
-    private int missingKeys = -1, stalledRounds;
+    private long completedWork, roundCost, stalledRounds;
+    private int missingKeys = -1;
     private boolean unresolvedRound;
     private boolean initialized, done, closed, validationRejected, triedTargetSeedConsumption;
     private GraphSupportNeighborhood<K> neighborhood;
@@ -247,15 +247,14 @@ final class GraphStockViewWork<K> implements AutoCloseable {
             solving.close();
             solving = null;
             releaseRoute();
-            long spent = Math.max(1, usedWork() - completedWork);
             completedWork = usedWork();
-            roundCost = roundCost == 0 ? spent : (3 * roundCost + spent) / 4;
+            roundCost = Math.max(1, completedWork / Math.max(1, rounds));
             unresolvedRound = candidate.result() == GraphPlan.Result.UNKNOWN;
             if (unresolvedRound) {
                 // Keep the last measured deficit for the next round's trend,
                 // but do not score this inconclusive graph as if that old
                 // preview still applied. Fair turns can continue its search.
-                stalledRounds = Math.min(8, stalledRounds + 1);
+                stalledRounds++;
             } else {
                 int missing = candidate.missingExact().size();
                 stalledRounds = missingKeys >= 0 && missing >= missingKeys ? stalledRounds + 1 : 0;
@@ -581,8 +580,10 @@ final class GraphStockViewWork<K> implements AutoCloseable {
 
     double estimatedRepairCost() {
         if (unresolvedRound || missingKeys < 0 || roundCost == 0) return Double.POSITIVE_INFINITY;
-        long outstanding = Math.max(32_768, Math.max(roundCost, usedWork() - completedWork));
-        return outstanding * (1.0 + missingKeys) * (1.0 + Math.min(8, stalledRounds));
+        // Only compare reconstructible views on a real memory shortfall.
+        // Use the measured mean round cost or the more expensive open round.
+        long outstanding = Math.max(roundCost, usedWork() - completedWork);
+        return outstanding * (1.0 + missingKeys) * (1.0 + stalledRounds);
     }
 
     private static final class Stopped extends RuntimeException {

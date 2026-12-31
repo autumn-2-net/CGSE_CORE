@@ -8,7 +8,8 @@ import java.util.*;
 
 /** Exact count propagation and compressed scheduling within one selected SCC. */
 final class RegionCounts<K> implements AutoCloseable {
-    private final PlanningBudget.Charges charges = new PlanningBudget.Charges();
+    private static final String TURNOVER = "graph.region.turnover";
+    private final PlanningBudget.Meter service = new PlanningBudget.Meter();
 
     private final List<GraphRecipe<K>> recipes;
     private final Map<K, BigInteger> demand, goals;
@@ -17,7 +18,6 @@ final class RegionCounts<K> implements AutoCloseable {
     private final Set<K> external;
     private final boolean preserve, raisedTarget;
     private final PlanningBudget budget;
-    private long work, stepStarted;
     private final Map<String, GraphRecipe<K>> byId = new LinkedHashMap<>();
     private final Map<K, Long> reserve = new LinkedHashMap<>();
     private RecipeCountModel<K> model;
@@ -49,7 +49,6 @@ final class RegionCounts<K> implements AutoCloseable {
 
     RegionCounts(List<GraphRecipe<K>> recipes, Map<K, BigInteger> demand, Map<K, Long> stock,
                  Set<K> external, K target, long amount, boolean force, boolean preserve, PlanningBudget budget) {
-        long before = budget.threadTicks();
         this.recipes = recipes;
         this.demand = new LinkedHashMap<>(demand);
         this.goals = new LinkedHashMap<>(this.demand);
@@ -64,20 +63,12 @@ final class RegionCounts<K> implements AutoCloseable {
         this.preserve = preserve;
         this.budget = budget;
         recipes.forEach(recipe -> byId.put(recipe.id(), recipe));
-        work = charges.add(budget, before);
     }
 
     boolean step() {
-        stepStarted = budget.threadTicks();
-        try {
+        try (var ignored = service.enter(budget)) {
             return advance();
-        } finally {
-            work += charges.add(budget, stepStarted);
         }
-    }
-
-    private long currentWork() {
-        return work + charges.pending(budget, stepStarted);
     }
 
     private boolean advance() {
@@ -138,8 +129,8 @@ final class RegionCounts<K> implements AutoCloseable {
                 if (sum.compareTo(row.upper()) > 0) {
                     alternatives = new CountLcg(model.constraints, counts, limits, budget);
                     proposals = new AnytimeQueue(budget);
-                    proposals.add(alternatives);
-                    proposals.add(CountFarkasProof.class);
+                    proposals.add(alternatives, "graph.region.integer");
+                    proposals.optional(CountFarkasProof.class, "graph.region.separator");
                     return false;
                 }
             }
@@ -205,6 +196,7 @@ final class RegionCounts<K> implements AutoCloseable {
                     }
                     turnover.close();
                     turnover = null;
+                    orders.finish();
                     orders = null;
                 } else {
                     if (scheduleComplete()) task.finish();
@@ -248,6 +240,7 @@ final class RegionCounts<K> implements AutoCloseable {
     }
 
     private void closeProposals() {
+        if (proposals != null) proposals.finish();
         if (separator != null) separator.close();
         if (alternatives != null) alternatives.close();
         separator = null;
@@ -261,7 +254,7 @@ final class RegionCounts<K> implements AutoCloseable {
     }
 
     private void tryTurnover() {
-        if (!preserve || refinements != 0 || raisedTarget || !topUp.isEmpty() || stock.isEmpty()
+        if (!budget.algorithmEnabled(TURNOVER) || !preserve || refinements != 0 || raisedTarget || !topUp.isEmpty() || stock.isEmpty()
                 || model.graphMode != GraphMode.FULL || recipes.size() <= 1) return;
         // The region supplied set contains external. Extra inputs are
         // unpriced upstream debits and cannot be scaled with this vector.
@@ -274,8 +267,8 @@ final class RegionCounts<K> implements AutoCloseable {
         if (budget.tryReserveSpare(bytes)) {
             turnover = new Turnover(bytes);
             orders = new AnytimeQueue(budget);
-            orders.add(turnover);
-            orders.add(this);
+            orders.add(turnover, TURNOVER);
+            orders.add(this, "graph.region.schedule");
         }
     }
 
@@ -406,7 +399,7 @@ final class RegionCounts<K> implements AutoCloseable {
 
     private boolean finish(String detail) {
         complete = true;
-        budget.note("region_counts", detail + "; recipes=" + recipes.size() + "; work=" + currentWork());
+        budget.note("region_counts", detail + "; recipes=" + recipes.size() + "; work=" + service.work());
         close();
         return true;
     }
@@ -428,6 +421,8 @@ final class RegionCounts<K> implements AutoCloseable {
 
     @Override
     public void close() {
+        if (orders != null) orders.finish();
+        orders = null;
         if (building != null) building.close();
         if (computation != null) computation.close();
         computation = null;

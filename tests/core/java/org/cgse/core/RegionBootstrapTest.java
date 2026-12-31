@@ -31,6 +31,9 @@ public final class RegionBootstrapTest {
         prefix.add("start", "raw", Map.of("tool", 1L), false);
         prefix.seeds.put("tool", 1L);
         prefix.exercise(Map.of(), Map.of("raw", 1L), 1);
+        // Reordering the existing word cannot add the missing raw -> tool source.
+        prefix.run(Map.of(), Map.of("raw", 1L), 1, 8L << 20, -1, Set.of("graph.region.reorder"));
+        prefix.run(Map.of(), null, 1, 8L << 20, -1, Set.of("graph.region.prefix"));
 
         int n = 18;
         var ring = new RegionBootstrapTest();
@@ -128,9 +131,15 @@ public final class RegionBootstrapTest {
     }
 
     private int run(Map<String, Long> held, Map<String, Long> expected, int count, long bytes, int cancel) {
+        return run(held, expected, count, bytes, cancel, Set.of());
+    }
+
+    private int run(Map<String, Long> held, Map<String, Long> expected, int count, long bytes, int cancel,
+                    Set<String> disabled) {
         var original = new PlanStep.Sequence(steps);
         var fallback = new RegionSelection.Choice<>(original, SequenceSummary.of(original, bindings), BigInteger.ONE, seeds);
-        var budget = new PlanningBudget(0, 100_000, bytes, () -> false, System::nanoTime);
+        var budget = new PlanningBudget(0, 100_000, bytes, () -> false, System::nanoTime).disableAlgorithms(disabled);
+        budget.enableAlgorithmMetrics();
         int calls = 0;
         try (var startup = new RegionBootstrap<>(bindings, outputs, fallback, held, Set.of(), budget)) {
             try {
@@ -158,6 +167,11 @@ public final class RegionBootstrapTest {
                 throw new AssertionError("Wrong reserves " + choice.seeds());
         } finally {
             if (budget.reservedBytes() != 0) throw new AssertionError("Startup workspace leaked");
+            var report = budget.algorithmMetrics();
+            if (!report.instances().equals(budget.algorithmMetrics().instances()))
+                throw new AssertionError("Retired startup still queues work");
+            for (var id : disabled) if (report.algorithms().containsKey(id))
+                throw new AssertionError("Disabled bootstrap algorithm was scheduled");
         }
         return calls;
     }

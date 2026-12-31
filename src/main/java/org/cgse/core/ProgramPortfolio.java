@@ -325,7 +325,7 @@ final class ProgramPortfolio<K> implements AutoCloseable {
                 outcomes.latest().originalInfeasible() ? plan.result() : GraphPlan.Result.INCOMPLETE_MODEL;
         plan = plan.reportedInDomain(status, budget.nodes(), System.nanoTime() - started);
         plan = decorate(plan, parent);
-        budget.attribute(plan, trial.move.id);
+        budget.attribute(plan, trial.ticket);
         outcomes.selectArchive(plan, compiler.mode() == GraphMode.FULL);
         best = plan;
         retained += trial.memory;
@@ -336,7 +336,7 @@ final class ProgramPortfolio<K> implements AutoCloseable {
 
     @Override public void close() {
         retireTrials();
-        primary.finish();
+        queue.finish();
         budget.release(retained);
         retained = 0;
     }
