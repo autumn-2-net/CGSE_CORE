@@ -195,17 +195,15 @@ final class PlanChannel<K> implements PlanningSnapshot.Source<K> {
         if (blocked && next != null && next.feasible() && next.amount() == old.requestedAmount())
             throw new Conflict();
         if (adopted) author = source;
-        if (tracing != null && next != null && previous != next) {
-            var budget = tracing.get();
-            if (budget != null) {
-                String origin = budget.sourceOf(adopted ? candidate : previous);
-                if (origin == null && PlanRetention.sameWitness(previous, next)) origin = budget.sourceOf(previous);
-                if (origin == null) origin = budget.currentAlgorithmName();
-                budget.attribute(next, origin);
-            }
+        var budget = tracing == null ? null : tracing.get();
+        if (budget != null && next != null && previous != next) {
+            budget.inherit(next, adopted ? candidate : previous);
+            if (budget.sourceOf(next) == null && PlanRetention.sameWitness(previous, next)) budget.inherit(next, previous);
+            if (budget.sourceOf(next) == null) budget.attribute(next, budget.currentAlgorithmName());
         }
         head = new PlanningSnapshot<>(old.revision() + 1, old.requestedAmount(), next, blocked, receipt, shortage);
         if (parent != null) relay();
+        else if (budget != null) budget.publication(head, previous, !old.originalInfeasible() && blocked);
     }
 
     GraphPlan<K> retain(GraphPlan<K> terminal) {

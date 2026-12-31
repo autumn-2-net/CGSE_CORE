@@ -93,14 +93,11 @@ public final class PlanningBudget {
     }
 
     void inherit(Object to, Object from) {
-        if (algorithmTrace != null) attribute(to, sourceOf(from));
+        if (algorithmTrace != null) algorithmTrace.inherit(to, from);
     }
 
     String sourceOf(Object candidate) {
-        if (algorithmTrace == null) return null;
-        var source = algorithmTrace.source(candidate);
-        return source == null && candidate instanceof GraphPlan<?> plan
-                ? algorithmTrace.source(plan.steps()) : source;
+        return algorithmTrace == null ? null : algorithmTrace.source(candidate);
     }
 
     AlgorithmTrace.Scope algorithm(String id) {
@@ -112,6 +109,19 @@ public final class PlanningBudget {
     }
 
     private volatile AlgorithmTrace algorithmTrace;
+
+    AlgorithmTrace traceAlgorithms() { return algorithmTrace; }
+
+    private void memoryChange(long delta, long request) {
+        if (algorithmTrace == null) return;
+        var scope = currentAlgorithm();
+        if (scope != null) scope.memory(delta, request);
+    }
+
+    void publication(PlanningSnapshot<?> snapshot, GraphPlan<?> before, boolean proof) {
+        if (workerWork().projections != 0) return;
+        if (algorithmTrace != null) algorithmTrace.publication(snapshot, before, proof);
+    }
     private java.util.function.BiPredicate<Object, Object> compatibleUnits =
             (left, right) -> left instanceof String && right instanceof String;
     private volatile boolean attemptStopped, retiring;
@@ -1118,7 +1128,9 @@ public final class PlanningBudget {
                 workspaces.release(worker, bytes);
                 return LimitSite.GLOBAL_MEMORY;
             }
-            peakBytes.accumulateAndGet(reservedBytes.addAndGet(bytes), Math::max);
+            long request = reservedBytes.addAndGet(bytes);
+            peakBytes.accumulateAndGet(request, Math::max);
+            memoryChange(bytes, request);
             return null;
         }
         long previous;
@@ -1131,6 +1143,7 @@ public final class PlanningBudget {
             return LimitSite.GLOBAL_MEMORY;
         }
         peakBytes.accumulateAndGet(previous + bytes, Math::max);
+        memoryChange(bytes, previous + bytes);
         return null;
     }
 
@@ -1143,6 +1156,7 @@ public final class PlanningBudget {
         } while (!reservedBytes.compareAndSet(previous, previous - bytes));
         if (memoryAccount != null) memoryAccount.release(bytes);
         if (workspaces != null) workspaces.release(PlanningScheduler.workerIndex(), bytes);
+        memoryChange(-bytes, previous - bytes);
     }
 
     /** Attach before publishing this budget to snapshot or worker threads. */
@@ -1165,6 +1179,7 @@ public final class PlanningBudget {
 
     /** Called after all request workers and temporary workspaces have been disposed. */
     public void closeMemory() {
+        if (algorithmTrace != null) algorithmTrace.seal();
         if (ownsMemoryAccount) memoryAccount.close();
     }
 
@@ -1317,6 +1332,14 @@ public final class PlanningBudget {
 
     public synchronized void enableAlgorithmMetrics() {
         if (algorithmTrace == null) algorithmTrace = new AlgorithmTrace(this);
+        measuring = true;
+    }
+
+    /** Inspect a live order or the final account. Never calls into a search cursor. */
+    public AlgorithmMetrics algorithmMetrics() {
+        var trace = algorithmTrace;
+        return trace == null ? AlgorithmMetrics.empty(nodes.get(), compilationNodes.get())
+                : trace.snapshot(nodes.get(), compilationNodes.get());
     }
 
     /** Exclusive costs since metrics were enabled; outcomes remain available through candidates(). */
@@ -1467,6 +1490,7 @@ public final class PlanningBudget {
         private final Thread owner = Thread.currentThread();
         private final WorkerWork worker;
         private final PlanningMemory.Account account;
+        private final AlgorithmTrace.Scope observation;
 
         private WorkScope(WorkerWork worker, Phase initial, PlanningMemory.Account account) {
             this.worker = worker;
@@ -1475,6 +1499,7 @@ public final class PlanningBudget {
             last = beginning = worker == null ? 0 : System.nanoTime();
             cpu = worker == null ? -1 : cpuNow();
             if (account != null) account.enter();
+            observation = algorithm("runtime.worker");
         }
 
         private void flush() {
@@ -1491,6 +1516,7 @@ public final class PlanningBudget {
             if (owner != Thread.currentThread()) throw new IllegalStateException("Foreign timing scope");
             closed = true;
             try {
+                if (observation != null) observation.close();
                 if (worker != null) {
                     worker.scope = null;
                     activeWorkers.decrementAndGet();

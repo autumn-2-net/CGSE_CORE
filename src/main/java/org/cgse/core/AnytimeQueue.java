@@ -82,6 +82,15 @@ final class AnytimeQueue {
     }
 
     synchronized Ticket select() {
+        var trace = budget.traceAlgorithms();
+        if (trace == null) return lease();
+        long start = System.nanoTime();
+        Ticket next = lease();
+        trace.selection(start);
+        return next;
+    }
+
+    private Ticket lease() {
         Ticket best = null;
         long lanes = 0;
         double other = Double.POSITIVE_INFINITY;
@@ -112,7 +121,7 @@ final class AnytimeQueue {
 
     final class Ticket {
         private final Object key;
-        private final String algorithm;
+        private final AlgorithmTrace.Probe probe;
         private final boolean sized;
         private double service = floor, correction, pendingCap;
         // Outstanding service held back by the local minimum. Equivalent
@@ -130,7 +139,8 @@ final class AnytimeQueue {
 
         private Ticket(Object key, String algorithm, boolean sized) {
             this.key = key;
-            this.algorithm = algorithm;
+            var trace = budget.traceAlgorithms();
+            probe = algorithm == null || trace == null ? null : trace.register(algorithm);
             this.sized = sized;
         }
 
@@ -154,6 +164,7 @@ final class AnytimeQueue {
         // change) would give a family extra service. Compensate additions
         // so short visits still advance a long-lived cursor.
         private void credit(double ticks) {
+            if (probe != null) probe.service(ticks);
             double delta = ticks - correction;
             double next = service + delta;
             correction = (next - service) - delta;
@@ -251,6 +262,7 @@ final class AnytimeQueue {
                     correction = deferred = pendingCap = 0;
                 }
                 ready = value && !done;
+                if (probe != null) probe.pending(!active && !done, ready);
             }
         }
 
@@ -260,6 +272,7 @@ final class AnytimeQueue {
                 done = true;
                 ready = false;
                 tasks.remove(this);
+                if (probe != null) probe.pending(false, false);
             }
         }
 
@@ -274,6 +287,7 @@ final class AnytimeQueue {
             synchronized (AnytimeQueue.this) {
                 if (active || !leased || done) throw new IllegalStateException("No continuation lease");
                 active = true;
+                if (probe != null) probe.pending(false, false);
             }
             return new Turn(this, quantum, null);
         }
@@ -327,7 +341,12 @@ final class AnytimeQueue {
                 // Only an independent rival can shorten a nested grant.
                 this.quantum = remote == null && (!ticket.hasPeer || variants) ? left : Math.min(quantum, left);
             }
-            observation = ticket.algorithm == null ? null : budget.algorithm(ticket.algorithm);
+            var probe = ticket.probe;
+            // A donated unit can cross unnamed wrappers. Charge the closest
+            // labelled owner, without creating a second local lease.
+            if (probe == null && remote != null && budget.tracingAlgorithms())
+                for (Route r = remote.parent; probe == null && r != null; r = r.parent) probe = r.ticket.probe;
+            observation = probe == null ? null : budget.traceAlgorithms().enter(probe);
         }
 
         private long remaining(long now, long limit) {
@@ -452,6 +471,7 @@ final class AnytimeQueue {
                 if (!variants || service > 0 || used == 0) ticket.order = sequence++;
                 ticket.progress = progress && used > 0;
                 ticket.active = ticket.leased = false;
+                if (ticket.probe != null) ticket.probe.pending(!ticket.done, ticket.ready);
             }
         }
     }

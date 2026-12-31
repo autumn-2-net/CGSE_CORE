@@ -3,11 +3,20 @@
 
 package org.cgse.core;
 
+import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
 
 /** Provenance follows each instance, even when two algorithms agree. */
 public final class AlgorithmTraceTest {
-    public static void main(String[] arguments) {
+    public static void main(String[] arguments) throws Exception {
+        divisions();
+        provenance();
+        publication();
+    }
+
+    private static void provenance() {
         var budget = new PlanningBudget(0, 1000, () -> false).disableAlgorithms(Set.of("disabled"));
         if (budget.algorithmEnabled("disabled") || !budget.algorithmEnabled("active")) throw new AssertionError();
         if (budget.algorithm("active") != null) throw new AssertionError("tracing must be opt-in");
@@ -30,5 +39,98 @@ public final class AlgorithmTraceTest {
         budget.inherit(copy, two);
         if (!"inner".equals(budget.sourceOf(copy)) || !"outer".equals(budget.sourceOf(one))
                 || budget.currentAlgorithmName() != null) throw new AssertionError("wrong candidate owner");
+        var metrics = budget.algorithmMetrics();
+        if (metrics.instances().size() != 2 || metrics.algorithms().get("inner").events()
+                .get(AlgorithmEvent.CANDIDATE) != 1) throw new AssertionError(metrics);
+    }
+
+    private static void divisions() throws Exception {
+        var b = new PlanningBudget(0, 10, () -> false);
+        b.enableAlgorithmMetrics();
+        var q = new AnytimeQueue(b);
+        var first = q.add("a", "tree");
+        var second = q.add("b", "tree");
+        second.ready(false);
+        final AnytimeQueue.Route route;
+        final long scale = AlgorithmMetrics.TICKS_PER_WORK;
+        int fraction;
+        try (var timing = b.work(PlanningBudget.Phase.SOLVE); var turn = q.select().begin()) {
+            b.charge(2);
+            b.reserve(100);
+            try (var child = b.algorithm("propagate")) {
+                b.reserve(40);
+                b.release(40);
+                fraction = b.compilationScan();
+                b.charge(3);
+                b.algorithmEvent(AlgorithmEvent.CONSTRAINT);
+                b.relay();
+            }
+            b.refillVisit();
+            if (!b.tryCacheCharge(2)) throw new AssertionError("auxiliary work");
+            route = b.route();
+            b.release(100);
+            b.charge(1);
+        }
+        first.finish();
+        second.ready(true);
+        var future = new FutureTask<Void>(() -> {
+            try (var timing = b.work(PlanningBudget.Phase.SOLVE); var turn = q.select().begin()) {
+                b.compilationCheck();
+                // The remote work is nested in another instance of the
+                // same strategy, after the first local ticket retired.
+                try (var donated = route.enter(2 * scale)) {
+                    b.charge(2);
+                    b.algorithmEvent(AlgorithmEvent.CONFLICT);
+                }
+                b.check();
+            }
+            return null;
+        });
+        new Thread(future).start();
+        future.get(10, TimeUnit.SECONDS);
+        try (var turn = q.select().begin()) {
+            b.charge(2);
+            throw new AssertionError("missing budget refusal");
+        } catch (PlanningBudget.Exhausted ex) {
+            if (ex.limit() != PlanningBudget.Limit.SEARCH_LIMIT) throw ex;
+        }
+        second.finish();
+        q.add("unused", "dependency").ready(false);
+        b.closeMemory();
+        var result = b.algorithmMetrics();
+        if (!result.equals(b.algorithmMetrics())) throw new AssertionError("Wait advanced after retirement");
+        var tree = result.algorithms().get("tree");
+        var child = result.algorithms().get("propagate");
+        var tickets = result.instances().stream().filter(row -> row.algorithm().equals("tree")).toList();
+        if (result.unassignedSearchTicks() != 0 || result.unassignedCompilationTicks() != 0 ||
+                result.searchTicks() != 11 * scale || result.compilationTicks() != scale + fraction ||
+                tree.searchTicks() != 8 * scale || tree.compilationTicks() != scale ||
+                child.searchTicks() != 3 * scale || child.compilationTicks() != fraction ||
+                child.relayTicks() != scale || tree.auxiliaryTicks() != 3 * scale ||
+                tree.peakVisitBytes() != 100 || child.peakVisitBytes() != 40 || child.peakRequestBytes() != 140 ||
+                tree.queuedNanos() < 0 || tree.waitingNanos() <= 0 || tree.serviceTicks() <= 0 ||
+                result.selections() != 3 || tickets.size() != 2 || tickets.get(0).id() == tickets.get(1).id() ||
+                tickets.get(0).usage().searchTicks() != 5 * scale ||
+                tickets.get(0).usage().events().get(AlgorithmEvent.CONFLICT) != 1 ||
+                tickets.get(1).usage().searchTicks() != 3 * scale ||
+                b.reservedBytes() != 0) throw new AssertionError(result);
+    }
+
+    private static void publication() {
+        var budget = AnytimeCaptureChecks.budget(100_000);
+        budget.enableAlgorithmMetrics();
+        var catalog = new CapturedCatalog<>(AnytimeCaptureChecks.chain(false));
+        try (var outer = budget.algorithm("case");
+             var work = catalog.begin("G", 1, Map.of("raw", 1L, "spare", 1L), false, true, budget)) {
+            while (!work.step()) {}
+            if (!work.result().plan().feasible()) throw new AssertionError();
+        }
+        var stats = budget.algorithmMetrics();
+        if (stats.changes().isEmpty() || stats.unassignedSearchTicks() != 0 || stats.unassignedCompilationTicks() != 0)
+            throw new AssertionError(stats);
+        var delivery = stats.changes().get(stats.changes().size() - 1);
+        if (!delivery.deliverable() || stats.instances().stream().noneMatch(row ->
+                row.id() == delivery.instance() && delivery.algorithm().equals(row.algorithm()) &&
+                        row.usage().firstVerifiedNanos() >= 0)) throw new AssertionError(stats.changes());
     }
 }
