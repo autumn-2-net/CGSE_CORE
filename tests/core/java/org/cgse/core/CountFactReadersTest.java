@@ -19,7 +19,54 @@ public final class CountFactReadersTest {
             for (boolean late : List.of(false, true)) stronger(late, save);
         }
         for (boolean evict : List.of(false, true)) atLimit(evict);
+        for (boolean grow : List.of(false, true)) refusedReceipt(grow);
         System.out.println("Shared fact proofs, scoped revisions, archive replacement and cache retirement passed");
+    }
+
+    private static void refusedReceipt(boolean grow) {
+        var b = budget(false);
+        var journal = new CountProof.Journal(8L << 10);
+        var pool = new CountFactCursor.Receipts();
+        try (var models = model(b, valueOf(3))) {
+            var view = models.original();
+            var writer = new CountFactCursor();
+            writer.bind(pool, view, models, false);
+            writer.recordedAt(journal, 1);
+            if (grow) {
+                writer.share(b, journal, pool, 1);
+                writer.advance();
+                writer.recordedAt(journal, 2);
+            }
+            long held = b.availableBytes();
+            b.reserve(held);
+            try {
+                long before = b.serviceTicks();
+                writer.share(b, journal, pool, 1 << 16);
+                long spent = b.serviceTicks() - before;
+                // The lookup happened. No new table or copy existed.
+                if (spent != PlanningBudget.Operation.SCAN.ticks || b.availableBytes() != 0)
+                    throw new AssertionError("charged refused receipt table " + spent + " grow=" + grow);
+                if (grow) {
+                    var first = new CountFactCursor();
+                    first.bind(pool, view, new Object(), false);
+                    if (!first.recorded(b, journal, pool, 1)) throw new AssertionError("lost old slot");
+                }
+            } finally {
+                b.release(held);
+            }
+            long before = b.serviceTicks();
+            long work = b.threadTicks();
+            writer.share(b, journal, pool, 1 << 16);
+            if (b.serviceTicks() - before <= PlanningBudget.Operation.SCAN.ticks ||
+                    b.threadTicks() != work || b.cachePreparationWork() != 0)
+                throw new AssertionError("successful receipt transfer used the wrong account");
+            var reader = new CountFactCursor(writer.next);
+            reader.bind(pool, view, new Object(), false);
+            if (!reader.recorded(b, journal, pool, grow ? 2 : 1)) throw new AssertionError("lost retry");
+        } finally {
+            pool.clear(b);
+        }
+        if (b.reservedBytes() != 0) throw new AssertionError("receipt table leaked");
     }
 
     private static void atLimit(boolean evict) {

@@ -98,7 +98,6 @@ class CountFactCursor {
             if (recorded == null || slot >= recorded.length) {
                 int size = recorded == null ? length : Math.max(length, recorded.length * 2);
                 long bytes = 32L + 8L * size + (recorded == null ? 128 : 0);
-                budget.cacheScans(size);
                 if (!budget.tryReserveSpare(bytes)) return;
                 memory += bytes;
                 if (targets == null) targets = new IdentityHashMap<>(1);
@@ -110,6 +109,9 @@ class CountFactCursor {
                 } else recorded = new long[size];
                 targets.put(target, recorded);
                 journal = owner;
+                // Reservation already checked for cancellation. Account the
+                // actual transfer only after the table has been installed.
+                budget.recordCacheScans(size);
             }
             recorded[slot] = revision;
         }
