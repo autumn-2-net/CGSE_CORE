@@ -14,16 +14,79 @@ import java.util.function.Supplier;
 /** The active producer may differ from the ticket receiving the virtual service. */
 public final class AlgorithmForkTraceTest {
     public static void main(String[] args) throws Exception {
-        for (String mode : args.length == 0 ? new String[]{"same", "direct", "nested", "ticket", "edges"} : args)
+        for (String mode : args.length == 0 ? new String[]{"same", "direct", "nested", "ticket", "edges",
+                "parked", "detached"} : args)
             switch (mode) {
                 case "same" -> same();
                 case "edges" -> edges();
+                case "parked", "detached" -> waits(mode.equals("parked"));
                 case "direct", "nested", "ticket" -> {
                     fork(mode, false);
                     fork(mode, true);
                 }
                 default -> throw new IllegalArgumentException(mode);
             }
+    }
+
+    private static void pending(PlanningBudget b, String name, boolean waiting) {
+        var before = b.algorithmMetrics().algorithms().get(name);
+        var after = b.algorithmMetrics().algorithms().get(name);
+        long ready = after.queuedNanos() - before.queuedNanos();
+        long blocked = after.waitingNanos() - before.waitingNanos();
+        if (waiting ? ready != 0 || blocked <= 0 : ready <= 0 || blocked != 0)
+            throw new AssertionError(name + " waiting=" + waiting + " queued=" + ready + " blocked=" + blocked);
+    }
+
+    private static void waits(boolean park) throws Exception {
+        var b = new PlanningBudget(0, 16, () -> false);
+        b.enableAlgorithmMetrics();
+        var parent = new AnytimeQueue(b);
+        var child = new AnytimeQueue(b);
+        parent.add(1, "group");
+        child.add(2, "nested");
+        var job = new PlanningScheduler.Work<Boolean>() {
+            CompletableFuture<Void> drain;
+            @Override public boolean advance(PlanningScheduler.Slice slice) {
+                if (drain != null) {
+                    drain.join();
+                    pending(b, "group", false);
+                    pending(b, "nested", false);
+                    return true;
+                }
+                try (var outer = parent.select().begin()) {
+                    CompletableFuture<?> first;
+                    try (var inner = child.select().begin()) {
+                        first = slice.fork(List.of(() -> {
+                            pending(b, "group", park);
+                            pending(b, "nested", park);
+                            b.check();
+                            return true;
+                        }));
+                    }
+                    var second = slice.fork(List.of(() -> {
+                        // Only the enclosing ticket still awaits a supplier.
+                        pending(b, "group", park);
+                        pending(b, "nested", false);
+                        b.check();
+                        return true;
+                    }));
+                    drain = CompletableFuture.allOf(first, second);
+                }
+                pending(b, "group", false);
+                pending(b, "nested", false);
+                return false;
+            }
+            @Override public CompletableFuture<?> waitingFor() { return park ? drain : null; }
+            @Override public Boolean result() { return true; }
+            @Override public void close() { child.finish(); parent.finish(); }
+        };
+        // FIFO order places both suppliers after the coordinator exits,
+        // before its next visit. Neither supplier waits on its own pool.
+        try (var scheduler = new PlanningScheduler(1, 2, 16, Long.MAX_VALUE)) {
+            scheduler.submit(job, b).get(5, TimeUnit.SECONDS);
+        }
+        if (b.searchWork() != 2 || !b.algorithmMetrics().equals(b.algorithmMetrics()))
+            throw new AssertionError("Unstable donated service");
     }
 
     private static void same() {

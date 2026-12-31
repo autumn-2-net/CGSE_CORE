@@ -196,6 +196,7 @@ final class AlgorithmTrace {
         private final Totals totals = new Totals();
         private long since;
         private boolean runnable, pending;
+        private int dependencies;
 
         Probe(String name, long id) {
             this.name = name;
@@ -207,8 +208,17 @@ final class AlgorithmTrace {
             if (!pending) return;
             // A concurrent snapshot may have sampled time just before a transition.
             long delta = Math.max(0, now - since);
-            if (runnable) dest.queued += delta;
+            if (runnable && dependencies == 0) dest.queued += delta;
             else dest.waiting += delta;
+        }
+
+        // A ticket can appear on several overlapping donation routes.
+        // Its coordinator cannot issue a ready visit while parked on them.
+        synchronized void dependency(boolean parked) {
+            long now = System.nanoTime();
+            interval(now, totals);
+            since = now;
+            dependencies += parked ? 1 : -1;
         }
 
         synchronized void pending(boolean value, boolean ready) {

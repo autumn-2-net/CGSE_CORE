@@ -22,6 +22,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BiConsumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
@@ -402,7 +403,7 @@ public final class PlanningScheduler implements AutoCloseable {
             // The public projection may be cancelled before the suppliers
             // exit. Conversely, close() must observe a settled projection
             // before releasing its own search buffers and global account.
-            owner.track(result, drained);
+            owner.track(result, drained, algorithms == null ? null : route);
             for (int i = 0; i < size; i++) {
                 var child = children.get(i);
                 try {
@@ -528,7 +529,8 @@ public final class PlanningScheduler implements AutoCloseable {
         private final CompletableFuture<T> future = new CompletableFuture<>();
         private final AtomicBoolean queued = new AtomicBoolean();
         private CompletableFuture<Void> draining;
-        private IdentityHashMap<CompletableFuture<?>, CompletableFuture<Void>> waves;
+        private IdentityHashMap<CompletableFuture<?>, Wave> waves;
+        private boolean parked, traceRoutes;
         // Until the cancellation listener is installed a concurrent close
         // may complete the ticket, but cannot yet withdraw the registration.
         private volatile boolean bound;
@@ -574,6 +576,7 @@ public final class PlanningScheduler implements AutoCloseable {
         // during partition capture cannot refill the queue after withdrawal.
         private synchronized boolean schedule(QueuedTask task) {
             if (retiring || withdrawn()) return false;
+            if (task == this && parked) tracePark(false);
             executor.execute(task);
             return true;
         }
@@ -699,6 +702,7 @@ public final class PlanningScheduler implements AutoCloseable {
             var owner = new WeakReference<>(this);
             var state = new AtomicReference<>(WaitState.REGISTERING);
             try {
+                tracePark(true);
                 dependency.whenComplete((ignored, failure) -> {
                     if (state.getAndSet(WaitState.SIGNALLED) == WaitState.ARMED) {
                         var job = owner.get();
@@ -728,23 +732,62 @@ public final class PlanningScheduler implements AutoCloseable {
             draining = draining == null || draining.isDone() ? batch : CompletableFuture.allOf(draining, batch);
         }
 
+        // The fence entry also owns its removal callback. It carries no
+        // ticket reference when algorithm metrics are disabled.
+        private final class Wave implements BiConsumer<Void, Throwable> {
+            final CompletableFuture<?> result;
+            final CompletableFuture<Void> settled;
+            final AnytimeQueue.Route trace;
+
+            Wave(CompletableFuture<?> result, CompletableFuture<Void> settled, AnytimeQueue.Route trace) {
+                this.result = result;
+                this.settled = settled;
+                this.trace = trace;
+            }
+
+            void dependency(boolean parked) {
+                for (var at = trace; at != null; at = at.parent()) {
+                    var probe = at.ticket().probe();
+                    if (probe != null) probe.dependency(parked);
+                }
+            }
+
+            @Override public void accept(Void ignored, Throwable failure) {
+                synchronized (Job.this) {
+                    waves.remove(result);
+                    if (parked) dependency(false);
+                }
+            }
+        }
+
+        // A fork can be detached while its coordinator remains runnable.
+        // Only a real park changes attribution. Never change eligibility
+        // or scheduler service to account for a dependency.
+        private synchronized void tracePark(boolean value) {
+            if (parked == value) return;
+            parked = value;
+            if (traceRoutes) for (var wave : waves.values()) wave.dependency(value);
+        }
+
         // A caller can cancel or complete the returned projection. Keep its
         // own drain addressable until settled, independently of other waves
         // that might need these buffers returned before they can finish.
-        private synchronized void track(CompletableFuture<?> result, CompletableFuture<Void> drained) {
+        private synchronized void track(CompletableFuture<?> result, CompletableFuture<Void> drained,
+                                        AnytimeQueue.Route trace) {
             var settled = CompletableFuture.allOf(drained, result);
             track(settled);
             if (settled.isDone()) return;
             if (waves == null) waves = new IdentityHashMap<>(1);
-            waves.put(result, settled);
-            settled.whenComplete((ignored, failure) -> {
-                synchronized (this) { waves.remove(result); }
-            });
+            var wave = new Wave(result, settled, trace);
+            waves.put(result, wave);
+            if (trace != null) traceRoutes = true;
+            if (parked) wave.dependency(true);
+            settled.whenComplete(wave);
         }
 
         private synchronized CompletableFuture<?> releaseFence(CompletableFuture<?> result) {
-            var settled = waves == null ? null : waves.get(result);
-            return settled == null ? result : settled;
+            var wave = waves == null ? null : waves.get(result);
+            return wave == null ? result : wave.settled;
         }
 
         // Retirement can start before the owner observes its join. Only
@@ -792,6 +835,7 @@ public final class PlanningScheduler implements AutoCloseable {
                 // terminal failure. A concurrent withdraw can retire an
                 // unowned job but must not win over that failure.
                 retiring = true;
+                if (parked) tracePark(false);
                 queued.set(false);
                 pending = draining;
             }
