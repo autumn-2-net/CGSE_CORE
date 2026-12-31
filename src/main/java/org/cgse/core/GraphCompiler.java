@@ -618,28 +618,22 @@ public final class GraphCompiler<K> {
         return lookup("conservation_overlap", donor == null ? null : conservationBases.get(donor).kernel);
     }
 
-    void rememberConservationBasis(K target, Set<String> excluded, List<K> keys, List<BigInteger[]> basis, PlanningBudget budget) {
-        var key = new ConservationKey<>(target, excluded);
-        synchronized (this) {
-            var entry = conservationBases.get(key);
-            if (entry == null || !entry.repeated || entry.kernel != null || preparingConservation) return;
-            preparingConservation = true;
-            trimConservationBases();
-        }
-        // One optional preparation per compiler, with memory reserved against
-        // the cache cap. Other orders continue without waiting for a clone.
-        // Cancellation callbacks never run while holding the compiler monitor.
-        ConservationKernel<K> kernel = null;
-        try {
-            kernel = ConservationKernel.capture(keys, basis, budget);
-        } finally {
-            synchronized (this) {
-                preparingConservation = false;
-                var entry = conservationBases.get(key);
-                if (kernel != null && entry != null && entry.kernel == null) entry.kernel = kernel;
-                trimConservationBases();
-            }
-        }
+    synchronized ConservationKernel.Capture<K> retainBasis(K target, Set<String> excluded, List<K> keys,
+                                                               List<BigInteger[]> basis) {
+        var entry = conservationBases.get(new ConservationKey<>(target, excluded));
+        if (entry == null || !entry.repeated || entry.kernel != null || preparingConservation) return null;
+        var copy = new ConservationKernel.Capture<>(keys, basis, kernel -> finishBasis(entry, kernel));
+        preparingConservation = true;
+        trimConservationBases();
+        return copy;
+    }
+
+    private synchronized void finishBasis(ConservationEntry<K> entry, ConservationKernel<K> kernel) {
+        // An evicted entry may no longer be reachable. Never rehash an
+        // expired key or install a stale row in a replacement entry.
+        preparingConservation = false;
+        entry.kernel = kernel;
+        trimConservationBases();
     }
 
     private static long conservationBytes(ConservationKey<?> key, ConservationEntry<?> entry) {

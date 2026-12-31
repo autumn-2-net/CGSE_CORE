@@ -30,7 +30,8 @@ final class ConservationAnalysis<K> implements AutoCloseable {
     private BigInteger[][] matrix;
     private int[] positive, remap;
     private ConservationKernel<K> cached;
-    private enum Phase { INDEX, SUPPLY, MATCH, MATRIX, REDUCE, SIGNS, SUPPORT, COPY, VALIDATE, DONE }
+    private ConservationKernel.Capture<K> capture;
+    private enum Phase { INDEX, SUPPLY, MATCH, MATRIX, REDUCE, RETAIN, SIGNS, SUPPORT, COPY, VALIDATE, DONE }
     private Phase phase = Phase.INDEX;
     private ConservationElimination elimination;
     private BigInteger[] vector;
@@ -188,8 +189,19 @@ final class ConservationAnalysis<K> implements AutoCloseable {
             if (!elimination.step()) return false;
             basis = elimination.basis();
             if (basis == null) return finish(false);
-            budget.prepareCache("conservation_basis",
-                    () -> compiler.rememberConservationBasis(target, excluded, keys, basis, budget));
+            budget.prepareCache("conservation_basis", () -> {
+                budget.cacheScan();
+                capture = compiler.retainBasis(target, excluded, keys, basis);
+            });
+            if (capture == null) beginValidation();
+            else {
+                phase = Phase.RETAIN;
+                return false;
+            }
+        }
+        if (phase == Phase.RETAIN) {
+            if (!capture.step(budget)) return false;
+            capture = null;
             beginValidation();
         }
         if (phase == Phase.SIGNS || phase == Phase.SUPPORT) return indexRays();
@@ -484,6 +496,8 @@ final class ConservationAnalysis<K> implements AutoCloseable {
     @Override
     public void close() {
         releaseSources();
+        if (capture != null) capture.close();
+        capture = null;
         if (elimination != null) elimination.close();
         elimination = null;
         matrix = null;

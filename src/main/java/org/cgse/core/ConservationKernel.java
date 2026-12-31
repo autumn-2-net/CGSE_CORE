@@ -19,35 +19,80 @@ final class ConservationKernel<K> {
     // a positive deficit of at least one ray, also with external keys.
     private final boolean portable;
 
-    private ConservationKernel(List<K> keys, BigInteger[][] vectors, long bytes, boolean portable) {
-        this.keys = List.copyOf(keys);
-        this.vectors = vectors;
-        this.bytes = bytes;
-        this.portable = portable;
+    private ConservationKernel(Capture<K> capture) {
+        keys = capture.keys;
+        vectors = capture.vectors;
+        bytes = capture.bytes;
+        portable = capture.portable;
         weight = keys.size() * (1L + vectors.length);
     }
 
-    static <K> ConservationKernel<K> capture(List<K> keys, List<BigInteger[]> source, PlanningBudget budget) {
-        int n = keys.size();
-        // The compiler reserves a separate preparation workspace. Neither its
-        // memory nor these scans borrow from the current order's solver quota.
-        long bytes = 192L + 16L * n + 32L * source.size();
-        if (bytes > MAX_BYTES) return null;
-        for (var vector : source) {
-            if (vector.length != n) return null;
-            if (!budget.tryCacheScan(n)) return null;
-            for (var value : vector) bytes += 48L + 4L * ((value.bitLength() + 31L) / 32);
-            if (bytes > MAX_BYTES) return null;
+    /** One writer owns the compiler's bounded cache workspace. Only the
+     * finished copy crosses attempts, never the elimination or its ledger. */
+    static final class Capture<K> implements AutoCloseable {
+        private final List<K> order;
+        private final List<BigInteger[]> source;
+        private final java.util.function.Consumer<ConservationKernel<K>> publish;
+        private List<K> keys;
+        private BigInteger[][] vectors;
+        private long bytes;
+        private int row, column;
+        private boolean portable = true, done;
+
+        Capture(List<K> order, List<BigInteger[]> source, java.util.function.Consumer<ConservationKernel<K>> publish) {
+            this.order = order;
+            this.source = source;
+            this.publish = publish;
         }
-        var vectors = new BigInteger[source.size()][];
-        boolean portable = true;
-        for (int i = 0; i < source.size(); i++) {
-            if (!budget.tryCacheScan(n)) return null;
-            vectors[i] = source.get(i).clone();
-            for (var value : vectors[i]) portable &= value.signum() >= 0;
+
+        boolean step(PlanningBudget budget) {
+            if (done) return true;
+            int n = order.size();
+            if (keys == null) {
+                bytes = 192L + 16L * n + 32L * source.size();
+                if (bytes > MAX_BYTES || (long) n * source.size() > (MAX_BYTES - bytes) / 8) return finish(null);
+                bytes += 8L * n * source.size();
+                keys = new ArrayList<>(n);
+                vectors = new BigInteger[source.size()][];
+            }
+            while (keys.size() < n) {
+                if (!budget.tryCacheScan(1)) return finish(null);
+                keys.add(order.get(keys.size()));
+                if (budget.yieldRequested()) return false;
+            }
+            while (row < source.size()) {
+                var values = source.get(row);
+                if (values.length != n || n == 0) return finish(null);
+                if (column == 0) vectors[row] = new BigInteger[n];
+                while (column < n) {
+                    // Inspect and copy one immutable coefficient. The array
+                    // slot is already counted, standard constants are shared.
+                    if (!budget.tryCacheScan(2)) return finish(null);
+                    var value = values[column];
+                    if (value != BigInteger.ZERO && value != BigInteger.ONE && value != BigInteger.TWO &&
+                            value != BigInteger.TEN) {
+                        bytes += 56L + 4L * ((value.bitLength() + 31L) / 32);
+                        if (bytes > MAX_BYTES) return finish(null);
+                    }
+                    portable &= value.signum() >= 0;
+                    vectors[row][column++] = value;
+                    if (budget.yieldRequested()) return false;
+                }
+                column = 0;
+                row++;
+            }
+            return finish(new ConservationKernel<>(this));
         }
-        if (!budget.tryCacheScan(n)) return null;
-        return new ConservationKernel<>(keys, vectors, bytes, portable);
+
+        private boolean finish(ConservationKernel<K> kernel) {
+            done = true;
+            publish.accept(kernel);
+            return true;
+        }
+
+        @Override public void close() {
+            if (!done) finish(null);
+        }
     }
 
     int rows() { return vectors.length; }

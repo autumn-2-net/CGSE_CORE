@@ -16,6 +16,7 @@ public final class ConservationKernelTest {
         dimensionsAndReturns();
         reorderedBases();
         ownershipAndCaps();
+        yieldPreparation();
         limits();
         randomAndConcurrent();
         System.out.println("Conservation kernels: exact warm basis, cross-target probes/fallback, stock/seeds/external/producer scope, ownership, caps, interruptions and 512 oracle requests passed");
@@ -156,11 +157,54 @@ public final class ConservationKernelTest {
             }
     }
 
+    private static <K> ConservationKernel<K> freeze(List<K> keys, List<BigInteger[]> source, PlanningBudget budget) {
+        var result = new java.util.concurrent.atomic.AtomicReference<ConservationKernel<K>>();
+        try (var capture = new ConservationKernel.Capture<>(keys, source, result::set)) {
+            while (!capture.step(budget)) {}
+        }
+        return result.get();
+    }
+
+    private static void yieldPreparation() {
+        var keys = new ArrayList<String>();
+        for (int i = 0; i < 128; i++) keys.add("K" + i);
+        var rows = new ArrayList<BigInteger[]>();
+        for (int i = 0; i < keys.size(); i += 2) {
+            var v = new BigInteger[keys.size()];
+            Arrays.fill(v, BigInteger.ZERO);
+            v[i] = v[i + 1] = BigInteger.ONE;
+            rows.add(v);
+        }
+        var compiler = new GraphCompiler<String>(List.of());
+        compiler.conservationBasis("K0", Set.of());
+        compiler.conservationBasis("K0", Set.of());
+        for (boolean abort : List.of(true, false)) {
+            var b = new PlanningBudget(0, 1, 1, 8192, 1, () -> false, System::nanoTime);
+            b.check();
+            b.compilationCheck();
+            try (var copy = compiler.retainBasis("K0", Set.of(), keys, rows)) {
+                check(copy != null, "Leaked an interrupted lease");
+                while (true) {
+                    long before = b.serviceTicks();
+                    boolean done = CountFrontierChecks.visit(b, 1, () -> copy.step(b));
+                    check(b.serviceTicks() - before <= PlanningBudget.WORK_SCALE +
+                            PlanningBudget.Operation.SCAN.ticks, "Wide copy monopolized a turn");
+                    if (done || abort) break;
+                }
+            }
+            check(compiler.cacheMetrics().caches().get("conservation_preparation").entries() == 0,
+                    "Compiler retained a private writer");
+            check((compiler.conservationBasis("K0", Set.of()) != null) != abort, "Partial or missing sparse kernel");
+            check(b.searchWork() == 1 && b.compilationWork() == 1 && b.cachePreparationWork() > 0,
+                    "Copy used a solver account");
+        }
+    }
+
     private static void ownershipAndCaps() {
         var keys = new ArrayList<>(List.of("A", "B"));
         var vector = new BigInteger[]{BigInteger.ONE, BigInteger.TWO};
         var source = new ArrayList<BigInteger[]>(); source.add(vector);
-        var b = budget(); var kernel = ConservationKernel.capture(keys, source, b);
+        var b = budget(); var kernel = freeze(keys, source, b);
         check(kernel != null && b.reservedBytes() == 0, "Kernel preparation leaked");
         vector[0] = BigInteger.TEN; keys.clear(); source.clear();
         check(kernel.rows() == 1 && kernel.columns() == 2 && kernel.key(0).equals("A") &&
@@ -176,7 +220,10 @@ public final class ConservationKernelTest {
         var compiler = new GraphCompiler<String>(List.of());
         for (int i = 0; i < 32; i++) {
             compiler.conservationBasis("K" + i, Set.of()); compiler.conservationBasis("K" + i, Set.of());
-            compiler.rememberConservationBasis("K" + i, Set.of(), manyKeys, vectors, b);
+            try (var copy = compiler.retainBasis("K" + i, Set.of(), manyKeys, vectors)) {
+                check(copy != null, "Unexpected admission refusal");
+                while (!copy.step(b)) {}
+            }
             var stats = compiler.cacheMetrics().caches().get("conservation_basis");
             check(stats.entries() <= 8 && stats.estimatedBytes() <= (1L << 20), "Unbounded structural residency");
         }
@@ -184,7 +231,7 @@ public final class ConservationKernelTest {
         check(stats.caches().get("conservation_basis").evictions() > 0, "No weight eviction exercised");
         check(stats.equals(compiler.cacheMetrics()), "Metrics mutated retention");
         for (var row : vectors) Arrays.fill(row, BigInteger.ONE.shiftLeft(4095));
-        check(ConservationKernel.capture(manyKeys, vectors, b) == null, "Oversized basis admitted");
+        check(freeze(manyKeys, vectors, b) == null, "Oversized basis admitted");
         check(b.reservedBytes() == 0, "Admission cap leaked request memory");
     }
 

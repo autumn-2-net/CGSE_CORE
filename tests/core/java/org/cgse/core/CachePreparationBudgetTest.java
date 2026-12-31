@@ -62,21 +62,27 @@ public final class CachePreparationBudgetTest {
         catch (IllegalArgumentException expected) {}
     }
 
+    private static void save(GraphCompiler<String> compiler, PlanningBudget budget) {
+        try (var copy = compiler.retainBasis("A", Set.of(), KEYS, BASIS)) {
+            if (copy != null) while (!copy.step(budget)) {}
+        }
+    }
+
     private static void capture() {
         var compiler = prepared();
         var b = new PlanningBudget(0, 1, 1, () -> false, System::nanoTime);
         b.reserve(1); b.check();
-        compiler.rememberConservationBasis("A", Set.of(), KEYS, BASIS, b);
+        save(compiler, b);
         check(compiler.conservationBasis("A", Set.of()) != null, "Full solver accounts blocked independent retention");
         check(b.searchWork() == 1 && b.remainingWork() == 0 && b.compilationWork() == 0 && b.cachePreparationWork() > 0,
                 "Capture borrowed solver work");
         check(b.reservedBytes() == 1 && b.peakBytes() == 1, "Capture borrowed solver memory"); b.release(1);
         compiler = prepared(); b = budget();
         check(b.tryCacheScan((int) PlanningBudget.CACHE_PREPARATION_WORK * 4), "Cannot consume retention quota");
-        compiler.rememberConservationBasis("A", Set.of(), KEYS, BASIS, b);
+        save(compiler, b);
         check(compiler.conservationBasis("A", Set.of()) == null, "Exhausted retention published incomplete data");
         b.check(); check(b.searchWork() == 1 && b.failureDetail().isEmpty(), "Retention exhaustion aborted solver");
-        compiler.rememberConservationBasis("A", Set.of(), KEYS, BASIS, budget());
+        save(compiler, budget());
         check(compiler.conservationBasis("A", Set.of()) != null, "Retention exhaustion poisoned later requests");
     }
 
@@ -104,14 +110,14 @@ public final class CachePreparationBudgetTest {
             return false;
         }, System::nanoTime);
         try {
-            var job = pool.submit(() -> compiler.rememberConservationBasis("A", Set.of(), KEYS, BASIS, b));
+            var job = pool.submit(() -> save(compiler, b));
             check(entered.await(10, TimeUnit.SECONDS), "No preparation checkpoint");
             var stats = compiler.cacheMetrics().caches();
             check(stats.get("conservation_preparation").estimatedBytes() == ConservationKernel.MAX_BYTES,
                     "In-flight clone not charged to cache");
             check(stats.get("conservation_preparation").estimatedBytes() + stats.get("conservation_basis").estimatedBytes() <= (1L << 20),
                     "Resident and preparation memory exceeded cap");
-            var other = budget(); compiler.rememberConservationBasis("A", Set.of(), KEYS, BASIS, other);
+            var other = budget(); save(compiler, other);
             check(other.cachePreparationWork() == 0, "Parallel borrower duplicated an in-flight preparation");
             release.countDown(); job.get(10, TimeUnit.SECONDS);
         } finally { release.countDown(); pool.shutdownNow(); }
@@ -123,12 +129,12 @@ public final class CachePreparationBudgetTest {
             var interrupted = new PlanningBudget(timeout ? 1 : 0, 1, 1,
                     () -> !timeout && checks.incrementAndGet() == 2, clock::get);
             interrupted.start(); if (timeout) clock.set(1_000_000);
-            try { interruptedCompiler.rememberConservationBasis("A", Set.of(), KEYS, BASIS, interrupted); throw new AssertionError("Interruption ignored"); }
+            try { save(interruptedCompiler, interrupted); throw new AssertionError("Interruption ignored"); }
             catch (CancellationException expected) { check(!timeout, "Wrong interruption"); }
             catch (PlanningBudget.Exhausted expected) { check(timeout && expected.limit() == PlanningBudget.Limit.TIMEOUT, "Wrong timeout"); }
             check(interruptedCompiler.cacheMetrics().caches().get("conservation_preparation").entries() == 0 &&
                     interruptedCompiler.conservationBasis("A", Set.of()) == null && interrupted.searchWork() == 0, "Interrupted preparation leaked or published");
-            interruptedCompiler.rememberConservationBasis("A", Set.of(), KEYS, BASIS, budget());
+            save(interruptedCompiler, budget());
             check(interruptedCompiler.conservationBasis("A", Set.of()) != null, "Interruption poisoned future preparation");
         }
     }
