@@ -115,13 +115,14 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
     // Candidate aliases come from opening stocks. Only bijective matches with
     // identical pooled rows can transport the previous optimum.
     private boolean replay(CapturedEdgeCounts<K> old, Map<Map<K, BigInteger>, Group<K>> pooled) {
-        // Match and read a completed component through its stock aliases.
-        // The deficit and restoration below still replay the current rows.
+        // The immediately preceding component belongs to this matcher.
+        // Neither the closing balance nor a tentative price is a receipt.
         budget.cacheScan();
-        if (old.groups.size() != groups.size() || old.edges != edges ||
+        if (old.left != left || old.budget != budget || !old.settled() ||
+                old.groups.size() != groups.size() || old.edges != edges ||
                 old.available.size() != available.size() || old.commonUnit != commonUnit) return false;
         long bytes = 512L + 256L * available.size() + 96L * edges;
-        if (!budget.tryReserve(bytes)) return false;
+        if (!budget.tryReserveSpare(bytes)) return false;
         try {
             BigInteger[] values;
             try {
@@ -132,8 +133,11 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
             }
             if (values == null) return false;
             best = values;
-            lower = upper = deficit(values);
-            if (!upper.equals(old.upper)) throw new IllegalStateException("Inconsistent component cost");
+            // A stock bijection carries every pooled price vector and demand
+            // to its counterpart. Both the feasible assignments and their
+            // shortage objective are invariant. restore() still charges for
+            // allocating the new members and debiting their actual balances.
+            lower = upper = old.upper;
             budget.note("stack_assignment", "reused=" + groups.size());
             return true;
         } finally { budget.release(bytes); }
@@ -150,7 +154,7 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
             budget.cacheScan();
             var bucket = candidates.get(e.getValue());
             if (bucket == null || bucket.isEmpty()) return null;
-            aliases.put(e.getKey(), bucket.removeFirst());
+            if (aliases.put(e.getKey(), bucket.removeFirst()) != null) return null;
         }
         var values = new BigInteger[edges];
         for (var source : old.groups) {
@@ -160,7 +164,7 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
             for (var e : source.prices.entrySet()) {
                 budget.cacheScan();
                 K key = aliases.get(e.getKey());
-                price.put(key, e.getValue());
+                if (key == null || price.put(key, e.getValue()) != null) return null;
                 spent.put(key, old.best[i++]);
             }
             budget.cacheScan();
@@ -169,7 +173,9 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
             i = group.offset;
             for (var key : group.prices.keySet()) {
                 budget.cacheScan();
-                values[i++] = spent.get(key);
+                var count = spent.get(key);
+                if (count == null || values[i] != null) return null;
+                values[i++] = count;
             }
         }
         return values;
@@ -182,11 +188,13 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
             n += row.choices.size();
         }
         long bytes = 1024L + 512L * rows.size() + 640L * n;
-        if (!budget.tryReserve(bytes)) {
-            if (previous != null) previous.close();
+        // Prefer the current rows over keeping a speculative predecessor.
+        // Never retire a parked search to hold both components together.
+        if (previous != null && !budget.tryReserveSpare(bytes)) {
+            previous.close();
             previous = null;
-            if (!budget.tryReserve(bytes)) { declined = "storage"; return false; }
         }
+        if (previous == null && !budget.tryReserve(bytes)) { declined = "storage"; return false; }
         memory = bytes;
         // Leave the original assignment and terminal balance scans funded.
         var pooled = new LinkedHashMap<Map<K, BigInteger>, Group<K>>();
