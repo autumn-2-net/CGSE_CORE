@@ -36,6 +36,8 @@ final class ProgramPortfolio<K> implements AutoCloseable {
     private GraphPlan<K> root, parent;
     private volatile GraphPlan<K> best;
     private ReceiptOptions<K> options, lastOptions;
+    private RefillPublication<K> reconciliation;
+    private boolean sealed;
     private boolean limited;
     private Move winner;
     private ProgramIndex<K> index;
@@ -90,13 +92,44 @@ final class ProgramPortfolio<K> implements AutoCloseable {
     }
 
     GraphPlan<K> retained(GraphPlan<K> plan) {
-        if (best == null || best == root || plan == null) return plan;
+        if (sealed || reconciliation != null || best == null || best == root || plan == null) return plan;
         boolean incumbent = PlanRetention.sameWitness(plan, best);
         boolean predecessor = superseded(plan);
         if (incumbent || predecessor) remember(plan);
         if (incumbent) return withOptions(plan);
         if (best.feasible() && !plan.feasible()) return withOptions(best);
         return predecessor ? decorate(best, plan) : plan;
+    }
+
+    // Live notifications can be partial or interrupted. At the barrier
+    // all sibling words have been checked, but their provisional union
+    // may contain overlapping snapshots. Use the ordinary metered frontier
+    // once. Never feed the completed archive back into the live union.
+    GraphPlan<K> deliver(GraphPlan<K> owner) {
+        if (sealed) return owner;
+        if (!idle()) throw new IllegalStateException("Program edits still active");
+        if (reconciliation == null) {
+            var proposal = retained(owner);
+            if (proposal == owner || !PlanRetention.preview(proposal) || proposal.alternativesCompared()) {
+                sealed = true;
+                return proposal;
+            }
+            reconciliation = RefillPublication.reconcile(proposal, budget);
+        }
+        try (var comparison = budget.algorithm("graph.program.archive")) {
+            if (!reconciliation.step()) return null;
+        }
+        var paid = reconciliation.result();
+        if (limited) paid = paid.withLimitedAlternatives();
+        if (PlanRetention.sameWitness(paid, best)) budget.inherit(paid, best);
+        reconciliation.close();
+        reconciliation = null;
+        sealed = true;
+        return paid;
+    }
+
+    GraphPlan<K> pendingArchive() {
+        return reconciliation == null ? null : reconciliation.result();
     }
 
     // An owner may publish more verified siblings without changing the word.
@@ -106,7 +139,7 @@ final class ProgramPortfolio<K> implements AutoCloseable {
         if (revision == best || revision == root || revision == parent) return;
         var incoming = ReceiptOptions.copy(revision.alternatives());
         if (incoming != lastOptions && incoming != options) {
-            options = revision.alternativesLimited() ? incoming : options.overlay(incoming, budget);
+            options = revision.alternativesLimited() ? incoming : incoming.overlay(options, budget);
             lastOptions = incoming;
         }
         limited |= revision.alternativesLimited();
@@ -394,6 +427,8 @@ final class ProgramPortfolio<K> implements AutoCloseable {
 
     private void release() {
         wave = null;
+        if (reconciliation != null) reconciliation.close();
+        reconciliation = null;
         retireTrials();
         queue.finish();
         budget.release(retained);

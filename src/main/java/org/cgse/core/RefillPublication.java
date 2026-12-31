@@ -56,6 +56,14 @@ final class RefillPublication<K> implements AutoCloseable {
         return join;
     }
 
+    /** Compare a provisional union exactly once. Every word is already
+     * checked. Until the sweep finishes, keep the full union readable. */
+    static <K> RefillPublication<K> reconcile(GraphPlan<K> approved, PlanningBudget budget) {
+        var join = new RefillPublication<>(approved, approved, budget);
+        join.committed = approved;
+        return join;
+    }
+
     // A cut can preempt the ordinary relation before its first key.
     // Select from paid summaries only. The estimate cannot discard a
     // sibling or establish dominance.

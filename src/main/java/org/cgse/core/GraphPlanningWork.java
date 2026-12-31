@@ -418,14 +418,22 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
         }
         // The physical portfolio has settled. A different primary in the
         // same archive must never enqueue a second round of optimization.
-        if (selection == null && missingPreview && PlanRetention.preview(result) &&
+        boolean replaced = false;
+        if (programs != null) {
+            var paid = programs.deliver(result);
+            if (paid == null) return false;
+            if (paid != result) {
+                result = approve(alternativesVerified = paid);
+                replaced = true;
+            }
+        }
+        if (selection == null && !replaced && missingPreview && PlanRetention.preview(result) &&
                 (graphMode == GraphMode.FULL || compiler.verificationProducerIndexAvailable()) &&
                 // An independently funded minimizer of the joint bill is
                 // already a priced recommendation. Keep the entire archive,
                 // but do not replace its leader by counting missing keys.
                 !verifiedMinimum(jointMinimum, result) &&
-                !result.alternatives().isEmpty() && alternativesApproved(result) &&
-                (programs == null || programs.retained(result) == result))
+                !result.alternatives().isEmpty() && alternativesApproved(result))
             selection = new RefillPreviewSelection.Display<>(result, compiler, stock, budget);
         if (selection != null) {
             if (!selection.step()) return false;
@@ -3121,6 +3129,10 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
     }
 
     private GraphPlan<K> interrupted(GraphPlan.Result reason, RuntimeException fault) {
+        // No second merge or verification on a stopped account. The edited
+        // primary and all options were paid before the comparison began.
+        var edited = programs == null ? null : programs.pendingArchive();
+        if (edited != null) return publish(publishDomainResult(edited));
         if (selection != null) {
             selectDisplay();
             return result();

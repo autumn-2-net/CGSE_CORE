@@ -67,7 +67,7 @@ public final class DirectRefillFinalDisplayTest {
                 || !prices.containsAll(OrderUnionTest.EXPECTED)) throw new AssertionError("Lost display " + prices);
     }
 
-    private enum Exit { FINISH, LIMIT, CANCEL_STEP, CANCEL_LIMIT }
+    private enum Exit { FINISH, LIMIT, REVISION_LIMIT, CANCEL_STEP, CANCEL_LIMIT }
 
     // Record an uninterrupted run and cut the same deterministic request at
     // the last observable yield. No assumption about the display's internals.
@@ -86,6 +86,21 @@ public final class DirectRefillFinalDisplayTest {
                 if (++yielded != cut) continue;
                 var paid = (owner ? parent.latest() : direct.latest()).plan();
                 if (paid == null) throw new AssertionError("No receipt at final yield");
+                if (exit == Exit.REVISION_LIMIT) {
+                    // A cut during a comparison can expose equal representatives.
+                    // It must preserve all the tradeoffs without pricing again.
+                    var before = b.nodes();
+                    var answer = work.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT));
+                    if (b.nodes() != before || !PlanRetention.sameWitness(answer, paid))
+                        throw new AssertionError("Unpaid or displaced revision");
+                    replay(answer, stock, force);
+                    for (var q : answer.alternatives()) replay(q, stock, force);
+                    if (answer.alternativesCompared()) checkDisplay(answer, stock, force);
+                    for (var q : paid.alternatives())
+                        if (answer.alternatives().stream().noneMatch(other -> PlanRetention.sameWitness(q, other)))
+                            throw new AssertionError("Lost a paid option during reconciliation");
+                    return yielded;
+                }
                 if (exit != Exit.LIMIT) b.cancel();
                 long before = b.nodes();
                 if (exit == Exit.CANCEL_STEP) step.getAsBoolean();
@@ -119,6 +134,10 @@ public final class DirectRefillFinalDisplayTest {
         for (var owner : List.of(false, true)) for (var force : List.of(false, true))
             for (var stock : List.of(Map.<String,Long>of(), Map.of("G", 1L), Map.of("B", 2L), Map.of("B", 5L))) {
                 long last = test(owner, force, stock, Exit.FINISH, -1);
+                if (!owner && stock.getOrDefault("B", 0L) == 2) {
+                    test(owner, force, stock, Exit.REVISION_LIMIT, last);
+                    test(owner, force, stock, Exit.CANCEL_STEP, last);
+                }
                 if (stock.isEmpty() || force && stock.containsKey("G")) {
                     test(owner, force, stock, Exit.LIMIT, last);
                     test(owner, force, stock, Exit.CANCEL_STEP, last);

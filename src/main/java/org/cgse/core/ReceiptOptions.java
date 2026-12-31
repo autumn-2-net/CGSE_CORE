@@ -152,16 +152,23 @@ final class ReceiptOptions<K> extends AbstractList<GraphPlan<K>> implements Rand
 
     @Override public int size() { return count; }
 
+    // Rewrapping the same leaves (including the same exposure) carries
+    // no new witness. This test remains constant time on a stopped grant.
+    private boolean sameTree(ReceiptOptions<K> other) {
+        return this == other || other != null && exposure == other.exposure && payload == other.payload &&
+                value == other.value && left == other.left && right == other.right;
+    }
+
     // No dominance on the interrupted path. Two owners often relay
     // overlapping ranges of the same persistent archive. Avoid counting
     // paid objects twice, even across repeated cross-publication.
     ReceiptOptions<K> overlay(ReceiptOptions<K> incoming, PlanningBudget budget) {
-        if (incoming == this || incoming.isEmpty()) return this;
+        if (incoming.isEmpty() || sameTree(incoming)) return this;
         if (isEmpty()) return incoming;
-        if (exposure == Exposure.ORIGINAL && (incoming == left || incoming == right ||
+        if (exposure == Exposure.ORIGINAL && (incoming.sameTree(left) || incoming.sameTree(right) ||
                 left != null && incoming.exposure == Exposure.ORIGINAL &&
                 incoming.left == right && incoming.right == left)) return this;
-        if (incoming.exposure == Exposure.ORIGINAL && (this == incoming.left || this == incoming.right))
+        if (incoming.exposure == Exposure.ORIGINAL && (sameTree(incoming.left) || sameTree(incoming.right)))
             return incoming;
         if ((amountBits & incoming.amountBits) == 0 || (supportBits & incoming.supportBits) == 0 ||
                 budget.yieldRequested()) return concat(incoming);
@@ -174,7 +181,7 @@ final class ReceiptOptions<K> extends AbstractList<GraphPlan<K>> implements Rand
             if (!budget.tryReserveSpare(scratch)) return concat(incoming);
             try {
                 budget.dispatch();
-                var index = new java.util.IdentityHashMap<GraphPlan<K>, Boolean>(small.count);
+                var index = new java.util.IdentityHashMap<GraphPlan<K>, Integer>(small.count);
                 if (small.index(index, budget)) {
                     var fresh = large.minus(index, budget);
                     return small == this ? concat(fresh) : fresh.concat(incoming);
@@ -189,20 +196,23 @@ final class ReceiptOptions<K> extends AbstractList<GraphPlan<K>> implements Rand
         return concat(incoming);
     }
 
-    private boolean index(java.util.IdentityHashMap<GraphPlan<K>, Boolean> index, PlanningBudget budget) {
+    private boolean index(java.util.IdentityHashMap<GraphPlan<K>, Integer> index, PlanningBudget budget) {
         if (budget.yieldRequested()) return false;
         if (value == null) return first().index(index, budget) && last().index(index, budget);
         budget.dispatch();
-        index.put(get(0), Boolean.TRUE);
+        // Redacted views allocate a new result on access. Match the raw
+        // immutable receipt and its exact view without instantiating it.
+        // Even equal programs can use different funding or proof scopes.
+        index.merge(value, 1 << exposure.ordinal(), (a, b) -> a | b);
         return true;
     }
 
-    private ReceiptOptions<K> minus(java.util.IdentityHashMap<GraphPlan<K>, Boolean> index,
+    private ReceiptOptions<K> minus(java.util.IdentityHashMap<GraphPlan<K>, Integer> index,
             PlanningBudget budget) {
         if (budget.yieldRequested()) return this;
         if (value != null) {
             budget.dispatch();
-            return index.containsKey(get(0)) ? empty() : this;
+            return (index.getOrDefault(value, 0) & (1 << exposure.ordinal())) != 0 ? empty() : this;
         }
         var a = first();
         var b = last();

@@ -126,7 +126,30 @@ public final class ReceiptArchiveTest {
         }
     }
 
+    private static void overlap() {
+        var b = new PlanningBudget(0, 10_000, 1L << 20, () -> false, System::nanoTime);
+        var shared = make(1);
+        var whole = ReceiptOptions.copy(List.of(shared, make(2)));
+        var projected = ReceiptOptions.restricted(List.of(shared, make(3)));
+        var conditional = ReceiptOptions.conditional(List.of(shared, make(4)));
+        var bundle = whole.overlay(projected, b).overlay(conditional, b);
+        // Equal parent and physical references do not let a redacted
+        // receipt replace a priced one. Conversely a second delivery of
+        // the same projection must not materialize a fresh archive.
+        for (var replay : List.of(ReceiptOptions.restricted(List.of(shared)),
+                ReceiptOptions.conditional(List.of(shared)), ReceiptOptions.copy(List.of(shared))))
+            bundle = bundle.overlay(replay, b);
+        var copies = bundle.stream().filter(p -> p.steps() == shared.steps()).toList();
+        if (bundle.size() != 6 || copies.size() != 3 || !copies.contains(shared) ||
+                copies.stream().filter(GraphPlan::conditionalPreview).count() != 2 ||
+                copies.stream().filter(p -> p.refillOptimality() == null).count() != 1 ||
+                b.reservedBytes() != 0)
+            throw new AssertionError("Mixed receipt exposures " + bundle.stream().map(p ->
+                    p.steps() + "/" + p.result() + "/" + p.refillOptimality()).toList());
+    }
+
     public static void main(String[] args) {
+        overlap();
         var plain = share("a", 4, "b", 2).withAlternatives(List.of(make(1)));
         var cut = new PlanningBudget(0, 1, 1, () -> false, System::nanoTime);
         cut.check();
