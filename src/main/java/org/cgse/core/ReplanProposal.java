@@ -5,6 +5,7 @@ package org.cgse.core;
 
 import java.math.BigInteger;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -26,6 +27,9 @@ final class ReplanProposal<K> implements AutoCloseable {
     private final Map<String, String> renamed = new LinkedHashMap<>();
     private final ArrayList<PlanStep> dag = new ArrayList<>();
     private final Iterator<Map.Entry<String, BigInteger>> active;
+    private WordBindings structure;
+    private Set<String> encountered;
+    private long traversalBytes;
     private Iterator<GraphRecipe<K>> producers;
     private GraphRecipe<K> expected, substitute;
     private PlanStep word;
@@ -44,7 +48,14 @@ final class ReplanProposal<K> implements AutoCloseable {
         this.policy = policy;
         this.budget = budget;
         word = order.previous().steps();
-        active = order.previous().counts().entrySet().iterator();
+        var counts = order.previous().counts();
+        if (word != null && counts.size() < order.previous().source().recipes().size()) {
+            // A sparse suffix may still name a zero-run batch or a dormant
+            // template. Visit only that suffix, never the entire old catalog.
+            structure = new WordBindings(word);
+            encountered = new HashSet<>();
+            active = null;
+        } else active = counts.entrySet().iterator();
     }
 
     boolean step() {
@@ -73,6 +84,23 @@ final class ReplanProposal<K> implements AutoCloseable {
     }
 
     private boolean bind() {
+        if (producers == null && structure != null && structure.hasNext()) {
+            // The checkpoint owns the word. Charge an identity mark and
+            // possible traversal frame per visited node until binding ends.
+            long bytes = 192L * structure.pendingNodes();
+            if (bytes > traversalBytes) {
+                if (!budget.tryReserveSpare(bytes - traversalBytes)) return true;
+                traversalBytes = bytes;
+            }
+            var batch = structure.visit(budget);
+            if (batch == null) return false;
+            String id = batch.recipe();
+            if (batch.runs() > 0 && order.previous().counts().getOrDefault(id, BigInteger.ZERO).signum() <= 0)
+                return true;
+            if (!encountered.add(id)) return false;
+            budget.compilationCheck();
+            return lookup(id, null);
+        }
         budget.compilationCheck();
         if (producers != null) {
             if (producers.hasNext()) {
@@ -89,25 +117,37 @@ final class ReplanProposal<K> implements AutoCloseable {
             bindings.put(substitute.id(), substitute);
             substitute = null;
             producers = null;
-        } else if (active.hasNext()) {
+        } else if (active != null && active.hasNext()) {
             var entry = active.next();
             if (entry.getValue().signum() <= 0) return false;
-            if (!budget.tryReserveSpare(256)) return true;
-            memory += 256;
-            expected = order.previous().source().recipes().get(entry.getKey());
-            if (expected == null) return true;
-            if (word == null) dag.add(PlanStep.batch(expected.id(), entry.getValue()));
-            // The symbolic front end already has a physical-output index
-            // and verifies the captured ordinal on the current bindings.
-            if (compiler == null) bindings.put(expected.id(), expected);
-            // Automatically returned tools have no physical producer bucket.
-            else producers = compiler.producers(expected.executionOutputs().keySet().iterator().next()).iterator();
+            return lookup(entry.getKey(), entry.getValue());
         } else {
+            releaseTraversal();
             if (word == null) word = FrozenPlanSteps.owned(dag);
             if (!renamed.isEmpty()) rewrite = rename(word, renamed, budget);
             bound = true;
         }
         return false;
+    }
+
+    private boolean lookup(String id, BigInteger runs) {
+        if (!budget.tryReserveSpare(256)) return true;
+        memory += 256;
+        expected = order.previous().source().recipes().get(id);
+        if (expected == null) return true;
+        if (word == null) dag.add(PlanStep.batch(expected.id(), runs));
+        // The symbolic front end verifies the captured ordinal later.
+        // Automatically returned tools have no physical producer bucket.
+        if (compiler == null) bindings.put(expected.id(), expected);
+        else producers = compiler.producers(expected.executionOutputs().keySet().iterator().next()).iterator();
+        return false;
+    }
+
+    private void releaseTraversal() {
+        structure = null;
+        encountered = null;
+        budget.release(traversalBytes);
+        traversalBytes = 0;
     }
 
     static boolean sameContract(GraphRecipe<?> old, GraphRecipe<?> current) {
@@ -124,6 +164,7 @@ final class ReplanProposal<K> implements AutoCloseable {
     GraphPlan<K> result() { return result; }
 
     @Override public void close() {
+        releaseTraversal();
         if (rewrite != null) rewrite.close();
         if (assembly != null) assembly.close();
         budget.release(memory);
