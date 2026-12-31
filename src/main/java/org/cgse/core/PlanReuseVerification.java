@@ -13,6 +13,7 @@ import java.util.function.BooleanSupplier;
 
 /** An explicit old execution witness is a proposal, never a cached conclusion. */
 final class PlanReuseVerification<K> implements AutoCloseable {
+    static final String ID = "graph.replay";
 
     /** Validate a retained word and advance the ordinary search on the same
      * service clock. Only the inactive replay can yield space to its owner. */
@@ -26,7 +27,7 @@ final class PlanReuseVerification<K> implements AutoCloseable {
             this.budget = budget;
             this.discard = discard;
             queue = new AnytimeQueue(budget);
-            replay = queue.add("replay");
+            replay = queue.add("replay", ID);
             queue.add("search");
         }
 
