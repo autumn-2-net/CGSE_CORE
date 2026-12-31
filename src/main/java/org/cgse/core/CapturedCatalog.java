@@ -547,8 +547,17 @@ public final class CapturedCatalog<K> {
                 budget.phase(PlanningBudget.Phase.VERIFY);
                 boolean done = certification.step();
                 publishPaid(certification);
-                if (!done) return false;
-                if (symbolic != null && symbolic.priceResume != null) {
+                // A child can return a checked bill and a terminal stop
+                // together. Once the full-stock receipt is published, an
+                // optional invoice upgrade must not restart the search on
+                // the space just freed by closing that child. Explicit
+                // proof continuations have their own owner.
+                boolean resume = symbolic != null && symbolic.priceResume != null;
+                boolean deliver = !resume && requestStop != null &&
+                        certified(CapturedProof.Claim.ORIGINAL_INFEASIBLE) &&
+                        PlanRetention.preview(publication.result().plan());
+                if (!done && !deliver) return false;
+                if (resume) {
                     certification.close();
                     certification = null;
                     symbolic.resumePriced(publication.result().plan());

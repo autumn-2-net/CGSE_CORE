@@ -589,8 +589,10 @@ final class CapturedCertification<K> implements AutoCloseable {
                 if (separation == null) {
                     var activation = bounds.activation();
                     boolean stock = !claims.contains(ORIGINAL_INFEASIBLE);
-                    if (!stock && fractionalSaving && activation.deficits().isEmpty()) return true;
+                    boolean tight = canSeparateBill(activation);
+                    if (!stock && !tight) return true;
                     separation = new CapturedPriceSearch<>(rules, order, bill, stock, budget, activation, units);
+                    if (!tight) separation.stockOnly();
                 }
                 if (!separation.step()) break;
                 price = separation.price();
@@ -636,6 +638,26 @@ final class CapturedCertification<K> implements AutoCloseable {
         }
         publish();
         return phase == Phase.DONE;
+    }
+
+    // Tight prices must exclude EVERY one-unit decrement. The checked
+    // word leaves at least its seeds at delivery. On a billed key above
+    // the mandatory reserve we can remove one purchased unit
+    // without changing any counts. The startup row for that key must
+    // still be covered, even ignoring credits from ungated recipes.
+    // This only rules out a separator, never a physical startup need.
+    private boolean canSeparateBill(CapturedActivation<K> activation) {
+        if (bill.isEmpty()) return false;
+        var deficits = activation.deficits();
+        if (fractionalSaving && deficits.isEmpty()) return false;
+        if (word != null) for (var seed : word.seeds().entrySet()) {
+            budget.check();
+            K key = seed.getKey();
+            if (seed.getValue() > order.required().getOrDefault(key, 0L) &&
+                    bill.getOrDefault(key, BigInteger.ZERO).compareTo(deficits.getOrDefault(key, BigInteger.ZERO)) > 0)
+                return false;
+        }
+        return true;
     }
 
     private Iterator<String> bindings;

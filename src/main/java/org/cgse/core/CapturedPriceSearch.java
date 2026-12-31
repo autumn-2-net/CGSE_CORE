@@ -70,6 +70,13 @@ final class CapturedPriceSearch<K> implements AutoCloseable {
         }
     }
 
+    // Retain the invoice for column identity, even when we can skip
+    // the stronger separation and ask only about the original stock.
+    void stockOnly() {
+        if (!needStock || lp != null) throw new IllegalStateException("No pending stock query");
+        tight = false;
+    }
+
     boolean step() {
         if (slots != null) {
             if (slots.hasNext()) return !add(slots.next());
