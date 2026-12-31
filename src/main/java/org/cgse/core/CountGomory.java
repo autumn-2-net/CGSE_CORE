@@ -11,7 +11,7 @@ import java.util.*;
  * keeps the basis alive. A certified violation invalidates this LP point,
  * so return it immediately and let the owner price the new face.
  */
-final class CountGomory implements AutoCloseable {
+final class CountGomory implements CountSeparation.Generator {
     private final ExactLinearProgram.Basis basis;
     private final ExactRational[] point;
     private final PlanningBudget budget;
@@ -40,7 +40,11 @@ final class CountGomory implements AutoCloseable {
 
     ExactLinearProgram.Constraint cut() { return cut; }
 
-    boolean step() {
+    @Override public List<ExactLinearProgram.Constraint> cuts() {
+        return cut == null ? List.of() : List.of(cut);
+    }
+
+    @Override public boolean step() {
         if (complete) return true;
         served = false;
         try {

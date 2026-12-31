@@ -16,7 +16,8 @@ enum CountAlgorithm {
     ROUNDING("rounding_repair"), BOOLEAN("boolean"), PARTITION("partition"),
     COMPONENTS("components"), SEPARATOR("separator"), FACES("source_face"),
     PACKING("packing"), CAPACITIES("capacity_congruence"),
-    DOMAINS("cdcl"), NETWORK("network"), DIAGRAM("diagram"), EXACT("exact_lp");
+    DOMAINS("cdcl"), NETWORK("network"), DIAGRAM("diagram"), EXACT("exact_lp"),
+    COVER("cover_cuts"), CLIQUES("clique_cuts"), ROUNDING_CUTS("rounding_cuts"), GOMORY("gomory");
 
     final String id;
     final String quickId;

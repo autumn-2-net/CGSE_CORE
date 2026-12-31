@@ -11,6 +11,10 @@ import static java.math.BigInteger.*;
 /** Fractional triangle embedded after independent pairs and signed boundary controls. */
 public final class CountSeparationScopeTest {
     public static void main(String[] args) {
+        compete(Set.of(), 1, 2L << 20);
+        compete(Set.of(CountAlgorithm.CLIQUES.id), 17, 2L << 20);
+        compete(Set.of(CountAlgorithm.ROUNDING_CUTS.id), 7, 2L << 20);
+        compete(Set.of(), 1, 64);
         for (boolean reverse : List.of(false, true)) for (boolean signed : List.of(false, true)) {
             int n = 701;
             var low = new BigInteger[n];
@@ -68,6 +72,37 @@ public final class CountSeparationScopeTest {
                 System.out.println("clique=" + clique + " signed=" + signed + " cuts=" + cuts.size() + " work=" + budget.searchWork());
             }
         }
+    }
+
+    // Only positions 2, 0 and 4 of the full fractional point survive.
+    // The first family to find a separating row invalidates the LP point,
+    // so all other live cursors must release their workspace on retirement.
+    private static void compete(Set<String> disabled, long slice, long memory) {
+        var rows = new ArrayList<ExactLinearProgram.Constraint>();
+        for (int i = 0; i < 3; i++) rows.add(new ExactLinearProgram.Constraint(Map.of(i, ONE, (i + 1) % 3, ONE), ONE));
+        var half = new ExactRational(ONE, TWO);
+        var budget = new PlanningBudget(0, 100_000, memory, () -> false, System::nanoTime).disableAlgorithms(disabled);
+        var scan = new ArrayDeque<CountAlgorithm>();
+        try (var round = new CountSeparation(rows, new BigInteger[]{ZERO, ZERO, ZERO}, new BigInteger[]{ONE, ONE, ONE},
+                new ExactRational[]{half, ExactRational.ZERO, half, ExactRational.ZERO, half},
+                new int[]{2, 0, 4}, null, false, true, budget)) {
+            for (var service : CountSeparation.SERVICES) if (round.ready(service)) {
+                if (disabled.contains(service.id)) throw new AssertionError("Disabled separator ran");
+                scan.add(service);
+            }
+            CountFrontierChecks.finish(budget, slice, () -> {
+                if (round.done()) return true;
+                var service = scan.removeFirst();
+                if (round.advance(service) != TaskState.FINISHED) scan.addLast(service);
+                return round.done();
+            });
+            if (memory > 64 && round.cuts().isEmpty()) throw new AssertionError("Lost a violated triangle");
+            for (int m = 0; m < 8; m++) {
+                var x = new BigInteger[]{valueOf(m & 1), valueOf(m >> 1 & 1), valueOf(m >> 2)};
+                if (holds(rows, x) && !holds(round.cuts(), x)) throw new AssertionError("Invalid cut");
+            }
+        }
+        if (budget.reservedBytes() != 0) throw new AssertionError("Leaked obsolete separator");
     }
 
     private static boolean holds(List<ExactLinearProgram.Constraint> rows, BigInteger[] x) {

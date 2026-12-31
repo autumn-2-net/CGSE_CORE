@@ -28,13 +28,27 @@ final class CountBranchPortfolio {
         budget = branch.budget;
         queue = new AnytimeQueue(budget);
         for (var kind : KINDS) {
+            // Primary-only operations run inside the primary ticket.
+            // Additional separators are registered only for fractional LPs.
+            if (kind == CountAlgorithm.DOMAINS || kind == CountAlgorithm.NETWORK ||
+                    kind == CountAlgorithm.DIAGRAM || kind == CountAlgorithm.EXACT ||
+                    CountSeparation.SERVICES.contains(kind)) continue;
             var ticket = kind == CountAlgorithm.PRIMARY ? queue.add(kind) : queue.add(kind, kind.id);
             tickets[kind.ordinal()] = ticket;
             ticket.ready(false);
         }
     }
 
-    private void ready(CountAlgorithm kind, boolean value) { tickets[kind.ordinal()].ready(value); }
+    private void ready(CountAlgorithm kind, boolean value) {
+        var ticket = tickets[kind.ordinal()];
+        if (ticket == null) {
+            if (value) tickets[kind.ordinal()] = queue.add(kind, kind.id);
+        } else ticket.ready(value);
+    }
+
+    void separators(CountSeparation round) {
+        for (var kind : CountSeparation.SERVICES) ready(kind, round != null && round.ready(kind));
+    }
 
     private CountCursor cursor(CountAlgorithm kind) {
         var task = tasks[kind.ordinal()];
@@ -184,7 +198,7 @@ final class CountBranchPortfolio {
                 !equation.enumerating() && (views || cursor(CountAlgorithm.LP) != null ||
                 cursor(CountAlgorithm.CARDINALITY) != null || cursor(CountAlgorithm.BINS) != null ||
                 cursor(CountAlgorithm.STRUCTURE_REPAIR) != null || cursor(CountAlgorithm.JOIN) != null);
-        ready(CountAlgorithm.PRIMARY, !branch.companionsOnly && !projecting);
+        ready(CountAlgorithm.PRIMARY, !branch.companionsOnly && branch.separation == null && !projecting);
         ready(CountAlgorithm.VIEWS, views);
         ready(CountAlgorithm.RECOVERY, recovering);
         ready(CountAlgorithm.FAILURE, branch.failureNeighborhood != null && !branch.failureProposal());

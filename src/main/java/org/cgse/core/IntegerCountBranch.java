@@ -68,15 +68,12 @@ final class IntegerCountBranch<K> implements AutoCloseable {
     CountCongruence congruence;
     CountProbing probing;
     boolean probed;
-    CountCoverCuts covering;
-    CountCliques cliques;
-    CountRoundingCuts rounding;
-    boolean roundingTried;
+    CountSeparation separation;
     CountZeroHalfCuts zeroHalf;
     CountRowBalance rowBalance;
     private BitSet tightRows, mirrored;
     boolean rowBalanceAttempted;
-    ExactRational[] coverPoint, coverFallback;
+    private ExactRational[] coverFallback;
     final List<ExactLinearProgram.Constraint> relaxationCuts = new ArrayList<>();
     boolean compileRecovery = true;
     ExactRational[] uncutRepairPoint;
@@ -106,8 +103,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
     boolean deferredVisit;
     CountDecisionDiagram diagram;
     CountObbt obbt;
-    private CountGomory gomory;
-    private boolean gomoryTried, gomoryAfterRepair;
+    private boolean gomoryTried;
     Boolean feedbackRegion;
     boolean obbtTried;
     ExactRational[] obbtPoint;
@@ -605,51 +601,6 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             else dispatchCompiledStrategies();
             return;
         }
-        if (gomory != null) {
-            if (!gomory.step()) return;
-            var cut = gomory.cut();
-            gomory.close();
-            gomory = null;
-            if (cut != null) acceptCuts(List.of(cut));
-            else if (gomoryAfterRepair) {
-                var point = coverPoint;
-                coverPoint = null;
-                branchPoint(point);
-            } else acceptCuts(List.of());
-            return;
-        }
-        if (covering != null) {
-            if (!covering.step()) return;
-            var cuts = covering.cuts();
-            covering.close();
-            covering = null;
-            if (cuts.isEmpty() && !roundingTried) {
-                ExactRational[] local = reducedLinear ? Arrays.stream(reduction.representatives()).mapToObj(i -> coverPoint[i]).toArray(ExactRational[]::new) : coverPoint;
-                cliques = new CountCliques(relaxationRows(), reducedLinear ? reduction.lower() : lower,
-                        reducedLinear ? reduction.upper() : upper, local, budget);
-            } else acceptCuts(cuts);
-            return;
-        }
-        if (cliques != null) {
-            if (!cliques.step()) return;
-            var cuts = cliques.cuts();
-            cliques.close();
-            cliques = null;
-            if (cuts.isEmpty() && !roundingTried) {
-                roundingTried = true;
-                ExactRational[] local = reducedLinear ? Arrays.stream(reduction.representatives()).mapToObj(i -> coverPoint[i]).toArray(ExactRational[]::new) : coverPoint;
-                rounding = new CountRoundingCuts(relaxationRows(), reducedLinear ? reduction.lower() : lower, local, budget);
-            } else acceptCuts(cuts);
-            return;
-        }
-        if (rounding != null) {
-            if (!rounding.step()) return;
-            var cuts = rounding.cuts();
-            rounding.close();
-            rounding = null;
-            acceptCuts(cuts);
-            return;
-        }
         if (rowBalance != null) {
             if (!rowBalance.step()) return;
             try (var found = rowBalance) {
@@ -995,13 +946,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
         coverFallback = null;
         // A fresh exact optimum can expose another violated binary face.
         // A retained cut rules out this point on the next relaxation.
-        if (current.isEmpty() && fractionalChoice(point) >= 0) {
-            ExactRational[] local = reducedLinear ? Arrays.stream(reduction.representatives()).mapToObj(i -> point[i]).toArray(ExactRational[]::new) : point;
-            covering = new CountCoverCuts(relaxationRows(), reducedLinear ? reduction.lower() : lower,
-                    reducedLinear ? reduction.upper() : upper, local, budget);
-            coverPoint = point;
-            return;
-        }
+        if (current.isEmpty() && fractionalChoice(point) >= 0 && beginSeparation(point, false)) return;
         useRelaxation(point);
     }
 
@@ -1020,11 +965,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
     private String primaryStrategy() {
         if (congruence != null) return "count_congruence";
         if (rowBalance != null) return "count_row_balance";
-        if (covering != null) return "count_cover_cuts";
-        if (cliques != null) return "count_clique_cuts";
-        if (rounding != null) return "count_rounding_cuts";
         if (zeroHalf != null) return "count_zero_half";
-        if (gomory != null) return "count_gomory";
         if (neighborhood != null) return "count_neighborhood";
         if (branchProbe != null) return "count_branch_probe";
         if (probing != null) return "count_probing";
@@ -1076,38 +1017,51 @@ final class IntegerCountBranch<K> implements AutoCloseable {
         branchPoint(point);
     }
 
-    private void beginGomory(ExactRational[] point, boolean afterRepair) {
-        // A failed separation has visited this basis as completely as a
-        // successful one. Only a new optimum can supply a fresh tableau.
-        gomoryTried = true;
-        gomoryAfterRepair = afterRepair;
-        coverPoint = point;
-        var local = reducedLinear ? Arrays.stream(reduction.representatives())
-                .mapToObj(i -> point[i]).toArray(ExactRational[]::new) : point;
-        gomory = new CountGomory(sharedBasis, local, budget);
+    private boolean beginSeparation(ExactRational[] point, boolean afterRepair) {
+        boolean tableau = !gomoryTried && (afterRepair || finiteLinear && !repairExhausted && uncutRepairPoint == null);
+        separation = new CountSeparation(relaxationRows(), reducedLinear ? reduction.lower() : lower,
+                reducedLinear ? reduction.upper() : upper, point,
+                reducedLinear ? reduction.representatives() : null, tableau ? sharedBasis : null,
+                afterRepair, relaxationCuts.isEmpty(), budget);
+        if (separation.done()) {
+            closeSeparation();
+            return false;
+        }
+        peers().separators(separation);
+        return true;
     }
 
-    private void acceptCuts(List<ExactLinearProgram.Constraint> cuts) {
-        // Let the first uncut point reach repair before trying another
-        // tableau. An unresolved basis keeps its cursor on the primary arm.
-        if (cuts.isEmpty() && !gomoryTried && sharedBasis != null && current.isEmpty() &&
-                finiteLinear && !repairExhausted && uncutRepairPoint == null) {
-            beginGomory(coverPoint, false);
+    private void separate(CountAlgorithm service) {
+        var round = separation;
+        if (round.advance(service) != TaskState.FINISHED) return;
+        if (service == CountAlgorithm.GOMORY) gomoryTried = true;
+        if (!round.done()) {
+            peers.separators(round);
             return;
         }
+        closeSeparation();
+        if (round.cuts().isEmpty() && round.afterRepair) branchPoint(round.point);
+        else acceptCuts(round.point, round.cuts());
+    }
+
+    private void closeSeparation() {
+        if (separation == null) return;
+        separation.close();
+        separation = null;
+        if (peers != null) peers.separators(null);
+    }
+
+    private void acceptCuts(ExactRational[] point, List<ExactLinearProgram.Constraint> cuts) {
         long bytes = cuts.stream().mapToLong(row -> 192L + 128L * row.terms().size()).sum();
         if (cuts.isEmpty() || !budget.tryReserve(bytes)) {
-            var point = coverPoint;
-            coverPoint = null;
             useRelaxation(point);
         } else {
             workspace += bytes;
-            if (!repairExhausted && uncutRepairPoint == null) uncutRepairPoint = coverPoint;
+            if (!repairExhausted && uncutRepairPoint == null) uncutRepairPoint = point;
             relaxationCuts.addAll(cuts);
             CountMapping mapping = CountMapping.representatives(reduction.representatives());
             for (var cut : cuts) learnedMaterials.add(reducedLinear ? mapping.row(cut, budget) : cut);
-            coverFallback = coverPoint;
-            coverPoint = null;
+            coverFallback = point;
             if (inheritedBasis != null) inheritedBasis.close();
             inheritedBasis = sharedBasis == null ? null : sharedBasis.retain();
             inheritedBasisOriginal = sharedBasisOriginal;
@@ -1134,8 +1088,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             var mapping = CountMapping.representatives(reduction.representatives());
             cuts = cuts.stream().map(c -> mapping.row(c, budget)).toList();
         }
-        coverPoint = point;
-        acceptCuts(cuts);
+        acceptCuts(point, cuts);
     }
 
     private void beginRepair(ExactRational[] point) {
@@ -1424,10 +1377,8 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             // Retain the uncut relaxation for lattice repair and primal
             // neighborhoods first. An equally valid, stronger relaxation can
             // put those heuristics on a much harder face of the polytope.
-            if (current.isEmpty() && !gomoryTried && sharedBasis != null) {
-                beginGomory(point, true);
-                return;
-            }
+            if (current.isEmpty() && !gomoryTried && sharedBasis != null &&
+                    beginSeparation(point, true)) return;
             if (feedbackRegion == null) feedbackRegion = CountBranchProbe.feedback(model, budget);
             // In small recycle regions inference exposes seed competition;
             // objective probes often favor a cheaper but unstartable count
@@ -1860,6 +1811,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             if (failureProposal()) failureNeighborhood.rejectFailureCandidate();
             onReject = Return.ORDINARY;
             counts = null;
+            closeSeparation();
             companionsOnly = true;
             peers();
             state = State.OPEN;
@@ -1900,6 +1852,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
     }
 
     private void closeCompanions() {
+        closeSeparation();
         if (peers != null) peers.retire(reducedTransfers);
         peers = null;
         componentPartial = null;
@@ -1939,6 +1892,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             var next = companionsOnly ? AfterView.YIELD : AfterView.REDUCE;
             switch (kind) {
                 case FAILURE -> repairCounts();
+                case COVER, CLIQUES, ROUNDING_CUTS, GOMORY -> separate(kind);
                 case RECOVERY -> {
                     turn.focus();
                     if (!recovery.step()) return;
@@ -2044,14 +1998,6 @@ final class IntegerCountBranch<K> implements AutoCloseable {
         if (recovery != null) recovery.close();
         if (probing != null) probing.close();
         probing = null;
-        if (gomory != null) gomory.close();
-        gomory = null;
-        if (covering != null) covering.close();
-        if (cliques != null) cliques.close();
-        cliques = null;
-        covering = null;
-        if (rounding != null) rounding.close();
-        rounding = null;
         if (rowBalance != null) rowBalance.close();
         rowBalance = null;
         if (zeroHalf != null) zeroHalf.close();
@@ -2063,7 +2009,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
         if (cdcl != null) cdcl.close();
         cdcl = null;
         branchProbePoint = neighborhoodPoint = null;
-        coverPoint = coverFallback = null;
+        coverFallback = null;
         if (congruence != null) congruence.close();
         congruence = null;
         if (scheduling != null) scheduling.close();

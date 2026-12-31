@@ -10,7 +10,7 @@ import java.util.*;
  * Rank-one Chvatal-Gomory separation from connected single rows,
  * pairs and triples. Each proposal is checked in original coordinates.
  */
-final class CountRoundingCuts implements AutoCloseable {
+final class CountRoundingCuts implements CountSeparation.Generator {
     private final PlanningBudget budget;
     private final BigInteger[] lower;
     private final ExactRational[] point;
@@ -37,7 +37,7 @@ final class CountRoundingCuts implements AutoCloseable {
         else memory = bytes;
     }
 
-    boolean step() {
+    @Override public boolean step() {
         if (complete) return true;
         try {
             budget.check();
@@ -205,7 +205,7 @@ final class CountRoundingCuts implements AutoCloseable {
         return true;
     }
 
-    List<ExactLinearProgram.Constraint> cuts() {
+    @Override public List<ExactLinearProgram.Constraint> cuts() {
         return List.copyOf(cuts);
     }
 

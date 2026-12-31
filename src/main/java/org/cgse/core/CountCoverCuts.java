@@ -13,7 +13,7 @@ import static org.cgse.core.PlanningBudget.Operation.SCAN;
  * to its cheapest endpoint, leaving a nonnegative literal. Terms outside
  * the cover retain their original constraints and domains.
  */
-final class CountCoverCuts implements AutoCloseable {
+final class CountCoverCuts implements CountSeparation.Generator {
     private record Literal(int id, int sign, BigInteger weight, BigInteger offset,
                            ExactRational value, ExactRational ratio) {}
 
@@ -52,7 +52,7 @@ final class CountCoverCuts implements AutoCloseable {
         budget.checkpoint();
     }
 
-    boolean step() {
+    @Override public boolean step() {
         if (complete) return true;
         budget.checkpoint();
         try {
@@ -233,7 +233,7 @@ final class CountCoverCuts implements AutoCloseable {
         return true;
     }
 
-    List<ExactLinearProgram.Constraint> cuts() {
+    @Override public List<ExactLinearProgram.Constraint> cuts() {
         return List.copyOf(cuts);
     }
 

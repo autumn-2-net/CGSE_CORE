@@ -7,7 +7,7 @@ import java.math.BigInteger;
 import java.util.*;
 
 /** Conflict-graph separation with independently checked pair witnesses. */
-final class CountCliques implements AutoCloseable {
+final class CountCliques implements CountSeparation.Generator {
     private final List<ExactLinearProgram.Constraint> rows;
     private final BigInteger[] lower, upper;
     private final ExactRational[] point;
@@ -32,7 +32,7 @@ final class CountCliques implements AutoCloseable {
         else memory = bytes;
     }
 
-    boolean step() {
+    @Override public boolean step() {
         if (complete) return true;
         budget.check();
         if (cursor < rows.size()) {
@@ -179,7 +179,7 @@ final class CountCliques implements AutoCloseable {
         }
     }
 
-    List<ExactLinearProgram.Constraint> cuts() {
+    @Override public List<ExactLinearProgram.Constraint> cuts() {
         return List.copyOf(cuts);
     }
 
