@@ -79,7 +79,7 @@ public final class PlanningBudget {
     boolean tracingAlgorithms() { return algorithmTrace != null; }
 
     String currentAlgorithmName() {
-        var scope = algorithmTrace == null ? null : currentAlgorithm();
+        var scope = currentAlgorithm();
         return scope == null ? null : scope.name();
     }
 
@@ -121,11 +121,6 @@ public final class PlanningBudget {
     private volatile AlgorithmTrace algorithmTrace;
 
     AlgorithmTrace traceAlgorithms() { return algorithmTrace; }
-
-    private void memoryChange(long delta, long request) {
-        var scope = currentAlgorithm();
-        if (scope != null) scope.memory(delta, request);
-    }
 
     void publication(long channel, PlanningSnapshot<?> snapshot, boolean improved, boolean proof) {
         if (algorithmTrace != null && workerWork().projections == 0)
@@ -953,14 +948,11 @@ public final class PlanningBudget {
     }
 
     private LimitSite admit(long bytes) {
-        var refusal = workspace.admit(bytes);
-        if (refusal == null && algorithmTrace != null) memoryChange(bytes, workspace.held());
-        return refusal;
+        return workspace.admit(bytes, currentAlgorithm());
     }
 
     public void release(long bytes) {
-        workspace.release(bytes);
-        if (algorithmTrace != null) memoryChange(-bytes, workspace.held());
+        workspace.release(bytes, currentAlgorithm());
     }
 
     /** Attach before publishing this budget to snapshot or worker threads. */
@@ -1244,7 +1236,7 @@ public final class PlanningBudget {
         }
     }
 
-    AlgorithmTrace.Scope currentAlgorithm() { return workerWork().algorithm; }
+    AlgorithmTrace.Scope currentAlgorithm() { return algorithmTrace == null ? null : workerWork().algorithm; }
     void currentAlgorithm(AlgorithmTrace.Scope scope) { workerWork().algorithm = scope; }
 
     static long cpuNow() { return PlanningTelemetry.cpuNow(); }

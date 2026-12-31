@@ -61,7 +61,7 @@ final class WorkspaceLedger {
     }
 
     /** Null means admitted. A refusal must not appear even in the peak. */
-    LimitSite admit(long bytes) {
+    LimitSite admit(long bytes, AlgorithmTrace.Scope trace) {
         long committed;
         if (workers != null) {
             int lane = PlanningScheduler.workerIndex();
@@ -89,10 +89,12 @@ final class WorkspaceLedger {
             } while (!held.compareAndSet(previous, committed));
         }
         peak.accumulateAndGet(committed, Math::max);
+        // A sibling can release storage before a second read of held().
+        if (trace != null) trace.memory(bytes, committed);
         return null;
     }
 
-    void release(long bytes) {
+    void release(long bytes, AlgorithmTrace.Scope trace) {
         long previous;
         do {
             previous = held();
@@ -100,5 +102,6 @@ final class WorkspaceLedger {
         } while (!held.compareAndSet(previous, previous - bytes));
         if (pool != null) pool.release(bytes);
         if (workers != null) workers.release(PlanningScheduler.workerIndex(), bytes);
+        if (trace != null) trace.memory(-bytes, previous - bytes);
     }
 }

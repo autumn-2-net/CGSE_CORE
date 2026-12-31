@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
 
@@ -15,17 +16,65 @@ import java.util.function.Supplier;
 public final class AlgorithmForkTraceTest {
     public static void main(String[] args) throws Exception {
         for (String mode : args.length == 0 ? new String[]{"same", "direct", "nested", "ticket", "edges",
-                "parked", "detached"} : args)
+                "parked", "detached", "release", "transfer", "wide"} : args)
             switch (mode) {
                 case "same" -> same();
                 case "edges" -> edges();
                 case "parked", "detached" -> waits(mode.equals("parked"));
+                case "release", "transfer", "wide" -> reclaimed(mode);
                 case "direct", "nested", "ticket" -> {
                     fork(mode, false);
                     fork(mode, true);
                 }
                 default -> throw new IllegalArgumentException(mode);
             }
+    }
+
+    private static void await(CountDownLatch gate) {
+        try {
+            if (!gate.await(5, TimeUnit.SECONDS)) throw new AssertionError("Missed buffer handoff");
+        } catch (InterruptedException failure) {
+            Thread.currentThread().interrupt();
+            throw new AssertionError(failure);
+        }
+    }
+
+    private static void reclaimed(String mode) throws Exception {
+        long limit = mode.equals("wide") ? Long.MAX_VALUE : 100;
+        long first = mode.equals("wide") ? limit - 1 : limit;
+        var pool = new PlanningMemory(limit);
+        var b = new PlanningBudget(0, 16, limit, () -> false, System::nanoTime).memory(pool);
+        b.enableAlgorithmMetrics();
+        var work = new PlanningScheduler.Work<Boolean>() {
+            @Override public boolean advance(PlanningScheduler.Slice slice) {
+                try (var owner = b.algorithm("reuse")) {
+                    b.reserve(first);
+                    if (mode.equals("transfer")) {
+                        // The other worker must execute the disposal while this
+                        // coordinator still holds its original visit.
+                        var start = new CountDownLatch(1);
+                        var released = new CountDownLatch(1);
+                        var wave = slice.fork(List.of(() -> { await(start); return true; }));
+                        slice.releaseAfter(wave, () -> { b.release(first); released.countDown(); });
+                        start.countDown();
+                        await(released);
+                    } else {
+                        try (var child = b.algorithm("dispose")) { b.release(first); }
+                    }
+                    b.reserve(limit);
+                    b.release(limit);
+                }
+                return true;
+            }
+            @Override public Boolean result() { return true; }
+        };
+        try (var scheduler = new PlanningScheduler(2, 1, 16, Long.MAX_VALUE)) {
+            scheduler.submit(work, b).get(10, TimeUnit.SECONDS);
+        }
+        var owner = b.algorithmMetrics().algorithms().get("reuse");
+        if (owner.peakVisitBytes() != limit || owner.peakRequestBytes() != limit ||
+                b.peakBytes() != limit || b.reservedBytes() != 0 || pool.used() != 0)
+            throw new AssertionError("Reused allocation counted as live " + owner);
     }
 
     private static void pending(PlanningBudget b, String name, boolean waiting) {

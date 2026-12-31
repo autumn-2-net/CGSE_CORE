@@ -89,6 +89,13 @@ accumulate dependency wait. A detached wave alone does not change
 the ready clock. Shared ancestors can still be waiting for another
 wave after one settles. See AlgorithmForkTraceTest and AlgorithmTraceTest.
 
+Visit memory estimates net additional reservations during one call.
+Another worker can return a buffer between allocations. Cap the carried
+bytes at the request balance immediately before each transaction, using
+the committed balance from the workspace ledger. Anonymous byte charges
+cannot identify individual owners across transfers. Neither a visit peak
+nor the request balance observed by that visit is additive.
+
 An independent group forwards the advance of its runnable minimum.
 Selecting a second lease earns no service. Each actual payment advances
 the admission floor for fresh arrivals and wakes, even when one large

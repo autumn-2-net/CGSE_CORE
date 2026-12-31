@@ -309,9 +309,13 @@ final class AlgorithmTrace {
         }
 
         void memory(long delta, long request) {
-            retained = Math.max(0, retained + delta);
+            // A child or worker may have disposed an earlier reservation.
+            // Bound the carried amount by the actual pre-operation balance
+            // before adding the new allocation, including near Long.MAX_VALUE.
+            long before = request - delta;
+            retained = Math.max(0, Math.min(retained, before) + delta);
             peakVisit = Math.max(peakVisit, retained);
-            peakRequest = Math.max(peakRequest, request);
+            peakRequest = Math.max(peakRequest, Math.max(before, request));
         }
 
         private void resume() {
