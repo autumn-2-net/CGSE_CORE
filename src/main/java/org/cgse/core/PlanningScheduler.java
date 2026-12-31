@@ -35,7 +35,7 @@ public final class PlanningScheduler implements AutoCloseable {
         /** Compatibility boundary for host work written against the original boolean API. */
         default TaskTransition resume(Slice slice) {
             if (advance(slice)) return TaskTransition.FINISHED;
-            if (slice != null) slice.checkOwner();
+            if (slice != null) slice.checkContinuation();
             return TaskTransition.suspended(waitingFor());
         }
 
@@ -272,6 +272,15 @@ public final class PlanningScheduler implements AutoCloseable {
         // account. Check both before taking more work on any partition.
         private void checkOwner() {
             if (owner.withdrawn())
+                throw new java.util.concurrent.CancellationException();
+        }
+
+        // The previous operation may itself have raised a cooperative
+        // stop. Check it before invoking another cursor or parking a job.
+        private void checkContinuation() {
+            // A live supplier owns the next cooperative checkpoint. Polling
+            // here can consume its signal before its join reports the cause.
+            if (owner.withdrawn() || !owner.supplying() && account.requestCancelled())
                 throw new java.util.concurrent.CancellationException();
         }
 
@@ -557,6 +566,10 @@ public final class PlanningScheduler implements AutoCloseable {
             return future.isDone() || budget.explicitlyCancelled();
         }
 
+        private synchronized boolean supplying() {
+            return waves != null && !waves.isEmpty();
+        }
+
         // Publish and withdraw under the same owner lock. A cancellation
         // during partition capture cannot refill the queue after withdrawal.
         private synchronized boolean schedule(QueuedTask task) {
@@ -618,7 +631,7 @@ public final class PlanningScheduler implements AutoCloseable {
                     account = actual == null ? budget : actual;
                     if (account != budget) budget.checkpoint();
                 } else claimStage(account);
-                if (withdrawn())
+                if (withdrawn() || account != budget && account.requestCancelled())
                     throw new java.util.concurrent.CancellationException();
                 try (var timing = account.work(account.phase());
                      var visit = progress.begin(account)) {
@@ -630,7 +643,10 @@ public final class PlanningScheduler implements AutoCloseable {
                         // Bind the new cancellation source before leaving the worker.
                         if (!withdrawn() && !waiting.isDone()) {
                             var parked = work.activeBudget();
-                            if (parked != null && parked != account) claimStage(parked);
+                            if (parked != null && parked != account) {
+                                claimStage(parked);
+                                if (parked.requestCancelled()) throw new java.util.concurrent.CancellationException();
+                            }
                         }
                     }
                 }
@@ -658,6 +674,7 @@ public final class PlanningScheduler implements AutoCloseable {
             for (;;) {
                 int before = visit.admissions();
                 var transition = work.resume(slice);
+                if (transition.state() == TaskState.WAITING) slice.checkContinuation();
                 if (transition.state() != TaskState.RUNNABLE) return transition;
                 // An atomic state change may not have needed a work permit.
                 // Bound such chains by the same visit as charged transitions.
@@ -666,8 +683,10 @@ public final class PlanningScheduler implements AutoCloseable {
                 if (visit.finished() || withdrawn() || releaseStop != null) return TaskTransition.YIELDED;
                 var next = work.activeBudget();
                 if (next != null && next != slice.account) return TaskTransition.YIELDED;
-                slice.checkOwner();
-                if (implicit) slice.account.checkpoint();
+                if (implicit) {
+                    slice.checkOwner();
+                    slice.account.checkpoint();
+                } else slice.checkContinuation();
             }
         }
 

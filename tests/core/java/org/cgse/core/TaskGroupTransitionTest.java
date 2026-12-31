@@ -10,8 +10,38 @@ import java.util.concurrent.atomic.AtomicInteger;
 /** A charged RUNNABLE task may still have room in its enclosing algorithm's turn. */
 public final class TaskGroupTransitionTest {
     public static void main(String[] args) {
-        for (String mode : args.length == 0 ? new String[]{"cancel", "external", "close", "failure", "control"} : args)
-            run(mode);
+        for (String mode : args.length == 0 ?
+                new String[]{"cancel", "external", "close", "failure", "control", "eof", "notify"} : args) {
+            if (mode.equals("eof") || mode.equals("notify")) {
+                for (boolean external : new boolean[]{true, false}) endOfStream(mode.equals("notify"), external);
+            } else run(mode);
+        }
+    }
+
+    private static void endOfStream(boolean writer, boolean external) {
+        var stop = new AtomicBoolean();
+        var budget = new PlanningBudget(0, 8, stop::get);
+        var closes = new AtomicInteger();
+        try (var group = new TaskGroup(budget, budget)) {
+            var data = group.topic();
+            if (writer) group.add("writer", cursor -> TaskState.FINISHED).writes(data);
+            group.add("reader", new TaskGroup.Task() {
+                @Override public TaskState step(TaskGroup.Cursor cursor) { throw new AssertionError("No input"); }
+                @Override public void close() {
+                    closes.incrementAndGet();
+                    if (external) stop.set(true);
+                    else budget.cancel();
+                }
+            }).reads(data);
+            group.add("peer", cursor -> { throw new AssertionError("Ran after end-of-stream cancellation"); });
+            try {
+                while (group.step() != TaskState.FINISHED) {}
+                throw new AssertionError("Ignored cancellation");
+            } catch (CancellationException stopped) {
+                if (closes.get() != 1 || group.step() != TaskState.FINISHED || budget.searchWork() != 0)
+                    throw new AssertionError("Failed retirement");
+            }
+        }
     }
 
     private static void run(String mode) {

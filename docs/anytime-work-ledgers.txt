@@ -199,11 +199,15 @@ before asking for or registering a wake notification. An in-progress
 registration keeps ownership through its return. The drain still includes
 every issued supplier and release action. SchedulerCancellationTransitionTest
 and SchedulerWaitRegistrationOwnershipTest exercise both sides of this
-boundary. Cleanup must observe cancellation, fatal failures and release
-signals before completing the job.
+boundary. Sample cooperative cancellation before a continuation or park.
+While a fork is running, let its supplier observe the signal and deliver
+the cause through its join. A caller changing its signal after parking can
+use cancel() to wake the job. Cleanup must observe cancellation, fatal
+failures and release signals before completing the job.
 
 Within a TaskGroup, each additional paid RUNNABLE step checks the request
-again, including when the enclosing turn has time left. A synchronous
+again, including when the enclosing turn has time left. End-of-stream
+disposers can also stop a request before the next lease. A synchronous
 close request marks the group closed immediately. The active task keeps
 its inputs until its visit exits and the group then retires all readers.
 TaskGroupTransitionTest covers cancellation, reentrant close, failed

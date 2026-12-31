@@ -415,6 +415,7 @@ final class TaskGroup implements AutoCloseable {
         Throwable stopped = null;
         try {
             budget.checkpoint();
+            int beforeRefresh = live;
             if (!started) {
                 started = true;
                 for (var cursor : tasks) cursor.refresh();
@@ -433,6 +434,8 @@ final class TaskGroup implements AutoCloseable {
                     cursor.refresh();
                 }
             }
+            // End-of-stream can run user disposers before the next lease.
+            if (beforeRefresh != live && !closed) budget.checkCancellation();
             if (closed) return TaskState.FINISHED;
             var ticket = queue.select();
             if (ticket == null) {
