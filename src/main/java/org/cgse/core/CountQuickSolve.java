@@ -276,7 +276,10 @@ final class CountQuickSolve implements AutoCloseable {
                 infeasible = task.infeasible() && !trial;
                 complete = counts != null || task.infeasible();
             }
-            if (complete) return TaskState.FINISHED;
+            if (complete) {
+                portfolio.finish();
+                return TaskState.FINISHED;
+            }
             return budget.yieldRequested() ? TaskState.YIELDED : TaskState.RUNNABLE;
         }
     }
@@ -429,6 +432,7 @@ final class CountQuickSolve implements AutoCloseable {
         active.forEach(CountCursor.Binding::close);
         active.clear();
         ordinary = null;
+        if (portfolio != null) portfolio.finish();
         portfolio = null;
         matching = null;
         repair = null;

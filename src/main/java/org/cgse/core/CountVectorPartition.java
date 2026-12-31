@@ -343,6 +343,7 @@ final class CountVectorPartition implements CountContinuation {
         budget.release(memory); memory = 0;
     }
     private void closeBin() {
+        if (choices != null) choices.finish();
         choices = null;
         if (matching != null) { completedProgress += matching.progress(); matching.close(); matching = null; }
         if (affine != null) { completedProgress += affine.progress(); affine.close(); affine = null; }

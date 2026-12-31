@@ -401,6 +401,7 @@ final class CountNeighborhood implements AutoCloseable {
 
     @Override
     public void close() {
+        if (portfolio != null) portfolio.finish();
         ranking = null;
         if (repair != null) repair.close();
         repair = null;

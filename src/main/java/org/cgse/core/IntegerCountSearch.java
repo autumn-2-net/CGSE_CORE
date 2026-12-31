@@ -1266,6 +1266,7 @@ final class IntegerCountSearch<K> implements AutoCloseable {
 
     private void release() {
         if (!released.compareAndSet(false, true)) return;
+        lanes.finish();
         // close() reaches here only after the workers drain. Drop the
         // completed batch without keeping all of its branch objects alive.
         var join = running;

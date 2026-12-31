@@ -703,6 +703,7 @@ final class CountPayments<K> implements AutoCloseable {
     @Override public void close() {
         if (closed) return;
         closed = true;
+        queue.finish();
         if (diagnostics != null) diagnostics.close();
         if (book != null) book.close();
         if (seeds != null) seeds.close();

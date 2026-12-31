@@ -421,6 +421,7 @@ final class CountExecution<K> implements AutoCloseable {
     private void discard() {
         for (var separator : separators) separator.close();
         separators.clear();
+        if (portfolio != null) portfolio.finish();
         portfolio = null;
         published = List.of();
         pools.clear();

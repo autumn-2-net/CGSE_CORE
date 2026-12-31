@@ -299,6 +299,7 @@ final class CountTerminalBalance<K> implements AutoCloseable {
     BigInteger priceBound() { return bill; }
 
     @Override public void close() {
+        if (queue != null) queue.finish();
         if (jump != null) jump.close();
         if (bounds != null) bounds.close();
         if (restricted != null) restricted.close();

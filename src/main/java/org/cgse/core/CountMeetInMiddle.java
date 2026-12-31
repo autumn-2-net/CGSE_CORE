@@ -689,8 +689,10 @@ final class CountMeetInMiddle implements CountContinuation.WithProof {
             }
             choice.finish();
             if (mask >= 0) decodeBinary(mask);
-            else if (subsetLattice == null && closest == null && (scalar != null || residueJoin != null))
+            else if (subsetLattice == null && closest == null && (scalar != null || residueJoin != null)) {
+                alternatives.finish();
                 alternatives = null;
+            }
             return false;
         }
     }
@@ -1314,6 +1316,7 @@ final class CountMeetInMiddle implements CountContinuation.WithProof {
         if (subsetLattice != null) subsetLattice.close();
         subsetLattice = null;
         decoded = null;
+        if (alternatives != null) alternatives.finish();
         alternatives = null;
         projection = null;
         rows.clear();

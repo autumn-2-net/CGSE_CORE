@@ -128,6 +128,7 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
                 phase = Phase.PUBLISH;
             }
         }
+        alternatives.finish();
         funded.close();
         funded = null;
         return phase == Phase.DONE;
@@ -1107,6 +1108,7 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
     }
 
     @Override public void close() {
+        if (alternatives != null) alternatives.finish();
         if (funded != null) { funded.close(); funded = null; }
         mixTerms = null;
         balance = null;

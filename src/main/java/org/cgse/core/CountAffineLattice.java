@@ -409,6 +409,7 @@ final class CountAffineLattice implements AutoCloseable {
             kernel.close();
             kernel = null;
         }
+        if (recovery != null) recovery.finish();
         recovery = null;
     }
 

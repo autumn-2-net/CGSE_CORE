@@ -383,6 +383,7 @@ final class CountTransfers<K> implements AutoCloseable {
         stopRecovery();
         if (assembly != null) { assembly.close(); assembly = null; }
         if (cycling != null) { cycling.close(); cycling = null; }
+        if (race != null) race.finish();
         race = null;
         exchange = null;
         recipes = bindings = null;

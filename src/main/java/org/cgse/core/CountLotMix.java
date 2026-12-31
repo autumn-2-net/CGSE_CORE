@@ -177,6 +177,7 @@ final class CountLotMix implements AutoCloseable {
     BigInteger count(int column) { return point[column]; }
 
     @Override public void close() {
+        queue.finish();
         if (supply != null) { supply.close(); supply = null; }
         if (fit != null) { fit.close(); fit = null; }
         if (search != null) { search.close(); search = null; }

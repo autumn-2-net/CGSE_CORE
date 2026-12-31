@@ -115,6 +115,7 @@ final class CountJump implements CountCursor {
         pairs += scout.pairs;
         scout.close();
         scout = null;
+        if (services != null) services.finish();
         services = null;
         producer = null;
         return counts != null && finish("verified_exchange_witness");
@@ -358,6 +359,7 @@ final class CountJump implements CountCursor {
     public void close() {
         if (scout != null) scout.close();
         scout = null;
+        if (services != null) services.finish();
         services = null;
         producer = null;
         point.close();

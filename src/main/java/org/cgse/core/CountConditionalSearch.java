@@ -42,8 +42,8 @@ final class CountConditionalSearch implements AutoCloseable {
         // The immutable root snapshot is only a proposal, never a proof.
         lattice = new CountAffineLattice(rows, low, high, budget, true);
         competition = new AnytimeQueue(budget);
-        competition.add(lcg, 0, inspected);
-        competition.add(lattice);
+        competition.add(lcg, "count_conditional_lcg", 0, inspected);
+        competition.add(lattice, "count_conditional_affine");
     }
 
     boolean offerAnotherTuple() {
@@ -68,7 +68,7 @@ final class CountConditionalSearch implements AutoCloseable {
         if (lattice == null) return advance(true);
         var task = competition.select();
         try (var turn = task.begin()) {
-            return advance(task.key() == lcg);
+            return consume(task.key() == lcg);
         }
     }
 
@@ -92,6 +92,8 @@ final class CountConditionalSearch implements AutoCloseable {
             lattice.close();
             lattice = null;
         }
+        CountCursor.produced(counts, budget, null);
+        if (competition != null) competition.finish();
         competition = null;
         return complete = counts != null || infeasible || lcg == null && lattice == null;
     }
@@ -105,6 +107,7 @@ final class CountConditionalSearch implements AutoCloseable {
         if (lattice != null) lattice.close();
         lcg = null;
         lattice = null;
+        if (competition != null) competition.finish();
         competition = null;
     }
 }

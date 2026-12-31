@@ -154,6 +154,7 @@ final class CountRepairPortfolio implements CountCursor, PlanningBudget.Reclaima
     private void closeLattice() {
         for (var view : views) if (view.repair != null) view.repair.close();
         views.clear();
+        if (variants != null) variants.finish();
         variants = null;
         alternative = null;
         if (lattice != null) lattice.close();
@@ -163,6 +164,7 @@ final class CountRepairPortfolio implements CountCursor, PlanningBudget.Reclaima
     }
 
     @Override public void close() {
+        queue.finish();
         if (diving != null) diving.close();
         diving = null;
         closeLattice();

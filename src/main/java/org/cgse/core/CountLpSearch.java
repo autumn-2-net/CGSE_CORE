@@ -234,6 +234,7 @@ final class CountLpSearch implements CountCursor.Proving {
 
     @Override
     public void close() {
+        queue.finish();
         if (core != null) core.close();
         core = null;
         if (proximity != null) proximity.close();

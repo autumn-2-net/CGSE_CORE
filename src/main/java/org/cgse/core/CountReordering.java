@@ -205,6 +205,7 @@ final class CountReordering<K> implements AutoCloseable {
         var ticket = orders.select();
         if (ticket == null) {
             held.put(reduced, previous);
+            orders.finish();
             orders = null;
             return false;
         }
@@ -250,6 +251,7 @@ final class CountReordering<K> implements AutoCloseable {
         if (fixed != null) fixed.close();
         if (assembling != null) assembling.close();
         searching = null; fixed = null; assembling = null;
+        if (orders != null) orders.finish();
         orders = null;
         budget.release(memory); memory = 0;
     }

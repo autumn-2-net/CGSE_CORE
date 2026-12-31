@@ -421,6 +421,7 @@ final class CountInterfaceSearch implements AutoCloseable {
     @Override public void close() {
         complete = true;
         for (var block : blocks) for (var local : block.answers.values()) if (local.search != null) local.search.close();
+        if (queue != null) queue.finish();
         queue = null;
         producer = null;
         next = null;

@@ -226,7 +226,7 @@ final class CountRecoveryFuel<K> {
             try (var turn = ticket.begin()) {
                 if (!solver.step()) return false;
             }
-            ticket.ready(false);
+            ticket.finish();
             var values = solver.counts();
             solver.close();
             if (ticket == ordinary) coupled = null;
@@ -374,6 +374,7 @@ final class CountRecoveryFuel<K> {
         }
 
         @Override public void close() {
+            if (orders != null) orders.finish();
             if (fixed != null) { fixed.close(); fixed = null; }
             if (coupled != null) { coupled.close(); coupled = null; }
             if (rounding != null) { rounding.close(); rounding = null; }

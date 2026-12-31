@@ -897,6 +897,7 @@ final class CountLcg implements CountCursor.Learning {
 
     private void resetPeers() {
         treeTicket = null;
+        if (peers != null) peers.finish();
         peers = null;
     }
 
@@ -2377,6 +2378,7 @@ final class CountLcg implements CountCursor.Learning {
     @Override
     public void close() {
         dropCycle();
+        resetPeers();
         equalitySupport = null;
         if (domainMasks != null) budget.note("count_equality_domains", "removed=" + holesRemoved + "; restored=" + holesRestored + "; private_candidate_scope");
         domainMasks = null; domainFull = null; holeReasons = null; holeTrail = null; holePending = null;

@@ -334,6 +334,7 @@ final class CountVectorNeighborhood implements CountContinuation {
         }
         budget.release(memory * Math.max(1, repairs.size()));
         repairs.clear();
+        if (queue != null) queue.finish();
         queue = null;
         point = previous = null;
         memory = 0;

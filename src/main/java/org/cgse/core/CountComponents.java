@@ -188,6 +188,7 @@ final class CountComponents implements CountCursor.Learning {
             polishing.close();
         }
         polishing = null;
+        if (local != null) local.finish();
         local = null;
         scaled = null;
     }

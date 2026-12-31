@@ -118,6 +118,7 @@ final class CountProposals<K> implements AutoCloseable {
     AllocationSearch.Candidate<K> assembly() { return assembly; }
 
     @Override public void close() {
+        queue.finish();
         compile = null;
         if (amounts != null) { amounts.close(); amounts = null; }
         if (cycles != null) { cycles.close(); cycles = null; }

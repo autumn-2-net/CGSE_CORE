@@ -487,6 +487,7 @@ final class CountPackingCore implements CountContinuation {
         return structure.rows.equals(other) && Arrays.equals(lower, low) && Arrays.equals(structure.upper, high);
     }
     @Override public void close() {
+        turns.finish();
         for (var frontier : frontiers) frontier.finish();
         budget.release(memory); memory = 0;
     }

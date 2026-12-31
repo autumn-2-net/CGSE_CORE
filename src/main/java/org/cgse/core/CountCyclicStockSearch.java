@@ -250,7 +250,7 @@ final class CountCyclicStockSearch<K> implements AutoCloseable {
                     schedule = null;
                 }
                 reverseCandidate = false;
-                directions = null;
+                finishDirections();
                 budget.failureDetail(detail);
                 return false;
             }
@@ -494,7 +494,7 @@ final class CountCyclicStockSearch<K> implements AutoCloseable {
         var word = schedule.witness();
         schedule.close();
         schedule = null;
-        directions = null;
+        finishDirections();
         if (word == null) return tryReverse();
         // The optional terminal stock was a proposal aid, not an extra
         // caller seed contract or a synthetic inventory credit.
@@ -529,13 +529,13 @@ final class CountCyclicStockSearch<K> implements AutoCloseable {
             // This extra candidate cannot dispose a funded forward scan just
             // because its own workspace did not fit alongside that scan.
             reverse.close(); reverse = null;
-            directions = null;
+            finishDirections();
             budget.failureDetail(detail);
             return afterReverse();
         }
         var fold = reverse.fold();
         reverse.close(); reverse = null;
-        directions = null;
+        finishDirections();
         if (word == null) return afterReverse();
         reverseCandidate = true;
         candidate = assemble(word).fromSchedule(fold);
@@ -566,6 +566,11 @@ final class CountCyclicStockSearch<K> implements AutoCloseable {
 
     GraphPlan<K> result() { return result; }
 
+    private void finishDirections() {
+        if (directions != null) directions.finish();
+        directions = null;
+    }
+
     @Override public void close() {
         if (adjustment != null) { adjustment.close(); adjustment = null; }
         if (startup != null) startup.close(); startup = null;
@@ -573,7 +578,7 @@ final class CountCyclicStockSearch<K> implements AutoCloseable {
         if (candidate != null) candidate.close(); candidate = null;
         if (schedule != null) schedule.close(); schedule = null;
         if (reverse != null) reverse.close(); reverse = null;
-        directions = null;
+        finishDirections();
         if (projection != null) projection.close(); projection = null;
         if (originalProjection != null) originalProjection.close(); originalProjection = null;
         if (topology != null) topology.close(); topology = null;
