@@ -44,7 +44,9 @@ decoding. A reordered provider list can still match by ID. A changed
 declaration, even for an unused alternative on a selected row, can conservatively
 decline the proposal. If the previous catalog has expired, the request may
 also resume ordinary planning. A public plan carries no former declaration
-snapshot, so checking its captured ordinal still requires actual decoding.
+snapshot. If the current catalog already holds a checked single-choice
+binding, the planner can compare every port against that binding directly.
+Other ordinals and uncached bindings still require current decoding.
 
 Actual decoding, binding construction, funding, physical verification and
 startup checks remain charged. Replay is resumable and cancellable. It checks
