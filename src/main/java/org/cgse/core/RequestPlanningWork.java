@@ -18,18 +18,13 @@ public final class RequestPlanningWork<K> implements PlanningScheduler.Cursor<Gr
     /** Caller-owned, immutable handoff for one completed request, not a global cache. */
     public static final class ReuseCandidate<K> {
         private final GraphPlan<K> plan;
-        private final ReuseScope<K> scope;
+        private final PlanReuseScope<K> scope;
 
-        private ReuseCandidate(GraphPlan<K> plan, ReuseScope<K> scope) {
+        private ReuseCandidate(GraphPlan<K> plan, PlanReuseScope<K> scope) {
             this.plan = plan;
             this.scope = scope;
         }
     }
-
-    private record ReuseScope<K>(K target, long amount, boolean preserve, boolean craftLess, String strategy,
-                                 CatalystPolicy catalysts, boolean forceCraft, boolean replanning,
-                                 boolean fallbackEnabled, boolean boundedAlternatives, GraphMode firstMode,
-                                 Set<K> external, Map<K, Long> requiredSeeds) {}
 
     public record FallbackReport<K>(K target, long amount, GraphPlan.Result trigger,
                                     GraphPlan.Result result, long nodes, long elapsedNanos) {}
@@ -109,14 +104,15 @@ public final class RequestPlanningWork<K> implements PlanningScheduler.Cursor<Gr
     private boolean unavailableTarget;
     private final java.math.BigInteger capturedTargetStock;
     private final Map<K, Long> recoverySeeds;
-    private ReuseScope<K> requestScope;
+    private PlanReuseScope<K> requestScope;
     private CapturedCatalog<K> capturedCatalog;
     private PlanningScheduler.Work<GraphPlan<K>> current;
     private boolean originalInventoryProof;
     private GraphPlan<K> selected;
     private boolean currentIncomplete, selectedIncomplete;
     private GraphPlan<K> reuseCandidate;
-    private ReuseScope<K> candidateScope;
+    private PlanReuseScope.Match<K> scopeMatch;
+    private int configuredReads;
     private boolean reuseAttempted, preparedSuffix, localRebind;
     private ReplanProposal<K> suffix;
     private final boolean productionOrder;
@@ -196,9 +192,7 @@ public final class RequestPlanningWork<K> implements PlanningScheduler.Cursor<Gr
         this.budget = budget;
         this.cancelled = cancelled;
         this.fallbackReporter = fallbackReporter;
-        boolean produced = catalog != null ? catalog.hasPotentialProducer(target) : compiler.hasRegisteredProducer(target);
-        directEmission = this.emitable.contains(target) && !produced;
-        unavailableTarget = checkpoint == null && !this.emitable.contains(target) && !produced;
+        configureTarget();
         // Reattaching a catalog can change whether the target is emitted
         // directly. Preserve it from the very same capture as all inputs.
         var network = checkpoint == null ? PlanningInventory.snapshot(stock) : stock;
@@ -213,19 +207,36 @@ public final class RequestPlanningWork<K> implements PlanningScheduler.Cursor<Gr
         updateReuseScope();
     }
 
+    private void configureTarget() {
+        boolean emitted = checkpoint == null && emitable.contains(target);
+        // Only direct emission affects availability before submission. For
+        // ordinary captured orders use the index built by the actual solve.
+        boolean check = emitted || checkpoint == null && craftLess && capturedCatalog == null;
+        boolean produced = true;
+        if (check) {
+            configuredReads++;
+            produced = capturedCatalog == null ? compiler.hasRegisteredProducer(target) :
+                    capturedCatalog.hasPotentialProducer(target, budget);
+        }
+        directEmission = emitted && !produced;
+        unavailableTarget = !emitted && !produced;
+    }
+
     private void updateReuseScope() {
         outcomes.capture(capturedCatalog != null ? null : CapturedProof.Subject.fixed(compiler,
                 new CapturedBounds.Order<>(target, amount, available, emitable, recoverySeeds, checkpoint == null && !directEmission),
                 preserve, firstMode, !boundedAlternatives));
-        requestScope = new ReuseScope<>(target, amount, preserve, craftLess, strategy, catalysts,
+        requestScope = new PlanReuseScope<>(target, amount, preserve, craftLess, strategy, catalysts,
                 checkpoint == null && !directEmission, checkpoint != null, fallbackEnabled, boundedAlternatives, firstMode,
                 this.emitable, recoverySeeds);
         // A later catalog can change direct emission into a forced order.
-        if (candidateScope != null && !candidateScope.equals(requestScope)) {
-            reuseCandidate = null;
-            candidateScope = null;
-            budget.note("plan_reuse", "declined; reason=request_configuration");
-        }
+        if (scopeMatch != null && !scopeMatch.compatible(requestScope)) declineReuse();
+    }
+
+    private void declineReuse() {
+        reuseCandidate = null;
+        scopeMatch = null;
+        budget.note("plan_reuse", "declined; reason=request_configuration");
     }
 
     /** Compatibility with existing adapters. Separate fallback caps no longer apply. */
@@ -243,11 +254,10 @@ public final class RequestPlanningWork<K> implements PlanningScheduler.Cursor<Gr
      */
     public RequestPlanningWork<K> capturedCatalog(CapturedCatalog<K> catalog) {
         requireConfigurable();
-        capturedCatalog = java.util.Objects.requireNonNull(catalog);
-        boolean produced = catalog.hasPotentialProducer(target);
+        if (java.util.Objects.requireNonNull(catalog) == capturedCatalog) return this;
+        capturedCatalog = catalog;
         boolean emittedBefore = directEmission;
-        directEmission = emitable.contains(target) && !produced;
-        unavailableTarget = checkpoint == null && !emitable.contains(target) && !produced;
+        configureTarget();
         if (checkpoint == null && emittedBefore != directEmission) {
             var updated = new java.util.LinkedHashMap<>(PlanningInventory.exactAmounts(available));
             if (directEmission || capturedTargetStock.signum() <= 0) updated.remove(target);
@@ -266,7 +276,7 @@ public final class RequestPlanningWork<K> implements PlanningScheduler.Cursor<Gr
     /** An explicit witness for this refresh; every current obligation is revalidated. */
     public RequestPlanningWork<K> reuseCandidate(GraphPlan<K> previous) {
         requireConfigurable();
-        candidateScope = null;
+        scopeMatch = null;
         reuseCandidate = previous;
         return this;
     }
@@ -274,16 +284,16 @@ public final class RequestPlanningWork<K> implements PlanningScheduler.Cursor<Gr
     /** Use a prior request only when all captured request policies still match. */
     public RequestPlanningWork<K> reuseCandidate(ReuseCandidate<K> previous) {
         requireConfigurable();
-        reuseCandidate = previous != null && previous.scope.equals(reuseScope()) ? previous.plan : null;
-        candidateScope = reuseCandidate == null ? null : requestScope;
-        if (previous != null && reuseCandidate == null) budget.note("plan_reuse", "declined; reason=request_configuration");
+        reuseCandidate = previous == null ? null : previous.plan;
+        scopeMatch = previous == null ? null : new PlanReuseScope.Match<>(previous.scope);
+        if (scopeMatch != null && !scopeMatch.compatible(requestScope)) declineReuse();
         return this;
     }
 
     /** No handle is exported for failed, incomplete or reduced-amount requests. */
     public ReuseCandidate<K> reuseCandidate() {
         return completed && selected != null && selected.feasible() && selected.amount() == amount ?
-                new ReuseCandidate<>(selected, reuseScope()) : null;
+                new ReuseCandidate<>(selected, requestScope) : null;
     }
 
     /**
@@ -303,11 +313,7 @@ public final class RequestPlanningWork<K> implements PlanningScheduler.Cursor<Gr
             if (!emitable.contains(key) && input.getValue().compareTo(PlanningInventory.exactAmount(freshStock, key)) > 0)
                 return null;
         }
-        return new ReuseCandidate<>(selected.fundedForVerification(), reuseScope());
-    }
-
-    private ReuseScope<K> reuseScope() {
-        return requestScope;
+        return new ReuseCandidate<>(selected.fundedForVerification(), requestScope);
     }
 
     /** Select the initial domain before submitting. Explicit ACYCLIC never starts another attempt. */
@@ -402,6 +408,19 @@ public final class RequestPlanningWork<K> implements PlanningScheduler.Cursor<Gr
 
     private TaskTransition advancePrimary(PlanningScheduler.Slice slice) {
         if (!preparedSuffix) {
+            // Configuration may inspect the immutable target index to expose
+            // availability before submission. Do not start the clock there.
+            if (configuredReads != 0) {
+                budget.cacheScans(configuredReads);
+                configuredReads = 0;
+            }
+            if (scopeMatch != null) {
+                if (slice != null && !slice.nextUncharged()) return TaskTransition.YIELDED;
+                if (!scopeMatch.step(requestScope, budget)) return TaskTransition.RUNNABLE;
+                if (!scopeMatch.accepted()) declineReuse();
+                scopeMatch = null;
+                return TaskTransition.RUNNABLE;
+            }
             if (checkpoint != null && checkpoint.previous() != null && reuseCandidate == null &&
                     firstMode == GraphMode.FULL && budget.algorithmEnabled(PlanReuseVerification.ID)) {
                 if (suffix == null) suffix = new ReplanProposal<>(checkpoint, capturedCatalog == null ? compiler : null,
@@ -523,6 +542,7 @@ public final class RequestPlanningWork<K> implements PlanningScheduler.Cursor<Gr
         @Override public void close() { work.close(); }
 
         private GraphPlan<K> consume(CapturedCatalog.Result<K> result) {
+            if (original && checkpoint == null && !directEmission) unavailableTarget = work.targetAbsent();
             if (full) {
                 currentIncomplete = !result.plan().feasible() && !result.coverage().complete()
                         && !work.originalProofComplete();
@@ -840,6 +860,8 @@ public final class RequestPlanningWork<K> implements PlanningScheduler.Cursor<Gr
         if (started) delivery.returned();
         outcomes.retire();
         closed = true;
+        scopeMatch = null;
+        reuseCandidate = null;
         releaseSuffix();
         var retiring = current;
         current = null;

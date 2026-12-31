@@ -172,9 +172,13 @@ public final class CapturedCatalog<K> {
     }
 
     /** Same potential-output scope as Work's index, including unexpanded returns. */
-    boolean hasPotentialProducer(K target) {
+    boolean hasPotentialProducer(K target, PlanningBudget budget) {
         var saved = retainedProducers;
-        if (saved != null) return saved.view.containsKey(target);
+        if (saved != null) try {
+            return saved.view.containsKey(target);
+        } catch (RuntimeException failure) {
+            budget.failedLookup("configured_target", failure);
+        }
         for (var entry : entries) {
             var recipe = entry.recipe();
             if (recipe.size() == 0) continue;
@@ -230,6 +234,8 @@ public final class CapturedCatalog<K> {
         private final Deque<K> pendingKeys = new ArrayDeque<>();
         private final Set<K> discovered = new HashSet<>();
         private int inventoryKeys;
+        private boolean targetAbsent;
+        boolean targetAbsent() { return targetAbsent; }
         private final Deque<DomainState> pendingDomains = new ArrayDeque<>();
         private DomainState allocating;
         private CapturedInputAllocation<K> allocation;
@@ -765,6 +771,7 @@ public final class CapturedCatalog<K> {
                     }
                 }
                 discover(target);
+                targetAbsent = !producers.containsKey(target);
                 for (K key : requiredSeeds.keySet()) discover(key);
                 if (reuseCandidate != null) {
                     // Dynamic state plans do not carry stable capture ordinals.

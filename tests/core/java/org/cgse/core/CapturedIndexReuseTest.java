@@ -100,8 +100,9 @@ public final class CapturedIndexReuseTest {
         var catalog = new CapturedCatalog<>(entries);
         for (int i = 0; i < 2; i++) solve(catalog, "product", 1, Map.of("raw", 1L), budget());
         metrics(catalog, entries);
-        check(catalog.hasPotentialProducer("can:299") && !catalog.hasPotentialProducer("kept") &&
-                !catalog.hasPotentialProducer("ghost") && !catalog.hasPotentialProducer("zero-output"), "Cached producer scope differs from physical capture");
+        var config = budget();
+        check(catalog.hasPotentialProducer("can:299", config) && !catalog.hasPotentialProducer("kept", config) &&
+                !catalog.hasPotentialProducer("ghost", config) && !catalog.hasPotentialProducer("zero-output", config), "Cached producer scope differs from physical capture");
         var late = solve(catalog, "can:299", 1, Map.of("filled:299", 1L), budget());
         check(late.plan().feasible() && late.plan().recipes().values().stream().anyMatch(r -> r.id().equals("drain#299")), "Omitted a return beyond the first concrete window");
         for (long raw : new long[]{0, 7, 0, 8}) {
@@ -254,7 +255,8 @@ public final class CapturedIndexReuseTest {
         var m = catalog.producerIndexMetrics();
         check(m.keys() == index.size() && m.references() == index.values().stream().mapToLong(Set::size).sum(), "Retained index lost or duplicated captured producer incidence");
         check(m.estimatedBytes() > 0 && m.estimatedBytes() <= m.maximumBytes(), "Unbounded or unaccounted retained memory");
-        for (String key : index.keySet()) check(catalog.hasPotentialProducer(key), "Lost a complete producer key");
+        var config = budget();
+        for (String key : index.keySet()) check(catalog.hasPotentialProducer(key, config), "Lost a complete producer key");
     }
 
     static ArrayList<CapturedCatalog.Entry<String>> entries(int count, boolean state) {
