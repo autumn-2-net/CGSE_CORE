@@ -144,7 +144,6 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
         // The archive has a single incremental writer. While its caller
         // prices/commits a word, preserve the other cursor for the next turn.
         countsTurn.ready(publication == null);
-        pricesTurn.ready(phase != Phase.DONE);
         var turn = alternatives.select();
         try (var visit = turn.begin()) {
             if (turn == countsTurn) return advanceCorner();
@@ -1057,6 +1056,9 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
 
     private boolean finish() {
         phase = Phase.DONE;
+        // A funded corner may still improve this result. Only the archive
+        // can be reopened by that candidate. This pricing cursor is final.
+        if (pricesTurn != null) pricesTurn.finish();
         budget.note("count_supply", "verified=" + (checked != null) + "; blocked=" + blocked +
                 "; tight=" + tight() + "; tight_transfer=" + tightTransfer() + "; work=" + work);
         return true;

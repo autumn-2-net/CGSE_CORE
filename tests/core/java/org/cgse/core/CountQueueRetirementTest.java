@@ -25,6 +25,7 @@ public final class CountQueueRetirementTest {
         repair(true);
         quick();
         views();
+        prices();
     }
 
     private static PlanningBudget budget() {
@@ -87,6 +88,33 @@ public final class CountQueueRetirementTest {
                     throw new AssertionError("Lost first solution");
             }
         }
+        retired(b);
+    }
+
+    // Nine turns need nine fuel and at least nine a. The blue route
+    // attains both bounds with exactly the available b. The pricing job
+    // can finish while a separate attempt at the purchase corner is live.
+    private static void prices() {
+        var first = new GraphRecipe.Slot<>("m0", 1);
+        var fuel = new GraphRecipe.Slot<>("fuel", 1);
+        var recipes = List.of(
+                new GraphRecipe<>("red", "red", List.of(first, fuel, new GraphRecipe.Slot<>("b", 1),
+                        new GraphRecipe.Slot<>("a", 2)), Map.of("m1", 1L)),
+                new GraphRecipe<>("blue", "blue", List.of(first, fuel, new GraphRecipe.Slot<>("b", 2),
+                        new GraphRecipe.Slot<>("a", 1)), Map.of("m1", 1L)),
+                new GraphRecipe<>("arc", "arc", List.of(new GraphRecipe.Slot<>("m1", 1)), Map.of("m2", 1L)),
+                new GraphRecipe<>("end", "end", List.of(new GraphRecipe.Slot<>("m2", 1)), Map.of("m0", 1L, "G", 1L)));
+        var b = budget();
+        var stock = Map.of("m0", 1L, "fuel", 0L, "b", 18L, "a", 8L);
+        try (var search = new CountSupplySearch<>(new GraphCompiler<>(recipes), "G", 9, stock, Set.of(), true, b, 0)) {
+            while (!search.step()) {}
+            var plan = search.result();
+            if (plan == null || !plan.missingExact().equals(Map.of("a", ONE, "fuel", valueOf(9))))
+                throw new AssertionError("Wrong cycle bill");
+            PlanVerifier.verify(plan.fundedForVerification());
+        }
+        if (b.algorithmMetrics().algorithms().get("count_supply_pricing").waitingNanos() != 0)
+            throw new AssertionError("Completed pricing was parked during corner search");
         retired(b);
     }
 
