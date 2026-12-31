@@ -11,6 +11,7 @@ final class CountRecovery<K> implements AutoCloseable {
 
     private final PlanningBudget budget;
     private final CountMacroCompilation<K> catalog;
+    private CountDerivedCompiler<K> child;
     private IntegerCountSearch<K> search;
     private final IntegerCountBranch<K> owner;
     private final Deque<Collection<GraphRecipe<K>>> candidates = new ArrayDeque<>();
@@ -42,11 +43,17 @@ final class CountRecovery<K> implements AutoCloseable {
 
     private void begin(Collection<GraphRecipe<K>> recipes) {
         expanded = false;
-        var compiler = catalog.compiler(recipes);
-        search = new IntegerCountSearch<>(compiler, owner.target, owner.amount,
+        child = catalog.compiler(recipes);
+    }
+
+    private boolean advanceCompiler() {
+        if (!child.step() || budget.yieldRequested()) return false;
+        if (child.result() == null) return next();
+        search = new IntegerCountSearch<>(child.result(), owner.target, owner.amount,
                 pricedFuel && fuel != null ? fuel.pricedStock() : entryActive ? entryStock : owner.stock,
                 owner.seeds, owner.external, Set.of(), owner.preserve, owner.force, budget, owner.started, null, false);
         if (fuel == null) search.importProgramConflicts(owner.model, catalog.bodies(), owner.knownChoices());
+        return false;
     }
 
     private boolean beginEntry() {
@@ -80,9 +87,9 @@ final class CountRecovery<K> implements AutoCloseable {
                 case UNAVAILABLE -> { return true; }
                 case BUILDING -> throw new IllegalStateException("Incomplete view");
             }
-            return search == null;
+            return child == null;
         }
-        if (search == null) return true;
+        if (search == null) return child == null || advanceCompiler();
         if (entry != null && entryStock == null) {
             try (var observation = budget.algorithm(CountSchedule.Strategy.CHAIN.id)) {
                 if (!entry.step()) return false;
@@ -178,15 +185,20 @@ final class CountRecovery<K> implements AutoCloseable {
         production = null;
         witness = body;
         budget.note("count_recovery", "lifted_witness; macros=" + catalog.bodies().size());
-        search.close();
-        search = null;
+        closeSearch();
         return true;
     }
 
-    private boolean next() {
-        if (pricedFuel && fuel != null && !entryTried) return beginEntry();
-        search.close();
+    private void closeSearch() {
+        if (search != null) search.close();
         search = null;
+        if (child != null) child.close();
+        child = null;
+    }
+
+    private boolean next() {
+        if (search != null && pricedFuel && fuel != null && !entryTried) return beginEntry();
+        closeSearch();
         if (pricedFuel && fuel != null && !entryActive) expanded = activateEntry();
         if (expanded) {
             pricedFuel = false;
@@ -216,8 +228,7 @@ final class CountRecovery<K> implements AutoCloseable {
         if (lift != null) { lift.close(); lift = null; }
         if (allocation != null) { allocation.close(); allocation = null; }
         if (entry != null) { entry.close(); entry = null; }
-        if (search != null) search.close();
-        search = null;
+        closeSearch();
         fuel = null;
         entryStock = null;
         catalog.close();

@@ -30,8 +30,8 @@ final class RecipeCountModel<K> extends CountScheduleInput<K> {
     CountRecoveryTemplates<K> recoveryTemplates;
     CountRowTemplates rowTemplates;
 
-    GraphCompiler<K> derivedCompiler(List<GraphRecipe<K>> recipes) {
-        return new GraphCompiler<>(recipes, graphMode, verificationRecipes == null ? recipes : verificationRecipes);
+    CatalogIndex<K> derivedIndex(List<GraphRecipe<K>> recipes) {
+        return new CatalogIndex<>(recipes, graphMode, verificationRecipes == null ? recipes : verificationRecipes);
     }
 
     private void attach(GraphCompiler<K> compiler, Set<String> excluded) {

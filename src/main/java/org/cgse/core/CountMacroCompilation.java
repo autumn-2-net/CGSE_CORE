@@ -39,10 +39,8 @@ final class CountMacroCompilation<K> implements AutoCloseable {
     List<GraphRecipe<K>> preferred() { return preferred; }
     View view() { return view; }
 
-    GraphCompiler<K> compiler(Collection<GraphRecipe<K>> view) {
-        if (template != null) budget.cacheScan();
-        var compiler = template == null ? null : template.compiler(view);
-        return compiler == null ? model.derivedCompiler(List.copyOf(view)) : compiler;
+    CountDerivedCompiler<K> compiler(Collection<GraphRecipe<K>> view) {
+        return new CountDerivedCompiler<>(model, view, template);
     }
 
     private boolean allocatePass() {

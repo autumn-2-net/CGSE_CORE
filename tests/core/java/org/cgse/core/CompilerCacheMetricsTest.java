@@ -36,8 +36,12 @@ public final class CompilerCacheMetricsTest {
             }
             var template = compiler.recoveryTemplates.remember(model, model.recipes, model.recipes,
                     Map.of("macro", new PlanStep.Batch("r159", 1)));
-            check(template != null && template.completeCompiler == template.retainedCompiler, "Missing shared child");
-            template.completeCompiler.compile("T159", Map.of(), Set.of(), budget);
+            check(template != null && compiler.cacheMetrics().compilers() == 1, "Stored an unused compiler");
+            try (var child = new CountDerivedCompiler<>(model, template.recipes, template)) {
+                while (!child.step()) {}
+                check(child.result() != null && child.result() == template.compiler(template.retained), "Missing shared child");
+                child.result().compile("T159", Map.of(), Set.of(), budget);
+            }
             var nested = compiler.cacheMetrics();
             check(nested.compilers() == 2 && nested.caches().get("compiled").entries() == 129, "Nested compiler missing or counted twice");
             check(nested.caches().get("recovery_template").entries() == 1, "Template residency missing");

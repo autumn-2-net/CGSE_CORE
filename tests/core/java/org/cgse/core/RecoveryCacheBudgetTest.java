@@ -47,7 +47,8 @@ public final class RecoveryCacheBudgetTest {
                 check(b.nodes() == nodes && b.threadWork() == local && b.threadSearchWork() == search &&
                         b.reservedBytes() == memory && b.peakBytes() == peak, "Saving recovery template charged solver accounts");
                 if (mode == 1) b.release(memory - modelBytes);
-                if (template != null) check(template.completeCompiler == template.retainedCompiler, "Equal macro views duplicated compiler indexes");
+                if (template != null) check(template.recipes == template.retained && cache.cacheMetrics().compilers().isEmpty(),
+                        "Retention compiled unrequested catalog views");
             }
             check(b.reservedBytes() == 0, "Preparation fixture leaked");
             try (var fresh = model(RECIPES, 7, 7, Set.of(), budget())) {
@@ -121,7 +122,7 @@ public final class RecoveryCacheBudgetTest {
         try (var model = model(RECIPES, 1, 1, Set.of(), budget())) {
             var distinct = List.of(recipe("other", "ore", "out"));
             var template = cache.remember(model, MACROS, distinct, BODIES);
-            check(template != null && template.completeCompiler != template.retainedCompiler,
+            check(template != null && template.recipes != template.retained,
                     "Equal-sized but distinct macro views shared an incorrect index");
         }
     }
@@ -171,7 +172,9 @@ public final class RecoveryCacheBudgetTest {
             try (var model = model(RECIPES, 1, 1, Set.of(), b)) {
                 lookup(cache, model); lookup(cache, model); long before = b.nodes(), peak = b.peakBytes();
                 check(b.tryCacheScan((int) PlanningBudget.CACHE_PREPARATION_WORK * 4 - scans), "Cannot set partial quota");
-                check((cache.remember(model, MACROS, MACROS, BODIES) != null) == (scans >= 14), "Wrong partial retention boundary: " + scans);
+                // Nine structural entries and one recipe-size probe. Actual
+                // producer indexing starts only when this view is requested.
+                check((cache.remember(model, MACROS, MACROS, BODIES) != null) == (scans >= 10), "Wrong partial retention boundary: " + scans);
                 check(b.nodes() == before && b.peakBytes() == peak && b.failureDetail().isEmpty() &&
                         cache.cacheMetrics().preparation().estimatedBytes() == 0, "Partial retention leaked");
             }

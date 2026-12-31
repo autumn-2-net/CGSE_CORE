@@ -12,7 +12,8 @@ public final class CatalogIndex<K> {
     private final Map<K, List<GraphRecipe<K>>> producers = new LinkedHashMap<>();
     private final Set<String> ids = new HashSet<>();
     private int cursor;
-    private final GraphCompiler<K> parent;
+    private final GraphMode mode;
+    private final List<GraphRecipe<K>> verification;
     private Iterator<K> outputs;
     private Iterator<Map.Entry<K, List<GraphRecipe<K>>>> freezing;
     private GraphCompiler<K> result;
@@ -22,8 +23,21 @@ public final class CatalogIndex<K> {
     }
 
     CatalogIndex(List<GraphRecipe<K>> catalog, GraphCompiler<K> parent) {
+        this(catalog, parent == null ? GraphMode.FULL : parent.mode(),
+                parent == null ? null : parent.verificationCatalog());
+    }
+
+    CatalogIndex(List<GraphRecipe<K>> catalog, GraphMode mode, List<GraphRecipe<K>> verification) {
         this.catalog = List.copyOf(catalog);
-        this.parent = parent;
+        this.mode = mode;
+        this.verification = verification;
+    }
+
+    /** Incremental reservation for a request-owned index, before admitting a
+     * new recipe. Continuations and freezing reuse that recipe's allowance. */
+    long nextBytes() {
+        return outputs != null || cursor == catalog.size() ? 0 :
+                128L + 160L * catalog.get(cursor).executionOutputs().size();
     }
 
     public boolean step(PlanningBudget budget) {
@@ -49,8 +63,7 @@ public final class CatalogIndex<K> {
             } else {
                 var index = Collections.unmodifiableMap(producers);
                 var frozen = new GraphRecipeCatalog<>(catalog, index);
-                result = new GraphCompiler<>(frozen, index, parent == null ? GraphMode.FULL : parent.mode(),
-                        parent == null ? null : parent.verificationCatalog());
+                result = new GraphCompiler<>(frozen, index, mode, verification);
                 ids.clear();
                 return true;
             }

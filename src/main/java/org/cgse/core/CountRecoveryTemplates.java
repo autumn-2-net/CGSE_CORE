@@ -18,7 +18,9 @@ final class CountRecoveryTemplates<K> {
         final Map<String, PlanStep> bodies;
         final Set<K> goals, external;
         final long weight;
-        final GraphCompiler<K> completeCompiler, retainedCompiler;
+        final GraphMode mode;
+        final List<GraphRecipe<K>> verification;
+        private GraphCompiler<K> completeCompiler, retainedCompiler;
 
         Template(RecipeCountModel<K> model, List<GraphRecipe<K>> recipes, List<GraphRecipe<K>> retained,
                  Map<String, PlanStep> bodies, Set<K> goals, long weight) {
@@ -29,12 +31,31 @@ final class CountRecoveryTemplates<K> {
             this.goals = goals;
             external = Set.copyOf(model.external);
             this.weight = weight;
-            completeCompiler = model.derivedCompiler(this.recipes);
-            retainedCompiler = this.retained.equals(this.recipes) ? completeCompiler : model.derivedCompiler(this.retained);
+            mode = model.graphMode;
+            verification = model.verificationRecipes;
         }
 
-        GraphCompiler<K> compiler(Collection<GraphRecipe<K>> view) {
+        boolean sameDomain(RecipeCountModel<K> model) {
+            return mode == model.graphMode && verification == model.verificationRecipes;
+        }
+
+        boolean owns(Collection<GraphRecipe<K>> view) { return view == recipes || view == retained; }
+
+        synchronized GraphCompiler<K> compiler(Collection<GraphRecipe<K>> view) {
             return view == recipes ? completeCompiler : view == retained ? retainedCompiler : null;
+        }
+
+        synchronized void remember(Collection<GraphRecipe<K>> view, GraphCompiler<K> compiler) {
+            // Concurrent requests build privately and publish only a complete
+            // paid index. A later finisher cannot replace an active compiler.
+            if (view == recipes) {
+                if (completeCompiler == null) completeCompiler = compiler;
+            } else if (view == retained && retainedCompiler == null) retainedCompiler = compiler;
+        }
+
+        synchronized void collect(List<GraphCompiler<?>> compilers) {
+            if (completeCompiler != null) compilers.add(completeCompiler);
+            if (retainedCompiler != null) compilers.add(retainedCompiler);
         }
     }
 
@@ -48,10 +69,7 @@ final class CountRecoveryTemplates<K> {
 
     synchronized CacheMetrics cacheMetrics() {
         List<GraphCompiler<?>> compilers = new ArrayList<>();
-        for (var template : templates) {
-            compilers.add(template.completeCompiler);
-            compilers.add(template.retainedCompiler);
-        }
+        for (var template : templates) template.collect(compilers);
         return new CacheMetrics(new GraphCompiler.CacheEntry(templates.size(), weight, 128L * weight, hits, misses, evictions),
                 new GraphCompiler.CacheEntry(preparing ? 1 : 0, 0, preparing ? PREPARATION_BYTES : 0, 0, 0, 0), List.copyOf(compilers));
     }
@@ -94,7 +112,8 @@ final class CountRecoveryTemplates<K> {
                 if (candidate == null) {
                     if (slot == snapshot.size()) return complete();
                     var value = snapshot.get(slot++);
-                    if (value.sources.size() != model.recipes.size() || value.goals.size() > model.goals.size() ||
+                    if (!value.sameDomain(model) ||
+                            value.sources.size() != model.recipes.size() || value.goals.size() > model.goals.size() ||
                             value.external.size() != model.external.size()) continue;
                     candidate = value;
                     // Compare the positive goal set and supply set one key at
@@ -178,14 +197,15 @@ final class CountRecoveryTemplates<K> {
         for (var recipe : recipes) {
             long ports = recipe.inputs().size() + (long) recipe.outputs().size();
             size += ports;
-            if (size > MAX_WEIGHT || !model.budget.tryCacheScan(1 + (int) ports * 2)) return null;
+            if (size > MAX_WEIGHT || !model.budget.tryCacheScan(1)) return null;
         }
         var complete = List.copyOf(recipes);
         var kept = List.copyOf(retained);
-        if (!complete.equals(kept)) for (var recipe : kept) {
+        if (complete.equals(kept)) kept = complete;
+        else for (var recipe : kept) {
             int outputs = recipe.executionOutputs().size();
             size += outputs;
-            if (size > MAX_WEIGHT || !model.budget.tryCacheScan(1 + outputs * 2)) return null;
+            if (size > MAX_WEIGHT || !model.budget.tryCacheScan(1)) return null;
         }
         Set<K> goals = new HashSet<>();
         for (var goal : model.goals.entrySet()) if (goal.getValue().signum() != 0) goals.add(goal.getKey());
