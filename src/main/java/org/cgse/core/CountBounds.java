@@ -19,6 +19,7 @@ final class CountBounds implements AutoCloseable {
     private final Sweep sweep = new Sweep();
     private long memory, derivedBytes;
     private Seed inheritedRows;
+    private Preparation preparation;
     private boolean complete, blocked, declined;
     private boolean combined;
     private Elimination elimination;
@@ -239,6 +240,7 @@ final class CountBounds implements AutoCloseable {
 
     private CountBounds(int variables, List<ExactLinearProgram.Constraint> rows, PlanningBudget budget,
                         int assumptionStart, Seed seed, boolean combine, BigInteger[] low, BigInteger[] high) {
+        if (seed == null) budget.checkpoint();
         this.rows = new ArrayList<>(rows);
         originalRows = List.copyOf(rows);
         this.assumptionStart = assumptionStart;
@@ -268,338 +270,639 @@ final class CountBounds implements AutoCloseable {
                 }
             }
             memory = bytes;
-            Map<ExactLinearProgram.RowKey, Integer> known = new HashMap<>();
-            BitSet redundant = new BitSet();
-            for (int r = 0; r < rows.size(); r++) {
-                BitSet reason = null;
-                if (explain && r >= assumptionStart) {
-                    reason = new BitSet();
-                    reason.set(r - assumptionStart);
-                }
-                rowReasons.add(reason);
-                var row = normalized(rows.get(r));
-                this.rows.set(r, row);
-                // Root-only inference. Descendants inherit already justified
-                // intervals, never an assumption from an unrelated branch.
-                if (explain && assumptionStart == rows.size() && !tryRatios && row.terms().size() >= 2)
-                    for (var c : row.terms().values()) if (c.abs().compareTo(BigInteger.ONE) > 0) {
-                        tryRatios = true;
-                        break;
-                    }
-                var vector = row.key();
-                Integer same = known.get(vector);
-                if (same != null && this.rows.get(same).upper().compareTo(row.upper()) <= 0) {
-                    redundant.set(r);
-                    continue;
-                }
-                if (same != null) redundant.set(same);
-                known.put(vector, r);
-                Map<Integer, BigInteger> opposite = new HashMap<>();
-                row.terms().forEach((key, value) -> opposite.put(key, value.negate()));
-                Integer other = known.get(new ExactLinearProgram.RowKey(opposite));
-                if (row.terms().isEmpty() && row.upper().signum() < 0 ||
-                        other != null && row.upper().add(this.rows.get(other).upper()).signum() < 0) {
-                    if (explain) {
-                        conflict = reason == null ? new BitSet() : (BitSet) reason.clone();
-                        if (other != null) union(conflict, rowReasons.get(other));
-                    }
-                    finish(true);
-                    return;
-                }
-            }
-            for (int i = 0; i < variables; i++) affected.add(new ArrayList<>());
-            for (int r = 0; r < this.rows.size(); r++) if (!redundant.get(r)) {
-                subscribe(r, this.rows.get(r));
-                enqueue(r);
-            }
-            if (combine) {
-                Set<ExactLinearProgram.Constraint> distinct = new HashSet<>(this.rows);
-                combinePairs(known, distinct);
-                combineSharedDemands(distinct);
-                combineCapacityGroups(distinct);
-                if (inheritedRows != null) replayConsequences(distinct);
-            }
-            // Seed the worklist with the narrowest equations. A triangular
-            // count chain can then propagate from its fixed boundary in one
-            // sweep, instead of repeatedly revisiting long prefix equations.
-            var initialOrder = new ArrayList<>(queue);
-            initialOrder.sort(Comparator.comparingInt(id -> {
-                budget.check();
-                return this.rows.get(id).terms().size();
-            }));
-            queue.clear();
-            queue.addAll(initialOrder);
+            preparation = new Preparation(combine);
+            if (preparation.advance()) preparation = null;
         } catch (RuntimeException | Error failure) {
             close();
             throw failure;
         }
     }
 
-    /** Cancel an entire two-variable form, e.g. a+b<=1 and f-a-b<=0 imply f<=1. */
-    private void combinePairs(Map<ExactLinearProgram.RowKey, Integer> known, Set<ExactLinearProgram.Constraint> distinct) {
-        int originalSize = rows.size();
-        for (int r = 0; r < originalSize; r++) {
-            var row = rows.get(r);
-            // Target exactly unary and binary consequences here. Wider
-            // groups are indexed together in the capacity pass.
-            if (row.terms().size() != 3 && row.terms().size() != 4) continue;
-            var terms = new ArrayList<>(row.terms().entrySet());
-            for (int i = 0; i < terms.size(); i++) for (int j = i + 1; j < terms.size(); j++) {
-                budget.check();
-                var a = terms.get(i);
-                var b = terms.get(j);
-                BigInteger gcd = a.getValue().gcd(b.getValue());
-                Map<Integer, BigInteger> opposite = Map.of(a.getKey(), a.getValue().negate().divide(gcd),
-                        b.getKey(), b.getValue().negate().divide(gcd));
-                Integer paired = known.get(new ExactLinearProgram.RowKey(opposite));
-                if (paired == null) continue;
-                Map<Integer, BigInteger> remaining = new LinkedHashMap<>(row.terms());
-                remaining.remove(a.getKey());
-                remaining.remove(b.getKey());
-                var bound = row.upper().add(rows.get(paired).upper().multiply(gcd));
-                BitSet reason = explain ? new BitSet() : null;
-                if (explain) {
-                    union(reason, rowReasons.get(r));
-                    union(reason, rowReasons.get(paired));
+    // Reserve synchronously so a caller may choose a smaller fallback.
+    // All later work uses the same cursor in standalone and scheduled calls.
+    private final class Preparation {
+        private enum Phase { INDEX, VARIABLES, SUBSCRIBE, PAIRS, GROUPS, REPLAY, WIDTHS, ORDER, GLOBALS }
+
+        private final Map<ExactLinearProgram.RowKey, Integer> known = new HashMap<>();
+        private final BitSet redundant = new BitSet();
+        private final Set<ExactLinearProgram.Constraint> distinct;
+        private final List<Integer> pairs = new ArrayList<>();
+        private final BitSet negative = new BitSet();
+        private final BitSet demands = new BitSet();
+        private int positive;
+        private int[] sole;
+        private JointRows groups;
+        private final List<ExactLinearProgram.Constraint> globals = new ArrayList<>();
+        private final TreeMap<Integer, ArrayDeque<Integer>> widths = new TreeMap<>();
+        private Phase phase = Phase.INDEX;
+        private int cursor;
+        private Iterator<Map.Entry<Integer, BigInteger>> terms;
+        private Map<Integer, BigInteger> opposite;
+        private ArrayDeque<Integer> bucket;
+
+        Preparation(boolean combine) {
+            distinct = combine ? new HashSet<>() : null;
+        }
+
+        private void start(Phase next) {
+            phase = next;
+            cursor = 0;
+        }
+
+        boolean advance() {
+            do {
+                switch (phase) {
+                    case INDEX -> {
+                        if (cursor < originalRows.size()) index();
+                        else start(Phase.VARIABLES);
+                    }
+                    case VARIABLES -> {
+                        if (affected.size() < lower.length) {
+                            budget.operation(PlanningBudget.Operation.SCAN, 0);
+                            affected.add(new ArrayList<>());
+                        } else start(Phase.SUBSCRIBE);
+                    }
+                    case SUBSCRIBE -> {
+                        if (cursor < originalRows.size()) subscribeNext();
+                        else start(distinct == null ? Phase.WIDTHS : Phase.PAIRS);
+                    }
+                    case PAIRS -> {
+                        if (cursor < pairs.size()) combinePairs(pairs.get(cursor++), known, distinct);
+                        else {
+                            groups = new JointRows(this);
+                            start(Phase.GROUPS);
+                        }
+                    }
+                    case GROUPS -> {
+                        if (groups.advance()) {
+                            groups = null;
+                            start(Phase.REPLAY);
+                        }
+                    }
+                    case REPLAY -> {
+                        if (inheritedRows != null) replayConsequences(distinct);
+                        start(Phase.WIDTHS);
+                    }
+                    case WIDTHS -> {
+                        if (queue.isEmpty()) start(Phase.ORDER);
+                        else {
+                            // Stable FIFO buckets preserve the exact order of
+                            // equal widths without a monolithic comparison sort.
+                            budget.operation(PlanningBudget.Operation.SCAN, 0);
+                            int id = queue.removeFirst();
+                            widths.computeIfAbsent(rows.get(id).terms().size(), ignored -> new ArrayDeque<>()).add(id);
+                        }
+                    }
+                    case ORDER -> {
+                        if (bucket == null || bucket.isEmpty()) {
+                            if (widths.isEmpty()) {
+                                start(Phase.GLOBALS);
+                                continue;
+                            }
+                            bucket = widths.pollFirstEntry().getValue();
+                        }
+                        budget.operation(PlanningBudget.Operation.SCAN, 0);
+                        queue.addLast(bucket.removeFirst());
+                    }
+                    case GLOBALS -> {
+                        if (cursor == globals.size()) return true;
+                        learnGlobalRow(globals.get(cursor++));
+                    }
                 }
-                addConsequence(new ExactLinearProgram.Constraint(remaining, bound), reason, distinct);
+            } while (!complete && !budget.yieldRequested());
+            return complete;
+        }
+
+        private void index() {
+            if (terms == null) {
+                var normalized = CountReduction.normalize(originalRows.get(cursor));
+                rows.set(cursor, normalized);
+                terms = normalized.terms().entrySet().iterator();
+                opposite = new HashMap<>();
+                positive = 0;
             }
+            var row = rows.get(cursor);
+            if (terms.hasNext()) {
+                budget.check();
+                var term = terms.next();
+                opposite.put(term.getKey(), term.getValue().negate());
+                if (distinct != null) {
+                    if (term.getValue().signum() < 0) negative.set(cursor);
+                    else positive = positive == 0 ? term.getKey() + 1 : -1;
+                }
+                if (assumptionStart == originalRows.size() && !tryRatios && row.terms().size() >= 2 &&
+                        term.getValue().abs().compareTo(BigInteger.ONE) > 0) tryRatios = true;
+                if (terms.hasNext()) return;
+            } else budget.operation(PlanningBudget.Operation.SCAN, 0);
+            terms = null;
+            int r = cursor++;
+            BitSet reason = null;
+            if (explain && r >= assumptionStart) {
+                reason = new BitSet();
+                reason.set(r - assumptionStart);
+            }
+            rowReasons.add(reason);
+            if (distinct != null) {
+                distinct.add(row);
+                int width = row.terms().size();
+                if (width == 3 || width == 4) pairs.add(r);
+                // Pair cancellation below can only add unary or binary
+                // rows. All wider shared demands are already visible here.
+                if (width >= 3 && positive > 0) {
+                    if (sole == null) sole = new int[originalRows.size()];
+                    sole[r] = positive - 1;
+                    demands.set(r);
+                }
+            }
+            var vector = row.key();
+            Integer same = known.get(vector);
+            if (same != null && rows.get(same).upper().compareTo(row.upper()) <= 0) {
+                redundant.set(r);
+                return;
+            }
+            if (same != null) redundant.set(same);
+            known.put(vector, r);
+            Integer other = known.get(new ExactLinearProgram.RowKey(opposite));
+            if (row.terms().isEmpty() && row.upper().signum() < 0 ||
+                    other != null && row.upper().add(rows.get(other).upper()).signum() < 0) {
+                if (explain) {
+                    conflict = reason == null ? new BitSet() : (BitSet) reason.clone();
+                    if (other != null) union(conflict, rowReasons.get(other));
+                }
+                finish(true);
+            }
+        }
+
+        private void subscribeNext() {
+            if (redundant.get(cursor)) {
+                cursor = redundant.nextClearBit(cursor);
+                return;
+            }
+            if (terms == null) terms = rows.get(cursor).terms().entrySet().iterator();
+            budget.operation(PlanningBudget.Operation.SCAN, 0);
+            if (terms.hasNext()) subscribe(cursor, terms.next());
+            if (!terms.hasNext()) {
+                terms = null;
+                enqueue(cursor++);
+            }
+        }
+    }
+
+    /** Cancel an entire two-variable form, e.g. a+b<=1 and f-a-b<=0 imply f<=1. */
+    private void combinePairs(int r, Map<ExactLinearProgram.RowKey, Integer> known,
+                              Set<ExactLinearProgram.Constraint> distinct) {
+        var row = rows.get(r);
+        var terms = new ArrayList<>(row.terms().entrySet());
+        for (int i = 0; i < terms.size(); i++) for (int j = i + 1; j < terms.size(); j++) {
+            budget.check();
+            var a = terms.get(i);
+            var b = terms.get(j);
+            BigInteger gcd = a.getValue().gcd(b.getValue());
+            Map<Integer, BigInteger> opposite = Map.of(a.getKey(), a.getValue().negate().divide(gcd),
+                    b.getKey(), b.getValue().negate().divide(gcd));
+            Integer paired = known.get(new ExactLinearProgram.RowKey(opposite));
+            if (paired == null) continue;
+            Map<Integer, BigInteger> remaining = new LinkedHashMap<>(row.terms());
+            remaining.remove(a.getKey());
+            remaining.remove(b.getKey());
+            var bound = row.upper().add(rows.get(paired).upper().multiply(gcd));
+            BitSet reason = explain ? new BitSet() : null;
+            if (explain) {
+                union(reason, rowReasons.get(r));
+                union(reason, rowReasons.get(paired));
+            }
+            addConsequence(new ExactLinearProgram.Constraint(remaining, bound), reason, distinct);
         }
     }
 
     /**
-     * Keep joint demand visible across alternative output channels. Summing
-     * rows with the same sole positive variable can expose a complete negative
-     * capacity group that none of the individual rows contains. The following
-     * capacity pass then cancels it exactly, e.g. bounding the final recipe by
-     * the total shared feedstock instead of treating each channel independently.
-     * Only nonnegative row sums are added; no source or trial count is fixed.
+     * Joint nonnegative implications retain the original deterministic
+     * source, component and cancellation order. An implication joins the
+     * queue only after all its subscriptions have been installed.
      */
-    private void combineSharedDemands(Set<ExactLinearProgram.Constraint> known) {
-        long bytes = 1024L + 96L * rows.size() + 192L * lower.length;
-        if (!budget.tryReserve(bytes)) return;
-        try {
-            Map<Integer, List<Integer>> groups = new LinkedHashMap<>();
-            int initial = rows.size();
-            for (int r = 0; r < initial; r++) {
-                var row = rows.get(r);
-                if (row.terms().size() < 3) continue;
-                int positive = -1;
-                boolean eligible = true;
-                for (var term : row.terms().entrySet()) {
-                    budget.check();
-                    if (term.getValue().signum() > 0) {
-                        if (positive >= 0) { eligible = false; break; }
-                        positive = term.getKey();
-                    }
-                }
-                if (eligible && positive >= 0) groups.computeIfAbsent(positive, unused -> new ArrayList<>()).add(r);
-            }
-            int added = 0;
-            for (var group : groups.values()) {
-                if (group.size() < 2) continue;
-                Map<Integer, BigInteger> terms = new LinkedHashMap<>();
-                BigInteger bound = BigInteger.ZERO;
-                BitSet reason = explain ? new BitSet() : null;
-                for (int r : group) {
-                    var row = rows.get(r);
-                    bound = bound.add(row.upper());
-                    if (explain) union(reason, rowReasons.get(r));
-                    for (var term : row.terms().entrySet()) {
-                        budget.check();
-                        terms.merge(term.getKey(), term.getValue(), BigInteger::add);
-                    }
-                }
-                if (bound.bitLength() > 2048 || terms.values().stream().anyMatch(value -> value.bitLength() > 2048)) continue;
-                if (addConsequence(new ExactLinearProgram.Constraint(terms, bound), reason, known)) added++;
-            }
-            if (added > 0) budget.note("count_shared_demand", "joint_rows=" + added + "; exact_nonnegative_sums");
-        } finally {
-            budget.release(bytes);
-        }
-    }
+    private final class JointRows {
+        private enum Phase { DEMANDS, SUM_DEMANDS, CAPACITIES, FLOWS, CHAINS, COMPONENTS,
+                             SUM_CAPACITIES, POSTINGS, CANCEL }
 
-    /** Nonnegative resource sums and exact cancellation, with integer rounding. */
-    private void combineCapacityGroups(Set<ExactLinearProgram.Constraint> known) {
-        List<Integer> capacities = new ArrayList<>();
-        int[] parent = IndexForest.singletons(lower.length);
-        int initial = rows.size();
-        for (int r = 0; r < initial; r++) {
-            var row = rows.get(r);
-            if (row.terms().size() < 2 || row.upper().signum() < 0 || row.terms().values().stream().anyMatch(v -> v.signum() <= 0)) continue;
-            capacities.add(r);
-            int first = row.terms().keySet().iterator().next();
-            for (int id : row.terms().keySet()) {
-                budget.check();
-                int a = IndexForest.root(parent, first), b = IndexForest.root(parent, id);
-                parent[a] = b;
-            }
+        private final Preparation index;
+        private final List<Integer> capacities = new ArrayList<>();
+        private final Map<Integer, Integer> transitions = new HashMap<>();
+        private final Set<Integer> ambiguous = new HashSet<>();
+        private final Map<Integer, List<Integer>> groups = new LinkedHashMap<>();
+        private Iterator<List<Integer>> pending;
+        private Iterator<Integer> members;
+        private Iterator<Map.Entry<Integer, BigInteger>> terms, posting;
+        private int[] parent, head, next;
+        private int cursor, initial, added, first, limit;
+        private long temporary;
+        private Phase phase;
+        private Map<Integer, BigInteger> sum;
+        private BigInteger bound;
+        private BitSet reason;
+        private Chain chain;
+        private Cancellation cancellation;
+
+        JointRows(Preparation index) {
+            this.index = index;
+            if (!index.demands.isEmpty() && reserveTemporary(1024L + 96L * rows.size() + 192L * lower.length))
+                phase = Phase.DEMANDS;
+            else startCapacities();
         }
-        propagateCapacityChains(capacities, known, initial);
-        Map<Integer, List<Integer>> components = new LinkedHashMap<>();
-        for (int r : capacities) components.computeIfAbsent(IndexForest.root(parent, rows.get(r).terms().keySet().iterator().next()), unused -> new ArrayList<>()).add(r);
-        for (var component : components.values()) {
-            if (component.size() < 2) continue;
-            Map<Integer, BigInteger> terms = new LinkedHashMap<>();
-            BigInteger bound = BigInteger.ZERO;
-            BitSet reason = explain ? new BitSet() : null;
-            for (int r : component) {
+
+        private boolean reserveTemporary(long bytes) {
+            if (!budget.tryReserve(bytes)) return false;
+            temporary = bytes;
+            memory += bytes;
+            return true;
+        }
+
+        private void releaseTemporary() {
+            budget.release(temporary);
+            memory -= temporary;
+            temporary = 0;
+        }
+
+        private void startCapacities() {
+            initial = rows.size();
+            cursor = 0;
+            phase = Phase.CAPACITIES;
+        }
+
+        boolean advance() {
+            if (posting != null) {
+                int r = rows.size() - 1;
+                budget.check();
+                subscribe(r, posting.next());
+                if (!posting.hasNext()) {
+                    enqueue(r);
+                    posting = null;
+                }
+                return false;
+            }
+            switch (phase) {
+                case DEMANDS -> {
+                    int r = index.demands.nextSetBit(cursor);
+                    if (r >= 0) {
+                        budget.operation(PlanningBudget.Operation.SCAN, 0);
+                        groups.computeIfAbsent(index.sole[r], unused -> new ArrayList<>()).add(r);
+                        cursor = r + 1;
+                    } else {
+                        pending = groups.values().iterator();
+                        phase = Phase.SUM_DEMANDS;
+                    }
+                }
+                case SUM_DEMANDS -> {
+                    if (sumGroup(false)) {
+                        if (added != 0) budget.note("count_shared_demand", "joint_rows=" + added + "; exact_nonnegative_sums");
+                        groups.clear();
+                        added = 0;
+                        releaseTemporary();
+                        startCapacities();
+                    }
+                }
+                case CAPACITIES -> {
+                    if (joinCapacity()) {
+                        if (capacities.isEmpty()) return true;
+                        cursor = 0;
+                        phase = Phase.FLOWS;
+                    }
+                }
+                case FLOWS -> {
+                    int r = index.negative.nextSetBit(cursor);
+                    if (r >= 0 && r < initial) {
+                        indexFlow(r);
+                        cursor = r + 1;
+                    } else {
+                        cursor = 0;
+                        limit = capacities.size();
+                        phase = transitions.isEmpty() ? Phase.COMPONENTS : Phase.CHAINS;
+                    }
+                }
+                case CHAINS -> {
+                    if (chain != null) {
+                        if (chain.advance()) chain = null;
+                    } else if (cursor < limit) {
+                        chain = new Chain(capacities.get(cursor++));
+                    } else {
+                        cursor = 0;
+                        phase = Phase.COMPONENTS;
+                    }
+                }
+                case COMPONENTS -> {
+                    if (cursor < capacities.size()) {
+                        budget.operation(PlanningBudget.Operation.SCAN, 0);
+                        int r = capacities.get(cursor++);
+                        int anchor = rows.get(r).terms().keySet().iterator().next();
+                        groups.computeIfAbsent(IndexForest.root(parent, anchor), unused -> new ArrayList<>()).add(r);
+                    } else {
+                        pending = groups.values().iterator();
+                        phase = Phase.SUM_CAPACITIES;
+                    }
+                }
+                case SUM_CAPACITIES -> {
+                    if (sumGroup(true)) {
+                        if (index.negative.isEmpty() ||
+                                !reserveTemporary(256L + 4L * lower.length + 5L * capacities.size())) return true;
+                        cursor = 0;
+                        head = new int[lower.length];
+                        next = new int[capacities.size()];
+                        phase = Phase.POSTINGS;
+                    }
+                }
+                case POSTINGS -> {
+                    // A cancelling capacity must match at least its anchor.
+                    if (cursor < capacities.size()) {
+                        budget.check();
+                        int anchor = rows.get(capacities.get(cursor)).terms().keySet().iterator().next();
+                        next[cursor] = head[anchor];
+                        head[anchor] = ++cursor;
+                    } else {
+                        cancellation = new Cancellation();
+                        phase = Phase.CANCEL;
+                    }
+                }
+                case CANCEL -> {
+                    if (cancellation.advance()) {
+                        if (added > 0 && explain && assumptionStart == originalRows.size())
+                            budget.note("count_capacity", "verified_group_bounds=" + added);
+                        releaseTemporary();
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+
+        private boolean keep(ExactLinearProgram.Constraint row, BitSet support) {
+            if (!reserveConsequence(row, support, index.distinct, false)) return false;
+            int id = rows.size();
+            rows.add(row);
+            rowReasons.add(support);
+            if (row.terms().isEmpty()) enqueue(id);
+            else posting = row.terms().entrySet().iterator();
+            return true;
+        }
+
+        /** Sum channels with the same sole positive column or capacities
+         * in a connected component. Neither operation fixes a producer. */
+        private boolean sumGroup(boolean capacity) {
+            if (members == null) {
+                if (!pending.hasNext()) return true;
+                var group = pending.next();
+                budget.operation(PlanningBudget.Operation.SCAN, 0);
+                if (group.size() < 2) return false;
+                members = group.iterator();
+                sum = new LinkedHashMap<>();
+                bound = BigInteger.ZERO;
+                reason = explain ? new BitSet() : null;
+            }
+            if (terms == null) {
+                int r = members.next();
                 var row = rows.get(r);
                 bound = bound.add(row.upper());
                 if (explain) union(reason, rowReasons.get(r));
-                for (var term : row.terms().entrySet()) {
-                    budget.check();
-                    terms.merge(term.getKey(), term.getValue(), BigInteger::add);
+                terms = row.terms().entrySet().iterator();
+            }
+            budget.check();
+            var term = terms.next();
+            sum.merge(term.getKey(), term.getValue(), BigInteger::add);
+            if (terms.hasNext()) return false;
+            terms = null;
+            if (members.hasNext()) return false;
+            if (capacity || bound.bitLength() <= 2048 && sum.values().stream().noneMatch(v -> v.bitLength() > 2048)) {
+                var row = CountReduction.normalize(new ExactLinearProgram.Constraint(sum, bound));
+                int id = rows.size();
+                if (!index.distinct.contains(row) && keep(row, reason)) {
+                    if (capacity) capacities.add(id);
+                    else added++;
                 }
             }
-            int id = rows.size();
-            if (addConsequence(new ExactLinearProgram.Constraint(terms, bound), reason, known)) capacities.add(id);
+            sum = null;
+            reason = null;
+            members = null;
+            return false;
         }
-        if (capacities.isEmpty()) return;
-        // Every coefficient of a cancelling capacity must be present and
-        // negative in the source. Index one necessary term, then walk only
-        // matching postings in the original descending priority order.
-        long bytes = 256L + 4L * lower.length + 5L * capacities.size();
-        if (!budget.tryReserve(bytes)) return;
-        try {
-            int[] head = new int[lower.length], next = new int[capacities.size()];
-            for (int c = 0; c < capacities.size(); c++) {
-                budget.check();
-                int anchor = rows.get(capacities.get(c)).terms().keySet().iterator().next();
-                next[c] = head[anchor];
-                head[anchor] = c + 1;
-            }
-            cancelGroups(initial, capacities, known, head, next);
-        } finally {
-            budget.release(bytes);
-        }
-    }
 
-    private void cancelGroups(int initial, List<Integer> capacities, Set<ExactLinearProgram.Constraint> known,
-                              int[] head, int[] next) {
-        BitSet matchesByKey = new BitSet();
-        // Replace a proportional negative group by its proved upper bound.
-        // This handles f-a-b-c <= 0, a+b+c <= 1 without assuming f=1.
-        int added = 0;
-        for (int r = 0; r < initial; r++) {
-            var source = rows.get(r);
-            matchesByKey.clear();
-            for (var term : source.terms().entrySet()) if (term.getValue().signum() < 0) {
-                budget.check();
-                for (int c = head[term.getKey()] - 1; c >= 0; c = next[c] - 1) {
-                    budget.check();
-                    matchesByKey.set(c);
+        private boolean joinCapacity() {
+            if (terms == null) {
+                cursor = index.negative.nextClearBit(cursor);
+                if (cursor >= initial) return true;
+                var row = rows.get(cursor);
+                if (row.terms().size() < 2 || row.upper().signum() < 0) {
+                    budget.operation(PlanningBudget.Operation.SCAN, 0);
+                    cursor++;
+                    return false;
                 }
+                if (parent == null) parent = IndexForest.singletons(lower.length);
+                capacities.add(cursor++);
+                first = row.terms().keySet().iterator().next();
+                terms = row.terms().entrySet().iterator();
             }
-            if (matchesByKey.isEmpty()) continue;
-            Map<Integer, BigInteger> terms = new LinkedHashMap<>(source.terms());
-            BigInteger bound = source.upper();
-            BitSet reason = explain ? new BitSet() : null;
-            if (explain) union(reason, rowReasons.get(r));
-            boolean changed = false;
-            // Large summed capacities first expose parity/covering bounds;
-            // individual private resource rows still handle multiway sources.
-            for (int c = matchesByKey.length() - 1; c >= 0; c = matchesByKey.previousSetBit(c - 1)) {
-                var cap = rows.get(capacities.get(c));
-                BigInteger numerator = null, denominator = null;
-                boolean matches = true;
-                for (var term : cap.terms().entrySet()) {
-                    budget.check();
-                    BigInteger value = terms.get(term.getKey());
-                    if (value == null || value.signum() >= 0) {
-                        matches = false;
-                        break;
-                    }
-                    if (numerator == null) {
-                        numerator = value.negate();
-                        denominator = term.getValue();
-                    } else if (!value.negate().multiply(denominator).equals(term.getValue().multiply(numerator))) {
-                        matches = false;
-                        break;
-                    }
-                }
-                if (!matches || numerator == null) continue;
-                BigInteger gcd = numerator.gcd(denominator);
-                BigInteger a = numerator.divide(gcd), b = denominator.divide(gcd);
-                if (!b.equals(BigInteger.ONE)) terms.replaceAll((key, value) -> {
-                    budget.check();
-                    return value.multiply(b);
-                });
-                cap.terms().keySet().forEach(terms::remove);
-                bound = bound.multiply(b).add(cap.upper().multiply(a));
-                if (explain) union(reason, rowReasons.get(capacities.get(c)));
-                changed = true;
-                if (terms.isEmpty()) break;
-            }
-            if (changed && addConsequence(new ExactLinearProgram.Constraint(terms, bound), reason, known)) added++;
+            budget.check();
+            int key = terms.next().getKey();
+            int a = IndexForest.root(parent, first), b = IndexForest.root(parent, key);
+            parent[a] = b;
+            if (!terms.hasNext()) terms = null;
+            return false;
         }
-        if (added > 0 && explain && assumptionStart == originalRows.size())
-            budget.note("count_capacity", "verified_group_bounds=" + added);
-    }
 
-    /** Carry a joint raw-material capacity through private ratio conversions. */
-    private void propagateCapacityChains(List<Integer> capacities, Set<ExactLinearProgram.Constraint> known, int initial) {
-        if (capacities.isEmpty()) return;
-        Map<Integer, Integer> transitions = new HashMap<>();
-        Set<Integer> ambiguous = new HashSet<>();
-        for (int r = 0; r < initial; r++) {
+        private void indexFlow(int r) {
             var row = rows.get(r);
-            if (row.terms().size() != 2 || row.upper().signum() != 0) continue;
-            int negative = -1, positive = -1;
+            if (row.terms().size() != 2 || row.upper().signum() != 0) {
+                budget.operation(PlanningBudget.Operation.SCAN, 0);
+                return;
+            }
+            int from = -1, to = -1;
             for (var term : row.terms().entrySet()) {
                 budget.check();
-                if (term.getValue().signum() < 0) negative = term.getKey();
-                else if (term.getValue().signum() > 0) positive = term.getKey();
+                if (term.getValue().signum() < 0) from = term.getKey();
+                else to = term.getKey();
             }
-            if (negative < 0 || positive < 0) continue;
-            if (transitions.putIfAbsent(negative, r) != null) ambiguous.add(negative);
+            if (from < 0 || to < 0 || ambiguous.contains(from)) return;
+            if (transitions.putIfAbsent(from, r) != null) {
+                transitions.remove(from);
+                ambiguous.add(from);
+            }
         }
-        ambiguous.forEach(transitions::remove);
-        if (transitions.isEmpty()) return;
-        int count = capacities.size();
-        for (int c = 0; c < count; c++) {
-            int sourceId = capacities.get(c);
-            var source = rows.get(sourceId);
-            Map<Integer, BigInteger> terms = new LinkedHashMap<>(source.terms());
-            BigInteger bound = source.upper();
-            BitSet reason = explain ? new BitSet() : null;
-            if (explain) union(reason, rowReasons.get(sourceId));
-            Set<Integer> visited = new HashSet<>();
-            while (true) {
-                Integer from = null, rowId = null;
-                for (int id : terms.keySet()) {
+
+        /** Substitute each uniquely determined private conversion once.
+         * Continue from the normalized row even if an equivalent row was
+         * already known before this chain. */
+        private final class Chain {
+            private final Set<Integer> visited = new HashSet<>();
+            private final BitSet support = explain ? new BitSet() : null;
+            private ExactLinearProgram.Constraint source;
+            private Iterator<Integer> keys;
+            private Iterator<Map.Entry<Integer, BigInteger>> remaining;
+            private int from, flow;
+            private BigInteger a, b;
+            private Map<Integer, BigInteger> output;
+
+            Chain(int id) {
+                source = rows.get(id);
+                keys = source.terms().keySet().iterator();
+                if (explain) union(support, rowReasons.get(id));
+            }
+
+            boolean advance() {
+                if (remaining == null) {
+                    if (!keys.hasNext()) return true;
                     budget.check();
-                    if (!visited.contains(id) && transitions.containsKey(id)) {
-                        from = id;
-                        rowId = transitions.get(id);
-                        break;
+                    from = keys.next();
+                    var id = transitions.get(from);
+                    if (id == null || !visited.add(from)) return false;
+                    flow = id;
+                    var consumed = rows.get(flow).terms().get(from).negate();
+                    var coefficient = source.terms().get(from);
+                    var gcd = consumed.gcd(coefficient);
+                    a = consumed.divide(gcd);
+                    b = coefficient.divide(gcd);
+                    remaining = source.terms().entrySet().iterator();
+                    output = new LinkedHashMap<>();
+                }
+                var term = remaining.next();
+                if (term.getKey() != from) {
+                    if (a.equals(BigInteger.ONE)) budget.operation(PlanningBudget.Operation.SCAN, 0);
+                    else budget.check();
+                    output.put(term.getKey(), term.getValue().multiply(a));
+                }
+                if (remaining.hasNext()) return false;
+                remaining = null;
+                for (var entry : rows.get(flow).terms().entrySet()) if (entry.getKey() != from) {
+                    budget.check();
+                    output.merge(entry.getKey(), entry.getValue().multiply(b), BigInteger::add);
+                }
+                var rhs = source.upper().multiply(a);
+                if (rhs.bitLength() > 2048 || output.values().stream().anyMatch(v -> v.bitLength() > 2048)) return true;
+                if (explain) union(support, rowReasons.get(flow));
+                source = CountReduction.normalize(new ExactLinearProgram.Constraint(output, rhs));
+                if (!index.distinct.contains(source)) {
+                    int id = rows.size();
+                    if (!keep(source, explain ? (BitSet) support.clone() : null)) {
+                        cursor = limit;
+                        return true;
+                    }
+                    capacities.add(id);
+                }
+                keys = source.terms().keySet().iterator();
+                return false;
+            }
+        }
+
+        /** Replace proportional negative groups by their proved capacities
+         * in descending posting order. Scaling and removal only start once
+         * every coefficient of the chosen group has matched. */
+        private final class Cancellation {
+            private enum Step { SOURCE, MATCHES, GROUP, CHECK, SCALE, REMOVE }
+            private Step step = Step.SOURCE;
+            private final BitSet matches = new BitSet();
+            private int source, link = -1, group;
+            private Iterator<Map.Entry<Integer, BigInteger>> entries;
+            private Iterator<Integer> remove;
+            private Map<Integer, BigInteger> residue;
+            private BigInteger rhs, numerator, denominator;
+            private BitSet support;
+            private boolean changed;
+
+            boolean advance() {
+                switch (step) {
+                    case SOURCE -> {
+                        source = index.negative.nextSetBit(source);
+                        if (source < 0 || source >= initial) return true;
+                        matches.clear();
+                        entries = rows.get(source).terms().entrySet().iterator();
+                        step = Step.MATCHES;
+                    }
+                    case MATCHES -> {
+                        if (link >= 0) {
+                            budget.check();
+                            matches.set(link);
+                            link = next[link] - 1;
+                        } else if (entries.hasNext()) {
+                            var entry = entries.next();
+                            if (entry.getValue().signum() < 0) {
+                                budget.check();
+                                link = head[entry.getKey()] - 1;
+                            } else budget.operation(PlanningBudget.Operation.SCAN, 0);
+                        } else if (matches.isEmpty()) nextSource();
+                        else {
+                            var row = rows.get(source);
+                            residue = new LinkedHashMap<>(row.terms());
+                            rhs = row.upper();
+                            support = explain ? new BitSet() : null;
+                            if (explain) union(support, rowReasons.get(source));
+                            changed = false;
+                            group = matches.length();
+                            step = Step.GROUP;
+                        }
+                    }
+                    case GROUP -> {
+                        group = matches.previousSetBit(group - 1);
+                        if (group < 0 || residue.isEmpty()) {
+                            if (changed) {
+                                var row = CountReduction.normalize(new ExactLinearProgram.Constraint(residue, rhs));
+                                if (!index.distinct.contains(row) && keep(row, support)) added++;
+                            }
+                            nextSource();
+                        } else {
+                            numerator = denominator = null;
+                            entries = rows.get(capacities.get(group)).terms().entrySet().iterator();
+                            step = Step.CHECK;
+                        }
+                    }
+                    case CHECK -> {
+                        budget.check();
+                        var term = entries.next();
+                        var value = residue.get(term.getKey());
+                        if (value == null || value.signum() >= 0) {
+                            step = Step.GROUP;
+                            return false;
+                        }
+                        if (numerator == null) {
+                            numerator = value.negate();
+                            denominator = term.getValue();
+                        } else if (!value.negate().multiply(denominator).equals(term.getValue().multiply(numerator))) {
+                            step = Step.GROUP;
+                            return false;
+                        }
+                        if (!entries.hasNext()) {
+                            int id = capacities.get(group);
+                            var cap = rows.get(id);
+                            var gcd = numerator.gcd(denominator);
+                            numerator = numerator.divide(gcd);
+                            denominator = denominator.divide(gcd);
+                            rhs = rhs.multiply(denominator).add(cap.upper().multiply(numerator));
+                            if (explain) union(support, rowReasons.get(id));
+                            remove = cap.terms().keySet().iterator();
+                            step = Step.REMOVE;
+                        }
+                    }
+                    case REMOVE -> {
+                        budget.operation(PlanningBudget.Operation.SCAN, 0);
+                        residue.remove(remove.next());
+                        if (!remove.hasNext()) {
+                            changed = true;
+                            if (denominator.equals(BigInteger.ONE) || residue.isEmpty()) step = Step.GROUP;
+                            else {
+                                entries = residue.entrySet().iterator();
+                                step = Step.SCALE;
+                            }
+                        }
+                    }
+                    case SCALE -> {
+                        budget.check();
+                        var term = entries.next();
+                        term.setValue(term.getValue().multiply(denominator));
+                        if (!entries.hasNext()) step = Step.GROUP;
                     }
                 }
-                if (from == null) break;
-                visited.add(from);
-                var flow = rows.get(rowId);
-                BigInteger consumed = flow.terms().get(from).negate(), coefficient = terms.remove(from);
-                BigInteger gcd = consumed.gcd(coefficient), a = consumed.divide(gcd), b = coefficient.divide(gcd);
-                if (!a.equals(BigInteger.ONE)) terms.replaceAll((key, value) -> {
-                    budget.check();
-                    return value.multiply(a);
-                });
-                bound = bound.multiply(a);
-                for (var term : flow.terms().entrySet()) if (!term.getKey().equals(from)) {
-                    budget.check();
-                    terms.merge(term.getKey(), term.getValue().multiply(b), BigInteger::add);
-                }
-                if (bound.bitLength() > 2048 || terms.values().stream().anyMatch(value -> value.bitLength() > 2048)) break;
-                if (explain) union(reason, rowReasons.get(rowId));
-                var normalized = normalized(new ExactLinearProgram.Constraint(terms, bound));
-                int next = rows.size();
-                if (!known.contains(normalized)) {
-                    if (!retainConsequence(normalized, reason == null ? null : (BitSet) reason.clone(), known)) return;
-                    capacities.add(next);
-                }
-                // Continue from the same normalized consequence even if it was already present.
-                terms = new LinkedHashMap<>(normalized.terms());
-                bound = normalized.upper();
+                return false;
+            }
+
+            private void nextSource() {
+                source++;
+                residue = null;
+                step = Step.SOURCE;
             }
         }
     }
@@ -615,12 +918,18 @@ final class CountBounds implements AutoCloseable {
 
     private boolean retainConsequence(ExactLinearProgram.Constraint reduced, BitSet reason,
                                       Set<ExactLinearProgram.Constraint> known, boolean spare) {
+        if (!reserveConsequence(reduced, reason, known, spare)) return false;
+        appendNormalized(reduced, reason);
+        return true;
+    }
+
+    private boolean reserveConsequence(ExactLinearProgram.Constraint reduced, BitSet reason,
+                                       Set<ExactLinearProgram.Constraint> known, boolean spare) {
         long bytes = 192L + 128L * reduced.terms().size() + (reason == null ? 0 : 32L + reason.size() / 8L);
         if (!(spare ? budget.tryReserveSpare(bytes) : budget.tryReserve(bytes))) return false;
         memory += bytes;
         derivedBytes += bytes;
         known.add(reduced);
-        appendNormalized(reduced, reason);
         return true;
     }
 
@@ -702,7 +1011,8 @@ final class CountBounds implements AutoCloseable {
     }
 
     Seed snapshot(Checkpoints cache) {
-        if (!explain || blocked || declined || affected.size() != lower.length || rowReasons.size() != rows.size()) return null;
+        if (!explain || blocked || declined || preparation != null ||
+                affected.size() != lower.length || rowReasons.size() != rows.size()) return null;
         // A saved worklist is optional. New child rows still run through
         // normalisation, subscriptions and propagation on the child's ledger.
         long transfers = 4L * lower.length + rows.size() + propagatedRows.size() + rowReasons.size() +
@@ -760,6 +1070,11 @@ final class CountBounds implements AutoCloseable {
         if (complete) {
             budget.checkCancellation();
             return true;
+        }
+        if (preparation != null) {
+            budget.checkpoint();
+            if (preparation.advance()) preparation = null;
+            return complete;
         }
         if (sweep.row != null || sweep.notifying >= 0) {
             budget.checkpoint();
@@ -1084,10 +1399,13 @@ final class CountBounds implements AutoCloseable {
      * global inequality into the child's LP. */
     void learnGlobal(List<ExactLinearProgram.Constraint> globals) {
         if (complete) return;
-        for (var row : globals) {
-            budget.operation(PlanningBudget.Operation.SCAN, 0);
-            if (!propagatedRows.contains(row)) install(row, null);
-        }
+        if (preparation != null) preparation.globals.addAll(globals);
+        else globals.forEach(this::learnGlobalRow);
+    }
+
+    private void learnGlobalRow(ExactLinearProgram.Constraint row) {
+        budget.operation(PlanningBudget.Operation.SCAN, 0);
+        if (!propagatedRows.contains(row)) install(row, null);
     }
 
     private boolean install(ExactLinearProgram.Constraint row, BitSet reason) {
@@ -1113,8 +1431,13 @@ final class CountBounds implements AutoCloseable {
     // coefficients. An upper bound can only affect negative coefficients.
     // Preserve incidence order, including in suspended branch seeds.
     private void subscribe(int id, ExactLinearProgram.Constraint row) {
-        for (var term : row.terms().entrySet())
-            affected.get(term.getKey()).add(term.getValue().signum() < 0 ? ~id : id);
+        for (var term : row.terms().entrySet()) subscribe(id, term);
+    }
+
+    private void subscribe(int id, Map.Entry<Integer, BigInteger> term) {
+        if (preparation != null && id >= originalRows.size() && term.getValue().signum() < 0)
+            preparation.negative.set(id);
+        affected.get(term.getKey()).add(term.getValue().signum() < 0 ? ~id : id);
     }
 
     private CountLowerCycle lowerCycle;
@@ -1279,6 +1602,7 @@ final class CountBounds implements AutoCloseable {
 
     @Override
     public void close() {
+        preparation = null;
         if (inheritedRows != null) inheritedRows.close();
         inheritedRows = null;
         if (parameters != null) parameters.close();
