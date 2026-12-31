@@ -641,6 +641,14 @@ final class IntegerCountSearch<K> implements AutoCloseable {
         if (branch.children.isEmpty() && (branch.owesCoverage() || branch.cursorClosed)) closePartition(branch);
     }
 
+    // Only the live arithmetic producer can name the premises that
+    // established its exclusion. The shared pool also holds physical
+    // execution failures and cannot supply a portable proof.
+    void retainBound(IntegerCountBranch<K> branch, CountBounds.Evidence evidence) {
+        if (branch.model == model && branch.publisher == this)
+            budget.prepareCache("count_session", () -> compiler.countSessions.remember(model, evidence, budget));
+    }
+
     // Single writer per branch. A parent is released only after all its
     // children are registered. No queue walks or harvests on the read side.
     private void closePartition(IntegerCountBranch<K> branch) {
@@ -1252,12 +1260,10 @@ final class IntegerCountSearch<K> implements AutoCloseable {
         choiceConflicts.report();
         materialConflicts.report();
         try {
-            if (model != null) compiler.countSessions.remember(model, choiceConflicts.snapshot(), budget);
             if (exchange != null) exchange.publish();
         } catch (PlanningBudget.Exhausted exhausted) {
-            // Reusing a finished proof in a later request is optional. A cache
-            // admission or its independent checker cannot revoke the already
-            // established result when the shared deadline has just expired.
+            // A final same-order exchange cannot revoke a settled result
+            // when the shared deadline has just expired.
             budget.note("count_cache", "finished_result_retained; optional_publish_limit=" + exhausted.limit());
         } catch (RuntimeException fault) {
             if (!settled()) throw fault;

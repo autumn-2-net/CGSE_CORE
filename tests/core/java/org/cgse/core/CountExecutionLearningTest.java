@@ -39,7 +39,7 @@ public final class CountExecutionLearningTest {
                 var conflict = learned.iterator().next();
                 check(conflict.impliedBy(dead, dead, budget), "old multiset not excluded");
                 var sessions = new CountSessions();
-                sessions.remember(model, List.of(conflict), budget);
+                sessions.remember(model, CountSessionBudgetTest.evidence(model, conflict), budget);
                 check(sessions.reuse(model, budget).isEmpty(), "execution-only fact persisted as a count-row proof");
                 var repaired = dead.clone();
                 for (int i = 0; i < repaired.length; i++) if (model.recipes.get(i).id().equals("seed")) repaired[i] = BigInteger.ONE;

@@ -214,37 +214,32 @@ final class CountSessions {
         }
     }
 
-    <K> void remember(RecipeCountModel<K> model, List<CountConflict> conflicts, PlanningBudget budget) {
-        if (conflicts.isEmpty() || !prepare()) return;
+    /** Store only the evidence already obtained by the arithmetic pass.
+     * A raw choice conflict may also be a scheduling failure. It never
+     * enters this API, even when the cache has ample preparation room. */
+    void remember(RecipeCountModel<?> model, CountBounds.Evidence evidence, PlanningBudget budget) {
+        if (evidence == null || !evidence.portable() || !prepare()) return;
         try {
-            // Preparation is owned by the compiler. Check the actual
-            // dimensions before constructing replay indices or certificates.
             long bytes = workspace(model, budget);
             if (bytes > PREPARATION_BYTES) return;
+            var support = evidence.material(model, budget);
+            if (support == null) return;
+            var conflict = evidence.exclusion();
+            for (var row : conflict.assumptions()) {
+                retainCharge(budget, 1L + row.terms().size());
+                bytes += 512L * (1L + row.terms().size());
+                if (bytes > PREPARATION_BYTES) return;
+                for (int id : row.terms().keySet()) if (id < 0 || id >= model.recipes.size()) return;
+            }
             Set<String> ids = new HashSet<>();
             for (var recipe : model.recipes) if (!ids.add(recipe.id())) return;
-            var proposed = new ArrayList<CountConflict>();
-            candidates: for (var conflict : conflicts) {
-                retainCharge(budget, 1L + conflict.assumptions().size());
-                long cost = 256L;
-                for (var row : conflict.assumptions()) cost += 512L * (1L + row.terms().size());
-                if (cost > PREPARATION_BYTES - bytes) continue;
-                // Execution or support indicators have no persistent model
-                // coordinate. Do not materialize an untrusted BitSet index.
-                for (var row : conflict.assumptions()) {
-                    retainCharge(budget, row.terms().size());
-                    for (int id : row.terms().keySet())
-                        if (id < 0 || id >= model.recipes.size()) continue candidates;
-                }
-                bytes += cost;
-                proposed.add(conflict);
-            }
-            if (proposed.isEmpty() || duplicate(model, proposed, budget)) return;
-
+            var proposed = List.of(conflict);
+            if (duplicate(model, proposed, budget)) return;
             var previous = retained;
             retainCharge(budget, 1L + previous.entries.size());
-            var entry = prove(model, proposed, budget);
-            if (entry == null || entry.bytes > RESIDENT_BYTES) return;
+            for (var row : support) retainCharge(budget, 1L + 2L * row.terms().size());
+            var entry = capture(model, support, proposed);
+            if (entry.bytes > RESIDENT_BYTES) return;
             List<Entry> entries = new ArrayList<>();
             entries.add(entry);
             long totalTerms = entry.terms, totalBytes = entry.bytes, removed = 0;
@@ -266,7 +261,7 @@ final class CountSessions {
                 evictions += removed;
             }
         } catch (Stop ignored) {
-            // Unadmitted optional writes leave older immutable entries intact.
+            // A refused write leaves the previous immutable entries intact.
         } finally {
             synchronized (this) { preparing = false; }
         }
@@ -287,75 +282,16 @@ final class CountSessions {
     private boolean duplicate(RecipeCountModel<?> model, List<CountConflict> conflicts, PlanningBudget budget) {
         var snapshot = retained;
         if (snapshot.entries.isEmpty()) return false;
-        var matching = new Matching(model, units -> retainCharge(budget, units));
-        retainCharge(budget, conflicts.size());
+        var matching = new Matching(model, budget::cacheScans);
         for (var entry : snapshot.entries) {
             var matched = matching.match(entry, false);
             if (matched == null) continue;
-            retainCharge(budget, conflicts.size());
-            if (matched.conflicts(units -> retainCharge(budget, units)).containsAll(conflicts)) return true;
+            budget.cacheScans(conflicts.size());
+            if (matched.coordinates.isEmpty() && entry.conflicts.containsAll(conflicts)) return true;
         }
         return false;
     }
 
-    private static Entry prove(RecipeCountModel<?> model, List<CountConflict> proposed, PlanningBudget budget) {
-        int variables = model.recipes.size();
-        BitSet involved = new BitSet(variables);
-        for (var conflict : proposed) for (var row : conflict.assumptions())
-            for (int id : row.terms().keySet()) involved.set(id);
-        // Start with the cheap material rows incident on a proposed
-        // exclusion. They are sufficient only if independent replay agrees.
-        var support = model.constraints;
-        List<ExactLinearProgram.Constraint> adjacent = new ArrayList<>();
-        if (!involved.isEmpty()) for (var row : support) {
-            retainCharge(budget, row.terms().size());
-            if (row.terms().keySet().stream().anyMatch(involved::get)) adjacent.add(row);
-        }
-        if (!adjacent.isEmpty() && adjacent.size() < support.size() &&
-                certifies(variables, adjacent, proposed, budget)) {
-            support = adjacent;
-        } else if (!certifies(variables, support, proposed, budget)) {
-            // Scheduling-only exclusions may accompany arithmetic facts.
-            // Keep a verified prefix and test the next exclusion against it.
-            List<CountConflict> accepted = new ArrayList<>();
-            var rows = support.stream().map(CountProof::row).toList();
-            for (var conflict : proposed) {
-                accepted.add(conflict);
-                if (!valid(certificate("persistent_count_assumptions", variables, rows, accepted, budget), budget))
-                    accepted.remove(accepted.size() - 1);
-            }
-            if (accepted.isEmpty()) return null;
-            proposed = accepted;
-        }
-        // Prepay the upper bound for capture before optional minimization.
-        // An interruption here must not erase a usable verified support.
-        for (var row : support) retainCharge(budget, 1L + 2L * row.terms().size());
-        for (var conflict : proposed) for (var row : conflict.assumptions())
-            retainCharge(budget, 1L + 2L * row.terms().size());
-        try {
-            for (int at = support.size() - 1; at >= 0; at--) {
-                retainCharge(budget, support.size());
-                var trial = new ArrayList<>(support);
-                trial.remove(at);
-                if (certifies(variables, trial, proposed, budget)) support = trial;
-            }
-        } catch (Stop exhausted) {
-            // The last independently verified support is still valid.
-        }
-        return capture(model, support, proposed);
-    }
-
-    private static boolean certifies(int variables, List<ExactLinearProgram.Constraint> rows,
-                                     List<CountConflict> conflicts, PlanningBudget budget) {
-        for (var row : rows) retainCharge(budget, 1L + row.terms().size());
-        return valid(certificate("retained_support_check", variables, rows.stream().map(CountProof::row).toList(),
-                conflicts, budget), budget);
-    }
-
-    private static boolean valid(CountProof.Certificate proof, PlanningBudget budget) {
-        return CountProof.verify(proof, budget.remainingCachePreparationWork(), units -> retainCharge(budget, units))
-                == CountProof.Verdict.VERIFIED;
-    }
 
     private static Entry capture(RecipeCountModel<?> model, List<ExactLinearProgram.Constraint> support,
                                  List<CountConflict> conflicts) {
@@ -401,12 +337,4 @@ final class CountSessions {
         return terms;
     }
 
-    private static CountProof.Certificate certificate(String scope, int variables, List<CountProof.Row> rows,
-                                                       List<CountConflict> conflicts, PlanningBudget budget) {
-        retainCharge(budget, 1L + variables + conflicts.size());
-        for (var conflict : conflicts) for (var row : conflict.assumptions())
-            retainCharge(budget, 1L + row.terms().size());
-        return new CountProof.Certificate(scope, variables, rows,
-                conflicts.stream().map(c -> c.assumptions().stream().map(CountProof::row).toList()).toList(), List.of(), false);
-    }
 }

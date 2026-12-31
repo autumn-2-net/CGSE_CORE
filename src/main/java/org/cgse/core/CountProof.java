@@ -1672,6 +1672,7 @@ public final class CountProof {
                 // Avoid scanning the entire accumulated clause archive for
                 // each such tuple before even propagating its assumptions.
                 if (!contradiction(proof.variables, available, List.of(), meter) &&
+                        !opposedPair(available, meter) &&
                         (established.isEmpty() || !contradiction(proof.variables, available, established, meter)))
                     return Verdict.INVALID;
                 available.subList(base, available.size()).clear();
@@ -1693,6 +1694,39 @@ public final class CountProof {
         } finally {
             meter.settle();
         }
+    }
+
+    /** A receipt consisting of exactly two opposing rows can close a
+     * joint guard without contradicting any single coordinate. Replay
+     * these two supplied rows only. Never look for pairs in a model. */
+    private static boolean opposedPair(List<Row> rows, ReplayMeter meter) {
+        if (rows.size() != 2) return false;
+        var a = rows.get(0);
+        var b = rows.get(1);
+        BigInteger left = BigInteger.ZERO, right = BigInteger.ZERO;
+        int width = 0;
+        for (var value : a.terms.values()) {
+            meter.accept(1);
+            if (value.signum() != 0) width++;
+            left = left.gcd(value);
+        }
+        if (left.signum() == 0) return false;
+        for (var value : b.terms.values()) {
+            meter.accept(1);
+            if (value.signum() != 0) width--;
+            right = right.gcd(value);
+        }
+        if (width != 0) return false;
+        for (var term : a.terms.entrySet()) {
+            meter.accept(1);
+            if (term.getValue().signum() == 0) continue;
+            var opposite = b.terms.get(term.getKey());
+            if (opposite == null) return false;
+            meter.accept(2);
+            if (!term.getValue().divide(left).equals(opposite.divide(right).negate())) return false;
+        }
+        meter.accept(2);
+        return floor(a.upper, left).add(floor(b.upper, right)).signum() < 0;
     }
 
     private static Verdict dual(Certificate proof, List<Row> available, long[] work) {

@@ -10,10 +10,10 @@ public final class CountSessionReuseTest {
     public static void main(String[] args) throws Exception {
         var cache = new CountSessions(); var b = budget();
         try (var model = CountSessionBudgetTest.model(b, 2)) {
-            cache.remember(model, List.of(CountSessionBudgetTest.conflict(model)), b);
+            cache.remember(model, CountSessionBudgetTest.evidence(model, CountSessionBudgetTest.conflict(model)), b);
             check(cache.cacheMetrics().entries() == 1, "Missing support fixture");
             long first = b.cachePreparationWork();
-            var next = budget(); cache.remember(model, List.of(CountSessionBudgetTest.conflict(model)), next);
+            var next = budget(); cache.remember(model, CountSessionBudgetTest.evidence(model, CountSessionBudgetTest.conflict(model)), next);
             check(next.cachePreparationWork() > 0 && next.cachePreparationWork() < first, "Duplicate repeated proof construction");
             check(next.searchWork() == 0, "Duplicate preparation used solver work");
         }
@@ -110,7 +110,7 @@ public final class CountSessionReuseTest {
             // b <= a <= 2: the ore premise does not directly touch b. A
             // first-neighbor working set alone cannot establish this clause.
             var conflict = new CountConflict(List.of(new ExactLinearProgram.Constraint(Map.of(1, BigInteger.ONE.negate()), BigInteger.valueOf(-3))));
-            cache.remember(model, List.of(conflict), b);
+            cache.remember(model, CountSessionBudgetTest.evidence(model, conflict), b);
             check(cache.cacheMetrics().entries() == 1, "Transitive support not retained");
         }
         for (int seed = 0; seed < 12; seed++) for (long ore = 1; ore <= 4; ore++) {
@@ -173,7 +173,8 @@ public final class CountSessionReuseTest {
                     BigInteger.valueOf(-26))));
             candidates.add(arithmetic);
             var writer = new PlanningBudget(0, 1, 1, 1_000_000, 1, () -> false, System::nanoTime);
-            cache.remember(model, candidates, writer);
+            for (var candidate : candidates)
+                cache.remember(model, CountSessionBudgetTest.evidence(model, candidate), writer);
             check(writer.searchWork() == 0 && writer.peakBytes() == 0, "Borrowed current owner");
             var read = cache.reuse(model, owner);
             check(read.equals(List.of(arithmetic)), "Lost valid wide conflict or accepted an invalid witness");
@@ -186,7 +187,7 @@ public final class CountSessionReuseTest {
         var cache = new CountSessions();
         var owner = budget();
         try (var original = CountSessionBudgetTest.model(owner, 2)) {
-            cache.remember(original, List.of(CountSessionBudgetTest.conflict(original)), owner);
+            cache.remember(original, CountSessionBudgetTest.evidence(original, CountSessionBudgetTest.conflict(original)), owner);
         }
         var recipes = new ArrayList<>(CountSessionBudgetTest.RECIPES);
         recipes.add(recipe("return", Map.of("raw", 1L), Map.of("ore", 2L)));
@@ -228,7 +229,7 @@ public final class CountSessionReuseTest {
     private static void readerEviction() throws Exception {
         var cache = new CountSessions(); var owner = budget();
         try (var original = CountSessionBudgetTest.model(owner, 2)) {
-            cache.remember(original, List.of(CountSessionBudgetTest.conflict(original)), budget());
+            cache.remember(original, CountSessionBudgetTest.evidence(original, CountSessionBudgetTest.conflict(original)), budget());
             var entered = new java.util.concurrent.CountDownLatch(1); var release = new java.util.concurrent.CountDownLatch(1);
             var b = new PlanningBudget(0, 4_000_000, 128L << 20, () -> {
                 entered.countDown();
@@ -246,7 +247,7 @@ public final class CountSessionReuseTest {
                     var next = budget(); var recipe = recipe(prefix + i, Map.of("ore" + i, 2L), Map.of("goal", 1L));
                     try (var model = RecipeCountModel.forShell(List.of(recipe), Map.of("goal", BigInteger.ONE), Map.of("ore" + i, 2L), Set.of(), next)) {
                         var conflict = new CountConflict(List.of(new ExactLinearProgram.Constraint(Map.of(0, BigInteger.ONE.negate()), BigInteger.valueOf(-2))));
-                        cache.remember(model, List.of(conflict), next);
+                        cache.remember(model, CountSessionBudgetTest.evidence(model, conflict), next);
                     }
                 }
                 check(cache.cacheMetrics().entries() > 0 && cache.cacheMetrics().evictions() > 0 &&

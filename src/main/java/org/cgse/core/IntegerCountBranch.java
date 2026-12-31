@@ -1042,17 +1042,15 @@ final class IntegerCountBranch<K> implements AutoCloseable {
      * model and the subsequently tightened intervals, one row per visit.
      */
     private void acceptConflict() {
-        var conflict = propagating.conflictingAssumptions();
+        var evidence = propagating.evidence();
         // A missing explanation is not an empty explanation.
-        if (conflict != null && conflict.isEmpty()) closeModel();
+        if (evidence != null && evidence.exclusion().assumptions().isEmpty()) closeModel();
         else closeContradiction();
         usedChoices.addAll(propagating.usedConflicts());
         if (role.proofOnly() && current.isEmpty()) learnedChoices.add(new CountConflict(List.of()));
-        else if (conflict != null) {
-            List<ExactLinearProgram.Constraint> used = new ArrayList<>();
-            for (int i = conflict.nextSetBit(0); i >= 0; i = conflict.nextSetBit(i + 1)) used.add(current.get(i));
-            learnedChoices.add(new CountConflict(used));
-        }
+        else if (evidence != null) learnedChoices.add(evidence.exclusion());
+        if (evidence != null && publisher != null && source == Source.SEARCH)
+            publisher.retainBound(this, evidence);
         propagating.close();
         propagating = null;
     }

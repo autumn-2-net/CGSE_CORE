@@ -47,6 +47,11 @@ final class CountBounds implements AutoCloseable {
     private final List<BitSet> rowReasons = new ArrayList<>();
     private final BitSet[] lowerReasons, upperReasons;
     private BitSet conflict;
+    // A source id is useful only for an endpoint established by a single
+    // ordinary propagation from this model. Zero denotes the initial box.
+    private int[] lowerSource, upperSource;
+    private int contradictionRow = -1, oppositeRow = -1;
+    private boolean traceable;
     private BitSet settled = new BitSet(0);
     private final Set<CountConflict> usedConflicts = new LinkedHashSet<>();
     private final Set<ExactLinearProgram.Constraint> propagatedRows = new HashSet<>();
@@ -213,6 +218,7 @@ final class CountBounds implements AutoCloseable {
         this.budget = budget;
         combined = !combine;
         explain = assumptionStart >= 0;
+        traceable = explain && seed == null;
         lower = low == null ? new BigInteger[variables] : low;
         upper = high == null ? new BigInteger[variables] : high;
         lowerReasons = explain ? new BitSet[variables] : null;
@@ -416,6 +422,8 @@ final class CountBounds implements AutoCloseable {
             Integer other = known.get(new ExactLinearProgram.RowKey(opposite));
             if (row.terms().isEmpty() && row.upper().signum() < 0 ||
                     other != null && row.upper().add(rows.get(other).upper()).signum() < 0) {
+                contradictionRow = r;
+                if (!row.terms().isEmpty()) oppositeRow = other;
                 if (explain) {
                     conflict = reason == null ? new BitSet() : (BitSet) reason.clone();
                     if (other != null) union(conflict, rowReasons.get(other));
@@ -1366,6 +1374,7 @@ final class CountBounds implements AutoCloseable {
                     slack = row.upper().subtract(finite);
                     if (unknown < 0) {
                         if (slack.signum() < 0) {
+                            contradictionRow = id;
                             if (explain) conflict = premises == null ? new BitSet() : premises;
                             return finish(true);
                         }
@@ -1399,6 +1408,18 @@ final class CountBounds implements AutoCloseable {
             }
             if (lowerCycle == null && (open || propagated > rows.size()) &&
                     (positive ? upper[v] != null : lower[v].signum() != 0)) watchCycles();
+            if (traceable) {
+                if (lowerCycle != null || id >= originalRows.size()) traceable = false;
+                else {
+                    if (lowerSource == null) {
+                        lowerSource = new int[lower.length];
+                        upperSource = new int[upper.length];
+                    }
+                    var sources = positive ? upperSource : lowerSource;
+                    if (sources[v] != 0) traceable = false;
+                    else sources[v] = id + 1;
+                }
+            }
             if (positive) {
                 if (explain) upperReasons[v] = except(lowerReasons[v]);
                 upper[v] = next;
@@ -1412,6 +1433,7 @@ final class CountBounds implements AutoCloseable {
                 return finish(true);
             }
             if (upper[v] != null && lower[v].compareTo(upper[v]) > 0) {
+                contradictionRow = id;
                 if (explain) {
                     conflict = new BitSet();
                     union(conflict, lowerReasons[v]);
@@ -1430,6 +1452,7 @@ final class CountBounds implements AutoCloseable {
     }
 
     private boolean advanceRatios() {
+        traceable = false;
         if (parameters != null) {
             // Standalone callers can request a checked proposal without
             // owning an integer branch. The branch always adopts its task.
@@ -1818,6 +1841,60 @@ final class CountBounds implements AutoCloseable {
     /** Only branch assumptions used in a proof, never an interrupted search. */
     BitSet conflictingAssumptions() {
         return blocked && conflict != null ? (BitSet) conflict.clone() : null;
+    }
+
+    /** The branch consumes the exclusion even when the cause is local.
+     * Only this pass can bind that exclusion to its actual material rows.
+     * The receipt is short-lived. A retained entry never holds the pass. */
+    final class Evidence {
+        private final CountConflict exclusion;
+
+        private Evidence(CountConflict exclusion) { this.exclusion = exclusion; }
+
+        CountConflict exclusion() { return exclusion; }
+
+        boolean portable() {
+            return traceable && contradictionRow >= 0 && contradictionRow < originalRows.size();
+        }
+
+        List<ExactLinearProgram.Constraint> material(RecipeCountModel<?> owner, PlanningBudget account) {
+            if (!portable() || owner.recipes.size() != lower.length || !account.tryCacheScan(1)) return null;
+            // Follow exactly the source edges recorded by the successful
+            // sweep. No propagation or attempts to remove a premise here.
+            var pending = new ArrayDeque<Integer>();
+            var seen = new BitSet();
+            var material = new ArrayList<ExactLinearProgram.Constraint>();
+            pending.add(contradictionRow);
+            if (oppositeRow >= 0) pending.add(oppositeRow);
+            while (!pending.isEmpty()) {
+                if (!account.tryCacheScan(1)) return null;
+                int id = pending.removeFirst();
+                if (seen.get(id)) continue;
+                seen.set(id);
+                var row = originalRows.get(id);
+                if (id < assumptionStart) {
+                    if (id >= owner.constraints.size() || owner.constraints.get(id) != row) return null;
+                    material.add(row);
+                } else if (!conflict.get(id - assumptionStart)) return null;
+                if (lowerSource == null) continue;
+                for (var term : row.terms().entrySet()) {
+                    if (!account.tryCacheScan(1)) return null;
+                    int sign = term.getValue().signum();
+                    if (sign == 0) continue;
+                    int source = (sign < 0 ? upperSource : lowerSource)[term.getKey()];
+                    if (source != 0 && !seen.get(source - 1)) pending.add(source - 1);
+                }
+            }
+            return List.copyOf(material);
+        }
+    }
+
+    Evidence evidence() {
+        if (!blocked || conflict == null) return null;
+        var guards = new ArrayList<ExactLinearProgram.Constraint>();
+        for (int i = conflict.nextSetBit(0); i >= 0; i = conflict.nextSetBit(i + 1))
+            guards.add(originalRows.get(assumptionStart + i));
+        return new Evidence(new CountConflict(guards));
     }
 
     // Only a *proved* contradiction can use this path. Minimizing

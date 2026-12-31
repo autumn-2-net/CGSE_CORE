@@ -33,12 +33,12 @@ public final class CountSessionBudgetTest {
         b.threadWork(); b.threadSearchWork();
         b.operation(PlanningBudget.Operation.SCAN, 0); b.compilationScan();
         long work = b.nodes(), local = b.threadWork(), search = b.threadSearchWork(), peak = b.peakBytes();
-        cache.remember(model, List.of(conflict(model)), b);
+        cache.remember(model, evidence(model, conflict(model)), b);
         check(cache.cacheMetrics().entries() == 1, "Arithmetic conflict was not retained");
         check(b.nodes() == work && b.threadWork() == local && b.threadSearchWork() == search,
                 "Retention consumed solver/compilation/continuation work");
         check(b.peakBytes() == peak && b.reservedBytes() == 0, "Retention borrowed request memory");
-        check(b.cachePreparationWork() > 0, "Retention proof was not charged to optional account");
+        check(b.cachePreparationWork() > 0, "Copying checked premises needs a write account");
         b.operations(PlanningBudget.Operation.SCAN, 0, 3);
         check(b.searchWork() == 1 && b.compilationWork() == 1, "Fractional clocks contaminated");
         long cacheWork = b.cachePreparationWork(), before = b.threadTicks(), service = b.serviceTicks();
@@ -54,7 +54,7 @@ public final class CountSessionBudgetTest {
         var cache = new CountSessions();
         var full = new PlanningBudget(0, 1, 1, () -> false, System::nanoTime);
         full.reserve(1); full.check();
-        cache.remember(model, List.of(conflict(model)), full);
+        cache.remember(model, evidence(model, conflict(model)), full);
         check(cache.cacheMetrics().entries() == 1, "Full search accounts prevented independent retention");
         check(full.searchWork() == 1 && full.compilationWork() == 0 && full.reservedBytes() == 1 && full.peakBytes() == 1,
                 "Retention charged exhausted request accounts");
@@ -68,13 +68,13 @@ public final class CountSessionBudgetTest {
         for (int available = 0; available <= 96; available++) {
             cache = new CountSessions(); var b = budget();
             check(b.tryCacheCharge(PlanningBudget.CACHE_PREPARATION_WORK - available), "Cannot arrange optional budget");
-            cache.remember(model, List.of(conflict(model)), b);
+            cache.remember(model, evidence(model, conflict(model)), b);
             check(b.searchWork() == 0 && b.peakBytes() == 0 && b.failureDetail().isEmpty(), "Partial optional cap affected request");
             check(b.cachePreparationWork() <= PlanningBudget.CACHE_PREPARATION_WORK, "Optional cap exceeded");
             var stored = cache.reuse(model, budget());
             if (!stored.isEmpty()) verified(model, stored);
             if (cache.cacheMetrics().entries() == 0) check(cache.cacheMetrics().estimatedBytes() == 0, "Partial publication leaked");
-            cache.remember(model, List.of(conflict(model)), budget());
+            cache.remember(model, evidence(model, conflict(model)), budget());
             check(cache.cacheMetrics().entries() == 1, "Refused preparation poisoned next request");
         }
     }
@@ -84,7 +84,7 @@ public final class CountSessionBudgetTest {
             var b = new PlanningBudget(0, 1, 1, disabled ? 0 : 32768, 1, () -> false, System::nanoTime);
             if (!disabled) check(b.tryCacheCharge(20000), "Could not arrange an enlarged cache account");
             var cache = new CountSessions();
-            cache.remember(model, List.of(conflict(model)), b);
+            cache.remember(model, evidence(model, conflict(model)), b);
             check(cache.cacheMetrics().entries() == (disabled ? 0 : 1),
                     "Session proof ignored the configured retention allowance");
             check(b.searchWork() == 0 && b.compilationWork() == 0 && b.reservedBytes() == 0,
@@ -98,36 +98,36 @@ public final class CountSessionBudgetTest {
             var cache = new CountSessions(); var calls = new AtomicInteger(); int limit = stop;
             var b = new PlanningBudget(0, 1, 1, () -> calls.incrementAndGet() >= limit, System::nanoTime);
             boolean cancelled = false;
-            try { cache.remember(model, List.of(conflict(model)), b); }
+            try { cache.remember(model, evidence(model, conflict(model)), b); }
             catch (CancellationException expected) { cancelled = true; }
             check(b.searchWork() == 0 && b.peakBytes() == 0, "Cancelled retention used request accounts");
             if (cancelled) check(cache.cacheMetrics().entries() == 0 && cache.cacheMetrics().estimatedBytes() == 0,
                     "Cancelled capture published partial proof or pinned memory");
-            cache.remember(model, List.of(conflict(model)), budget());
+            cache.remember(model, evidence(model, conflict(model)), budget());
             check(cache.cacheMetrics().entries() == 1, "Cancellation poisoned next capture");
         }
         var clock = new AtomicLong(); var cache = new CountSessions();
         var b = new PlanningBudget(1, 1, 1, () -> false, clock::get); b.start(); clock.set(1_000_000);
-        try { cache.remember(model, List.of(conflict(model)), b); throw new AssertionError("Deadline ignored"); }
+        try { cache.remember(model, evidence(model, conflict(model)), b); throw new AssertionError("Deadline ignored"); }
         catch (PlanningBudget.Exhausted expected) { check(expected.limit() == PlanningBudget.Limit.TIMEOUT, "Wrong stop reason"); }
         check(cache.cacheMetrics().estimatedBytes() == 0 && b.searchWork() == 0, "Deadline leaked optional state");
     }
 
     private static void concurrentAccess(RecipeCountModel<?> model) throws Exception {
-        var cache = new CountSessions(); cache.remember(model, List.of(conflict(model)), budget());
+        var cache = new CountSessions(); cache.remember(model, evidence(model, conflict(model)), budget());
         var entered = new CountDownLatch(1); var release = new CountDownLatch(1);
         var b = new PlanningBudget(0, 1, 1, () -> {
             entered.countDown(); await(release); return false;
         }, System::nanoTime);
         var pool = Executors.newFixedThreadPool(3);
         try {
-            var writing = pool.submit(() -> cache.remember(model, List.of(conflict(model)), b));
+            var writing = pool.submit(() -> cache.remember(model, evidence(model, conflict(model)), b));
             check(entered.await(5, TimeUnit.SECONDS), "Writer did not enter optional work");
             var reading = pool.submit(() -> cache.reuse(model, budget()));
             check(!reading.get(5, TimeUnit.SECONDS).isEmpty(), "Proof saving blocked independent reader");
             long bytes = cache.cacheMetrics().estimatedBytes();
             check(bytes > 0 && bytes <= (8L << 20), "Unbounded cache workspace");
-            var other = pool.submit(() -> cache.remember(model, List.of(conflict(model)), budget()));
+            var other = pool.submit(() -> cache.remember(model, evidence(model, conflict(model)), budget()));
             other.get(5, TimeUnit.SECONDS);
             release.countDown(); writing.get(5, TimeUnit.SECONDS);
             check(cache.cacheMetrics().entries() == 1 && cache.cacheMetrics().estimatedBytes() < bytes,
@@ -140,7 +140,7 @@ public final class CountSessionBudgetTest {
             var reader = pool.submit(() -> cache.reuse(model, readerBudget));
             try {
                 check(readEntered.await(5, TimeUnit.SECONDS), "Reader did not check current model");
-                pool.submit(() -> cache.remember(model, List.of(conflict(model)), budget())).get(5, TimeUnit.SECONDS);
+                pool.submit(() -> cache.remember(model, evidence(model, conflict(model)), budget())).get(5, TimeUnit.SECONDS);
             } finally { readRelease.countDown(); }
             verified(model, reader.get(5, TimeUnit.SECONDS));
         } finally { release.countDown(); pool.shutdownNow(); }
@@ -152,7 +152,7 @@ public final class CountSessionBudgetTest {
         try {
             for (int i = 0; i < 4; i++) jobs.add(pool.submit(() -> {
                 await(start);
-                for (int round = 0; round < 100; round++) cache.remember(model, List.of(conflict(model)), b);
+                for (int round = 0; round < 100; round++) cache.remember(model, evidence(model, conflict(model)), b);
             }));
             start.countDown(); for (var job : jobs) job.get(20, TimeUnit.SECONDS);
             check(cache.cacheMetrics().entries() == 1, "Shared preparation corrupted publication");
@@ -162,7 +162,7 @@ public final class CountSessionBudgetTest {
     }
 
     private static void changedInventory(RecipeCountModel<?> original) {
-        var cache = new CountSessions(); cache.remember(original, List.of(conflict(original)), budget());
+        var cache = new CountSessions(); cache.remember(original, evidence(original, conflict(original)), budget());
         var b = budget();
         try (var funded = model(b, 4)) {
             check(cache.reuse(funded, b).isEmpty(), "Old shortage survived replenished inventory");
@@ -180,6 +180,24 @@ public final class CountSessionBudgetTest {
 
     static RecipeCountModel<String> model(PlanningBudget b, long ore) {
         return RecipeCountModel.forShell(RECIPES, Map.of("goal", BigInteger.ONE), Map.of("ore", ore, "dust", 3L), Set.of(), b);
+    }
+
+    /** A physical exclusion alone is insufficient. Produce its arithmetic
+     * receipt under an independent search account before offering the copy. */
+    static CountBounds.Evidence evidence(RecipeCountModel<?> model, CountConflict conflict) {
+        var rows = new ArrayList<>(model.constraints);
+        int variables = model.recipes.size();
+        for (var row : conflict.assumptions()) {
+            rows.add(row);
+            for (int id : row.terms().keySet()) variables = Math.max(variables, id + 1);
+        }
+        var solver = new PlanningBudget(0, 4_000_000, 1, 0, 128L << 20, () -> false, System::nanoTime);
+        try (var pass = new CountBounds(variables, rows, solver, model.constraints.size())) {
+            while (!pass.step()) {}
+            check(solver.searchWork() > 0 && solver.cachePreparationWork() == 0 &&
+                    solver.reservedBytes() == 0 && !pass.declined(), "Unfunded source proof");
+            return pass.evidence();
+        }
     }
     static CountConflict conflict(RecipeCountModel<?> model) {
         int id = 0; while (!model.recipes.get(id).id().equals("a")) id++;
