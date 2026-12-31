@@ -455,13 +455,16 @@ final class AnytimeQueue {
 
         boolean yielded() { return budget.yieldRequested(this); }
 
-        boolean spent(long now) {
-            if (remaining(now, quantum) == 0) return true;
+        boolean spent(long now) { return remainingService(now) == 0; }
+
+        long remainingService(long now) {
+            long room = remaining(now, quantum);
+            if (room == 0) return 0;
             // A local owner can park while a child holds the worker. A
             // migrated route does not borrow its sender's mutable lease.
             for (Turn t = this; t != null; t = t.outer)
-                if (t.remote == null && !t.ticket.ready) return true;
-            return false;
+                if (t.remote == null && !t.ticket.ready) return 0;
+            return room;
         }
 
         void progress() { progress = true; }

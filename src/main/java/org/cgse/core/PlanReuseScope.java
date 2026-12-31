@@ -57,7 +57,7 @@ record PlanReuseScope<K>(K target, long amount, boolean preserve, boolean craftL
         /** Compare ordinary transfer views directly. Only a saturated value
          * can conceal differences in the exact captured stock. */
         private boolean sameStock(Map<K, Long> stock, PlanningBudget budget) {
-            int limit = budget.cacheScanBatch(16);
+            int limit = budget.scanBatch(16);
             int visits = 0;
             try {
                 do {

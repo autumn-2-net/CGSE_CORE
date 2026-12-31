@@ -113,7 +113,7 @@ public final class GraphCompilation<K> implements PlanningScheduler.Cursor<Graph
         // and have no order budget. They use exactly the same comparisons.
         boolean advance(GraphCompiler<K> compiler, PlanningBudget budget) {
             do {
-                int limit = budget == null ? Integer.MAX_VALUE : budget.cacheScanBatch(16);
+                int limit = budget == null ? Integer.MAX_VALUE : budget.scanBatch(16);
                 remaining = limit;
                 try {
                     while (takeScan()) {

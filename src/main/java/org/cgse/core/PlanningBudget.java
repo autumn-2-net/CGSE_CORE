@@ -383,11 +383,12 @@ public final class PlanningBudget {
         return recordCacheScans(count);
     }
 
-    /** Bound a short loop by its current owner, including a donated FIFO
-     * visit. Reserve nothing. Call recordCacheScans in finally with the
-     * number actually visited, even on a mismatch or a throwing key. */
-    int cacheScanBatch(int maximum) {
-        if (maximum <= 0) throw new IllegalArgumentException("Empty cache batch");
+    /** How many scans can share this checkpoint, including a donated visit?
+     * This sizes a primitive loop without assigning it to a work ledger.
+     * Pay for mutations before writing. For a read-only cache probe call
+     * recordCacheScans in finally with the number actually examined. */
+    int scanBatch(int maximum) {
+        if (maximum <= 0) throw new IllegalArgumentException("Empty scan batch");
         checkpoint();
         var worker = workerWork();
         var visit = worker.visit;
@@ -401,8 +402,9 @@ public final class PlanningBudget {
             long left = Math.max(0, visit.donationTicks() - WORK_SCALE);
             maximum = (int) Math.min(maximum, 1 + left / ticks);
         }
-        if (turn != null && turn.spent(worker.turnTicks() + (long) (maximum - 1) * ticks)) return 1;
-        return maximum;
+        if (turn == null) return maximum;
+        long room = turn.remainingService(worker.turnTicks());
+        return (int) Math.min(maximum, 1 + Math.max(0, room - 1) / ticks);
     }
 
     long recordCacheScans(int count) {
