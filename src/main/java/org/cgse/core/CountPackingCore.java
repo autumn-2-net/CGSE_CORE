@@ -105,14 +105,33 @@ final class CountPackingCore implements CountContinuation {
 
     // An LP point, prices and ordering are sufficient to start crossover.
     // Waiting for every Boolean projection to fail would starve this peer.
+    private boolean canOfferPopulation() {
+        return !populationOffered && ranked != null && counts == null && !closedBox &&
+                budget.algorithmEnabled("count_packing_population") &&
+                (budget.algorithmEnabled("count_packing_genetic") || CountPackingPopulation.hasSampler(structure, budget));
+    }
+
     CountPackingPopulation continuedPopulation() {
-        if (populationOffered || ranked == null || counts != null || closedBox
-                || !budget.algorithmEnabled("count_packing_population")) return null;
+        if (!canOfferPopulation()) return null;
         // Declining a workspace is not a transfer. The same live core can
         // retry after a sibling returns memory, without rebuilding the LP.
         var population = CountPackingPopulation.create(structure, lp, ranked, budget);
         populationOffered = population != null;
         return population;
+    }
+
+    // A non-Boolean core can retire on the very visit that finishes pricing.
+    // Transfer the charge for just the read-only arrays, never the tableau.
+    record Seed(CountPackingStructure structure, Prices prices, int[] ranked, long bytes, long needed) {}
+
+    Seed detachPopulation() {
+        if (!complete || !canOfferPopulation()) return null;
+        long bytes = 256L + 4L * ranked.length + 8L * (lp.point.length + (long) lp.cost.length + lp.scales.length);
+        long needed = CountPackingPopulation.workspace(structure, budget);
+        if (bytes > memory || needed > budget.memoryLimitBytes() - bytes) return null;
+        populationOffered = true;
+        memory -= bytes;
+        return new Seed(structure, lp.prices, ranked, bytes, needed);
     }
 
     private boolean prepare() {
@@ -492,20 +511,26 @@ final class CountPackingCore implements CountContinuation {
         budget.release(memory); memory = 0;
     }
 
-    /** Primal simplex with variable bounds; the tableau has capacity rows only. */
-    static final class Relaxation extends CountPackingTableau {
+    record Prices(double[] point, double[] cost, double[] scales, double objectiveScale) {
         boolean fractional(int column) {
             return point[column] > 1e-6 && point[column] < 1 - 1e-6;
         }
 
+        double price(int row) { return -cost[cost.length - scales.length + row] * objectiveScale / scales[row]; }
+    }
+
+    /** Primal simplex with variable bounds; the tableau has capacity rows only. */
+    static final class Relaxation extends CountPackingTableau {
         final double[] scales;
         final double objectiveScale;
+        final Prices prices;
         boolean done;
 
         Relaxation(long[][] a, long[] b, long[] c, PlanningBudget budget) {
             super(c.length, b.length, budget);
             scales = new double[m];
             objectiveScale = Math.max(1, Arrays.stream(c).max().orElse(1));
+            prices = new Prices(point, cost, scales, objectiveScale);
             for (int i = 0; i < n; i++) cost[i] = c[i] / objectiveScale;
             for (int r = 0; r < m; r++) {
                 scales[r] = Math.max(1, Arrays.stream(a[r]).max().orElse(1));
@@ -515,7 +540,8 @@ final class CountPackingCore implements CountContinuation {
             budget.charge((long) m * (n + m) / 4 + n + m);
         }
 
-        double price(int row) { return -cost[n + row] * objectiveScale / scales[row]; }
+        boolean fractional(int column) { return prices.fractional(column); }
+        double price(int row) { return prices.price(row); }
 
         boolean step() {
             int status = primal();

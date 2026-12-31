@@ -25,12 +25,16 @@ final class CountPackingVolume implements AutoCloseable {
         final double[] price, cost, point;
 
         Prior(CountPackingCore.Relaxation lp, int[] ranked) {
+            this(lp.prices, ranked);
+        }
+
+        Prior(CountPackingCore.Prices lp, int[] ranked) {
             rank = ranked.clone();
-            point = Arrays.copyOf(lp.point, rank.length);
-            price = new double[lp.m];
+            point = Arrays.copyOf(lp.point(), rank.length);
+            price = new double[lp.scales().length];
             cost = new double[rank.length];
             for (int r = 0; r < price.length; r++) price[r] = Math.max(0, lp.price(r));
-            for (int i = 0; i < cost.length; i++) cost[i] = Math.abs(lp.cost[i]) * lp.objectiveScale;
+            for (int i = 0; i < cost.length; i++) cost[i] = Math.abs(lp.cost()[i]) * lp.objectiveScale();
         }
 
         static long bytes(int n, int m) { return 256L + 20L * n + 8L * m; }

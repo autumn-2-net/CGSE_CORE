@@ -25,6 +25,33 @@ the view undecided. Fixed-width searches can use at most 64 coordinates and
 64 row bits per projection. Non-Boolean integer spans retain their LP and
 genetic search, including the inverse coordinate transform.
 
+### Retiring the price owner
+
+An allocation refusal leaves a live core free to offer the same prices later.
+If pricing finishes on the core's final visit, the view can take ownership
+of the ranked columns, primal point, reduced costs and scales once. The
+existing charge for those arrays moves with them. Closing the core releases
+the tableau. The population ticket sleeps until the declared workspace fits
+and stays asleep in proof mode. With no ready work the visit ends immediately.
+Allocation still checks the shared budget when the ticket runs. Successful
+admission or view closure releases the seed. A closed Boolean box, a disabled
+population or a box without an enabled producer offers no seed.
+
+The genetic task can run without a sampler prior. When an independent
+sampler is the only producer, its prior is part of the initial reservation.
+The sampler's own conditional tables remain separate optional allocations.
+
+In `CountPackingHandoffTest` each of 64 integer columns ranges from zero
+to two and the sum must lie between 32 and 64. The isolated price and
+population services ran with 500,000 work units and 1 MiB. On both row
+orders a sibling holding all but one byte previously lost the proposal even
+after release. The retained seed takes 1,560 of the core's 23,640 bytes.
+The recovered point sums to 64 and costs the same 2,962 work units as the
+uncontended run. With 62,000 or 81,000 bytes free before core retirement,
+releasing the tableau alone suffices on both orders. The test also checks
+cancellation, disabled producers, mode transitions, one-time delivery and
+sampler-only admission one byte below the measured input size.
+
 ## Boolean face searches
 
 Prefix each entry here with `count_packing_face_`. Every projected point uses

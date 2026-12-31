@@ -121,11 +121,22 @@ final class CountPackingPopulation implements CountContinuation {
         }
     }
 
-    static CountPackingPopulation create(CountPackingStructure s, CountPackingCore.Relaxation lp,
-                                         int[] ranked, PlanningBudget b) {
+    static boolean hasSampler(CountPackingStructure s, PlanningBudget b) {
+        return s.span == null && (b.algorithmEnabled("count_packing_ordered") || b.algorithmEnabled("count_packing_sample"));
+    }
+
+    private static boolean requiresPrior(CountPackingStructure s, PlanningBudget b) {
+        return !b.algorithmEnabled("count_packing_genetic") && hasSampler(s, b);
+    }
+
+    private static long priorBytes(int n, int m) {
+        return (9L << 10) + CountPackingVolume.Prior.bytes(n, m);
+    }
+
+    static long workspace(CountPackingStructure s, PlanningBudget b) {
         int n = s.profit.length, m = s.matrix.length;
         int bins = (int) Math.sqrt(n), words = (n + 63) >>> 6;
-        if ((long) bins * words + 2L * n > Integer.MAX_VALUE) return null;
+        if ((long) bins * words + 2L * n > Integer.MAX_VALUE) return Long.MAX_VALUE;
         // The view owns the exact rows. This arm copies per-unit coefficients,
         // its fractional seed and mutation ordering, never the simplex tableau.
         // The genetic continuation remains available when the detached
@@ -134,7 +145,20 @@ final class CountPackingPopulation implements CountContinuation {
         bytes += m * (64L + 8L * bins * words);
         if (s.span == null) bytes += 112L + 8L * (m + words);
         if (s.span != null) bytes += 32L * (BREADTH + 1) + 8L * n * (BREADTH + 2);
-        if (!b.tryReserveSpare(bytes)) return null;
+        // Without the genetic task the group can only start with the prior.
+        // Reserve both together so a refused prior cannot consume the offer.
+        return requiresPrior(s, b) ? bytes + priorBytes(n, m) : bytes;
+    }
+
+    static CountPackingPopulation create(CountPackingStructure s, CountPackingCore.Relaxation lp,
+                                         int[] ranked, PlanningBudget b) {
+        return create(s, lp.prices, ranked, b);
+    }
+
+    static CountPackingPopulation create(CountPackingStructure s, CountPackingCore.Prices lp,
+                                         int[] ranked, PlanningBudget b) {
+        long bytes = workspace(s, b);
+        if (bytes == Long.MAX_VALUE || !b.tryReserveSpare(bytes)) return null;
         try {
             var result = new CountPackingPopulation(s, lp, ranked, b, bytes);
             bytes = 0;
@@ -144,7 +168,7 @@ final class CountPackingPopulation implements CountContinuation {
         }
     }
 
-    private CountPackingPopulation(CountPackingStructure s, CountPackingCore.Relaxation lp,
+    private CountPackingPopulation(CountPackingStructure s, CountPackingCore.Prices lp,
                                    int[] ranked, PlanningBudget b, long bytes) {
         n = s.profit.length; m = s.matrix.length; words = (n + 63) >>> 6;
         memory = bytes; budget = b; structure = s;
@@ -158,12 +182,12 @@ final class CountPackingPopulation implements CountContinuation {
         for (int i = 0; i < n; i++) {
             byPrice[i] = i;
             ratio[i] = s.profit[i] == 0 ? Double.POSITIVE_INFINITY :
-                    Math.abs(lp.cost[i]) < 1e-9 ? 0 : -lp.cost[i] / s.profit[i];
+                    Math.abs(lp.cost()[i]) < 1e-9 ? 0 : -lp.cost()[i] / s.profit[i];
         }
         Arrays.sort(byPrice, (i, j) -> {
             scans++;
             int cmp = Double.compare(ratio[i], ratio[j]);
-            if (cmp == 0) cmp = Double.compare(lp.point[i], lp.point[j]);
+            if (cmp == 0) cmp = Double.compare(lp.point()[i], lp.point()[j]);
             return cmp != 0 ? cmp : Integer.compare(s.ranks[i], s.ranks[j]);
         });
         b.wordOperations(2 * n, scans);
@@ -180,7 +204,7 @@ final class CountPackingPopulation implements CountContinuation {
             position[id] = shuffle[i] = i;
             long width = span == null ? 1 : (span[i] = s.span[id]);
             value[i] = s.profit[id] / width;
-            relaxed[i] = lp.point[id];
+            relaxed[i] = lp.point()[id];
             if (lp.fractional(id)) fractional++;
             for (int r = 0; r < m; r++) load[i][r] = s.matrix[r][id] / width;
         }
@@ -212,8 +236,8 @@ final class CountPackingPopulation implements CountContinuation {
         // Retain a detached hint. This does not keep the closed simplex tableau alive.
         // Boolean tasks, tickets, topics and reader queues. Messages and
         // per-task scratch space are charged separately as they materialize.
-        long extra = (9L << 10) + CountPackingVolume.Prior.bytes(n, m);
-        if (span == null && b.tryReserveSpare(extra)) {
+        long extra = requiresPrior(s, b) ? 0 : priorBytes(n, m);
+        if (span == null && (extra == 0 || b.tryReserveSpare(extra))) {
             try {
                 b.wordOperations(2 * n + 2 * m, 2 * n);
                 tasks = new CountPackingTasks(this, new CountPackingVolume.Prior(lp, ranked));

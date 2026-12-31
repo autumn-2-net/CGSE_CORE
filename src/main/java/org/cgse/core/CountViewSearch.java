@@ -39,6 +39,21 @@ final class CountViewSearch implements AutoCloseable, PlanningBudget.Reclaimable
 
     private CountPortfolioPolicy.Mode mode = CountPortfolioPolicy.Mode.FIRST_WITNESS;
     private Search paymentSource;
+    // Packing discovery selects one view. Keep its single pending transfer
+    // on the population ticket, with no runnable vote while memory is held.
+    private Search deferredPopulation;
+    private CountPackingCore.Seed populationSeed;
+
+    private void dropPopulationSeed() {
+        if (populationSeed != null) budget.release(populationSeed.bytes());
+        populationSeed = null;
+        deferredPopulation = null;
+    }
+
+    private void attachPopulation(Search child, CountPackingPopulation population) {
+        child.attach(population);
+        if (child.view.inverse() == null) paymentSource = child;
+    }
 
     CountPackingPopulation paymentSource() {
         return paymentSource != null && !paymentSource.done &&
@@ -128,7 +143,8 @@ final class CountViewSearch implements AutoCloseable, PlanningBudget.Reclaimable
         }
 
         boolean eligible() {
-            return !done && CountViewSearch.this.eligible(engine);
+            return !done && CountViewSearch.this.eligible(engine) &&
+                    (this != deferredPopulation || budget.availableBytes() >= populationSeed.needed());
         }
 
         void close() {
@@ -360,6 +376,11 @@ final class CountViewSearch implements AutoCloseable, PlanningBudget.Reclaimable
     TaskState advance() {
         if (candidateSource != null) return TaskState.WAITING;
         if (infeasible || counts != null) return TaskState.FINISHED;
+        if (deferredPopulation != null) {
+            boolean ready = deferredPopulation.eligible();
+            deferredPopulation.ticket.ready(ready);
+            deferredPopulation.family.ticket.ready(ready);
+        }
         if (discoveries == null) discoveries = queue.dormant(CountViewSearch.class, "count_view_discovery");
         if (discoveries != null) discoveries.ready(discovery.canDiscover(mode == CountPortfolioPolicy.Mode.PROOF));
         var ticket = queue.select();
@@ -420,6 +441,14 @@ final class CountViewSearch implements AutoCloseable, PlanningBudget.Reclaimable
     }
 
     private void serve(Search search, AnytimeQueue.Turn turn) {
+        if (search == deferredPopulation) {
+            var seed = populationSeed;
+            var pool = CountPackingPopulation.create(seed.structure(), seed.prices(), seed.ranked(), budget);
+            if (pool == null) return; // A concurrent allocation won. Keep the same ticket and seed.
+            attachPopulation(search, pool);
+            dropPopulationSeed();
+            if (turn.yielded()) return;
+        }
         var hint = search.integerJump ? jumpStart : null;
         var initial = hint != null && hint.view() == search.view ? hint.point() : null;
         search.resume(models, budget, initial);
@@ -457,9 +486,10 @@ final class CountViewSearch implements AutoCloseable, PlanningBudget.Reclaimable
                 mode != CountPortfolioPolicy.Mode.PROOF) {
             var frontier = packing.continuedPopulation();
             if (frontier != null) {
-                var child = register(search.view, Engine.POPULATION);
-                child.attach(frontier);
-                if (search.view.inverse() == null) paymentSource = child;
+                attachPopulation(register(search.view, Engine.POPULATION), frontier);
+            } else if (finished && deferredPopulation == null) {
+                populationSeed = packing.detachPopulation();
+                if (populationSeed != null) deferredPopulation = register(search.view, Engine.POPULATION);
             }
         }
         if (!finished) return;
@@ -547,6 +577,7 @@ final class CountViewSearch implements AutoCloseable, PlanningBudget.Reclaimable
         families.clear();
         discovery.clear();
         dropJumpStart();
+        dropPopulationSeed();
         queue.finish();
     }
 }
