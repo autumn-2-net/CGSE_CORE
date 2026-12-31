@@ -8,7 +8,7 @@ import java.util.*;
 /** Sparse deficit propagation proposes counts; only a checked execution is returned.
  * A failed producer choice, open cycle or local limit is never an infeasibility proof. */
 final class CountDemandSearch<K> implements AutoCloseable {
-    private record Incidence(int row, BigInteger coefficient) {}
+    private enum Phase { PREPARE, RESET, SEARCH }
 
     private final GraphCompiler<K> compiler;
     private final K target;
@@ -18,8 +18,10 @@ final class CountDemandSearch<K> implements AutoCloseable {
     private final Set<String> excluded;
     private final boolean preserve, force;
     private final PlanningBudget budget;
-    private final List<List<Incidence>> columns = new ArrayList<>();
-    private final List<int[]> producers = new ArrayList<>();
+    private RecipeCountModel.Preparation<K> preparing;
+    private CountDemandIndex<K> index;
+    private Iterator<CountDemandIndex.Incidence> applying;
+    private BigInteger runs;
     private final ArrayDeque<Integer> pending = new ArrayDeque<>();
     private final BitSet queued = new BitSet();
     private final CountDemandOrbit orbit;
@@ -46,9 +48,9 @@ final class CountDemandSearch<K> implements AutoCloseable {
     private boolean projectedCounts, reverseTried, structuralOnly, projectionPending;
     private boolean refinementTried, rejectInitial, scheduledCounts;
     private GraphPlan<K> result;
-    private long work, memory;
-    private int attempt, phase;
-    private int[] netSources;
+    private long work;
+    private int attempt, resetRow;
+    private Phase phase = Phase.PREPARE;
     private boolean done;
     private Map<K, Long> startupSeeds;
     private final Map<K, BigInteger> oldStartupGoals = new LinkedHashMap<>();
@@ -71,7 +73,7 @@ final class CountDemandSearch<K> implements AutoCloseable {
     }
 
     CountDemandSearch<K> structuralOnly() {
-        if (phase != 0) throw new IllegalStateException("Search already started");
+        if (phase != Phase.PREPARE || preparing != null || index != null) throw new IllegalStateException("Search already started");
         structuralOnly = true;
         return this;
     }
@@ -89,12 +91,8 @@ final class CountDemandSearch<K> implements AutoCloseable {
         String previous = budget.failureDetail();
         try (var turn = service.enter(budget)) {
             budget.checkpoint();
-            if (phase == 0) {
-                if (!prepare()) return finish();
-                if (structuralOnly) { phase = 1; return beginExactLower(); }
-                reset(); phase = 1;
-                return false;
-            }
+            if (phase == Phase.PREPARE) return prepare();
+            if (phase == Phase.RESET) return resetDeficits();
             if (split != null) {
                 if (!split.step()) return false;
                 boolean proposed = split.solved();
@@ -200,35 +198,7 @@ final class CountDemandSearch<K> implements AutoCloseable {
                 scheduleCounts();
                 return false;
             }
-            for (int visit = 0; visit < 32; visit++) {
-                budget.check();
-                if (pending.isEmpty()) {
-                    scheduleCounts();
-                    return false;
-                }
-                int row = pending.removeFirst(); queued.clear(row);
-                if (deficits[row].signum() <= 0) continue;
-                int[] choices = producers.get(row);
-                if (choices.length == 0 || orbit.repeats(row, deficits, pending, queued)) return nextAttempt();
-                // A passive return can increase the target deficit. Prefer
-                // net producers for gross output in both greedy sweeps only.
-                if (row == model.rowKeys.size() && netSources != null) choices = netSources;
-                int recipe = choices[attempt == 0 ? choices.length - 1 : 0];
-                BigInteger gain = model.constraints.get(row).terms().get(recipe).negate();
-                BigInteger runs = CheckedAmounts.ceilDiv(deficits[row], gain);
-                BigInteger next = counts[recipe].add(runs);
-                // This bounds optional workspace, not the supported request amount.
-                if (next.bitLength() > 1024) return nextAttempt();
-                counts[recipe] = next;
-                for (var incidence : columns.get(recipe)) {
-                    budget.charge(1 + (runs.bitLength() + incidence.coefficient.bitLength()) / 64);
-                    int id = incidence.row;
-                    deficits[id] = deficits[id].add(incidence.coefficient.multiply(runs));
-                    if (deficits[id].bitLength() > 2048) return nextAttempt();
-                    if (deficits[id].signum() > 0 && !queued.get(id)) { queued.set(id); pending.addLast(id); }
-                }
-            }
-            return false;
+            return sweep();
         } catch (PlanningBudget.Exhausted limit) {
             if (limit.limit() != PlanningBudget.Limit.MEMORY_LIMIT) throw limit;
             if (exactLower != null || validatingLower) {
@@ -252,103 +222,107 @@ final class CountDemandSearch<K> implements AutoCloseable {
     AllocationSearch.Candidate<K> assembly() { return candidate; }
 
     private String omittedConversion;
-    private int omittedColumn = -1;
 
     /** Restrict this count proposal only. Seed recovery and the final
      * physical check both keep the original recipe domain. */
     void avoidConversion(GraphRecipe<K> conversion) {
-        if (phase != 0 || physicalSupply == null || !excluded.isEmpty() || omittedConversion != null)
+        if (phase != Phase.PREPARE || preparing != null || index != null || physicalSupply == null || !excluded.isEmpty() || omittedConversion != null)
             throw new IllegalStateException("Expected a fresh terminal proposal");
         omittedConversion = conversion.id();
     }
 
     private boolean prepare() {
-        model = sharedRows != null ? sharedRows.terminalView(external) :
-                parent != null ? parent.terminalView(external) :
-                physicalSupply != null ? RecipeCountModel.terminalProposal(compiler, target, amount, stock,
-                        seeds, external, excluded, force, budget) :
-                RecipeCountModel.create(compiler, target, amount, stock, seeds, external, excluded, force, budget);
-        if (model == null) return false;
-        long terms = 0;
-        for (var row : model.constraints) {
-            budget.check(); terms += row.terms().size();
-            if (row.upper().bitLength() > 1024) return false;
-        }
-        // Includes 1024-bit counts, 2048-bit deficits, incidence and producer indexes.
-        long bytes = 4096L + 512L * ((long) model.recipes.size() + model.constraints.size());
-        if (!structuralOnly) {
-            if (terms > (Long.MAX_VALUE - bytes) / 640L) return false;
-            bytes += 640L * terms;
-        }
-        if (!budget.tryReserve(bytes)) return false;
-        memory = bytes;
-        if (structuralOnly && omittedConversion == null) return true;
-        var ids = new HashMap<String, Integer>();
-        for (int i = 0; i < model.recipes.size(); i++) {
-            budget.check(); var recipe = model.recipes.get(i);
-            if (recipe.id().equals(omittedConversion) && !omitColumn(i)) return false;
-            if (!structuralOnly) { ids.put(recipe.id(), i); columns.add(new ArrayList<>()); }
-        }
-        if (structuralOnly) return true;
-        // requireProduction appends gross output after the material rows,
-        // then a gain row when the target balance alone does not require
-        // growth. Either signed row identifies possible net producers,
-        // including recipes with configuration costs per physical push.
-        int gross = model.rowKeys.size();
-        int gain = model.constraints.size() == gross + 2 ? gross + 1 : -1;
-        for (int i = 0; i < model.constraints.size(); i++) {
-            var row = model.constraints.get(i); var choices = new LinkedHashSet<Integer>();
-            if (i < gross) {
-                K key = model.rowKeys.get(i);
-                if (force && gain < 0 && target.equals(key)) gain = i;
-                for (var recipe : compiler.producers(key)) {
-                    budget.check(); Integer id = ids.get(recipe.id());
-                    if (id != null && row.terms().getOrDefault(id, BigInteger.ZERO).signum() < 0) choices.add(id);
-                }
+        if (model == null) {
+            if (preparing == null) {
+                var source = sharedRows != null ? sharedRows : parent;
+                preparing = source != null ? source.new TerminalView(external) :
+                        new CountModelCompilation<>(compiler, target, amount, stock, seeds, external, excluded,
+                                force, physicalSupply != null, budget);
             }
-            for (var term : row.terms().entrySet()) {
-                budget.check(); columns.get(term.getKey()).add(new Incidence(i, term.getValue()));
-                // Also handles gross-production rows with no material key.
-                if (term.getValue().signum() < 0) choices.add(term.getKey());
-            }
-            producers.add(choices.stream().mapToInt(Integer::intValue).toArray());
+            if (!preparing.step()) return false;
+            model = preparing.take();
+            preparing.close();
+            preparing = null;
+            if (model == null) return finish();
+            index = new CountDemandIndex<>(compiler, model, target, force, structuralOnly, omittedConversion);
+            if (budget.yieldRequested()) return false;
         }
-        // Borrow the existing list. Keep all columns for the reversible
-        // allocator and for coproducts that consume a target seed.
-        if (force && gain >= 0 && gross < producers.size()) {
-            int[] positive = producers.get(gain);
-            if (positive.length > 0 && positive.length < producers.get(gross).length) netSources = positive;
+        if (!index.step()) return false;
+        if (!index.ready()) return finish();
+        if (structuralOnly) {
+            phase = Phase.SEARCH;
+            return beginExactLower();
         }
-        counts = new BigInteger[model.recipes.size()]; deficits = new BigInteger[model.constraints.size()];
-        return true;
+        counts = new BigInteger[model.recipes.size()];
+        deficits = new BigInteger[model.constraints.size()];
+        return reset();
     }
 
-    // Substitute zero in the terminal view's private row list. Indices
-    // stay stable and untouched rows remain shared. A separate bound row
-    // would push a full-width projection over its normal admission limit.
-    private boolean omitColumn(int column) {
-        model.rowTemplates = null;
-        model.recoveryTemplates = null;
-        omittedColumn = column;
-        for (int index = 0; index < model.constraints.size(); index++) {
+    private boolean reset() {
+        scheduledCounts = false;
+        refinementTried = false;
+        pending.clear();
+        queued.clear();
+        Arrays.fill(counts, BigInteger.ZERO);
+        resetRow = 0;
+        phase = Phase.RESET;
+        if (!budget.yieldRequested()) resetDeficits();
+        return false;
+    }
+
+    private boolean resetDeficits() {
+        while (resetRow < deficits.length) {
             budget.check();
-            var source = model.constraints.get(index);
-            if (!source.terms().containsKey(column)) continue;
-            long bytes = CountRefinedProjection.projectedBytes(source);
-            if (!budget.tryReserveSpare(bytes)) return false;
-            memory += bytes;
-            model.constraints.set(index, CountRefinedProjection.atZero(source, column, budget));
+            int row = resetRow++;
+            deficits[row] = model.constraints.get(row).upper().negate();
+            if (deficits[row].signum() > 0) { queued.set(row); pending.addLast(row); }
+            if (budget.yieldRequested()) return false;
         }
-        return true;
+        phase = Phase.SEARCH;
+        return false;
     }
 
-    private void reset() {
-        scheduledCounts = false; refinementTried = false;
-        pending.clear(); queued.clear(); Arrays.fill(counts, BigInteger.ZERO);
-        for (int i = 0; i < deficits.length; i++) {
-            budget.check(); deficits[i] = model.constraints.get(i).upper().negate();
-            if (deficits[i].signum() > 0) { queued.set(i); pending.addLast(i); }
-        }
+    private boolean sweep() {
+        do {
+            if (applying == null) {
+                budget.check();
+                if (pending.isEmpty()) {
+                    scheduleCounts();
+                    return false;
+                }
+                int row = pending.removeFirst();
+                queued.clear(row);
+                if (deficits[row].signum() <= 0) continue;
+                int[] choices = index.producers.get(row);
+                if (choices.length == 0 || orbit.repeats(row, deficits, pending, queued)) return nextAttempt();
+                // Passive returns can increase the deficit. Prefer net
+                // producers for gross output only in these greedy sweeps.
+                if (row == model.rowKeys.size() && index.netSources != null) choices = index.netSources;
+                int recipe = choices[attempt == 0 ? choices.length - 1 : 0];
+                var gain = model.constraints.get(row).terms().get(recipe).negate();
+                runs = CheckedAmounts.ceilDiv(deficits[row], gain);
+                var next = counts[recipe].add(runs);
+                // This bounds optional workspace, not the supported quantity.
+                if (next.bitLength() > 1024) return nextAttempt();
+                counts[recipe] = next;
+                applying = index.columns.get(recipe).iterator();
+                if (budget.yieldRequested()) return false;
+            }
+            while (applying.hasNext()) {
+                var incidence = applying.next();
+                budget.charge(1 + (runs.bitLength() + incidence.coefficient().bitLength()) / 64);
+                int id = incidence.row();
+                deficits[id] = deficits[id].add(incidence.coefficient().multiply(runs));
+                if (deficits[id].bitLength() > 2048) {
+                    applying = null;
+                    return nextAttempt();
+                }
+                if (deficits[id].signum() > 0 && !queued.get(id)) { queued.set(id); pending.addLast(id); }
+                if (budget.yieldRequested()) return false;
+            }
+            applying = null;
+        } while (budget.continueTurn());
+        return false;
     }
 
     private boolean nextAttempt() {
@@ -392,7 +366,7 @@ final class CountDemandSearch<K> implements AutoCloseable {
         if (projection != null) projection.close(); projection = null;
         if (!refinementTried && scheduledCounts) {
             refinementTried = true; rejectInitial = true; projectionPending = true;
-            projection = new CountRefinedProjection<>(model, budget, false, counts).omit(omittedColumn);
+            projection = new CountRefinedProjection<>(model, budget, false, counts).omit(index.omittedColumn);
             return false;
         }
         if (projectedCounts) {
@@ -407,7 +381,7 @@ final class CountDemandSearch<K> implements AutoCloseable {
         if (++attempt == 2) {
             return beginAllocation();
         }
-        reset(); return false;
+        return reset();
     }
 
     private Map<K, Long> activeSeeds() { return startupSeeds == null ? seeds : startupSeeds; }
@@ -606,14 +580,14 @@ final class CountDemandSearch<K> implements AutoCloseable {
         validatingLower = false;
         lowerTerms = null;
         projection = new CountRefinedProjection<>(model, budget, physicalSupply != null)
-                .omit(omittedColumn);
+                .omit(index.omittedColumn);
         if (keepCorner) projection.keepCorner();
         projectionPending = true; projectedCounts = true; refinementTried = true;
         return false;
     }
 
     private boolean beginAllocation() {
-        allocation = new CountDemandAllocation(model.recipes.size(), model.constraints, producers, budget);
+        allocation = new CountDemandAllocation(model.recipes.size(), model.constraints, index.producers, budget);
         return false;
     }
 
@@ -642,7 +616,7 @@ final class CountDemandSearch<K> implements AutoCloseable {
         // The omitted coordinate has no incidence in any checked row.
         // Even a proposal from an auxiliary refinement must restore it as
         // zero before scheduling, which satisfies the original equations.
-        if (omittedColumn >= 0) counts[omittedColumn] = BigInteger.ZERO;
+        if (index.omittedColumn >= 0) counts[index.omittedColumn] = BigInteger.ZERO;
         reverseTried = false;
         scheduledCounts = true;
         if (allocation == null && !projectedCounts) {
@@ -677,8 +651,10 @@ final class CountDemandSearch<K> implements AutoCloseable {
         if (projection != null) projection.close(); projection = null;
         if (reverse != null) reverse.close(); reverse = null;
         if (topology != null) topology.close(); topology = null;
+        applying = null;
+        if (preparing != null) preparing.close(); preparing = null;
+        if (index != null) index.close(); index = null;
         if (model != null) model.close(); model = null;
         parent = sharedRows = null;
-        budget.release(memory); memory = 0;
     }
 }

@@ -88,12 +88,35 @@ final class CountRefinedProjection<K> implements AutoCloseable {
     // The input is immutable. Only the owner of the temporary copy pays
     // for it, whether this is a terminal row or a new local startup guard.
     static ExactLinearProgram.Constraint atZero(ExactLinearProgram.Constraint source, int column, PlanningBudget budget) {
-        var row = new ExactLinearProgram.RowBuilder();
-        for (var entry : source.terms().entrySet()) {
-            budget.check();
-            if (entry.getKey() != column) row.add(entry.getKey(), entry.getValue());
+        var projection = new AtZero(source, column);
+        while (!projection.step(budget)) { /* Synchronous row operation. */ }
+        return projection.result;
+    }
+
+    static final class AtZero {
+        private final ExactLinearProgram.Constraint source;
+        private final int column;
+        private final Iterator<Map.Entry<Integer, BigInteger>> terms;
+        private final ExactLinearProgram.RowBuilder row = new ExactLinearProgram.RowBuilder();
+        ExactLinearProgram.Constraint result;
+
+        AtZero(ExactLinearProgram.Constraint source, int column) {
+            this.source = source;
+            this.column = column;
+            terms = source.terms().entrySet().iterator();
         }
-        return row.build(source.upper());
+
+        boolean step(PlanningBudget budget) {
+            if (result != null) return true;
+            while (terms.hasNext()) {
+                budget.check();
+                var entry = terms.next();
+                if (entry.getKey() != column) row.add(entry.getKey(), entry.getValue());
+                if (budget.yieldRequested()) return false;
+            }
+            result = row.build(source.upper());
+            return true;
+        }
     }
 
     CountRefinedProjection<K> reuseStockChoices() {
