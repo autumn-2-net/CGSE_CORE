@@ -82,6 +82,7 @@ public final class ConfigurableBudgetTest {
         check(b.cacheScan() == PlanningBudget.Operation.SCAN.ticks && b.tryCacheScan(1), "Scan refused");
         check(b.cacheAccessWork() == 1 && b.cachePreparationWork() == 1 && b.cacheManagementWork() == 1 &&
                 b.serviceTicks() - at == 2L * PlanningBudget.Operation.SCAN.ticks, "Double counting");
+        check(b.cacheWork().equals(new PlanningBudget.CacheWork(1, 1, 1)), "Snapshot rounded individual scans twice");
         check(!b.tryCacheCharge(1), "Exceeded preparation cap");
         b.compilationCheck();
         b.check();
@@ -157,6 +158,8 @@ public final class ConfigurableBudgetTest {
             var primary = budget(100_000, 100_000, 0);
             primary.charge(100_000);
             var request = request(primary).fallbackLimits(legacy);
+            primary.cacheScan();
+            check(request.cacheCosts().fallback() == null, "Synthetic fallback cache");
             try {
                 var plan = request.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT));
                 check(request.fallbackMode() && plan.feasible() && plan.patternTimes().size() == 5,
@@ -165,6 +168,11 @@ public final class ConfigurableBudgetTest {
                 check(primary.searchWork() == 100_000 && primary.compilationWork() == 0
                                 && primary.cachePreparationWork() == 0,
                         "Recovery spent or refunded primary work");
+                var caches = request.cacheCosts();
+                check(caches.primary().equals(new PlanningBudget.CacheWork(1, 0, 1)) &&
+                        caches.fallback().accessWork() > 0 && caches.fallback().preparationWork() == 0 &&
+                        caches.fallback().managementWork() == caches.fallback().accessWork(),
+                        "Merged primary and recovery cache service " + caches);
                 try { request.fallbackLimits(legacy); throw new AssertionError("Running request limits changed"); }
                 catch (IllegalStateException expected) {}
             } finally { request.close(); }

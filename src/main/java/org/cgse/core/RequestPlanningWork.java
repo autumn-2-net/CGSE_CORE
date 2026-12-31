@@ -47,10 +47,13 @@ public final class RequestPlanningWork<K> implements PlanningScheduler.Cursor<Gr
         }
     }
 
-    /** Both solve accounts remain explicit; legacy field names preserve the host API. */
+    /** Cache service is reported separately from the two hard order ledgers. */
+    public record CacheReport(PlanningBudget.CacheWork primary, PlanningBudget.CacheWork fallback) {}
+
     /** Operation-local instance identifiers and debits are scoped to each independent attempt. */
     public record AlgorithmReport(AlgorithmMetrics primary, AlgorithmMetrics fallback) {}
 
+    /** Both solve accounts remain explicit; legacy field names preserve the host API. */
     public record CostReport(PlanningBudget.Metrics primary, PlanningCostTrace.Snapshot primaryPipeline,
                              PlanningBudget.Metrics fallback, PlanningCostTrace.Snapshot fallbackPipeline) {
         public long totalSearchWork() { return primary.searchWork() + (fallback == null ? 0 : fallback.searchWork()); }
@@ -322,6 +325,12 @@ public final class RequestPlanningWork<K> implements PlanningScheduler.Cursor<Gr
     public GraphMode graphMode() { return firstMode; }
 
     public Attempts attempts() { return new Attempts(firstReport, secondReport); }
+
+    /** The second account appears only if an independent recovery was started. */
+    public CacheReport cacheCosts() {
+        var other = fallbackBudget;
+        return new CacheReport(budget.cacheWork(), other == null ? null : other.cacheWork());
+    }
 
     /** Request a live or final snapshot. Enable detailed collection on the primary account before submission. */
     public AlgorithmReport algorithms() {

@@ -384,6 +384,15 @@ public final class PlanningBudget {
         return ticks;
     }
 
+    /** The combined value rounds once. The two displayed components round individually. */
+    public record CacheWork(long accessWork, long preparationWork, long managementWork) {}
+
+    /** Always available, even with tracing disabled or optional preparation set to zero. */
+    public synchronized CacheWork cacheWork() {
+        long access = cacheAccessTicks.get();
+        return new CacheWork(units(access), units(cachePreparationTicks), combinedUnits(access, cachePreparationTicks));
+    }
+
     /** Reads and maintenance of existing entries, independent of preparation. */
     public long cacheAccessWork() { return units(cacheAccessTicks.get()); }
 
