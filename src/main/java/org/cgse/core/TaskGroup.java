@@ -412,6 +412,7 @@ final class TaskGroup implements AutoCloseable {
         if (closed) return TaskState.FINISHED;
         if (visiting) throw new IllegalStateException("Reentrant group visit");
         visiting = true;
+        Throwable stopped = null;
         try {
             budget.checkpoint();
             if (!started) {
@@ -432,6 +433,7 @@ final class TaskGroup implements AutoCloseable {
                     cursor.refresh();
                 }
             }
+            if (closed) return TaskState.FINISHED;
             var ticket = queue.select();
             if (ticket == null) {
                 // No local work can publish or make space. Decline blocked
@@ -444,34 +446,51 @@ final class TaskGroup implements AutoCloseable {
                 if (choices > 0) turn.focus(choices);
                 cursor.turn = turn;
                 TaskState state;
-                long before;
-                do {
-                    before = budget.turnTicks();
+                while (true) {
+                    long before = budget.turnTicks();
                     state = Objects.requireNonNull(cursor.task.step(cursor));
+                    if (closed) return TaskState.FINISHED;
                     if (cursor.space != 0 && state != TaskState.WAITING)
                         throw new IllegalStateException("Deferred cursor must wait");
-                } while (state == TaskState.RUNNABLE && !turn.yielded() && budget.turnTicks() != before);
+                    if (state != TaskState.RUNNABLE || turn.yielded() || budget.turnTicks() == before) break;
+                    // A nested grant can admit several paid steps in one visit.
+                    // A stop at a continuation boundary must precede re-entry.
+                    budget.checkpoint();
+                    if (closed) return TaskState.FINISHED;
+                }
                 if (state == TaskState.FINISHED) cursor.finish();
                 if (state == TaskState.WAITING) cursor.park();
-                if (live == 0) return TaskState.FINISHED;
+                if (live == 0) close();
+                if (closed) return TaskState.FINISHED;
                 return state == TaskState.YIELDED ? state : TaskState.RUNNABLE;
             } finally {
                 cursor.turn = null;
             }
         } catch (RuntimeException | Error failure) {
-            try { close(); }
-            catch (RuntimeException | Error cleanup) {
-                if (cleanup != failure) failure.addSuppressed(cleanup);
-            }
+            stopped = failure;
+            close();
             throw failure;
         } finally {
             visiting = false;
+            if (closed) {
+                try { retire(); }
+                catch (RuntimeException | Error cleanup) {
+                    if (stopped == null) throw cleanup;
+                    if (cleanup != stopped) stopped.addSuppressed(cleanup);
+                }
+            }
         }
     }
 
     @Override public synchronized void close() {
         if (closed) return;
         closed = true;
+        // A task or disposer may synchronously request retirement. Its
+        // current visit still owns every borrowed input until it returns.
+        if (!visiting) retire();
+    }
+
+    private void retire() {
         queue.finish();
         notifications.clear();
         deferred.clear();
