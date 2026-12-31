@@ -37,11 +37,11 @@ public final class CountNestedTurnTest {
                         check(s != null, "Support not admitted");
                         for (int visit = 0; visit < 32; visit++) {
                             long q = visit % 3 == 0 ? 4096 : visit % 3 == 1 ? 1 : 137;
-                        budget.charge(173); // a different arm
-                        boolean done = (visit & 1) == 0 ? serve(s, budget, q) :
-                                worker.submit(() -> serve(s, budget, q)).get(10, TimeUnit.SECONDS);
-                        check(s.work() == budget.searchWork() - 173L * (visit + 1), "Foreign work entered a slice");
-                        if (done) {
+                            budget.charge(173); // a different arm
+                            boolean done = (visit & 1) == 0 ? serve(s, budget, q) :
+                                    worker.submit(() -> serve(s, budget, q)).get(10, TimeUnit.SECONDS);
+                            check(s.work() == budget.searchWork() - 173L * (visit + 1), "Foreign work entered a slice");
+                            if (done) {
                                 valid(rows, high, s.counts());
                                 break;
                             }
@@ -88,11 +88,20 @@ public final class CountNestedTurnTest {
     }
 
     private static boolean serve(CountSupportedSearch s, PlanningBudget budget, long q) {
-        long before = budget.threadSearchTicks();
+        long before = budget.threadSearchTicks(), service = budget.serviceTicks();
+        long management = budget.cacheManagementWork();
         boolean done = CountFrontierChecks.visit(budget, q, s::step);
+        long search = budget.threadSearchTicks() - before;
+        long served = budget.serviceTicks() - service;
+        // Account for every service tick even on a migrated visit. Cache
+        // maintenance consumes a share but cannot advance this solver's work.
+        // Only the public cumulative cache counter rounds to whole units.
+        long cache = (budget.cacheManagementWork() - management) * PlanningBudget.WORK_SCALE;
+        check(served >= search && Math.abs(served - search - cache) < PlanningBudget.WORK_SCALE,
+                "Unexplained service or cache charged to the search");
         if (!done) {
             check(s.counts() == null, "Premature publication");
-            check(budget.threadSearchTicks() - before >= q * PlanningBudget.WORK_SCALE, "Unused support visit");
+            check(served >= q * PlanningBudget.WORK_SCALE, "Unused support visit");
         }
         return done;
     }
