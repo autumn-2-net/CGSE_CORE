@@ -225,6 +225,9 @@ public final class RecoveryCacheBudgetTest {
             var equal = save(cache, model, MACROS, List.of(rebound), BODIES);
             check(rebound.equals(MACROS.get(0)) && equal != null && equal.retained.get(0) == rebound,
                     "An equal recipe record replaced another binding");
+            var returns = recipe("return", "catalyst", "catalyst");
+            check(!equal.mayReturnInputs && save(cache, model, List.of(rebound, returns), MACROS, BODIES).mayReturnInputs,
+                    "Fuel eligibility ignored a return outside the preferred view");
             try (var writer = cache.prepare(model, MACROS, MACROS, BODIES)) {
                 check(!CountFrontierChecks.visit(model.budget, 1, writer::step), "Writer did not pause");
                 model.graphMode = GraphMode.ACYCLIC;

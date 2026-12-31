@@ -18,13 +18,14 @@ final class CountRecoveryTemplates<K> {
         final Map<String, PlanStep> bodies;
         final Set<K> goals, external;
         final long weight;
+        final boolean mayReturnInputs;
         final GraphMode mode;
         final List<GraphRecipe<K>> verification;
         private GraphCompiler<K> completeCompiler, retainedCompiler;
 
         private Template(RecipeCountModel<K> model, List<GraphRecipe<K>> sources, List<GraphRecipe<K>> recipes,
                          List<GraphRecipe<K>> retained, Map<String, PlanStep> bodies,
-                         Set<K> goals, Set<K> external, long weight) {
+                         Set<K> goals, Set<K> external, long weight, boolean mayReturnInputs) {
             this.sources = sources;
             this.recipes = recipes;
             this.retained = retained;
@@ -32,6 +33,7 @@ final class CountRecoveryTemplates<K> {
             this.goals = Collections.unmodifiableSet(goals);
             this.external = Collections.unmodifiableSet(external);
             this.weight = weight;
+            this.mayReturnInputs = mayReturnInputs;
             mode = model.graphMode;
             verification = model.verificationRecipes;
         }
@@ -202,7 +204,7 @@ final class CountRecoveryTemplates<K> {
         private Map<String, PlanStep> saved;
         private long size, retainedOutputs;
         private int index;
-        private boolean active, done, identical;
+        private boolean active, done, identical, mayReturnInputs;
         private Template<K> result;
 
         private Preparation(RecipeCountModel<K> model, Collection<GraphRecipe<K>> recipes,
@@ -227,6 +229,7 @@ final class CountRecoveryTemplates<K> {
                     } else if (complete.cursor.hasNext()) {
                         if (!model.budget.tryCacheScan(1)) return finish(null);
                         var row = complete.next();
+                        mayReturnInputs |= row.hasInputReturns();
                         size += row.inputs().size() + (long) row.outputs().size();
                         if (size > MAX_WEIGHT) return finish(null);
                     } else if (kept != null && kept.cursor.hasNext()) {
@@ -253,7 +256,7 @@ final class CountRecoveryTemplates<K> {
                         var all = complete.freeze();
                         return finish(new Template<>(model, sources == null ? model.recipes : sources.freeze(),
                                 all, identical ? all : kept.freeze(), saved, positive, supply,
-                                identical ? size : size + retainedOutputs));
+                                identical ? size : size + retainedOutputs, mayReturnInputs));
                     }
                 } while (model.budget.continueTurn());
                 return false;
