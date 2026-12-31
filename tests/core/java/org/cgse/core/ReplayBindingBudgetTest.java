@@ -196,17 +196,42 @@ public final class ReplayBindingBudgetTest {
         for (boolean cut : List.of(false, true)) {
             var f = new Fixture(path, width, "make", "binding", List.of("make"));
             var b = budget(WORK, WORK);
+            long before = b.serviceTicks();
             try {
                 var checked = f.replay(b, cut, f.stock);
                 check(!cut && checked != null && checked.feasible(), "uninterruptible comparison");
-                check(b.admittedTicks(path == Path.SUFFIX) >= (width + 1L) * PlanningBudget.Operation.SCAN.ticks,
-                        "free contract validation");
+                long comparison = (width + 1L) * PlanningBudget.Operation.SCAN.ticks;
+                if (path == Path.FIXED) {
+                    check(b.serviceTicks() - before - b.threadTicks() >= comparison, "unmetered static ports");
+                    var physical = budget(WORK, WORK);
+                    try (var verify = PlanVerification.delivery(checked, physical, true)) {
+                        while (!verify.step()) {}
+                    }
+                    check(physical.searchTicks() > 0 && b.searchTicks() >= physical.searchTicks(),
+                            "physical validation hidden in lookup");
+                } else check(b.admittedTicks(path == Path.SUFFIX) >= comparison, "free contract validation");
                 check((b.compilationWork() > 0) == (path != Path.FIXED) && b.searchWork() > 0, "unpaid work");
                 PlanVerifier.verifyRuntimeInventory(checked);
             } catch (CancellationException expected) {
                 check(cut && f.middle.reads > 0 && f.last.reads == 0, "read past cancellation");
             }
         }
+    }
+
+    private static void changedLastPort() {
+        int width = 4096;
+        var f = new Fixture(Path.FIXED, width, "make", "binding", List.of("make"));
+        var ports = new ArrayList<>(f.rows.get(0).slots());
+        ports.set(width - 1, new GraphRecipe.Slot<>(new Key(3), 1, width - 1));
+        f.rows.set(0, new GraphRecipe<>("make", "binding", ports, Map.of(PRODUCT, 1L)));
+        var b = budget(1, 1);
+        b.check();
+        b.compilationCheck();
+        long paid = b.threadTicks(), before = b.serviceTicks();
+        check(f.replay(b, false, f.stock) == null && f.last.reads > 0, "accepted changed input");
+        check(b.diagnostics().contains("reason=recipe_semantics") && b.threadTicks() == paid && !b.workRejected(),
+                "late mismatch spent solve work");
+        check(b.serviceTicks() - before >= (long) width * PlanningBudget.Operation.SCAN.ticks, "miss skipped ports");
     }
 
     private static void preference() {
@@ -268,6 +293,7 @@ public final class ReplayBindingBudgetTest {
     }
 
     public static void main(String[] args) {
+        changedLastPort();
         for (var path : Path.values()) {
             if (path != Path.SUFFIX) coldBudget(path);
             signals(path);

@@ -156,10 +156,9 @@ final class PlanReuseVerification<K> implements AutoCloseable {
         return budget.tryReserve(bytes);
     }
 
-    // An extended physical comparison or non-linear fold admits ordinary
-    // search. Scanning static IDs alone must not launch a competing solve.
+    // Static binding checks can yield but cannot launch a competing solve.
     boolean expanded() {
-        return contract != null && contract.expanded() || verification != null && verification.expanded();
+        return verification != null && verification.expanded();
     }
 
     // A missing ID or changed host binding has no physical word to verify.
@@ -181,7 +180,6 @@ final class PlanReuseVerification<K> implements AutoCloseable {
                 } else producers = compiler.catalog().iterator();
                 phase = 1;
             } else if (matched.size() == proposed.recipes().size() && (selected != null || !producers.hasNext())) {
-                funding = new Funding<>(proposed, requiredSeeds);
                 selected = matched.values().iterator();
                 phase = 2;
             } else if (producers != null && producers.hasNext()) {
@@ -219,27 +217,31 @@ final class PlanReuseVerification<K> implements AutoCloseable {
             budget.phase(PlanningBudget.Phase.VERIFY);
             if (phase < 2) return lookup();
             if (phase == 2) {
+                // Check the whole frozen binding before doing any work for
+                // this inventory. A reused ID can have different input ports.
+                if (contract != null) {
+                    var comparison = contract.match(budget);
+                    if (comparison == RecipeContract.Result.MORE) return false;
+                    if (comparison != RecipeContract.Result.MATCH) return reject("recipe_semantics");
+                    contract = null;
+                    return false;
+                }
+                if (selected.hasNext()) {
+                    budget.cacheScan();
+                    var current = selected.next();
+                    var previous = proposed.recipes().get(current.id());
+                    if (previous != current) contract = new RecipeContract<>(previous, current);
+                    return false;
+                }
+                if (funding == null) funding = new Funding<>(proposed, requiredSeeds);
                 if (!funding.step(stock, external, budget)) return false;
                 if (funding.rejection() != null) return reject(funding.rejection());
                 phase = 3;
                 return false;
             }
-            if (contract != null) {
-                var comparison = contract.step(budget, false);
-                if (comparison == RecipeContract.Result.MORE) return false;
-                if (comparison != RecipeContract.Result.MATCH) return reject("recipe_semantics");
-                contract = null;
-                return false;
-            }
             budget.check();
             switch (phase) {
                 case 3 -> {
-                    if (selected.hasNext()) {
-                        var current = selected.next();
-                        var previous = proposed.recipes().get(current.id());
-                        if (previous != current) contract = new RecipeContract<>(previous, current);
-                        return false;
-                    }
                     if (assembled == null) verification = PlanVerification.delivery(proposed, budget, forceCraft);
                     else if (forceCraft) verification = assembled.verify(proposed, budget);
                     else verification = PlanVerification.refillFolded(proposed, budget,
