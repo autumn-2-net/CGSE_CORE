@@ -21,6 +21,10 @@ public final class CompilePublishTest {
                     (fault.startsWith("read") || armed.cacheMetrics().caches().get("topology").entries() > 0)) {
                 fired = true;
                 if (fault.endsWith("cancel")) throw new CancellationException("cancel");
+                if (fault.endsWith("limit")) {
+                    var limit = new PlanningBudget.Exhausted(PlanningBudget.Limit.TIMEOUT, "cache boundary");
+                    throw new IllegalArgumentException("wrapped by host", new CompletionException(limit));
+                }
                 if (fault.endsWith("fatal")) throw new CompletionException(new LinkageError("hard signal"));
                 throw new IllegalStateException("optional compiler cache not available");
             }
@@ -30,7 +34,7 @@ public final class CompilePublishTest {
     }
 
     public static void main(String[] args) {
-        for (String mode : args.length == 0 ? new String[]{"clean", "direct", "read", "readcancel", "readfatal", "cancel", "fatal", "plan", "legacy",
+        for (String mode : args.length == 0 ? new String[]{"clean", "direct", "read", "readcancel", "readfatal", "readlimit", "cancel", "fatal", "limit", "plan", "legacy",
                 "bill"} : args) run(mode);
     }
 
@@ -69,9 +73,12 @@ public final class CompilePublishTest {
                 if (!graph.equals(second) || compiler.cached(goal, Map.of(), Set.of()) != second)
                     throw new AssertionError("cache did not recover");
             }
-            if (mode.endsWith("cancel") || mode.endsWith("fatal")) throw new AssertionError("hard signal suppressed");
+            if (mode.endsWith("cancel") || mode.endsWith("fatal") || mode.equals("readlimit"))
+                throw new AssertionError("hard signal suppressed");
             if (goal.fired && !b.diagnostics().contains(mode.startsWith("read") ? "compiled_cache_read" : "compiled_cache_write"))
                 throw new AssertionError("failed outside optional cache " + b.diagnostics());
+        } catch (PlanningBudget.Exhausted stop) {
+            if (!mode.equals("readlimit") || stop.limit() != PlanningBudget.Limit.TIMEOUT) throw stop;
         } catch (CancellationException | LinkageError | CompletionException problem) {
             Throwable cause = PlanRetention.cause(problem);
             if (!(mode.endsWith("cancel") && cause instanceof CancellationException) &&

@@ -238,17 +238,29 @@ final class PlanRetention {
     }
 
     static Throwable cause(Throwable failure) {
+        return cause(failure, false);
+    }
+
+    // Keep an unrelated owner's ordinary failure intact at a join. Only
+    // active search and cache admission need to recover a nested limit.
+    private static Throwable cause(Throwable failure, boolean recoverStop) {
         if (failure == null || failure.getCause() == null) return failure;
         var seen = new java.util.IdentityHashMap<Throwable, Boolean>();
+        // A host may wrap a deadline or quota refusal in a parser or
+        // binding exception, including outside CompletionException. Keep
+        // the first resource stop unless a stronger signal supersedes it.
         Throwable signal = null;
+        PlanningBudget.Exhausted stop = null;
         for (var cursor = failure; cursor != null && seen.put(cursor, true) == null; cursor = cursor.getCause()) {
             if (cursor instanceof Error) return cursor;
             if (severity(cursor) > severity(signal)) signal = cursor;
+            if (recoverStop && stop == null && cursor instanceof PlanningBudget.Exhausted exhausted) stop = exhausted;
             if (cursor == failure && (cursor instanceof java.util.concurrent.CompletionException ||
                     cursor instanceof java.util.concurrent.ExecutionException) && cursor.getCause() != null)
                 failure = cursor.getCause();
         }
-        return signal != null ? signal : failure;
+        if (signal != null) return signal;
+        return stop != null ? stop : failure;
     }
 
     // Observers may cancel or complete their own notification. Only the
@@ -271,11 +283,21 @@ final class PlanRetention {
     }
 
     static PlanningBudget.Exhausted exhaustion(RuntimeException failure) {
-        return cause(failure) instanceof PlanningBudget.Exhausted limit ? limit : null;
+        return cause(failure, true) instanceof PlanningBudget.Exhausted limit ? limit : null;
+    }
+
+    /** Before a result is earned, an ordinary miss must never consume a real stop. */
+    static void checkStop(Throwable failure) {
+        var cause = cause(failure, true);
+        if (cause instanceof PlanningBudget.Exhausted limit) throw limit;
+        rethrowSignal(cause);
     }
 
     static void checkSignal(Throwable failure) {
-        Throwable cause = cause(failure);
+        rethrowSignal(cause(failure));
+    }
+
+    private static void rethrowSignal(Throwable cause) {
         if (cause instanceof CancellationException cancel) throw cancel;
         if (cause instanceof Error error) throw error;
         if (cause instanceof PlanChannel.Conflict conflict) throw conflict;

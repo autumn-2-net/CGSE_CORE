@@ -349,9 +349,7 @@ public final class PlanningBudget {
     }
 
     private void cacheFailure(String stage, String event, RuntimeException failure) {
-        PlanRetention.checkSignal(failure);
-        var limit = PlanRetention.exhaustion(failure);
-        if (limit != null) throw limit;
+        PlanRetention.checkStop(failure);
         note(stage, event + "; failure=" + failure.getClass().getName());
     }
 

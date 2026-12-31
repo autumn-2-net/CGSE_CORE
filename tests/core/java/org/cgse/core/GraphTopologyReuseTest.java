@@ -261,7 +261,7 @@ public final class GraphTopologyReuseTest {
             try {
                 var graph = compiler.compile(goal, Map.of(part, 1), Set.of(), b);
                 check(signal instanceof IllegalStateException && graph.selected().get(part) == replacement &&
-                        b.diagnostics().contains("discarded stale donor"), "Stale donor or swallowed signal");
+                        b.diagnostics().contains("declined_cache_read"), "Stale donor or swallowed signal");
             } catch (CancellationException | LinkageError failure) {
                 check(failure == PlanRetention.cause(signal), "Lost cause");
             }

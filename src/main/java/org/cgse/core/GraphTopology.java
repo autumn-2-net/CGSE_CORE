@@ -67,10 +67,7 @@ final class GraphTopology<K> {
                     } catch (RuntimeException fault) {
                         // The donor can outlive its host keys. A stale key
                         // invalidates the hint only. A real stop propagates.
-                        PlanRetention.checkSignal(fault);
-                        var stop = PlanRetention.exhaustion(fault);
-                        if (stop != null) throw stop;
-                        budget.note("graph_topology", "discarded stale donor");
+                        budget.failedLookup("graph_topology", fault);
                         return true;
                     }
                 } else if (!physical) {
