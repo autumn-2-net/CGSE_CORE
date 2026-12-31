@@ -114,7 +114,7 @@ public final class ReplayBindingBudgetTest {
                         for (int i = 0; i < entries.size(); i++) indices.add(i);
                         var order = new CapturedBounds.Order<>(PRODUCT, 1, available, Set.of(), Map.of(), true);
                         try (var r = new CapturedPlanReuse<>(previous, entries, Map.of(PRODUCT, indices), order,
-                                false, b, 0, repair, null)) {
+                                false, b, 0, repair, null, null)) {
                             while (!r.step()) observe(b, cut);
                             return r.result();
                         }
@@ -273,7 +273,7 @@ public final class ReplayBindingBudgetTest {
         var order = new CapturedBounds.Order<>(PRODUCT, 1, old.stock, Set.of(), Map.of(), true);
         var tight = new PlanningBudget(0, 1, 1, 0, 2880, () -> false, () -> 0L);
         try (var replay = new CapturedPlanReuse<>(old.previous, List.of(changed, old.entries.get(0)),
-                Map.of(PRODUCT, List.of(0, 1)), order, false, tight, 0, false, new CapturedDeclarations(old.entries))) {
+                Map.of(PRODUCT, List.of(0, 1)), order, false, tight, 0, false, new CapturedDeclarations(old.entries), null)) {
             while (!replay.step()) {}
             check(replay.result() == null && tight.diagnostics().contains("memory_admission") &&
                     tight.peakBytes() > 0 && tight.nodes() == 0, "overcommitted optional name index");
@@ -285,7 +285,7 @@ public final class ReplayBindingBudgetTest {
             b.compilationCheck();
             long start = b.serviceTicks(), paid = b.threadTicks();
             try (var replay = new CapturedPlanReuse<>(old.previous, List.of(changed, old.entries.get(0)),
-                    Map.of(PRODUCT, List.of(0, 1)), order, false, b, 0, false, new CapturedDeclarations(old.entries))) {
+                    Map.of(PRODUCT, List.of(0, 1)), order, false, b, 0, false, new CapturedDeclarations(old.entries), null)) {
                 try {
                     while (!replay.step()) {
                         if (cancel && b.serviceTicks() - start > width * PlanningBudget.Operation.SCAN.ticks)

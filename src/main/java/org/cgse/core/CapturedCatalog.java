@@ -12,6 +12,7 @@ import java.util.Collections;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -71,7 +72,7 @@ public final class CapturedCatalog<K> {
     private record Producers<K>(Map<K, List<Integer>> storage, Map<K, List<Integer>> view,
                                 long references, long bytes) {}
     private volatile Producers<K> retainedProducers;
-    private final Map<Integer, GraphRecipe<K>> fixedBindings = new HashMap<>();
+    private Map<Entry<K>, GraphRecipe<K>> fixedBindings;
     private volatile long bindingBytes;
     private long producerHits, producerMisses;
     private final CapturedSupportCache<K> stateSupports;
@@ -135,16 +136,19 @@ public final class CapturedCatalog<K> {
 
     // The index and its fully decoded singleton entries share a cap.
     // Never keep a domain cursor, a selected alternative or inventory.
-    private synchronized GraphRecipe<K> cachedBinding(int index) {
-        return fixedBindings.get(index);
+    GraphRecipe<K> cachedBinding(Entry<K> entry, PlanningBudget budget) {
+        if (stateFamilies || entry.recipe().size() != 1 || retainedProducers == null) return null;
+        budget.cacheScan();
+        synchronized (this) { return fixedBindings == null ? null : fixedBindings.get(entry); }
     }
 
-    private void cacheBinding(int index, GraphRecipe<K> recipe, long bytes, PlanningBudget budget) {
+    private void cacheBinding(Entry<K> entry, GraphRecipe<K> recipe, long bytes, PlanningBudget budget) {
         long room = MAX_PRODUCER_CACHE_BYTES - retainedProducers.bytes;
         if (bytes > room - bindingBytes || !budget.tryCacheScan(1)) return;
         synchronized (this) {
-            if (bytes <= room - bindingBytes && fixedBindings.putIfAbsent(index, recipe) == null)
-                bindingBytes += bytes;
+            if (bytes > room - bindingBytes) return;
+            if (fixedBindings == null) fixedBindings = new IdentityHashMap<>(1);
+            if (fixedBindings.putIfAbsent(entry, recipe) == null) bindingBytes += bytes;
         }
     }
 
@@ -786,7 +790,7 @@ public final class CapturedCatalog<K> {
                     // Dynamic state plans do not carry stable capture ordinals.
                     if (!stateFamilies && graphMode == GraphMode.FULL)
                         replay = new CapturedPlanReuse<>(reuseCandidate, entries, producers, order(), preserve, budget,
-                                started, allowRebind, declarations);
+                                started, allowRebind, declarations, sharedProducers ? CapturedCatalog.this : null);
                     else budget.note("plan_reuse", "declined; reason=captured_scope");
                     reuseCandidate = null;
                     declarations = null;
@@ -2661,6 +2665,7 @@ public final class CapturedCatalog<K> {
             final int index;
             final CapturedRecipeDomain<K> domain;
             GraphRecipe<K> fixed;
+            private Iterator<K> dependencies;
             final Set<BigInteger> additional = new java.util.LinkedHashSet<>();
             final CapturedRecipe<K> source;
             private int slot, option;
@@ -2669,8 +2674,10 @@ public final class CapturedCatalog<K> {
 
             DomainState(int index) {
                 this.index = index;
-                source = entries.get(index).recipe();
-                domain = source.domain(budget);
+                var entry = entries.get(index);
+                source = entry.recipe();
+                fixed = sharedProducers ? cachedBinding(entry, budget) : null;
+                domain = fixed == null ? source.domain(budget) : CapturedRecipeDomain.boundSingleton(source, budget);
             }
 
             private boolean possibleFeed;
@@ -2679,21 +2686,27 @@ public final class CapturedCatalog<K> {
             // only exposes edges, including upstreams hidden by the first key.
             boolean discoverEdges() {
                 if (singleton()) {
-                    // State projections already own an independent reusable
-                    // producer index. Do not pin a second concrete projection.
-                    boolean cache = sharedProducers && !stateFamilies;
-                    if (cache) budget.cacheScan();
-                    GraphRecipe<K> recipe = cache ? cachedBinding(index) : null;
-                    if (recipe == null) {
+                    if (fixed == null) {
                         budget.compilationCheck();
                         var entry = entries.get(index);
-                        recipe = domain.bind(BigInteger.ZERO, entry.id() + "#0", entry.binding());
-                        if (cache) cacheBinding(index, recipe, 144L + 2L * entry.id().length() +
-                                domain.resolvedBytes(recipe.slots().size()), budget);
+                        fixed = domain.bind(BigInteger.ZERO, entry.id() + "#0", entry.binding());
+                        // State projections already own an independent
+                        // producer index. Don't pin a second projection.
+                        if (sharedProducers && !stateFamilies)
+                            cacheBinding(entry, fixed, 144L + 2L * entry.id().length() +
+                                    domain.resolvedBytes(fixed.slots().size()), budget);
+                        if (!fixed.inputs().isEmpty() && !budget.continueTurn()) return false;
                     }
+                    // The frozen input map preserves the first slot order.
+                    // Discover each distinct dependency for this order.
+                    // The physical recipe still owns all individual slots.
+                    if (dependencies == null) dependencies = fixed.inputs().keySet().iterator();
+                    while (dependencies.hasNext()) {
+                        discover(dependencies.next());
+                        if (dependencies.hasNext() && !budget.continueTurn()) return false;
+                    }
+                    dependencies = null;
                     domain.useSingleton();
-                    fixed = recipe;
-                    for (var input : recipe.slots()) discover(input.key());
                     return true;
                 }
                 budget.compilationCheck();

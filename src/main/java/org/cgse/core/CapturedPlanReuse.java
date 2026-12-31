@@ -15,11 +15,12 @@ final class CapturedPlanReuse<K> implements AutoCloseable {
 
     private record Source(String id, BigInteger total, boolean complete, List<BigInteger> ordinals) {}
     private record Selection<K>(GraphRecipe<K> expected, BigInteger ordinal, CapturedCatalog.Entry<K> original,
-                                List<Integer> alternatives) {}
+                                List<Integer> alternatives, Decoded<K> fixed) {}
     private record Decoded<K>(String source, BigInteger ordinal, BigInteger total, boolean complete,
                               RecipeContract<K> contract) {}
 
     private final GraphPlan<K> previous;
+    private final CapturedCatalog<K> catalog;
     private final List<CapturedCatalog.Entry<K>> entries;
     private final Map<K, List<Integer>> producers;
     private final CapturedBounds.Order<K> order;
@@ -55,7 +56,8 @@ final class CapturedPlanReuse<K> implements AutoCloseable {
 
     CapturedPlanReuse(GraphPlan<K> previous, List<CapturedCatalog.Entry<K>> entries, Map<K, List<Integer>> producers,
                       CapturedBounds.Order<K> order, boolean preserve, PlanningBudget budget, long started,
-                      boolean allowRebind, CapturedDeclarations declarations) {
+                      boolean allowRebind, CapturedDeclarations declarations, CapturedCatalog<K> catalog) {
+        this.catalog = catalog;
         this.allowRebind = allowRebind;
         this.declarations = declarations;
         this.previous = previous;
@@ -75,6 +77,13 @@ final class CapturedPlanReuse<K> implements AutoCloseable {
     // Look up the complete set of static bindings before charging current
     // funding or expanding any domain. Explicit repairs may use other providers.
     private boolean lookup() {
+        if (decoded != null) {
+            var comparison = decoded.contract().match(budget);
+            if (comparison == RecipeContract.Result.MORE) return false;
+            if (comparison != RecipeContract.Result.MATCH) return decline("recipe_semantics", false);
+            decoded = null;
+            return false;
+        }
         budget.cacheScan();
         try {
             if (recipes == null) {
@@ -101,10 +110,16 @@ final class CapturedPlanReuse<K> implements AutoCloseable {
                         // The original ordinal is absent. A singleton may
                         // still supply #0 in normal replacement order.
                         entry = null;
-                    } else if (declarations != null && !declarations.select(index, entry, budget))
-                        return decline("memory_admission", true);
+                    } else {
+                        // A fixed catalog entry can reject a stale public
+                        // proposal before any current inventory is priced.
+                        if (!allowRebind) decoded = fixed(entry, expected);
+                        if (decoded != null && ordinal.signum() != 0) return decline("recipe_semantics", false);
+                        if (decoded == null && declarations != null && !declarations.select(index, entry, budget))
+                            return decline("memory_admission", true);
+                    }
                 } else if (!allowRebind || bucket.isEmpty()) return decline("recipe_removed", false);
-                selected.add(new Selection<>(expected, ordinal, entry, bucket));
+                selected.add(new Selection<>(expected, ordinal, entry, bucket, decoded));
                 providers = null;
             } else if (recipes.hasNext()) {
                 var next = recipes.next();
@@ -159,6 +174,7 @@ final class CapturedPlanReuse<K> implements AutoCloseable {
             }
             if (phase == 2 && pending.hasNext()) {
                 selection = pending.next();
+                if (selection.fixed() != null) return install(selection.fixed());
                 if (selection.original() == null) {
                     budget.cacheScan();
                     return retry();
@@ -219,8 +235,17 @@ final class CapturedPlanReuse<K> implements AutoCloseable {
         return false;
     }
 
+    private Decoded<K> fixed(CapturedCatalog.Entry<K> entry, GraphRecipe<K> proposed) {
+        var fixed = catalog == null ? null : catalog.cachedBinding(entry, budget);
+        return fixed == null ? null : new Decoded<>(entry.id(), BigInteger.ZERO, BigInteger.ONE,
+                !entry.recipe().captureBounded(), new RecipeContract<>(proposed, fixed));
+    }
+
     private boolean decode(CapturedCatalog.Entry<K> entry) {
-        budget.check();
+        if (allowRebind) {
+            decoded = fixed(entry, selection.expected());
+            if (decoded != null) return false;
+        }
         decodes++;
         try (var domain = entry.recipe().domain(budget)) {
             // Keep the proposed alternative except on a singleton repair.
@@ -254,6 +279,12 @@ final class CapturedPlanReuse<K> implements AutoCloseable {
             pendingBytes = 0;
             return result == RecipeContract.Result.STALE ? decline("stale_binding", false) : retry();
         }
+        return install(candidate);
+    }
+
+    private boolean install(Decoded<K> candidate) {
+        // The current order constructs its own binding and coverage tables.
+        budget.check();
         var current = candidate.contract().current();
         String prior = selection.expected().id();
         if (!current.id().equals(prior)) renamed.put(prior, current.id());
