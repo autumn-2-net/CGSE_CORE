@@ -18,7 +18,7 @@ final class CountClosureCompilation<K> implements AutoCloseable {
     private Iterator<String> exclusions;
     private GraphCompiler.CountClosure<K> result;
     private List<GraphRecipe<K>> recipes;
-    private Map<String, GraphRecipe<K>> bindings;
+    private Map<String, Integer> columns;
     private List<K> keys;
     private Map<K, Integer> ids;
     private Iterator<K> seeds, inputs;
@@ -47,7 +47,7 @@ final class CountClosureCompilation<K> implements AutoCloseable {
                 // The queue is also the ordered material index for this model.
                 if (!reserve(512L + 96L * (1L + additional.size()))) return done = true;
                 recipes = new ArrayList<>();
-                bindings = new LinkedHashMap<>();
+                columns = new LinkedHashMap<>();
                 keys = new ArrayList<>();
                 ids = new LinkedHashMap<>();
                 add(target);
@@ -65,10 +65,10 @@ final class CountClosureCompilation<K> implements AutoCloseable {
             } else if (producers != null && producers.hasNext()) {
                 budget.compilationCheck();
                 var recipe = producers.next();
-                if (excluded.contains(recipe.id()) || bindings.containsKey(recipe.id())) continue;
+                if (excluded.contains(recipe.id()) || columns.containsKey(recipe.id())) continue;
                 if (recipes.size() == Integer.MAX_VALUE - 8 || !reserve(96)) return done = true;
+                columns.put(recipe.id(), recipes.size());
                 recipes.add(recipe);
-                bindings.put(recipe.id(), recipe);
                 incidences += recipe.inputs().size() + (long) recipe.outputs().size();
                 inputs = recipe.inputs().keySet().iterator();
             } else if (cursor < keys.size()) {
@@ -77,8 +77,9 @@ final class CountClosureCompilation<K> implements AutoCloseable {
             } else {
                 // Ownership ends here. Neither a later call nor close mutates
                 // these collections. No final scan of the binding table.
-                result = new GraphCompiler.CountClosure<>(Collections.unmodifiableList(recipes),
-                        Collections.unmodifiableList(keys), incidences, Collections.unmodifiableMap(bindings),
+                var frozen = Collections.unmodifiableList(recipes);
+                result = new GraphCompiler.CountClosure<>(frozen,
+                        Collections.unmodifiableList(keys), incidences, new CountBindings<>(frozen, columns),
                         Collections.unmodifiableMap(ids), supplied.size());
                 if (scope != null && result.weight() <= 32_768) budget.prepareCache("count_closure", () -> {
                     budget.cacheScan();
@@ -140,7 +141,7 @@ final class CountClosureCompilation<K> implements AutoCloseable {
         budget.release(memory);
         memory = 0;
         recipes = null;
-        bindings = null;
+        columns = null;
         keys = null;
         ids = null;
         seeds = inputs = null;

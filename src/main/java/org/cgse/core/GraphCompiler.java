@@ -447,7 +447,7 @@ public final class GraphCompiler<K> {
     }
 
     record CountClosure<K>(List<GraphRecipe<K>> recipes, List<K> keys, long incidences,
-                           Map<String, GraphRecipe<K>> bindings, Map<K, Integer> ids, int suppliedKeys) {
+                           CountBindings<K> bindings, Map<K, Integer> ids, int suppliedKeys) {
 
         long weight() {
             return incidences + recipes.size() + keys.size();

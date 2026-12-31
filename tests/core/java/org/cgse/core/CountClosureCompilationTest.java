@@ -17,6 +17,7 @@ public final class CountClosureCompilationTest {
         for (boolean supplied : new boolean[] {false, true}) compare(supplied);
         for (boolean cancel : new boolean[] {false, true}) interrupted(cancel);
         wideKey();
+        bindingLimit();
     }
 
     private static GraphCompiler<String> graph() {
@@ -49,6 +50,21 @@ public final class CountClosureCompilationTest {
             for (int i = 0; i < expected.size(); i++) check(result.ids().get(expected.get(i)) == i, "Lost key position");
             check(result.recipes().size() == (supplied ? 1 : 2) &&
                     new ArrayList<>(result.bindings().values()).equals(result.recipes()), "Repeated or skipped recipe");
+            int column = 0;
+            for (var entry : result.bindings().entrySet()) {
+                check(result.bindings().columns.get(entry.getKey()) == column &&
+                        entry.getValue() == result.recipes().get(column++) &&
+                        result.bindings().get(entry.getKey()) == entry.getValue(), "Lost binding coordinates");
+                try {
+                    entry.setValue(entry.getValue());
+                    throw new AssertionError("Mutable binding");
+                } catch (UnsupportedOperationException expectedFailure) { /* Published as one immutable index. */ }
+            }
+            check(column == result.recipes().size() && result.bindings().get("skip") == null, "Bad lookup");
+            try {
+                result.bindings().columns.clear();
+                throw new AssertionError("Mutable proof coordinates");
+            } catch (UnsupportedOperationException expectedFailure) { /* Borrowed by the order. */ }
             check(result.incidences() == WIDTH + (supplied ? 2 : 5), "Wrong incidence count");
             long scans = SEEDS.size() + WIDTH + (supplied ? 0 : 1);
             long expectedTicks = scans * PlanningBudget.Operation.SCAN.ticks +
@@ -82,6 +98,26 @@ public final class CountClosureCompilationTest {
                 "Partial closure retained");
         var retry = budget(new AtomicBoolean());
         check(compiler.countClosure("T", SEEDS, EXCLUDED, retry).bindings().size() == 2, "Failed retry");
+    }
+
+    private static void bindingLimit() {
+        var sources = new ArrayList<GraphRecipe<String>>();
+        for (int i = 0; i < WIDTH; i++)
+            sources.add(new GraphRecipe<>("r" + i, "r" + i, List.of(new GraphRecipe.Slot<>("p" + i, 1)), Map.of("T", 1L)));
+        long workspace = 512L + 96L * (1 + 2 * WIDTH);
+        for (long limit : new long[] { workspace - 1, workspace }) {
+            var compiler = new GraphCompiler<>(sources);
+            var b = new PlanningBudget(0, 4096, 4096, 0, limit, () -> false, System::nanoTime);
+            try (var work = new CountClosureCompilation<>(compiler, "T", Set.of(), Set.of(), b, Set.of())) {
+                check(CountFrontierChecks.finish(b, 1, work::step) > WIDTH, "Lost column pauses");
+                var value = work.result();
+                check((value != null) == (limit == workspace), "Changed binding admission");
+                if (value != null)
+                    check(value.bindings().columns.get("r256") == WIDTH - 1 &&
+                            value.bindings().get("r256") == sources.get(WIDTH - 1), "Truncated column");
+            }
+            check(b.reservedBytes() == 0 && b.peakBytes() <= limit, "Binding workspace leaked");
+        }
     }
 
     private static void wideKey() {

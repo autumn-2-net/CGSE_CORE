@@ -14,7 +14,7 @@ final class OrderProofs<K> implements AutoCloseable, PlanningBudget.Reclaimable 
     private final CountConflictPool conflicts;
     private static final CountConflict ROOT = new CountConflict(List.of());
     private final Set<Map<K, Integer>> sourceCores = new LinkedHashSet<>();
-    private final Map<String, Integer> ids = new HashMap<>();
+    private Map<String, Integer> ids;
     private long jumps, imported, propagated, memory;
     private boolean rootBlocked;
     private long prefixRevision = -1;
@@ -29,7 +29,7 @@ final class OrderProofs<K> implements AutoCloseable, PlanningBudget.Reclaimable 
     void adopt(RecipeCountModel<K> value) {
         if (model != null) return;
         model = value;
-        for (int i = 0; i < model.recipes.size(); i++) ids.put(model.recipes.get(i).id(), i);
+        ids = positions(value);
     }
 
     void publish(RecipeCountModel<K> from, Collection<CountConflict> learned) {
@@ -61,6 +61,7 @@ final class OrderProofs<K> implements AutoCloseable, PlanningBudget.Reclaimable 
     }
 
     private Map<String, Integer> positions(RecipeCountModel<K> to) {
+        if (to.closure != null && to.recipes == to.closure.recipes()) return to.closure.bindings().columns;
         Map<String, Integer> positions = new HashMap<>();
         for (int i = 0; i < to.recipes.size(); i++) positions.put(to.recipes.get(i).id(), i);
         return positions;
