@@ -10,11 +10,13 @@ public final class CountSessionReuseTest {
     public static void main(String[] args) throws Exception {
         var cache = new CountSessions(); var b = budget();
         try (var model = CountSessionBudgetTest.model(b, 2)) {
-            cache.remember(model, CountSessionBudgetTest.evidence(model, CountSessionBudgetTest.conflict(model)), b);
+            var receipt = CountSessionBudgetTest.evidence(model, CountSessionBudgetTest.conflict(model));
+            cache.remember(model, receipt, b);
             check(cache.cacheMetrics().entries() == 1, "Missing support fixture");
             long first = b.cachePreparationWork();
-            var next = budget(); cache.remember(model, CountSessionBudgetTest.evidence(model, CountSessionBudgetTest.conflict(model)), next);
-            check(next.cachePreparationWork() > 0 && next.cachePreparationWork() < first, "Duplicate repeated proof construction");
+            var next = budget(); cache.remember(model, receipt, next);
+            check(first > 0 && next.cachePreparationWork() == 0 && next.cacheAccessWork() > 0,
+                    "Duplicate repeated proof construction");
             check(next.searchWork() == 0, "Duplicate preparation used solver work");
         }
         check(b.reservedBytes() == 0, "Fixture leaked");

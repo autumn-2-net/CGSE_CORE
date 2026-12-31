@@ -1672,7 +1672,7 @@ public final class CountProof {
                 // Avoid scanning the entire accumulated clause archive for
                 // each such tuple before even propagating its assumptions.
                 if (!contradiction(proof.variables, available, List.of(), meter) &&
-                        !opposedPair(available, meter) &&
+                        !(proof.derived.isEmpty() && proof.forbidden.size() == 1 && opposedPair(available, meter)) &&
                         (established.isEmpty() || !contradiction(proof.variables, available, established, meter)))
                     return Verdict.INVALID;
                 available.subList(base, available.size()).clear();

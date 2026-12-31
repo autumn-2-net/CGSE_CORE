@@ -13,22 +13,18 @@ final class CountSessions {
 
     private record Column(int source, String recipe) {}
     private record Entry(int variables, List<Column> columns, List<ExactLinearProgram.Constraint> assumptions,
-                         List<CountConflict> conflicts, long terms, long bytes) {}
+                         CountConflict exclusion, long terms, long bytes) {}
     private record Snapshot(List<Entry> entries, long terms, long bytes) {}
     private record Matched(Entry entry, Map<Integer, Integer> coordinates,
                            List<ExactLinearProgram.Constraint> assumptions, boolean extended) {
 
         /** A failed lookup never constructs a new constraint. Restore the
          * actual conflict only after all its supporting rows have matched. */
-        List<CountConflict> conflicts(java.util.function.LongConsumer charge) {
-            if (coordinates.isEmpty()) return entry.conflicts;
-            List<CountConflict> conflicts = new ArrayList<>();
-            for (var conflict : entry.conflicts) {
-                List<ExactLinearProgram.Constraint> rows = new ArrayList<>();
-                for (var row : conflict.assumptions()) rows.add(remap(row, coordinates, charge));
-                conflicts.add(new CountConflict(rows));
-            }
-            return List.copyOf(conflicts);
+        CountConflict conflict(PlanningBudget budget) {
+            if (coordinates.isEmpty() || entry.exclusion.assumptions().isEmpty()) return entry.exclusion;
+            List<ExactLinearProgram.Constraint> rows = new ArrayList<>();
+            for (var row : entry.exclusion.assumptions()) rows.add(remap(row, coordinates, budget));
+            return new CountConflict(rows);
         }
     }
 
@@ -173,23 +169,39 @@ final class CountSessions {
 
     private <K> List<CountConflict> reuseChecked(Snapshot snapshot, RecipeCountModel<K> model, PlanningBudget budget) {
         var matching = new Matching(model, budget::cacheScans);
-        Matched extension = null;
+        Matched translated = null, extension = null;
+        var direct = new ArrayList<Matched>();
         for (var entry : snapshot.entries) {
-            var matched = matching.match(entry, extension == null);
+            var matched = matching.match(entry, extension == null && translated == null && direct.isEmpty());
             if (matched == null) continue;
             if (matched.extended) {
                 extension = matched;
                 continue;
             }
-            var conflicts = matched.conflicts(budget::charge);
-            // Every retained parent matches a COMPLETE current row. A new
-            // producer changes that row's left side and cannot be ignored.
-            budget.exportProof(sink -> sink.addCertificate("reused_count_support", model.recipes.size(),
-                    matched.assumptions, conflicts, null, false));
-            budget.note("count_session", "reused_cores=" + conflicts.size() + "; assumptions_rechecked; support=" + entry.columns.size());
-            return conflicts;
+            // An unconditional contradiction needs no column translation.
+            // A newer hint with shifted ids must not spend the last search
+            // unit before an already usable receipt has even been read.
+            if (entry.exclusion.assumptions().isEmpty()) return transfer(model, matched, budget);
+            if (matched.coordinates.isEmpty()) direct.add(matched);
+            else if (translated == null) translated = matched;
         }
+        if (direct.size() == 1) return transfer(model, direct.get(0), budget);
+        if (!direct.isEmpty()) {
+            var result = new LinkedHashSet<CountConflict>();
+            for (var matched : direct) result.addAll(transfer(model, matched, budget));
+            return List.copyOf(result);
+        }
+        if (translated != null) return transfer(model, translated, budget);
         return extension == null ? List.of() : revalidate(model, extension, budget);
+    }
+
+    private static List<CountConflict> transfer(RecipeCountModel<?> model, Matched matched, PlanningBudget budget) {
+        var conflicts = List.of(matched.conflict(budget));
+        budget.exportProof(sink -> sink.addCertificate("reused_count_support", model.recipes.size(),
+                matched.assumptions, conflicts, null, false));
+        budget.note("count_session", "reused_cores=" + conflicts.size() + "; assumptions_rechecked; support=" +
+                matched.entry.columns.size());
+        return conflicts;
     }
 
     private static List<CountConflict> revalidate(RecipeCountModel<?> model, Matched extension,
@@ -198,7 +210,7 @@ final class CountSessions {
         for (var row : extension.assumptions) bytes += 256L * (1L + row.terms().size());
         if (!budget.tryReserveSpare(bytes)) return List.of();
         try {
-            var conflicts = extension.conflicts(budget::charge);
+            var conflicts = List.of(extension.conflict(budget));
             for (var row : extension.assumptions) budget.charge(1L + row.terms().size());
             budget.charge(1L + model.recipes.size() + conflicts.size());
             for (var conflict : conflicts) for (var row : conflict.assumptions())
@@ -220,11 +232,15 @@ final class CountSessions {
     void remember(RecipeCountModel<?> model, CountBounds.Evidence evidence, PlanningBudget budget) {
         if (evidence == null || !evidence.portable() || !prepare()) return;
         try {
-            long bytes = workspace(model, budget);
+            budget.checkpoint();
+            long headers = 1024L + 128L * model.recipes.size() + 256L * model.constraints.size();
+            if (headers > PREPARATION_BYTES || budget.remainingCachePreparationWork() == 0) return;
+            var conflict = evidence.exclusion();
+            if (duplicate(model, conflict, budget)) return;
+            long bytes = headers + termStorage(model, budget);
             if (bytes > PREPARATION_BYTES) return;
             var support = evidence.material(model, budget);
             if (support == null) return;
-            var conflict = evidence.exclusion();
             for (var row : conflict.assumptions()) {
                 retainCharge(budget, 1L + row.terms().size());
                 bytes += 512L * (1L + row.terms().size());
@@ -233,12 +249,10 @@ final class CountSessions {
             }
             Set<String> ids = new HashSet<>();
             for (var recipe : model.recipes) if (!ids.add(recipe.id())) return;
-            var proposed = List.of(conflict);
-            if (duplicate(model, proposed, budget)) return;
             var previous = retained;
             retainCharge(budget, 1L + previous.entries.size());
             for (var row : support) retainCharge(budget, 1L + 2L * row.terms().size());
-            var entry = capture(model, support, proposed);
+            var entry = capture(model, support, conflict);
             if (entry.bytes > RESIDENT_BYTES) return;
             List<Entry> entries = new ArrayList<>();
             entries.add(entry);
@@ -246,7 +260,7 @@ final class CountSessions {
             boolean full = false;
             for (var old : previous.entries) {
                 if (old.columns.equals(entry.columns) && old.assumptions.equals(entry.assumptions) &&
-                        entry.conflicts.containsAll(old.conflicts)) continue;
+                        entry.exclusion.equals(old.exclusion)) continue;
                 if (full || totalBytes + old.bytes > RESIDENT_BYTES) {
                     full = true;
                     removed++;
@@ -267,11 +281,11 @@ final class CountSessions {
         }
     }
 
-    private static long workspace(RecipeCountModel<?> model, PlanningBudget budget) {
+    private static long termStorage(RecipeCountModel<?> model, PlanningBudget budget) {
         retainCharge(budget, model.recipes.size() + (long) model.constraints.size());
         long terms = 0;
         for (var row : model.constraints) terms += row.terms().size();
-        return 1024L + 128L * model.recipes.size() + 256L * model.constraints.size() + 256L * terms;
+        return 256L * terms;
     }
     private synchronized boolean prepare() {
         if (preparing) return false;
@@ -279,27 +293,27 @@ final class CountSessions {
         return true;
     }
 
-    private boolean duplicate(RecipeCountModel<?> model, List<CountConflict> conflicts, PlanningBudget budget) {
+    private boolean duplicate(RecipeCountModel<?> model, CountConflict conflict, PlanningBudget budget) {
         var snapshot = retained;
         if (snapshot.entries.isEmpty()) return false;
         var matching = new Matching(model, budget::cacheScans);
         for (var entry : snapshot.entries) {
+            budget.cacheScan();
+            if (!entry.exclusion.equals(conflict)) continue;
             var matched = matching.match(entry, false);
-            if (matched == null) continue;
-            budget.cacheScans(conflicts.size());
-            if (matched.coordinates.isEmpty() && entry.conflicts.containsAll(conflicts)) return true;
+            if (matched != null && matched.coordinates.isEmpty()) return true;
         }
         return false;
     }
 
 
     private static Entry capture(RecipeCountModel<?> model, List<ExactLinearProgram.Constraint> support,
-                                 List<CountConflict> conflicts) {
+                                 CountConflict conflict) {
         BitSet used = new BitSet(model.recipes.size());
         for (var row : support) {
             for (int id : row.terms().keySet()) used.set(id);
         }
-        for (var conflict : conflicts) for (var row : conflict.assumptions()) {
+        for (var row : conflict.assumptions()) {
             for (int id : row.terms().keySet()) used.set(id);
         }
         List<Column> columns = new ArrayList<>();
@@ -310,9 +324,9 @@ final class CountSessions {
         long bytes = 512L * (terms + columns.size()) + 256L * (support.size() + 1);
         for (var column : columns) bytes += 2L * column.recipe.length();
         for (var row : support) bytes += magnitudes(row);
-        for (var conflict : conflicts) for (var row : conflict.assumptions())
+        for (var row : conflict.assumptions())
             bytes += 512L * (1L + row.terms().size()) + magnitudes(row);
-        return new Entry(model.recipes.size(), List.copyOf(columns), List.copyOf(support), List.copyOf(conflicts), terms, bytes);
+        return new Entry(model.recipes.size(), List.copyOf(columns), List.copyOf(support), conflict, terms, bytes);
     }
 
     private static long magnitudes(ExactLinearProgram.Constraint row) {
@@ -322,8 +336,8 @@ final class CountSessions {
     }
 
     private static ExactLinearProgram.Constraint remap(ExactLinearProgram.Constraint row, Map<Integer, Integer> coordinates,
-                                                       java.util.function.LongConsumer charge) {
-        charge.accept(1L + row.terms().size());
+                                                       PlanningBudget budget) {
+        budget.charge(1L + row.terms().size());
         return new ExactLinearProgram.Constraint(translatedTerms(row, coordinates), row.upper());
     }
 

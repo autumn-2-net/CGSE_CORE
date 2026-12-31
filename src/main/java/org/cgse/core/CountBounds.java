@@ -51,7 +51,7 @@ final class CountBounds implements AutoCloseable {
     // ordinary propagation from this model. Zero denotes the initial box.
     private int[] lowerSource, upperSource;
     private int contradictionRow = -1, oppositeRow = -1;
-    private boolean traceable;
+    private boolean traceable, ordinary = true;
     private BitSet settled = new BitSet(0);
     private final Set<CountConflict> usedConflicts = new LinkedHashSet<>();
     private final Set<ExactLinearProgram.Constraint> propagatedRows = new HashSet<>();
@@ -1408,18 +1408,6 @@ final class CountBounds implements AutoCloseable {
             }
             if (lowerCycle == null && (open || propagated > rows.size()) &&
                     (positive ? upper[v] != null : lower[v].signum() != 0)) watchCycles();
-            if (traceable) {
-                if (lowerCycle != null || id >= originalRows.size()) traceable = false;
-                else {
-                    if (lowerSource == null) {
-                        lowerSource = new int[lower.length];
-                        upperSource = new int[upper.length];
-                    }
-                    var sources = positive ? upperSource : lowerSource;
-                    if (sources[v] != 0) traceable = false;
-                    else sources[v] = id + 1;
-                }
-            }
             if (positive) {
                 if (explain) upperReasons[v] = except(lowerReasons[v]);
                 upper[v] = next;
@@ -1431,6 +1419,18 @@ final class CountBounds implements AutoCloseable {
             if (lowerCycle != null && lowerCycle.update(v, positive, id, propagated)) {
                 if (explain) conflict = lowerCycle.conflict();
                 return finish(true);
+            }
+            if (traceable) {
+                if (lowerSource == null) {
+                    lowerSource = new int[lower.length];
+                    upperSource = new int[upper.length];
+                }
+                var sources = positive ? upperSource : lowerSource;
+                // An unrelated derived update need not poison a disjoint
+                // chain. Never export an endpoint after a cycle jump.
+                boolean raw = id < originalRows.size() && (positive ? upper[v] : lower[v]) == next;
+                ordinary &= raw;
+                sources[v] = raw && sources[v] == 0 ? id + 1 : -1;
             }
             if (upper[v] != null && lower[v].compareTo(upper[v]) > 0) {
                 contradictionRow = id;
@@ -1452,7 +1452,6 @@ final class CountBounds implements AutoCloseable {
     }
 
     private boolean advanceRatios() {
-        traceable = false;
         if (parameters != null) {
             // Standalone callers can request a checked proposal without
             // owning an integer branch. The branch always adopts its task.
@@ -1471,6 +1470,7 @@ final class CountBounds implements AutoCloseable {
             }
             var endpoint = ratios.publish(lower, upper);
             if (endpoint != null) {
+                traceable = false;
                 conflictCursor = firstConflict;
                 if (ratios.hasEqualities()) proposal = endpoint;
                 if (offerCounts) {
@@ -1875,17 +1875,28 @@ final class CountBounds implements AutoCloseable {
                 if (id < assumptionStart) {
                     if (id >= owner.constraints.size() || owner.constraints.get(id) != row) return null;
                     material.add(row);
-                } else if (!conflict.get(id - assumptionStart)) return null;
+                } else if (!conflict.get(id - assumptionStart)) return fullMaterial(owner, account);
                 if (lowerSource == null) continue;
                 for (var term : row.terms().entrySet()) {
                     if (!account.tryCacheScan(1)) return null;
                     int sign = term.getValue().signum();
                     if (sign == 0) continue;
                     int source = (sign < 0 ? upperSource : lowerSource)[term.getKey()];
+                    if (source < 0) return fullMaterial(owner, account);
                     if (source != 0 && !seen.get(source - 1)) pending.add(source - 1);
                 }
             }
             return List.copyOf(material);
+        }
+
+        // A second update may overwrite the source of an earlier endpoint.
+        // The original system remains a complete receipt for a pure interval
+        // sweep. Refuse this fallback if any external inference contributed.
+        private List<ExactLinearProgram.Constraint> fullMaterial(RecipeCountModel<?> owner, PlanningBudget account) {
+            if (!ordinary || owner.constraints.size() != assumptionStart) return null;
+            for (int i = 0; i < assumptionStart; i++)
+                if (!account.tryCacheScan(1) || owner.constraints.get(i) != originalRows.get(i)) return null;
+            return List.copyOf(owner.constraints);
         }
     }
 
