@@ -8,7 +8,7 @@ import java.util.*;
 /** Single-owner all-source model preparation. A partially assembled balance
  * or production obligation can never be used as a proof domain. */
 final class CountModelCompilation<K> implements AutoCloseable {
-    private enum Stage { LOOKUP, DISCOVER, ADMIT, MATERIALS, PRODUCTION, PUBLISH, DONE }
+    private enum Stage { LOOKUP, DISCOVER, ADMIT, INDEX, DONOR, TRANSLATE, MATERIALS, PRODUCTION, PUBLISH, DONE }
 
     private final GraphCompiler<K> compiler;
     private final K target;
@@ -18,12 +18,16 @@ final class CountModelCompilation<K> implements AutoCloseable {
     private final Set<String> excluded;
     private final boolean force, terminal;
     private final PlanningBudget budget;
-    private final int keyScans;
+    private final boolean cacheable;
+    private Scope scope;
+    private CountCatalog.Publication<K> publication;
     private Stage stage = Stage.LOOKUP;
     private CountCatalog<K> cached;
     private CountClosureCompilation<K> discovery;
     private GraphCompiler.CountClosure<K> closure;
     private RecipeCountModel<K> model;
+    private GraphCatalogIndex<K> index;
+    private CountCatalogTranslation<K> translation;
     private CountMaterialRows<K> rows;
     private RecipeCountModel<K>.Production production;
 
@@ -39,8 +43,7 @@ final class CountModelCompilation<K> implements AutoCloseable {
         this.force = force;
         this.terminal = terminal;
         this.budget = budget;
-        keyScans = !terminal && GraphCompiler.cacheableCountCatalog(0, seeds.size(), excluded.size(), external.size())
-                ? 1 + seeds.size() + excluded.size() + external.size() : 0;
+        cacheable = !terminal && GraphCompiler.cacheableCountCatalog(0, seeds.size(), excluded.size(), external.size());
     }
 
     boolean step() {
@@ -58,10 +61,37 @@ final class CountModelCompilation<K> implements AutoCloseable {
                 case ADMIT -> {
                     model = RecipeCountModel.admit(compiler, closure, target, amount, stock, seeds, external,
                             excluded, force, terminal, budget);
-                    stage = model == null ? Stage.DONE : Stage.MATERIALS;
+                    if (model == null) stage = Stage.DONE;
+                    else if (cached != null) {
+                        rows = new CountMaterialRows<>(model, cached, null, Map.of());
+                        stage = Stage.MATERIALS;
+                    } else stage = Stage.INDEX;
+                }
+                case INDEX -> {
+                    budget.cacheScan();
+                    index = compiler.catalogIndex();
+                    stage = !terminal && compiler.reuseCountCatalogs() ? Stage.DONOR : Stage.MATERIALS;
+                }
+                case DONOR -> {
+                    budget.cacheScan();
+                    var donor = compiler.countRowDonor();
+                    if (donor == null) stage = Stage.MATERIALS;
+                    else {
+                        translation = new CountCatalogTranslation<>(donor, model.recipes, model.keys, external, budget, index);
+                        stage = Stage.TRANSLATE;
+                    }
+                }
+                case TRANSLATE -> {
+                    if (!translation.step()) return false;
+                    var shared = translation.result();
+                    compiler.countOverlap(!shared.isEmpty());
+                    translation.close();
+                    translation = null;
+                    rows = new CountMaterialRows<>(model, null, index, shared);
+                    stage = Stage.MATERIALS;
                 }
                 case MATERIALS -> {
-                    if (rows == null) rows = rows();
+                    if (rows == null) rows = new CountMaterialRows<>(model, null, index, Map.of());
                     if (!rows.step()) return false;
                     rows = null;
                     stage = force ? Stage.PRODUCTION : Stage.PUBLISH;
@@ -73,7 +103,8 @@ final class CountModelCompilation<K> implements AutoCloseable {
                     stage = Stage.PUBLISH;
                 }
                 case PUBLISH -> {
-                    publish();
+                    if (!publish()) return false;
+                    closePublication();
                     stage = Stage.DONE;
                 }
                 case DONE -> { return true; }
@@ -82,14 +113,51 @@ final class CountModelCompilation<K> implements AutoCloseable {
         return stage == Stage.DONE;
     }
 
+    /** Capture seed order and membership incrementally. Read and write
+     * charge separate accounts and neither may consume an order tick. */
+    private final class Scope implements AutoCloseable {
+        final Set<K> required = new LinkedHashSet<>(), supplied = new HashSet<>();
+        final Set<String> omitted = new HashSet<>();
+        private final Iterator<K> seedKeys = seeds.keySet().iterator(), supply = external.iterator();
+        private final Iterator<String> exclusions = excluded.iterator();
+        private long memory;
+        private boolean ready;
+
+        boolean step(boolean write) {
+            if (ready) return true;
+            if (memory == 0) {
+                budget.checkpoint();
+                int size = 1 + seeds.size() + excluded.size() + external.size();
+                long bytes = 64L * size;
+                if (write && size > budget.remainingCachePreparationTicks() / PlanningBudget.Operation.SCAN.ticks) return true;
+                if (!budget.tryReserveSpare(bytes)) return true;
+                memory = bytes;
+            }
+            do {
+                if (write) {
+                    if (!budget.tryCacheScan(1)) return true;
+                } else budget.cacheScan();
+                if (seedKeys.hasNext()) required.add(Objects.requireNonNull(seedKeys.next()));
+                else if (exclusions.hasNext()) omitted.add(Objects.requireNonNull(exclusions.next()));
+                else if (supply.hasNext()) supplied.add(Objects.requireNonNull(supply.next()));
+                else return ready = true;
+            } while (!budget.yieldRequested());
+            return false;
+        }
+
+        @Override public void close() { budget.release(memory); memory = 0; }
+    }
+
     private void lookup() {
-        if (keyScans != 0) {
-            budget.cacheScans(keyScans);
+        if (cacheable) {
             try {
-                cached = compiler.countCatalog(target, seeds.keySet(), excluded, external);
+                if (scope == null) scope = new Scope();
+                if (!scope.step(false)) return;
+                if (scope.ready) cached = compiler.countCatalog(target, scope.required, scope.omitted, scope.supplied);
             } catch (RuntimeException failure) {
                 budget.failedLookup("count_lookup", failure);
             }
+            closeScope();
         }
         if (cached != null) {
             closure = cached.closure();
@@ -101,33 +169,33 @@ final class CountModelCompilation<K> implements AutoCloseable {
         }
     }
 
-    private CountMaterialRows<K> rows() {
-        if (cached != null && cached.borrowRows) return new CountMaterialRows<>(model, cached, null, Map.of());
-        budget.cacheScan();
-        var index = compiler.catalogIndex();
-        if (cached == null && !terminal && compiler.reuseCountCatalogs()) {
-            budget.cacheScan();
-            var donor = compiler.countRowDonor();
-            if (donor != null) {
-                var shared = donor.unchangedRows(model.recipes, model.keys, external, budget, index);
-                compiler.countOverlap(!shared.isEmpty());
-                if (!shared.isEmpty()) return new CountMaterialRows<>(model, null, index, shared);
-            }
-        }
-        return new CountMaterialRows<>(model, null, index, Map.of());
+    private void closeScope() {
+        if (scope != null) scope.close();
+        scope = null;
     }
 
-    private void publish() {
+    private boolean publish() {
         if (cached != null) {
-            budget.note("count_catalog", "reused; recipes=" + model.recipes.size() + "; materials=" + model.keys.size() +
-                    (cached.borrowRows ? "" : "; closure_only"));
-        } else if (keyScans != 0 && compiler.reuseCountCatalogs() && GraphCompiler.cacheableCountCatalog(
-                closure.weight() + external.size(), seeds.size(), excluded.size(), external.size())) {
-            budget.prepareCache("count_publish", () -> {
-                var snapshot = budget.tryCacheScan(keyScans) ? CountCatalog.snapshot(model, closure.incidences(), budget) : null;
-                if (snapshot != null) compiler.rememberCountCatalog(target, seeds.keySet(), excluded, external, snapshot);
-            });
+            budget.note("count_catalog", "reused; recipes=" + model.recipes.size() + "; materials=" + model.keys.size());
+            return true;
         }
+        if (!cacheable || !compiler.reuseCountCatalogs() || !GraphCompiler.cacheableCountCatalog(
+                closure.weight() + external.size(), seeds.size(), excluded.size(), external.size())) return true;
+        try {
+            if (scope == null) scope = new Scope();
+            if (!scope.step(true)) return false;
+            if (!scope.ready) return true;
+            if (publication == null) {
+                publication = new CountCatalog.Publication<>(model, closure.incidences(), budget);
+                if (budget.yieldRequested()) return false;
+            }
+            if (!publication.step()) return false;
+            if (publication.result() != null)
+                compiler.rememberCountCatalog(target, scope.required, scope.omitted, scope.supplied, publication.result());
+        } catch (RuntimeException failure) {
+            budget.failedPreparation("count_publish", failure);
+        }
+        return true;
     }
 
     RecipeCountModel<K> take() {
@@ -137,8 +205,18 @@ final class CountModelCompilation<K> implements AutoCloseable {
         return result;
     }
 
+    private void closePublication() {
+        closeScope();
+        if (publication != null) publication.close();
+        publication = null;
+    }
+
     @Override public void close() {
+        closePublication();
         if (discovery != null) discovery.close();
+        if (translation != null) translation.close();
+        translation = null;
+        index = null;
         if (production != null) production.close();
         production = null;
         if (model != null) model.close();

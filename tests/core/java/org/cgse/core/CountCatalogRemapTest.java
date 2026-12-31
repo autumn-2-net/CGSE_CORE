@@ -173,7 +173,7 @@ public final class CountCatalogRemapTest {
         return RecipeCountModel.create(new GraphCompiler<>(recipes), target, amount, Map.of("ore0", 19L, "m", 2L), Map.of(), external, excluded, true, budget);
     }
 
-    private static List<GraphRecipe<String>> recipes() {
+    static List<GraphRecipe<String>> recipes() {
         var result = new ArrayList<GraphRecipe<String>>();
         for (int i = 0; i < 48; i++) {
             var slots = new ArrayList<GraphRecipe.Slot<String>>();
