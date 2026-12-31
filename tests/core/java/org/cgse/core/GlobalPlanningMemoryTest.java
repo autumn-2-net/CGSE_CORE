@@ -39,6 +39,24 @@ public final class GlobalPlanningMemoryTest {
                 }} finally { request.closeMemory(); }
             }));
             for (var job : jobs) job.get(10, TimeUnit.SECONDS);
+            // All workers now share one local counter and one global account.
+            // One kind of request cannot fit at any point. The other
+            // can hold at most two grants, even when all workers race.
+            jobs.clear();
+            var shared = budget().memory(pool);
+            var barrier = new CyclicBarrier(4);
+            for (int i = 0; i < 4; i++) jobs.add(workers.submit(() -> {
+                barrier.await();
+                for (int n = 0; n < 5000; n++) {
+                    check(!shared.tryReserveSpare(101), "Oversized global grant");
+                    if (shared.tryReserveSpare(37)) shared.release(37);
+                }
+                return null;
+            }));
+            for (var job : jobs) job.get(10, TimeUnit.SECONDS);
+            check(shared.peakBytes() <= 74, "Rejected debit raised the memory peak to " + shared.peakBytes());
+            check(shared.reservedBytes() == 0, "Unbalanced local account");
+            shared.closeMemory();
         } finally { workers.shutdownNow(); }
         check(pool.used() == 0, "Concurrent cancellation leaked account");
         System.out.println("GlobalPlanningMemoryTest PASS");

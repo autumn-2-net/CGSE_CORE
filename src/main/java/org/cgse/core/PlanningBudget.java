@@ -113,7 +113,6 @@ public final class PlanningBudget {
     AlgorithmTrace traceAlgorithms() { return algorithmTrace; }
 
     private void memoryChange(long delta, long request) {
-        if (algorithmTrace == null) return;
         var scope = currentAlgorithm();
         if (scope != null) scope.memory(delta, request);
     }
@@ -129,23 +128,13 @@ public final class PlanningBudget {
     private Object requestIdentity = new Object();
     private volatile Limit lastObservedLimit;
     private volatile LimitEvent lastLimit;
-    private final long maxNodes;
-    private final long maxCompilationNodes;
+    private final WorkLedger searchLedger, compilationLedger;
     private final long maxCachePreparationTicks;
-    private final long maxBytes;
-    private PlanningWorkspaces workspaces;
+    private final WorkspaceLedger workspace;
     private final BooleanSupplier cancelled;
     private final LongSupplier clock;
     private final long submitted;
     private final AtomicLong started = new AtomicLong(Long.MIN_VALUE);
-    private final AtomicLong nodes = new AtomicLong();
-    // Structural compilation and search have separate allowances. Both are
-    // cumulative across every worker, share memory/time/cancellation, and feed
-    // the same local work clock so compilation still yields fairly.
-    private final AtomicLong compilationNodes = new AtomicLong();
-    // The first rejecting CAS publishes the exact admitted prefix. Later
-    // requests still contribute their full attempted cost to diagnostics.
-    private long admittedSearchTicks, admittedCompilationTicks;
     // Optional retention has its own small request-wide account. It must never
     // consume search/compilation slices or abort an order when this cap is full.
     static final long CACHE_PREPARATION_WORK = 8192;
@@ -208,10 +197,6 @@ public final class PlanningBudget {
         return worker;
     }
 
-    private final AtomicLong reservedBytes = new AtomicLong();
-    private PlanningMemory.Account memoryAccount;
-    private boolean ownsMemoryAccount;
-    private final AtomicLong peakBytes = new AtomicLong();
     private final AtomicBoolean cancelRequested = new AtomicBoolean();
     private volatile Runnable cancelListener;
     private volatile PlanningBudget sponsor;
@@ -317,10 +302,10 @@ public final class PlanningBudget {
         if (milliseconds < 0 || maxNodes <= 0 || maxCompilationNodes <= 0 || maxCachePreparationWork < 0 || maxBytes <= 0)
             throw new IllegalArgumentException("Invalid planning limits");
         this.timeoutNanos = Math.multiplyExact(milliseconds, 1_000_000L);
-        this.maxNodes = maxNodes;
-        this.maxCompilationNodes = maxCompilationNodes;
+        searchLedger = new WorkLedger(maxNodes);
+        compilationLedger = new WorkLedger(maxCompilationNodes);
         this.maxCachePreparationTicks = Math.min(maxCachePreparationWork, Long.MAX_VALUE / WORK_SCALE) * WORK_SCALE;
-        this.maxBytes = maxBytes;
+        workspace = new WorkspaceLedger(maxBytes);
         this.cancelled = cancelled;
         this.clock = clock;
         this.submitted = clock.getAsLong();
@@ -487,47 +472,14 @@ public final class PlanningBudget {
 
     private void chargeTicks(long ticks, boolean compilation) {
         checkpoint();
-        AtomicLong account = compilation ? compilationNodes : nodes;
-        long cap = tickLimit(compilation);
-        long previous;
-        do {
-            previous = account.get();
-            if (ticks > cap - previous) throw rejectCharge(account, ticks, cap, compilation);
-        } while (!account.compareAndSet(previous, previous + ticks));
-        accountCharge(ticks, compilation);
+        var ledger = compilation ? compilationLedger : searchLedger;
+        var refusal = ledger.debit(ticks);
+        accountCharge(refusal == null ? ticks : refusal.increment(), compilation);
+        if (refusal != null) throw exhausted(Limit.SEARCH_LIMIT, rejectionDetail(refusal.total(), compilation));
     }
 
-    private long tickLimit(boolean compilation) {
-        long units = compilation ? maxCompilationNodes : maxNodes;
-        // Long.MAX_VALUE is reserved for sticky accounting overflow.
-        return units > Long.MAX_VALUE / WORK_SCALE ? Long.MAX_VALUE - 1 : units * WORK_SCALE;
-    }
-
-    private Exhausted rejectCharge(AtomicLong account, long ticks, long cap, boolean compilation) {
-        long previous, total;
-        // Only rejected debits serialize. A smaller racing debit can still
-        // commit until the first crossing, so take the prefix from the
-        // successful CAS rather than the caller's failed observation.
-        synchronized (account) {
-            do {
-                previous = account.get();
-                total = previous + Math.min(ticks, Long.MAX_VALUE - previous);
-                if (previous <= cap) {
-                    if (compilation) admittedCompilationTicks = previous;
-                    else admittedSearchTicks = previous;
-                }
-            } while (!account.compareAndSet(previous, total));
-        }
-        accountCharge(total - previous, compilation);
-        return exhausted(Limit.SEARCH_LIMIT, rejectionDetail(total, compilation));
-    }
-
-    /** Prefix actually accepted, excluding rejected attempts in the diagnostic counters.
-     * The crossing CAS publishes its prefix before any reader sees an over-limit total. */
     long admittedTicks(boolean compilation) {
-        long total = (compilation ? compilationNodes : nodes).get();
-        if (total <= tickLimit(compilation)) return total;
-        return compilation ? admittedCompilationTicks : admittedSearchTicks;
+        return (compilation ? compilationLedger : searchLedger).admitted();
     }
 
     private String rejectionDetail(long total, boolean compilation) {
@@ -535,7 +487,7 @@ public final class PlanningBudget {
         String reason = total == Long.MAX_VALUE ?
                 (compilation ? "compilation_work_accounting_overflow" : "work_accounting_overflow") :
                 (compilation ? "compilation_work=" : "search_work=") + units(total) + "/" +
-                        (compilation ? maxCompilationNodes : maxNodes);
+                        (compilation ? compilationLedger.units : searchLedger.units);
         return reason + "; admitted_ticks=" + admitted + "; refused_ticks=" + (total - admitted);
     }
 
@@ -546,9 +498,8 @@ public final class PlanningBudget {
         checkpoint();
         if (phase != Phase.BUILD && phase != Phase.SOLVE) return;
         boolean compilation = phase == Phase.BUILD;
-        long attempted = (compilation ? compilationNodes : nodes).get();
-        if (attempted > tickLimit(compilation))
-            throw new Exhausted(Limit.SEARCH_LIMIT, rejectionDetail(attempted, compilation));
+        var ledger = compilation ? compilationLedger : searchLedger;
+        if (ledger.rejected()) throw new Exhausted(Limit.SEARCH_LIMIT, rejectionDetail(ledger.ticks(), compilation));
     }
 
     // The sum of two nonnegative tick counters may need the unsigned high bit.
@@ -971,8 +922,8 @@ public final class PlanningBudget {
     }
 
     private PlanningBudget newAttempt(AttemptSignal signal) {
-        var attempt = new PlanningBudget(timeoutNanos / 1_000_000L, maxNodes, maxCompilationNodes,
-                maxCachePreparationTicks / WORK_SCALE, maxBytes, signal, clock).shareMemory(this);
+        var attempt = new PlanningBudget(timeoutNanos / 1_000_000L, searchLedger.units, compilationLedger.units,
+                maxCachePreparationTicks / WORK_SCALE, workspace.shared, signal, clock).shareMemory(this);
         if (metricsEnabled()) attempt.enableMetrics();
         attempt.disabledAlgorithms = disabledAlgorithms;
         if (algorithmTrace != null) attempt.enableAlgorithmMetrics();
@@ -982,15 +933,14 @@ public final class PlanningBudget {
     /** The constructor supplies the shared portion. Configure once, before
      * publication or capture, with the width of the admitting scheduler. */
     public PlanningBudget parallelMemory(int workers, long bytesPerWorker) {
-        if (workspaces != null || started.get() != Long.MIN_VALUE || peakBytes.get() != 0 || reservedBytes.get() != 0)
-            throw new IllegalStateException("Planning workspace already in use");
-        workspaces = new PlanningWorkspaces(maxBytes, workers, bytesPerWorker);
+        if (started.get() != Long.MIN_VALUE) throw new IllegalStateException("Planning workspace already in use");
+        workspace.parallel(workers, bytesPerWorker);
         return this;
     }
 
     /** Shared portion plus any worker credits. The global pool has a separate limit. */
     public long memoryLimitBytes() {
-        return workspaces == null ? maxBytes : workspaces.limit;
+        return workspace.limit();
     }
 
     public void reserve(long bytes) {
@@ -1013,7 +963,7 @@ public final class PlanningBudget {
             throw exhausted(Limit.MEMORY_LIMIT, "global_planning_memory; requested_bytes=" + bytes +
                     (expansion ? "; site=cartesian_expansion" : ""),
                     expansion ? LimitSite.GLOBAL_EXPANSION : LimitSite.GLOBAL_MEMORY);
-        throw exhausted(Limit.MEMORY_LIMIT, "reserved_bytes=" + reservedBytes.get() + "; requested_bytes=" + bytes +
+        throw exhausted(Limit.MEMORY_LIMIT, "reserved_bytes=" + workspace.held() + "; requested_bytes=" + bytes +
                 "; limit_bytes=" + memoryLimitBytes() + (expansion ? "; site=cartesian_expansion" : ""),
                 expansion ? LimitSite.LOCAL_EXPANSION : LimitSite.OTHER);
     }
@@ -1055,10 +1005,7 @@ public final class PlanningBudget {
         return worker.retained;
     }
 
-    long shortage(long bytes) {
-        long local = Math.max(0, bytes - localAvailable());
-        return memoryAccount == null ? local : Math.max(local, memoryAccount.shortage(bytes));
-    }
+    long shortage(long bytes) { return workspace.shortage(bytes); }
 
     private enum Reclaim { CACHE_ONLY, OPTIONAL, REQUIRED }
 
@@ -1071,7 +1018,7 @@ public final class PlanningBudget {
         if (current != null && current.depth == 0) current = null;
         if (current == null && (mode != Reclaim.OPTIONAL || worker.parked == null)) return false;
         long need = shortage(bytes);
-        if (need > reservedBytes.get()) return false;
+        if (need > workspace.held()) return false;
         if (need > 0 && current != null) {
             checkpoint();
             current.trimming = true;
@@ -1118,69 +1065,35 @@ public final class PlanningBudget {
         return reclaim(bytes, Reclaim.OPTIONAL) && admit(bytes) == null;
     }
 
-    // No callback inside a CAS loop or a shared account lock. Return the
-    // actual limiting ledger; a denied request never changes its peak.
     private LimitSite admit(long bytes) {
-        if (workspaces != null) {
-            int worker = PlanningScheduler.workerIndex();
-            if (!workspaces.acquire(worker, bytes)) return LimitSite.OTHER;
-            if (memoryAccount != null && !memoryAccount.reserve(bytes)) {
-                workspaces.release(worker, bytes);
-                return LimitSite.GLOBAL_MEMORY;
-            }
-            long request = reservedBytes.addAndGet(bytes);
-            peakBytes.accumulateAndGet(request, Math::max);
-            memoryChange(bytes, request);
-            return null;
-        }
-        long previous;
-        do {
-            previous = reservedBytes.get();
-            if (bytes > maxBytes - previous) return LimitSite.OTHER;
-        } while (!reservedBytes.compareAndSet(previous, previous + bytes));
-        if (memoryAccount != null && !memoryAccount.reserve(bytes)) {
-            reservedBytes.addAndGet(-bytes);
-            return LimitSite.GLOBAL_MEMORY;
-        }
-        peakBytes.accumulateAndGet(previous + bytes, Math::max);
-        memoryChange(bytes, previous + bytes);
-        return null;
+        var refusal = workspace.admit(bytes);
+        if (refusal == null && algorithmTrace != null) memoryChange(bytes, workspace.held());
+        return refusal;
     }
 
     public void release(long bytes) {
-        if (bytes < 0) throw new IllegalStateException("Unbalanced planning memory reservation");
-        long previous;
-        do {
-            previous = reservedBytes.get();
-            if (bytes > previous) throw new IllegalStateException("Unbalanced planning memory reservation");
-        } while (!reservedBytes.compareAndSet(previous, previous - bytes));
-        if (memoryAccount != null) memoryAccount.release(bytes);
-        if (workspaces != null) workspaces.release(PlanningScheduler.workerIndex(), bytes);
-        memoryChange(-bytes, previous - bytes);
+        workspace.release(bytes);
+        if (algorithmTrace != null) memoryChange(-bytes, workspace.held());
     }
 
     /** Attach before publishing this budget to snapshot or worker threads. */
     public PlanningBudget memory(PlanningMemory memory) {
-        if (memoryAccount != null || reservedBytes.get() != 0) throw new IllegalStateException("Planning memory already in use");
-        memoryAccount = memory.account();
-        ownsMemoryAccount = true;
+        workspace.attach(memory);
         return this;
     }
 
     PlanningBudget shareMemory(PlanningBudget parent) {
-        if (memoryAccount != null || reservedBytes.get() != 0) throw new IllegalStateException("Planning memory already in use");
+        workspace.borrow(parent.workspace);
         acyclicUnitFlow = parent.acyclicUnitFlow;
         compatibleUnits = parent.compatibleUnits;
         requestIdentity = parent.requestIdentity;
-        memoryAccount = parent.memoryAccount;
-        workspaces = parent.workspaces;
         return this;
     }
 
     /** Called after all request workers and temporary workspaces have been disposed. */
     public void closeMemory() {
         if (algorithmTrace != null) algorithmTrace.seal();
-        if (ownsMemoryAccount) memoryAccount.close();
+        workspace.close();
     }
 
     /** Stop only sibling work of the outgoing mode. Public cancellation remains observable while switching. */
@@ -1237,36 +1150,18 @@ public final class PlanningBudget {
     }
 
     public long nodes() {
-        long search = nodes.get(), compilation = compilationNodes.get();
-        return combinedUnits(search, compilation);
+        return combinedUnits(searchLedger.ticks(), compilationLedger.ticks());
     }
 
     /** Request clock, including simultaneous branches. Never use for per-arm charging. */
-    long searchTicks() { return nodes.get(); }
+    long searchTicks() { return searchLedger.ticks(); }
+    public long searchWork() { return searchLedger.work(); }
+    public long compilationWork() { return compilationLedger.work(); }
 
-    public long searchWork() {
-        return units(nodes.get());
-    }
-
-    public long compilationWork() {
-        return units(compilationNodes.get());
-    }
-
-    // The last available unit may hold unspent fractional ticks. Only a
-    // failed cumulative debit (including saturation) closes this request.
-    boolean workRejected() {
-        return nodes.get() > tickLimit(false) || compilationNodes.get() > tickLimit(true);
-    }
-
-    long remainingCompilationWork() {
-        long ticks = compilationNodes.get();
-        return ticks == Long.MAX_VALUE ? 0 : Math.max(0, maxCompilationNodes - units(ticks));
-    }
-
-    long remainingWork() {
-        long ticks = nodes.get();
-        return ticks == Long.MAX_VALUE ? 0 : Math.max(0, maxNodes - units(ticks));
-    }
+    // A final partially consumed unit can still have spendable ticks.
+    boolean workRejected() { return searchLedger.rejected() || compilationLedger.rejected(); }
+    long remainingCompilationWork() { return compilationLedger.remaining(); }
+    long remainingWork() { return searchLedger.remaining(); }
 
     /** A new integer search turn needs a positive whole-unit grant. Deny
      * admission without inventing an extra solver step or charging a probe. */
@@ -1277,25 +1172,12 @@ public final class PlanningBudget {
         long room = remainingWork();
         if (room > 0) return room;
         checkpoint();
-        throw exhausted(Limit.SEARCH_LIMIT, "search_work=" + searchWork() + "/" + maxNodes);
+        throw exhausted(Limit.SEARCH_LIMIT, "search_work=" + searchWork() + "/" + searchLedger.units);
     }
 
-    private long localAvailable() {
-        return workspaces == null ? maxBytes - reservedBytes.get() : workspaces.available();
-    }
-
-    long availableBytes() {
-        long local = localAvailable();
-        return memoryAccount == null ? local : Math.min(local, memoryAccount.available());
-    }
-
-    public long reservedBytes() {
-        return reservedBytes.get();
-    }
-
-    public long peakBytes() {
-        return peakBytes.get();
-    }
+    long availableBytes() { return workspace.available(); }
+    public long reservedBytes() { return workspace.held(); }
+    public long peakBytes() { return workspace.peak(); }
 
     public long waitingNanos() {
         return (started.get() == Long.MIN_VALUE ? clock.getAsLong() : started.get()) - submitted;
@@ -1338,8 +1220,8 @@ public final class PlanningBudget {
     /** Inspect a live order or the final account. Never calls into a search cursor. */
     public AlgorithmMetrics algorithmMetrics() {
         var trace = algorithmTrace;
-        return trace == null ? AlgorithmMetrics.empty(nodes.get(), compilationNodes.get())
-                : trace.snapshot(nodes.get(), compilationNodes.get());
+        return trace == null ? AlgorithmMetrics.empty(searchLedger.ticks(), compilationLedger.ticks())
+                : trace.snapshot(searchLedger.ticks(), compilationLedger.ticks());
     }
 
     /** Exclusive costs since metrics were enabled; outcomes remain available through candidates(). */
@@ -1386,7 +1268,7 @@ public final class PlanningBudget {
     /** Hold the shared account until this worker exits, even without timing.
      * External snapshot owners use this scope across the actual provider call. */
     public WorkScope work(Phase initial) {
-        var account = memoryAccount;
+        var account = workspace.account();
         if (!measuring) return account == null ? null : new WorkScope(null, initial, account);
         WorkerWork worker = workerWork();
         if (worker.scope != null) throw new IllegalStateException("Nested planning timing scope");
@@ -1412,7 +1294,7 @@ public final class PlanningBudget {
             cpu.put(value, supported ? phaseCpuNanos.get(value.ordinal()) : -1L);
         }
         return new Metrics(Map.copyOf(wall), Map.copyOf(cpu), peakWorkers.get(), maxSlice.get(), peakBytes(), strategies(),
-                searchWork(), compilationWork(), maxNodes);
+                searchWork(), compilationWork(), searchLedger.units);
     }
 
     public record StrategyMetrics(long chargedWork, long activeNanos, long steps) {}
