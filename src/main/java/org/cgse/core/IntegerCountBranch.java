@@ -116,6 +116,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
     boolean inheritedBasisOriginal, sharedBasisOriginal;
     CountReduction.Coordinates inheritedCoordinates;
     CountSchedule<K> scheduling;
+    private CountScheduleContinuations<K>.Lookup scheduleLookup;
     private CountSchedule<K> witnessSchedule;
     private final CountScheduleContinuations<K> scheduleContinuations;
     private final boolean sharedSchedules;
@@ -461,6 +462,10 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             beginAssembly(program.program());
             program.close();
             program = null;
+            return;
+        }
+        if (scheduleLookup != null) {
+            advanceLookup();
             return;
         }
         if (scheduling != null) {
@@ -888,6 +893,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
         if (replay != null) return replay.service();
         if (program != null) return "count_program";
         if (startup != null) return "count_startup";
+        if (scheduleLookup != null) return scheduleLookup.service();
         if (scheduling != null) return "count_schedule";
         if (supportSearch != null) return "count_support";
         if (source == Source.VECTOR) return "count_program";
@@ -1481,12 +1487,21 @@ final class IntegerCountBranch<K> implements AutoCloseable {
         // Bind direct proposals before leaving their service turn. A child
         // cursor may already have recorded a more specific producer.
         CountCursor.produced(counts, budget, null);
-        PlanStep reused = scheduleContinuations.witness(counts);
-        if (reused != null) {
-            beginAssembly(reused);
-            return;
+        scheduleLookup = scheduleContinuations.lookup(counts);
+    }
+
+    boolean pendingSchedule() { return scheduleLookup != null || scheduling != null; }
+
+    private void advanceLookup() {
+        // A cold scheduler does real work. Give it the schedule service
+        // only after the word and lease probes have both finished.
+        var query = scheduleLookup;
+        if (!query.miss()) {
+            if (!query.step() || query.miss()) return;
         }
-        scheduling = scheduleContinuations.acquire(counts);
+        scheduleLookup = null;
+        if (query.word() != null) beginAssembly(query.word());
+        else scheduling = query.takeSchedule();
     }
 
     private boolean retryScheduleOrder() {
@@ -1511,6 +1526,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
 
     private void clearCandidate(boolean retainSchedule) {
         candidateFeedback(CountViewSearch.CandidateOutcome.UNRESOLVED);
+        scheduleLookup = null;
         if (scheduling != null && (!retainSchedule || !scheduleContinuations.retain(scheduling))) scheduling.close();
         if (witnessSchedule != null) witnessSchedule.close();
         if (program != null) program.close();
@@ -1937,6 +1953,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
         coverFallback = null;
         if (congruence != null) congruence.close();
         congruence = null;
+        scheduleLookup = null;
         if (scheduling != null) scheduling.close();
         if (witnessSchedule != null) witnessSchedule.close();
         if (supportSearch != null) supportSearch.close();

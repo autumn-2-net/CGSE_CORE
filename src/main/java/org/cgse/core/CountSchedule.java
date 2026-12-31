@@ -1544,9 +1544,16 @@ final class CountSchedule<K> implements AutoCloseable {
         if (counts.length != fullCounts.length) return false;
         for (int i = 0; i < fullCounts.length; i++) {
             budget.cacheScan();
-            if (!fullCounts[i].equals(counts[i])) return false;
+            if (!sameCount(counts, i)) return false;
         }
         return true;
+    }
+
+    /** The pool compares one original coordinate at a time, under its lease
+     * lock. Never call an overridable equality method while holding it. */
+    boolean sameCount(BigInteger[] counts, int i) {
+        return counts.length == fullCounts.length && fullCounts[i].getClass() == BigInteger.class &&
+                counts[i] != null && counts[i].getClass() == BigInteger.class && fullCounts[i].equals(counts[i]);
     }
 
     /** The recipient owns the returned reservation. Only an exhausted

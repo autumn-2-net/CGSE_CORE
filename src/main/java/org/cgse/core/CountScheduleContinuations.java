@@ -12,30 +12,25 @@ final class CountScheduleContinuations<K> implements AutoCloseable, PlanningBudg
     private static final String REUSE = "count_schedule_reuse";
     private final RecipeCountModel<K> model;
     private final PlanningBudget budget;
-    private final Deque<CountSchedule<K>> paused = new ArrayDeque<>();
-    private final LinkedHashMap<Counts, Witness> witnesses = new LinkedHashMap<>();
+    // Ordered identifiers let a reader skip evicted or leased entries
+    // without retaining their storage across a yield.
+    private long serial;
+    private final NavigableMap<Long, CountSchedule<K>> paused = new TreeMap<>();
+    private final IdentityHashMap<CountSchedule<K>, Long> parked = new IdentityHashMap<>();
+    private final NavigableMap<Slot, Witness> witnesses = new TreeMap<>();
+    private final Deque<Slot> fifo = new ArrayDeque<>();
     final CountProgramSummaries<K> programs;
 
-    private record Witness(CountProgramStorage.Word word, long bytes) {}
+    private record Slot(int hash, long id) implements Comparable<Slot> {
+        @Override public int compareTo(Slot other) {
+            int order = Integer.compare(hash, other.hash);
+            return order != 0 ? order : Long.compare(id, other.id);
+        }
+    }
 
-    // A lookup borrows the caller's vector for one synchronous read. Only
-    // a frozen sparse key can enter the map. Equal support size plus exact
-    // values at every stored index excludes any extra non-zero coordinate.
+    private record Witness(Counts key, CountProgramStorage.Word word) {}
+
     private record Counts(int hash, int size, int[] indices, BigInteger[] values, long bytes) {
-        @Override public int hashCode() { return hash; }
-
-        @Override public boolean equals(Object value) {
-            if (!(value instanceof Counts other) || size != other.size || hash != other.hash) return false;
-            if (indices == null && other.indices != null) return other.matches(values);
-            if (indices != null && other.indices == null) return matches(other.values);
-            return Arrays.equals(indices, other.indices) && Arrays.equals(values, other.values);
-        }
-
-        private boolean matches(BigInteger[] vector) {
-            for (int i = 0; i < size; i++) if (!values[i].equals(vector[indices[i]])) return false;
-            return true;
-        }
-
         Counts snapshot(BitSet support, PlanningBudget budget) {
             int[] positions = new int[size];
             BigInteger[] selected = new BigInteger[size];
@@ -55,41 +50,22 @@ final class CountScheduleContinuations<K> implements AutoCloseable, PlanningBudg
         programs = new CountProgramSummaries<>(budget);
     }
 
-    CountSchedule<K> acquire(BigInteger[] counts) {
-        try {
-            synchronized (this) {
-                budget.cacheScan();
-                for (var iterator = paused.iterator(); iterator.hasNext();) {
-                    CountSchedule<K> result = iterator.next();
-                    if (!result.sameCounts(counts)) {
-                        if (budget.yieldRequested()) break;
-                        continue;
-                    }
-                    budget.note(REUSE, "resumed; exact_original_counts; same_request_model");
-                    iterator.remove();
-                    return result;
-                }
-            }
-        } catch (RuntimeException failure) {
-            budget.failedLookup(REUSE, failure);
-        }
-        // Allocation can ask a parent scope to reclaim memory. Never hold
-        // the shared lease lock across that callback.
-        return new CountSchedule<>(model, counts, budget).retainWitnessForAssembly();
-    }
-
-    synchronized boolean retain(CountSchedule<K> schedule) {
+    boolean retain(CountSchedule<K> schedule) {
         budget.cacheScan();
-        if (!schedule.resumableIn(model, budget)) return false;
-        for (var prior : paused) {
-            budget.cacheScan();
-            if (prior == schedule) return true;
+        synchronized (this) {
+            if (!schedule.resumableIn(model, budget)) return false;
+            if (parked.containsKey(schedule)) return true;
+            paused.put(++serial, schedule);
+            parked.put(schedule, serial);
         }
-        // Leases are removed on acquisition, so parallel workers never mutate
-        // one continuation concurrently. Reservations remain with the owner.
-        paused.add(schedule);
         budget.note(REUSE, "paused; same_request_continuation");
         return true;
+    }
+
+    private CountSchedule<K> remove(long id) {
+        var schedule = paused.remove(id);
+        parked.remove(schedule);
+        return schedule;
     }
 
     synchronized boolean hasPending() {
@@ -101,7 +77,7 @@ final class CountScheduleContinuations<K> implements AutoCloseable, PlanningBudg
         if (paused.isEmpty()) return null;
         budget.cacheScan();
         budget.note(REUSE, "resumed_without_duplicate; same_request_model");
-        return paused.removeFirst();
+        return remove(paused.firstKey());
     }
 
     @Override
@@ -115,48 +91,190 @@ final class CountScheduleContinuations<K> implements AutoCloseable, PlanningBudg
         // already published programs first, then only unleased FIFO entries.
         if (level != PlanningBudget.Pressure.RETIRE) return;
         synchronized (this) {
-            var it = witnesses.values().iterator();
-            while (it.hasNext() && budget.shortage(request) > 0) {
+            while (!fifo.isEmpty() && budget.shortage(request) > 0) {
                 budget.cacheScan();
-                release(it.next());
-                it.remove();
+                release(witnesses.remove(fifo.removeFirst()));
             }
             while (!paused.isEmpty() && budget.shortage(request) > 0) {
                 budget.cacheScan();
-                paused.removeFirst().close();
+                remove(paused.firstKey()).close();
             }
         }
     }
 
     @Override
     public synchronized void close() {
-        paused.forEach(CountSchedule::close);
+        paused.values().forEach(CountSchedule::close);
         paused.clear();
+        parked.clear();
         witnesses.values().forEach(this::release);
         witnesses.clear();
+        fifo.clear();
         programs.close();
     }
 
     private void release(Witness witness) {
         programs.storage.release(witness.word);
-        budget.release(witness.bytes);
+        budget.release(witness.key.bytes);
     }
 
-    synchronized PlanStep witness(BigInteger[] counts) {
-        if (!budget.algorithmEnabled(REUSE)) return null;
-        try {
-            budget.cacheScan();
-            if (witnesses.isEmpty() || counts.length != model.recipes.size()) return null;
-            var key = key(counts, null);
-            if (key == null) return null;
-            var result = witnesses.get(key);
-            if (result == null) return null;
-            budget.note(REUSE, "positive_program; same_request_model; assembly_and_verification_required");
-            return result.word.root;
-        } catch (RuntimeException failure) {
-            budget.failedLookup(REUSE, failure);
-            return null;
+    private enum Phase { START, HASH, WORD, QUEUE, LEASE, DONE }
+
+    // The branch owns the vector and this fixed-size cursor until a hit
+    // or a complete miss. No table iterator or borrowed entry crosses turns.
+    final class Lookup {
+        private final BigInteger[] counts;
+        private final boolean leases;
+        private Phase phase;
+        private int column, hash = 1, size;
+        private long id, through;
+        private PlanStep word;
+        private CountSchedule<K> lease;
+        private boolean taken;
+
+        private Lookup(BigInteger[] counts, boolean programs, boolean leases) {
+            this.counts = counts;
+            this.leases = leases;
+            phase = programs && budget.algorithmEnabled(REUSE) ? Phase.START : next();
         }
+
+        private Phase next() { return leases ? Phase.QUEUE : Phase.DONE; }
+
+        boolean step() {
+            while (phase != Phase.DONE) {
+                try {
+                    // Poll cancellation before entering the registry. Hold
+                    // its lock for at most one coordinate or one transfer.
+                    budget.cacheScan();
+                    if (phase == Phase.HASH) hashColumn();
+                    else synchronized (CountScheduleContinuations.this) {
+                        switch (phase) {
+                            case START -> {
+                                phase = witnesses.isEmpty() || counts.length != model.recipes.size() ?
+                                        next() : Phase.HASH;
+                                through = serial;
+                            }
+                            case WORD -> matchWord();
+                            case QUEUE -> {
+                                id = column = 0;
+                                through = serial;
+                                phase = paused.isEmpty() ? Phase.DONE : Phase.LEASE;
+                            }
+                            case LEASE -> matchLease();
+                            default -> throw new IllegalStateException("Inactive schedule lookup");
+                        }
+                    }
+                } catch (RuntimeException failure) {
+                    budget.failedLookup(REUSE, failure);
+                    phase = phase == Phase.QUEUE || phase == Phase.LEASE ? Phase.DONE : next();
+                }
+                if (phase != Phase.DONE && budget.yieldRequested()) return false;
+            }
+            return true;
+        }
+
+        private void hashColumn() {
+            if (column < counts.length) {
+                int i = column++;
+                var count = counts[i];
+                if (!valid(count)) { phase = next(); return; }
+                if (count.signum() != 0) {
+                    size++;
+                    hash = mix(hash, i, count);
+                }
+            }
+            if (column == counts.length) {
+                column = 0;
+                phase = Phase.WORD;
+            }
+        }
+
+        private void matchWord() {
+            var entry = witnesses.ceilingEntry(new Slot(hash, id));
+            if (entry == null || entry.getKey().hash != hash || entry.getKey().id > through) {
+                phase = next();
+                return;
+            }
+            // Eviction between visits moves ceilingEntry to a new id.
+            if (id != entry.getKey().id) {
+                id = entry.getKey().id;
+                column = 0;
+            }
+            var key = entry.getValue().key;
+            // Matching cardinality plus every exact stored value excludes
+            // both collisions and additional nonzero coordinates.
+            if (key.size != size || column < size && !key.values[column].equals(counts[key.indices[column]])) {
+                id++;
+                column = 0;
+            } else if (++column >= size) {
+                budget.note(REUSE, "positive_program; same_request_model; assembly_and_verification_required");
+                word = entry.getValue().word.root;
+                phase = Phase.DONE;
+            }
+        }
+
+        private void matchLease() {
+            var entry = paused.ceilingEntry(id);
+            if (entry == null || entry.getKey() > through) {
+                phase = Phase.DONE;
+                return;
+            }
+            if (id != entry.getKey()) {
+                id = entry.getKey();
+                column = 0;
+            }
+            if (counts.length != model.recipes.size() ||
+                    column < counts.length && !entry.getValue().sameCount(counts, column)) {
+                id++;
+                column = 0;
+            } else if (++column >= counts.length) {
+                // Match and remove under the same lock. A worker that
+                // returns this schedule will receive a fresh identifier.
+                budget.note(REUSE, "resumed; exact_original_counts; same_request_model");
+                lease = remove(id);
+                phase = Phase.DONE;
+            }
+        }
+
+        PlanStep word() { return word; }
+
+        boolean miss() { return phase == Phase.DONE && word == null && lease == null; }
+
+        String service() {
+            return phase == Phase.START || phase == Phase.HASH || phase == Phase.WORD ? REUSE : "count_schedule";
+        }
+
+        CountSchedule<K> takeSchedule() {
+            if (phase != Phase.DONE || word != null || !leases || taken)
+                throw new IllegalStateException("No schedule request");
+            taken = true;
+            if (lease == null) return new CountSchedule<>(model, counts, budget).retainWitnessForAssembly();
+            var result = lease;
+            lease = null;
+            return result;
+        }
+    }
+
+    Lookup lookup(BigInteger[] counts) { return new Lookup(counts, true, true); }
+
+    // Standalone probes have no queue owner. Branches use lookup() so a
+    // short grant never authorizes cold scheduling after a partial match.
+    PlanStep witness(BigInteger[] counts) {
+        var query = new Lookup(counts, true, false);
+        return query.step() ? query.word() : null;
+    }
+
+    CountSchedule<K> acquire(BigInteger[] counts) {
+        var query = new Lookup(counts, false, true);
+        return query.step() ? query.takeSchedule() : null;
+    }
+
+    private static boolean valid(BigInteger count) {
+        return count != null && count.getClass() == BigInteger.class && count.signum() >= 0;
+    }
+
+    private static int mix(int hash, int i, BigInteger count) {
+        return 31 * (31 * hash + i) + 31 * count.bitLength() + count.intValue();
     }
 
     private Counts key(BigInteger[] counts, BitSet support) {
@@ -166,22 +284,17 @@ final class CountScheduleContinuations<K> implements AutoCloseable, PlanningBudg
             if ((i & 63) == 0) {
                 if (i != 0 && budget.yieldRequested()) return null;
                 int block = Math.min(64, counts.length - i);
-                if (support == null) budget.cacheScans(block);
-                else if (!budget.tryCacheScan(block)) return null;
+                if (!budget.tryCacheScan(block)) return null;
             }
             var count = counts[i];
             // Only plain immutable integers can be retained or used for a hit.
-            if (count == null || count.getClass() != BigInteger.class || count.signum() < 0) return null;
+            if (!valid(count)) return null;
             if (count.signum() == 0) continue;
-            if (support != null) {
-                if (model.recipes.get(i).batchSensitiveInputs()) return null;
-                support.set(i);
-                bytes += 80L + (count.bitLength() + 7L) / 8;
-            }
-            // Never walk all limbs for a filter. Counts.matches still
-            // compares the entire immutable value after a collision.
+            if (model.recipes.get(i).batchSensitiveInputs()) return null;
+            support.set(i);
+            bytes += 80L + (count.bitLength() + 7L) / 8;
             size++;
-            hash = 31 * (31 * hash + i) + 31 * count.bitLength() + count.intValue();
+            hash = mix(hash, i, count);
         }
         return new Counts(hash, size, null, counts, bytes);
     }
@@ -214,17 +327,35 @@ final class CountScheduleContinuations<K> implements AutoCloseable, PlanningBudg
         try {
             var support = new BitSet(counts.length);
             var key = key(counts, support);
-            if (key == null || witnesses.containsKey(key) || !budget.tryCacheScan(key.size) ||
+            if (key == null || !novel(key) || !budget.tryCacheScan(key.size) ||
                     !budget.tryReserveSpare(key.bytes)) return;
             scratch += key.bytes;
             word = programs.storage.retain(program, false, budget.availableBytes());
             if (word == null) return;
-            witnesses.put(key.snapshot(support, budget), new Witness(word, key.bytes));
+            var slot = new Slot(key.hash, ++serial);
+            witnesses.put(slot, new Witness(key.snapshot(support, budget), word));
+            fifo.add(slot);
             owned = true;
             scratch -= key.bytes;
         } finally {
             if (!owned && word != null) programs.storage.release(word);
             budget.release(scratch);
         }
+    }
+
+    private boolean novel(Counts key) {
+        for (var entry : witnesses.tailMap(new Slot(key.hash, 0)).entrySet()) {
+            if (entry.getKey().hash != key.hash) break;
+            var prior = entry.getValue().key;
+            if (key.size != prior.size) continue;
+            int i = 0;
+            while (i < key.size) {
+                if (budget.yieldRequested() || !budget.tryCacheScan(1)) return false;
+                if (!prior.values[i].equals(key.values[prior.indices[i]])) break;
+                i++;
+            }
+            if (i == key.size) return false;
+        }
+        return true;
     }
 }

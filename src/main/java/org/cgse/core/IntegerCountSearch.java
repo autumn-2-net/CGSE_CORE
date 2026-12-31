@@ -729,7 +729,7 @@ final class IntegerCountSearch<K> implements AutoCloseable {
             // root starts solving or needs a different physical order.
             if (compileRecovery && budget.algorithmEnabled("count_suffix") && !shellPrepared && branch.ownsPartition &&
                     branch.current.isEmpty() && branch.state == IntegerCountBranch.State.OPEN &&
-                    !branch.partitioned && branch.scheduling == null && branch.replay == null &&
+                    !branch.partitioned && !branch.pendingSchedule() && branch.replay == null &&
                     branch.lower != null && branch.upper != null) {
                 shellPrepared = true;
                 shellLane = lanes.add("suffix", "count_suffix", (model.incidences + model.recipes.size()) * PlanningBudget.WORK_SCALE, 0);
