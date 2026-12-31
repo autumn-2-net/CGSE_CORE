@@ -3,6 +3,7 @@
 
 package org.cgse.core;
 
+import java.lang.ref.WeakReference;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
@@ -19,10 +20,12 @@ public final class RequestPlanningWork<K> implements PlanningScheduler.Cursor<Gr
     public static final class ReuseCandidate<K> {
         private final GraphPlan<K> plan;
         private final PlanReuseScope<K> scope;
+        private final PlanReuseScope.Verified<K> verified;
 
-        private ReuseCandidate(GraphPlan<K> plan, PlanReuseScope<K> scope) {
+        private ReuseCandidate(GraphPlan<K> plan, PlanReuseScope<K> scope, PlanReuseScope.Verified<K> verified) {
             this.plan = plan;
             this.scope = scope;
+            this.verified = verified;
         }
     }
 
@@ -285,16 +288,28 @@ public final class RequestPlanningWork<K> implements PlanningScheduler.Cursor<Gr
     public RequestPlanningWork<K> reuseCandidate(ReuseCandidate<K> previous) {
         requireConfigurable();
         reuseCandidate = previous == null ? null : previous.plan;
-        scopeMatch = previous == null ? null : new PlanReuseScope.Match<>(previous.scope);
+        scopeMatch = previous == null ? null : new PlanReuseScope.Match<>(previous.scope, previous.verified);
         if (scopeMatch != null && !scopeMatch.compatible(requestScope)) declineReuse();
         return this;
     }
 
     /** No handle is exported for failed, incomplete or reduced-amount requests. */
     public ReuseCandidate<K> reuseCandidate() {
-        return completed && selected != null && selected.feasible() && selected.amount() == amount ?
-                new ReuseCandidate<>(selected, requestScope) : null;
+        if (!completed || selected == null || !selected.feasible() || selected.amount() != amount) return null;
+        var evidence = latest();
+        var receipt = evidence.receipt();
+        // Only the request's own verified publication can authorize a
+        // transfer. A proposal, a replan and a subset solve still need replay.
+        boolean transfer = checkpoint == null && firstMode == GraphMode.FULL && !fallbackAttempted &&
+                !partialSearch && !evidence.originalInfeasible() && receipt != null &&
+                receipt.mode() == GraphMode.FULL && receipt.fixed() == (capturedCatalog == null) &&
+                receipt.matches(selected);
+        var verified = transfer ? new PlanReuseScope.Verified<>(new WeakReference<>(source()), available,
+                capturedTargetStock, expandAllocations) : null;
+        return new ReuseCandidate<>(selected, requestScope, verified);
     }
+
+    private Object source() { return capturedCatalog == null ? compiler : capturedCatalog; }
 
     /**
      * Optional retry after the caller observed new stock from the same sources.
@@ -313,7 +328,7 @@ public final class RequestPlanningWork<K> implements PlanningScheduler.Cursor<Gr
             if (!emitable.contains(key) && input.getValue().compareTo(PlanningInventory.exactAmount(freshStock, key)) > 0)
                 return null;
         }
-        return new ReuseCandidate<>(selected.fundedForVerification(), requestScope);
+        return new ReuseCandidate<>(selected.fundedForVerification(), requestScope, null);
     }
 
     /** Select the initial domain before submitting. Explicit ACYCLIC never starts another attempt. */
@@ -416,7 +431,10 @@ public final class RequestPlanningWork<K> implements PlanningScheduler.Cursor<Gr
             }
             if (scopeMatch != null) {
                 if (slice != null && !slice.nextUncharged()) return TaskTransition.YIELDED;
-                if (!scopeMatch.step(requestScope, budget)) return TaskTransition.RUNNABLE;
+                if (!scopeMatch.step(requestScope, source(), available, capturedTargetStock, expandAllocations,
+                        reuseCandidate, budget))
+                    return TaskTransition.RUNNABLE;
+                if (scopeMatch.exact()) return transferVerified();
                 if (!scopeMatch.accepted()) declineReuse();
                 scopeMatch = null;
                 return TaskTransition.RUNNABLE;
@@ -453,6 +471,27 @@ public final class RequestPlanningWork<K> implements PlanningScheduler.Cursor<Gr
         previous.close();
         current = calculation(middle);
         return TaskTransition.YIELDED;
+    }
+
+    /** Publish the same immutable execution under fresh request accounting.
+     * As for a replay, the handle does not transfer alternative or optimality claims. */
+    private TaskTransition transferVerified() {
+        budget.cacheScan();
+        checkRequestCancellation();
+        if (capturedCatalog != null) {
+            var order = new CapturedBounds.Order<>(target, amount, available, emitable, recoverySeeds, !directEmission);
+            outcomes.capture(capturedCatalog.proofSubject(order, preserve, firstMode));
+        }
+        selected = reuseCandidate.reported(GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL,
+                budget.nodes(), PlanRetention.reportedElapsed(budget, budget));
+        reuseCandidate = null;
+        scopeMatch = null;
+        budget.attribute(selected, PlanReuseVerification.ID);
+        var observation = budget.observeCandidate(PlanningBudget.CandidateOrigin.PLAN_REUSE);
+        if (observation != null) observation.finish(PlanningBudget.CandidateOutcome.ACCEPTED);
+        budget.note("plan_reuse", "accepted; identical_request");
+        budget.phase(PlanningBudget.Phase.COMPLETE);
+        return TaskTransition.boundary(finish());
     }
 
     private void releaseSuffix() {

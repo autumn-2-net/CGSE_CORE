@@ -196,6 +196,12 @@ public final class CapturedCatalog<K> {
         return begin(target, amount, stock, Set.of(), Map.of(), preserve, forceCraft, budget);
     }
 
+    /** State rules are outside the finite binding snapshot. They always
+     * require the current order's own validation. */
+    CapturedProof.Subject<K> proofSubject(CapturedBounds.Order<K> order, boolean preserve, GraphMode mode) {
+        return stateFamilies ? null : new CapturedProof.Subject<>(entries, captureComplete, order, preserve, mode);
+    }
+
     public Work begin(K target, long amount, Map<K, Long> stock, Set<K> external, Map<K, Long> requiredSeeds,
                       boolean preserve, boolean forceCraft, PlanningBudget budget) {
         return new Work(target, amount, stock, external, requiredSeeds, preserve, forceCraft, budget);
@@ -327,8 +333,7 @@ public final class CapturedCatalog<K> {
         }
 
         private void bindSubject() {
-            if (!stateFamilies)
-                outcomes.capture(new CapturedProof.Subject<>(entries, captureComplete, order(), preserve, graphMode));
+            outcomes.capture(proofSubject(order(), preserve, graphMode));
         }
 
         private void requireConfigurable() {

@@ -249,6 +249,13 @@ public final class PlanningInventory {
             return values.entrySet();
         }
 
+        /** Reuse the frozen key view. AbstractMap would wrap every value
+         * entry just to read its key while matching an inventory. */
+        @Override
+        public Set<K> keySet() {
+            return values.keySet();
+        }
+
         @Override
         public Long get(Object key) {
             return values.get(key);
