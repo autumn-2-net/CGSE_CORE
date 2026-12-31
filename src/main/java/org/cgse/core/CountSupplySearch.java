@@ -49,6 +49,8 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
     private BigInteger extra = BigInteger.ZERO;
     private Iterator<Map.Entry<K, CountFarkasProof.Price>> priceScan;
     private Phase phase = Phase.LOAD;
+    private CountModelCompilation<K> preparing;
+    private Iterator<K> loading;
     private long work, memory, retained;
     private boolean readmitted;
     private int index, attained, matched;
@@ -201,21 +203,30 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
     }
 
     private boolean load() {
-        model = RecipeCountModel.forProofs(compiler, target, amount, stock, Map.of(), external, Set.of(), true, budget);
-        if (model == null) return finish();
-        long bytes = 1024L + 192L * external.size() + TERMINAL_BYTES * model.rowKeys.size();
-        // The parked view may have surrendered only its derived model.
-        // Reuse the same domain reservation and external sets on reload.
-        if (bytes > memory && !budget.tryReserve(bytes - memory)) return finish();
-        boolean fresh = memory == 0;
-        memory = Math.max(memory, bytes);
-        if (fresh) {
-            for (var key : external) {
-                budget.compilationCheck();
-                supplied.add(key);
-                required.add(key);
-            }
+        if (model == null) {
+            if (preparing == null) preparing = new CountModelCompilation<>(compiler, target, amount, stock,
+                    Map.of(), external, Set.of(), true, false, budget);
+            if (!preparing.step()) return false;
+            model = preparing.take();
+            preparing.close();
+            preparing = null;
+            if (model == null) return finish();
+            long bytes = 1024L + 192L * external.size() + TERMINAL_BYTES * model.rowKeys.size();
+            // The parked view may have surrendered only its derived model.
+            // Reuse its reservation and external sets on reload.
+            if (bytes > memory && !budget.tryReserve(bytes - memory)) return finish();
+            if (memory == 0) loading = external.iterator();
+            memory = Math.max(memory, bytes);
+            if (budget.yieldRequested()) return false;
         }
+        while (loading != null && loading.hasNext()) {
+            budget.compilationCheck();
+            var key = loading.next();
+            supplied.add(key);
+            required.add(key);
+            if (budget.yieldRequested()) return false;
+        }
+        loading = null;
         if (preserve && !stock.isEmpty() && compiler.mode() == GraphMode.FULL) {
             seeds = new CountSeedFloor<>(model, compiler, budget);
             phase = Phase.SEEDS;
@@ -1110,6 +1121,8 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
     }
 
     private void releaseModel() {
+        if (preparing != null) { preparing.close(); preparing = null; }
+        loading = null;
         if (dual != null) { dual.close(); dual = null; }
         support = null;
         if (floors != null) { floors.close(); floors = null; }

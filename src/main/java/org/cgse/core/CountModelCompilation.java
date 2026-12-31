@@ -8,7 +8,7 @@ import java.util.*;
 
 /** Single-owner all-source model preparation. A partially assembled balance
  * or production obligation can never be used as a proof domain. */
-final class CountModelCompilation<K> implements AutoCloseable {
+final class CountModelCompilation<K> implements RecipeCountModel.Preparation<K> {
     private enum Stage { LOOKUP, DISCOVER, ADMIT, GOALS, INDEX, DONOR, TRANSLATE, MATERIALS, PRODUCTION, PUBLISH, DONE }
 
     private final GraphCompiler<K> compiler;
@@ -48,7 +48,7 @@ final class CountModelCompilation<K> implements AutoCloseable {
         cacheable = !terminal && GraphCompiler.cacheableCountCatalog(0, seeds.size(), excluded.size(), external.size());
     }
 
-    boolean step() {
+    @Override public boolean step() {
         if (stage == Stage.DONE) return true;
         budget.checkpoint();
         do {
@@ -215,7 +215,7 @@ final class CountModelCompilation<K> implements AutoCloseable {
         return true;
     }
 
-    RecipeCountModel<K> take() {
+    @Override public RecipeCountModel<K> take() {
         if (stage != Stage.DONE) throw new IllegalStateException("Incomplete count model");
         var result = model;
         model = null;

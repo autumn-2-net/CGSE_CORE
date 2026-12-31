@@ -24,6 +24,8 @@ final class CountCyclicStockSearch<K> implements AutoCloseable {
     private final Map<K, BigInteger> originalGoals = new LinkedHashMap<>();
     private final BitSet recipeComponents = new BitSet();
     private RecipeCountModel<K> model;
+    private RecipeCountModel.Preparation<K> preparing;
+    private int priceCursor;
     private MissingStockAnalysis<K> startup;
     private int startupCursor, unreachableCounts, openingRow;
     private Iterator<Map.Entry<Integer, BigInteger>> openingTerms;
@@ -110,21 +112,26 @@ final class CountCyclicStockSearch<K> implements AutoCloseable {
         try {
             budget.checkpoint();
             if (phase == 0) {
-                model = parent != null ? parent.terminalView(external) :
-                        RecipeCountModel.create(compiler, target, amount, stock, seeds, external, excluded, force, budget);
-                if (model == null) return finish();
-                // Only physical startup loans and actually tightened rows need
-                // copies. A terminal stock check can borrow all other rows.
-                long bytes = 4096L + 768L * model.recipes.size();
-                if (!budget.tryReserve(bytes)) return finish();
-                memory = bytes;
+                if (model == null) {
+                    if (preparing == null) preparing = parent != null ? parent.new TerminalView(external) :
+                            new CountModelCompilation<>(compiler, target, amount, stock, seeds, external, excluded,
+                                    force, false, budget);
+                    if (!preparing.step()) return false;
+                    model = preparing.take();
+                    preparing.close();
+                    preparing = null;
+                    if (model == null) return finish();
+                    // Only physical startup loans and actually tightened rows need copies.
+                    long bytes = 4096L + 768L * model.recipes.size();
+                    if (!budget.tryReserve(bytes)) return finish();
+                    memory = bytes;
+                    if (budget.yieldRequested()) return false;
+                }
                 // The relaxed count row can omit a per-push debit entirely.
-                if (pricedInput != null) for (var recipe : model.recipes) {
+                while (pricedInput != null && priceCursor < model.recipes.size()) {
                     budget.check();
-                    if (recipe.configurationInputs().containsKey(pricedInput)) {
-                        pricedInput = null;
-                        break;
-                    }
+                    if (model.recipes.get(priceCursor++).configurationInputs().containsKey(pricedInput)) pricedInput = null;
+                    if (budget.yieldRequested()) return false;
                 }
                 // Try to complete the parent's firing vector before building
                 // a second reachability index. The terminal view preserves
@@ -572,6 +579,7 @@ final class CountCyclicStockSearch<K> implements AutoCloseable {
     }
 
     @Override public void close() {
+        if (preparing != null) { preparing.close(); preparing = null; }
         if (adjustment != null) { adjustment.close(); adjustment = null; }
         if (startup != null) startup.close(); startup = null;
         openingTerms = null;

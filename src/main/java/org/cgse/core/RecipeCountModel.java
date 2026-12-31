@@ -402,7 +402,7 @@ final class RecipeCountModel<K> extends CountScheduleInput<K> {
     }
 
     private RecipeCountModel(RecipeCountModel<K> source, Set<K> relaxed) {
-        super(source.recipes, source.keys, source.stock, relaxed, source.budget, source.goals);
+        super(source.recipes, source.keys, source.stock, relaxed, source.budget, Map.of());
         ids = source.ids;
         closure = source.closure;
         incidences = source.incidences;
@@ -412,26 +412,83 @@ final class RecipeCountModel<K> extends CountScheduleInput<K> {
         recoveryTemplates = source.recoveryTemplates;
         rowTemplates = source.rowTemplates;
         productionGoals.putAll(source.productionGoals);
-        for (int i = 0; i < source.constraints.size(); i++) {
-            budget.check();
-            if (i < source.rowKeys.size()) {
-                K key = source.rowKeys.get(i);
-                if (relaxed.contains(key)) continue;
-                rowKeys.add(key);
+    }
+
+    interface Preparation<K> extends AutoCloseable {
+        boolean step();
+        RecipeCountModel<K> take();
+        @Override void close();
+    }
+
+    /** A proposal can adjust startup goals and rows. Only its private
+     * lists and goal table can change. The originals stay with the owner. */
+    final class TerminalView implements Preparation<K> {
+        private final Set<K> supply;
+        private Iterator<Map.Entry<K, BigInteger>> required;
+        private RecipeCountModel<K> result;
+        private int row;
+        private boolean done;
+
+        TerminalView(Set<K> supply) { this.supply = supply; }
+
+        @Override public boolean step() {
+            if (done) return true;
+            if (result == null) {
+                long bytes = 512L + 32L * constraints.size() + 128L * (goals.size() + productionGoals.size());
+                if (!budget.tryReserve(bytes)) return done = true;
+                try {
+                    result = new RecipeCountModel<>(RecipeCountModel.this, supply);
+                    result.memory = bytes;
+                    bytes = 0;
+                    required = goals.entrySet().iterator();
+                } finally { budget.release(bytes); }
             }
-            constraints.add(source.constraints.get(i));
+            do {
+                if (required.hasNext()) {
+                    budget.operation(PlanningBudget.Operation.SCAN, 0);
+                    var entry = required.next();
+                    result.goals.put(entry.getKey(), entry.getValue());
+                } else if (row < constraints.size()) {
+                    if (row < rowKeys.size()) {
+                        K key = rowKeys.get(row);
+                        // The goal transfer above is part of this row's
+                        // overlay. A removed row is still inspected once.
+                        if (goals.containsKey(key)) budget.wordOperations(1, 1);
+                        else budget.check();
+                        if (!supply.contains(key)) {
+                            result.rowKeys.add(key);
+                            result.constraints.add(constraints.get(row));
+                        }
+                    } else {
+                        budget.check();
+                        result.constraints.add(constraints.get(row));
+                    }
+                    row++;
+                } else return done = true;
+            } while (!budget.yieldRequested());
+            return false;
+        }
+
+        @Override public RecipeCountModel<K> take() {
+            if (!done) throw new IllegalStateException("Incomplete terminal view");
+            var model = result;
+            result = null;
+            return model;
+        }
+
+        @Override public void close() {
+            if (result != null) result.close();
+            result = null;
+            required = null;
+            done = true;
         }
     }
 
     RecipeCountModel<K> terminalView(Set<K> supply) {
-        long bytes = 512L + 32L * constraints.size() + 128L * (goals.size() + productionGoals.size());
-        if (!budget.tryReserve(bytes)) return null;
-        try {
-            var view = new RecipeCountModel<>(this, supply);
-            view.memory = bytes;
-            bytes = 0;
-            return view;
-        } finally { budget.release(bytes); }
+        try (var work = new TerminalView(supply)) {
+            while (!work.step()) { /* Direct callers drain the same private overlay. */ }
+            return work.take();
+        }
     }
 
     static <K> BigInteger delta(GraphRecipe<K> recipe, K key) {
