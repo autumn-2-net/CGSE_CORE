@@ -332,6 +332,12 @@ public final class PlanningScheduler implements AutoCloseable {
             return fork(PlanningBudget.Phase.BUILD, partitions);
         }
 
+        /**
+         * Submit every explicit partition to the FIFO. When service is left it
+         * is donated to the wave. After exhaustion each required partition has
+         * to dequeue on its own visit. In either case a competing algorithm's
+         * grant still applies. Automatic callers check width before splitting.
+         */
         public <R> CompletableFuture<List<R>> fork(PlanningBudget.Phase phase, List<? extends Supplier<R>> partitions) {
             return fork(phase, snapshot(partitions, workers), Function.identity());
         }
@@ -353,7 +359,9 @@ public final class PlanningScheduler implements AutoCloseable {
             if (size > workers) throw new IllegalArgumentException("Too many parallel partitions");
             // Only immutable labels cross workers, never an active timing scope.
             var context = account.traceContext();
-            var grant = size == 0 ? 0 : donationTicks();
+            long left = size == 0 ? 0 : donationTicks();
+            var receipt = left < PlanningBudget.WORK_SCALE ? null : account.measuredWorker().visit.receipt();
+            long grant = receipt == null ? (long) stepsPerSlice * PlanningBudget.WORK_SCALE : left;
             var route = size == 0 ? null : account.route();
             var children = new ArrayList<CompletableFuture<R>>(size);
             for (int i = 0; i < size; i++) children.add(new CompletableFuture<>());
@@ -393,8 +401,9 @@ public final class PlanningScheduler implements AutoCloseable {
                             try {
                                 R value;
                                 try (var timing = account.work(phase); var costs = account.trace(context);
-                                     var visit = new WorkerVisit(stepsPerSlice, nanosPerSlice).beginPartition(account, grant);
-                                     var service = route == null ? null : route.enter(Math.max(1L, grant))) {
+                                     var visit = new WorkerVisit(stepsPerSlice, nanosPerSlice)
+                                             .beginPartition(account, grant, receipt);
+                                     var service = route == null ? null : route.enter(grant)) {
                                     checkOwner();
                                     account.checkPartition(phase);
                                     value = partition.get();

@@ -407,19 +407,26 @@ final class IntegerCountSearch<K> implements AutoCloseable {
         // One initial continuation per worker. Pre-claiming a second wave
         // forces it to run even after that worker has yielded. Extra work is
         // acquired by TreeTurn.transfer while the same visit still has room.
-        return dispatchWave(take(slice, Math.max(4, width * 2)), slice);
+        // Publishing new cuts can consume the remaining visit. Snapshot
+        // them while every branch is still queued, before sizing the wave.
+        var guidance = new Guidance();
+        return dispatchWave(take(slice, Math.max(4, width * 2)), slice, guidance);
     }
 
     /** Transfer exclusive ownership of a mutable wave before the first
      * interruptible snapshot. Only its coordinator may start or harvest it. */
     boolean dispatchWave(List<IntegerCountBranch<K>> wave, PlanningScheduler.Slice slice) {
+        return dispatchWave(wave, slice, null);
+    }
+
+    private boolean dispatchWave(List<IntegerCountBranch<K>> wave, PlanningScheduler.Slice slice, Guidance guidance) {
         if (running != null || !dispatched.isEmpty() || complete || stopped.get())
             throw new IllegalStateException("Count search cannot accept another wave");
         dispatched = wave;
         if (wave.isEmpty()) return finish(false);
         peakWidth = Math.max(peakWidth, wave.size());
         rounds++;
-        var guidance = new Guidance();
+        if (guidance == null) guidance = new Guidance();
         if (slice != null && wave.size() > 1) {
             waveOwner = slice;
             running = new TreeTurn(slice, wave, guidance).start();

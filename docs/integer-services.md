@@ -57,6 +57,34 @@ views. Already registered services retain their individual controls.
   cut back to the count owner. A verified plan can be published while
   other guarded branches are still live.
 
+## Parallel dispatch
+
+The coordinator publishes pending count cuts before selecting a wave.
+`Slice.searchWidth` and `compilationWidth` bound automatic fan-out by
+ready jobs, paid service left with competing tickets and the relevant
+request ledger. Width one runs inline. For each additional live model
+the count tree checks workspace and propagation headroom. Exact cover
+can reuse idle stacks. Edge compilation uses two existing scratch arrays
+and funds only the extra lanes it can afford alongside all pending edges.
+
+A FIFO slice tracks the larger of admissions and measured service across
+account switches and suspensions. Independent workers inherit the same
+remaining duration. At the next dispatch the coordinator also observes
+the shortest remainder among the overlapping workers that paid service.
+An empty return cannot turn admissions into work. Late receipts have no
+access to the next visit. The request ledger charges each real operation
+once across all workers.
+
+After an exhausted visit the public `Slice.fork` still owes every explicitly
+submitted partition. A queued supplier gets a new FIFO visit on dequeue
+while the competing ticket's remaining allowance still applies. A stolen
+branch stays on its worker's current visit. The dispatch, work and memory
+checks are hints for parallelism. Actual debits enforce the resource limits.
+
+`SchedulerDispatchRoomTest` covers fractional work, stage changes, partial,
+empty and fully used visits, worker receipts and the final steal.
+`GraphDispatchWidthTest` checks a ring under measured lane capacities.
+
 ## Entry points
 
 The tables group algorithms that consume the same kind of input. Each ID

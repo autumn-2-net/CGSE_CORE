@@ -23,11 +23,10 @@ public final class CountTreeDrainTest {
     private static final class Gate {
         final CountDownLatch entered = new CountDownLatch(1), release = new CountDownLatch(1);
         volatile Thread coordinator;
-        volatile boolean expired;
+        volatile boolean active, expired;
 
         boolean observe() {
-            var owner = coordinator;
-            if (owner != null && owner != Thread.currentThread()) {
+            if (active && coordinator != Thread.currentThread()) {
                 entered.countDown();
                 await(release);
             }
@@ -46,8 +45,14 @@ public final class CountTreeDrainTest {
             var work = new PlanningScheduler.Work<PlanningBudget.Limit>() {
                 public boolean advance(PlanningScheduler.Slice slice) {
                     gate.coordinator = Thread.currentThread();
+                    gate.active = true;
                     try { return search.step(slice); }
-                    finally { if (search.waitingFor() == null) gate.coordinator = null; }
+                    finally {
+                        // The same pool thread may run a donated partition as
+                        // soon as this callback returns. Gate that worker too.
+                        gate.active = search.waitingFor() != null;
+                        gate.coordinator = null;
+                    }
                 }
                 public CompletableFuture<?> waitingFor() { return search.waitingFor(); }
                 public PlanningBudget.Limit result() { throw new AssertionError("lost interruption"); }
@@ -68,7 +73,7 @@ public final class CountTreeDrainTest {
                 else gate.expired = true;
                 check(closed.getCount() == 1 && budget.reservedBytes() > 0, "released a live worker");
             } finally {
-                gate.coordinator = null;
+                gate.active = false;
                 gate.release.countDown();
             }
             await(closed);

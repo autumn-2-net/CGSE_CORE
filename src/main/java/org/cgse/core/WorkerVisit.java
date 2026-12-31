@@ -5,6 +5,8 @@ package org.cgse.core;
 
 import static org.cgse.core.PlanningBudget.WORK_SCALE;
 
+import java.util.concurrent.atomic.AtomicLong;
+
 /**
  * One logical FIFO slice, possibly dispatched several times. Switching
  * accounts keeps service, never search work or resource limits. Only
@@ -23,17 +25,31 @@ final class WorkerVisit implements AutoCloseable {
     }
 
     private boolean partition;
+    private AtomicLong issued, reply;
 
-    WorkerVisit beginPartition(PlanningBudget account, long ticks) {
+    // Children overlap in time. Their shortest unused duration is the
+    // remainder of the visit, never a second debit to either work ledger.
+    AtomicLong receipt() {
+        if (issued == null) issued = new AtomicLong((long) limit * WORK_SCALE);
+        return issued;
+    }
+
+    WorkerVisit beginPartition(PlanningBudget account, long ticks, AtomicLong reply) {
         partition = true;
-        // A submitted supplier always owes its first transition. Further
-        // continuations and steals inherit only the sender's unused service.
-        carried = (long) limit * WORK_SCALE - Math.max(WORK_SCALE, ticks);
+        carried = (long) limit * WORK_SCALE - ticks;
+        this.reply = reply;
         return begin(account);
     }
 
     WorkerVisit begin(PlanningBudget initial) {
         if (accounts != null) throw new IllegalStateException("Overlapping worker visits");
+        if (issued != null) {
+            // Only completed work follows a resumed cursor. Late receipts
+            // from detached suppliers cannot reduce a later slice.
+            carried = Math.max(carried, (long) limit * WORK_SCALE - issued.get());
+            issued = null;
+            if (spent()) reset();
+        }
         startSteps = steps;
         deadline = System.nanoTime() + nanos;
         link(initial.measuredWorker());
@@ -90,7 +106,11 @@ final class WorkerVisit implements AutoCloseable {
     @Override public void close() {
         // Only service paid by this request crosses a wall-clock preemption.
         // A fresh credit on each resume changes which peer is selected next.
-        boolean complete = steps >= limit || spent();
+        long remaining = remainingTicks();
+        // An empty wave cannot turn uncharged parent admissions into work.
+        if (reply != null && remaining < (long) limit * WORK_SCALE - carried)
+            reply.accumulateAndGet(remaining, Math::min);
+        boolean complete = steps >= limit || remaining < WORK_SCALE;
         while (accounts != null) {
             var w = accounts;
             if (!complete) carried += w.serviceTicks() - w.visitStart;
@@ -99,9 +119,12 @@ final class WorkerVisit implements AutoCloseable {
             w.priorAccount = null;
             w.visit = null;
         }
-        if (complete) {
-            carried = 0;
-            steps = 0;
-        }
+        if (complete) reset();
+    }
+
+    private void reset() {
+        issued = null;
+        carried = 0;
+        steps = 0;
     }
 }
