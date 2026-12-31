@@ -61,3 +61,29 @@ to `tests/`, a zero byte and the 32-byte SHA-256 of the exact file. Hashing
 includes labels, recipe order, formatting and evidence references. For the
 other two volumes the original per-file hashes remain in their manifests.
 Changing compression settings need not alter any of those identities.
+
+## Judge references
+
+Keep a separate judge volume. Neither a case reader nor a production
+solver needs this file. Use the test-only adapter on the review machine.
+
+```text
+python tests/review_volume.py build/answers.cgpk --build <review.zip>
+python tests/review_volume.py build/answers.cgpk
+python tests/review_volume.py build/answers.cgpk --get M000001
+```
+
+The `cgse-answers-1` directory assigns each original ID to a witness group
+and a separate optional proof group. Each group encodes up to 128 records.
+Four length-prefixed columns carry ordered metadata, unsigned recipe
+ordinals, positive run counts divided by their per-witness GCD, and raw
+route fingerprints. The metadata includes numeric types, the divisor,
+original fields, annotations, conditional supplies and cut or chain evidence.
+The codec preserves repeated steps and exact sequence order. Exact overlaps
+across subsets are references. Conflicting copies invalidate the import.
+
+`Review.lines(path)` regenerates the reviewer's uncompressed JSONL, including
+original order. Verification compares every regenerated stream with the
+digest computed on import. This checks storage only. Independently replay
+every witness and check every claimed contradiction against the matching
+question before relying on the labels.
