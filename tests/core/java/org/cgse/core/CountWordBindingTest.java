@@ -73,7 +73,47 @@ public final class CountWordBindingTest {
         check(budget.reservedBytes() == 0, "sparse replay leaked");
     }
 
+    // Reject an unfunded physical order, retire its producer and try
+    // the vector on its own. The replay fits without opening integer rows.
+    private static void detached(boolean reverse, boolean funded) {
+        var recipes = new ArrayList<GraphRecipe<String>>();
+        for (int i = 0; i < 4096; i++)
+            recipes.add(recipe("r" + i, "k" + i, Map.of("out", 1L)));
+        if (reverse) Collections.reverse(recipes);
+        var compiler = new GraphCompiler<>(recipes);
+        var budget = budget();
+        long count = (1L << 49) - 1;
+        var vector = compiler.countClosure("out", Set.of(), Set.of(), budget).recipes().stream()
+                .map(r -> r.id().equals("r0") ? BigInteger.valueOf(count) : BigInteger.ZERO)
+                .toArray(BigInteger[]::new);
+        // k2 still suffices in the unfunded-vector case.
+        try (var search = new IntegerCountSearch<>(compiler, "out", count, Map.of(funded ? "k0" : "k2", count),
+                Map.of(), Set.of(), Set.of(), false, true, budget, 0);
+             var branch = search.proposal(vector, new PlanStep.Batch("r1", count))) {
+            while (branch.state == IntegerCountBranch.State.OPEN) BranchTurns.drive(branch);
+            check(search.confirmedPlan() == null && !search.confirmedInfeasible(), "invalid order accepted");
+            try (var retry = search.resumeUnresolved(branch)) {
+                check(retry != null && !retry.owesCoverage(), "lost vector or inherited proof scope");
+                while (retry.state == IntegerCountBranch.State.OPEN) BranchTurns.drive(retry);
+                check(!search.confirmedInfeasible(), "proposal closed alternatives");
+                var plan = search.confirmedPlan();
+                if (funded) {
+                    check(plan != null && plan.initialExact().equals(Map.of("k0", BigInteger.valueOf(count))),
+                            "failed to deliver the sparse vector");
+                    PlanVerifier.verify(plan);
+                } else {
+                    check(plan == null, "unfunded counts delivered");
+                    check(search.resumeUnresolved(retry) == null, "duplicate vector replay");
+                }
+            }
+        }
+        check(budget.reservedBytes() == 0, "detached vector leaked");
+    }
+
     public static void main(String[] args) {
+        detached(false, true);
+        detached(true, true);
+        detached(false, false);
         restricted();
         sparse(false);
         sparse(true);

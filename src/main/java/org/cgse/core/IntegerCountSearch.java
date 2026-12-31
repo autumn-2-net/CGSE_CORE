@@ -810,13 +810,11 @@ final class IntegerCountSearch<K> implements AutoCloseable {
                     } else branch.close();
                 }
                 case UNRESOLVED -> {
-                    if (branch.resume()) {
+                    var next = resumeUnresolved(branch);
+                    if (next != null) {
                         suspensions++;
-                        branch.deferredVisit = true;
-                        deferred.addLast(branch);
-                    } else {
-                        if (branch.ownsPartition && branch.owesCoverage()) unresolved = true;
-                        branch.close();
+                        next.deferredVisit = true;
+                        deferred.addLast(next);
                     }
                 }
                 case PRUNED -> {
@@ -826,6 +824,30 @@ final class IntegerCountSearch<K> implements AutoCloseable {
                 default -> branch.close();
             }
         }
+    }
+
+    // Consume a stopped worker. Resumable cursors keep their coverage.
+    // A stranded vector gets only the original physical context: inherited
+    // bounds, conflicts, lower cost and child partitions belong to the
+    // retired search, even when replay is successful.
+    IntegerCountBranch<K> resumeUnresolved(IntegerCountBranch<K> branch) {
+        if (branch.state != IntegerCountBranch.State.UNRESOLVED || !sameOrder(branch))
+            throw new IllegalStateException("Not an unresolved branch of this order");
+        if (branch.resumeSearch()) return branch;
+        if (branch.ownsPartition && branch.owesCoverage()) unresolved = true;
+        var vector = branch.remainingVector();
+        branch.close();
+        if (vector == null) return null;
+        var next = proposalOwner();
+        try {
+            next.vectorCandidate(vector);
+            if (next.state == IntegerCountBranch.State.OPEN) return next;
+        } catch (RuntimeException | Error failure) {
+            next.close();
+            throw failure;
+        }
+        next.close();
+        return null;
     }
 
     private void shareMaterial(ExactLinearProgram.Constraint row) {
@@ -865,12 +887,10 @@ final class IntegerCountSearch<K> implements AutoCloseable {
         IntegerCountBranch<K> branch = null;
         try {
             budget.dispatch((long) pending.size() + deferred.size());
-            if (pending.stream().filter(value -> value.autonomousSchedule).count() +
-                    deferred.stream().filter(value -> value.autonomousSchedule).count() >= 4) return;
-            branch = new IntegerCountBranch<>(model, execution, target, amount, stock, seeds, external,
-                    preserve, force, budget, started, List.of());
+            if (pending.stream().filter(value -> value.autonomousSchedule()).count() +
+                    deferred.stream().filter(value -> value.autonomousSchedule()).count() >= 4) return;
+            branch = proposalOwner();
             if (branch.state != IntegerCountBranch.State.OPEN) return;
-            branch.shareSchedules(scheduleContinuations);
             var schedule = scheduleContinuations.takePending();
             if (schedule == null) return;
             branch.scheduledCandidate(schedule);
@@ -888,16 +908,21 @@ final class IntegerCountSearch<K> implements AutoCloseable {
     IntegerCountBranch<K> proposal(BigInteger[] counts, PlanStep word) {
         if (model == null || stopped.get()) throw new IllegalStateException("Inactive count search");
         if (counts.length != model.recipes.size()) throw new IllegalArgumentException("Wrong count dimension");
-        var branch = new IntegerCountBranch<>(model, execution, target, amount, stock, seeds, external,
-                preserve, force, budget, started, List.of());
+        var branch = proposalOwner();
         try {
-            branch.publisher = this;
             branch.compiledCandidate(counts, Objects.requireNonNull(word));
             return branch;
         } catch (RuntimeException | Error failure) {
             branch.close();
             throw failure;
         }
+    }
+
+    private IntegerCountBranch<K> proposalOwner() {
+        var branch = new IntegerCountBranch<>(model, execution, target, amount, stock, seeds, external,
+                preserve, force, budget, started, List.of());
+        branch.publisher = this;
+        return branch.shareSchedules(scheduleContinuations);
     }
 
     private void retain(IntegerCountBranch<K> branch) {

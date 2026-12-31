@@ -131,10 +131,11 @@ final class IntegerCountBranch<K> implements AutoCloseable {
     BigInteger witnessExecutions;
     State state = State.OPEN;
     PlanningBudget.Exhausted limit;
-    boolean initialized, partitioned, rescue, choicePruned, needsRepair;
+    boolean initialized, partitioned, choicePruned, needsRepair;
     boolean executionRefined;
-    private boolean candidateOnly;
-    boolean autonomousSchedule;
+    private enum Source { SEARCH, WORD, SCHEDULE, VECTOR }
+    private Source source = Source.SEARCH;
+    boolean autonomousSchedule() { return source == Source.SCHEDULE; }
     boolean repairAssist;
     // Workers publish completed facts only. The coordinator still owns the
     // queues, conflict exchange, incumbent pricing and workspace transfers.
@@ -147,8 +148,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
     // exact vector omitted by its children. Only redundant work can be
     // abandoned without leaving a hole in the partition.
     boolean owesCoverage() {
-        return role.primary() && !splitWitness && !candidateOnly &&
-                !autonomousSchedule && !repairAssist && !cursorClosed;
+        return source == Source.SEARCH && role.primary() && !splitWitness && !repairAssist && !cursorClosed;
     }
     private CountViewSearch.CandidateOrigin candidateOrigin;
     private long candidateStarted, runStarted, observedWork;
@@ -162,7 +162,8 @@ final class IntegerCountBranch<K> implements AutoCloseable {
     private boolean admitWorkspace() {
         if (state != State.OPEN) return false;
         if (workspace != 0) return true;
-        long bytes = CountBranchWorkspace.model(model, current.size());
+        long bytes = source == Source.SEARCH ? CountBranchWorkspace.model(model, current.size()) :
+                CountBranchWorkspace.replay(source == Source.SCHEDULE ? 0 : counts.length);
         if (!budget.tryReserve(bytes)) {
             state = State.UNRESOLVED;
             return false;
@@ -359,8 +360,8 @@ final class IntegerCountBranch<K> implements AutoCloseable {
         assumptionsClosed = true;
         proofContradiction = independent;
         state = State.DEAD;
-        if (!candidateOnly && independent) budget.algorithmEvent(AlgorithmEvent.PROOF);
-        if (publisher != null && !candidateOnly) publisher.publishContradiction(this);
+        if (source == Source.SEARCH && independent) budget.algorithmEvent(AlgorithmEvent.PROOF);
+        if (publisher != null && source == Source.SEARCH) publisher.publishContradiction(this);
     }
 
     // Even a child can establish an assumption-free proof for this
@@ -442,7 +443,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
                 // The physical scheduler can disprove a whole branch only if
                 // its exact multiset is forced. Drain even on a diagnostic or
                 // cleanup failure after the terminal transition.
-                if (scheduling.result() == CountSchedule.Result.DEAD && !candidateOnly && forcedMultiset())
+                if (scheduling.result() == CountSchedule.Result.DEAD && source == Source.SEARCH && forcedMultiset())
                     closeContradiction();
             }
             CountSchedule.Result status = scheduling.result();
@@ -461,7 +462,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
                 case DEAD -> CountViewSearch.CandidateOutcome.SCHEDULE_DEAD;
                 case UNKNOWN -> CountViewSearch.CandidateOutcome.SCHEDULE_UNKNOWN;
             });
-            if (autonomousSchedule && status != CountSchedule.Result.WITNESS) {
+            if (autonomousSchedule() && status != CountSchedule.Result.WITNESS) {
                 // This is a positive-only continuation, not a subtree of the
                 // count domain. It cannot close that domain or publish a cut.
                 state = State.UNRESOLVED;
@@ -545,7 +546,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             supportSearch = null;
             return;
         }
-        if (rescue) {
+        if (source == Source.VECTOR) {
             program = new CountProgram<>(model.recipes, counts, budget);
             return;
         }
@@ -866,7 +867,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
         if (startup != null) return "count_startup";
         if (scheduling != null) return "count_schedule";
         if (supportSearch != null) return "count_support";
-        if (rescue) return "count_assemble";
+        if (source == Source.VECTOR) return "count_program";
         if (viewStage != AfterView.NONE) return CountAlgorithm.VIEWS.id;
         return peers != null ? "count_dispatch" : primaryStrategy();
     }
@@ -1080,7 +1081,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
     }
 
     private void afterBounds() {
-        if (!rowBalanceAttempted && current.isEmpty() && role.primary() && !candidateOnly) {
+        if (!rowBalanceAttempted && current.isEmpty() && role.primary() && source == Source.SEARCH) {
             rowBalanceAttempted = true;
             // Recovery reads the original rows, not a particular reduction.
             // Its private-intermediate view can already be prepared while
@@ -1124,7 +1125,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
                     finiteParameters = null;
                 }
                 if (viewSearch.startAllocation() || viewSearch.startResourceFlow()) viewStage = AfterView.REDUCE;
-                else if (!role.proofOnly() && !candidateOnly && viewSearch.startTransport()) viewStage = AfterView.PREPARE;
+                else if (!role.proofOnly() && source == Source.SEARCH && viewSearch.startTransport()) viewStage = AfterView.PREPARE;
                 else prepareDirect();
             }
         }
@@ -1133,7 +1134,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
     // A declined trial or rejected physical schedule still owes the
     // direct view its first visit. Keep its prepared state on resumption.
     private void prepareDirect() {
-        if (!role.proofOnly() && !candidateOnly && viewSearch.startPricedSearch(tightRows, mirrored)) viewStage = AfterView.PREPARE;
+        if (!role.proofOnly() && source == Source.SEARCH && viewSearch.startPricedSearch(tightRows, mirrored)) viewStage = AfterView.PREPARE;
         else if ((peers == null || !peers.hasOriginalBoolean()) && !preferBoolean(linearConstraints, lower, upper, budget)) {
             viewSearch.resume();
             viewStage = AfterView.REDUCE;
@@ -1607,23 +1608,33 @@ final class IntegerCountBranch<K> implements AutoCloseable {
 
     /** A lifted optional kernel exports a witness, never a proof or search exclusion. */
     void compiledCandidate(BigInteger[] candidate, PlanStep witness) {
-        initialized = partitioned = candidateOnly = true;
-        compileRecovery = false;
-        counts = candidate;
+        attach(Source.WORD, candidate);
         beginAssembly(witness);
     }
 
     /** Continue the already paid execution search independently of its proposer. */
     void scheduledCandidate(CountSchedule<K> continuation) {
-        initialized = partitioned = candidateOnly = autonomousSchedule = true;
-        compileRecovery = false;
+        attach(Source.SCHEDULE, continuation.counts());
         scheduling = continuation;
-        counts = continuation.counts();
         if (budget.tracingAlgorithms() && !budget.hasSource(counts)) budget.attribute(counts, "count_schedule");
     }
 
+    void vectorCandidate(BigInteger[] vector) {
+        attach(Source.VECTOR, vector);
+        admitWorkspace();
+    }
+
+    private void attach(Source source, BigInteger[] vector) {
+        if (initialized || ownsPartition || !current.isEmpty())
+            throw new IllegalStateException("Cannot reuse a domain for a proposal");
+        this.source = source;
+        initialized = partitioned = true;
+        compileRecovery = false;
+        counts = vector;
+    }
+
     private void unresolved() {
-        if (candidateOnly) {
+        if (source != Source.SEARCH) {
             plan = null;
             state = State.UNRESOLVED;
             return;
@@ -1639,8 +1650,9 @@ final class IntegerCountBranch<K> implements AutoCloseable {
         state = State.UNRESOLVED;
     }
 
-    boolean resume() {
-        if (autonomousSchedule || rescue) return false;
+    /** Only a surviving search cursor can keep the original proof scope. */
+    boolean resumeSearch() {
+        if (source != Source.SEARCH) return false;
         // A split root keeps its already-paid searches. Its children cover the
         // full domain; this continuation must never create the same children
         // again or make a local cutoff invalidate their coverage.
@@ -1671,13 +1683,12 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             state = State.OPEN;
             return true;
         }
-        if (splitWitness || counts == null || memory == 0 || limit != null) return false;
-        // Only the vector survives. Its former proposer and branch cursors
-        // are gone. A rejected replay cannot resume or close their domains.
-        releaseWorkspace();
-        initialized = candidateOnly = rescue = true;
-        state = State.OPEN;
-        return true;
+        return false;
+    }
+
+    BigInteger[] remainingVector() {
+        return role.primary() && !splitWitness && memory != 0 && limit == null &&
+                (source == Source.SEARCH || source == Source.WORD) ? counts : null;
     }
 
     boolean retainSplitWitness() {
@@ -1686,7 +1697,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
         splitWitness = true;
         partitioned = true;
         budget.note("count_split_continuation", "owned_frontiers_retained; children_cover_domain");
-        return resume();
+        return resumeSearch();
     }
 
     boolean finiteProbing() {

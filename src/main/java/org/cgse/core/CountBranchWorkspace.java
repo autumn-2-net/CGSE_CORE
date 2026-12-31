@@ -13,6 +13,14 @@ final class CountBranchWorkspace {
         return (bytes + 16_383L) & ~16_383L;
     }
 
+    // A replay cursor has no LP, propagation rows, incumbent domains or
+    // child bounds. A leased schedule still pays for its vector. Lifted
+    // vectors can outlive their producer. Allow one reference, BigInteger
+    // and short limb array per column. additional() prices the word itself.
+    static long replay(int detachedColumns) {
+        return pages((128L << 10) + 64L * detachedColumns);
+    }
+
     static long model(RecipeCountModel<?> model, int guards) {
         long n = model.recipes.size(), keys = model.keys.size();
         long rows = model.constraints.size() + (long) guards;
