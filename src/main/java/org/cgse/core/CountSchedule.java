@@ -436,7 +436,7 @@ final class CountSchedule<K> implements AutoCloseable {
             if (services == null) {
                 if (!orderEnabled) {
                     if (preferredOnly) return finish(Result.UNKNOWN);
-                    return offerAlternatives();
+                    return offerAlternatives(false);
                 }
                 // The productive first scan has no competing order yet.
                 try (var observation = budget.algorithm(Strategy.ORDER.id)) {
@@ -635,7 +635,9 @@ final class CountSchedule<K> implements AutoCloseable {
                 // interleaving, even with several independent starters.
                 // Leave full lots intact for the normal bulk scan.
                 if (limitedStart && !recurrenceTried && Strategy.RECURRENCE.enabled(budget)) {
+                    services = new AnytimeQueue(budget);
                     registerRecurrence();
+                    registerOrders();
                     return false;
                 }
             }
@@ -1151,8 +1153,7 @@ final class CountSchedule<K> implements AutoCloseable {
     }
 
     private void registerOrders() {
-        if (services == null) services = new AnytimeQueue(budget);
-        if (orders == null && orderEnabled) orders = services.add(Strategy.ORDER, Strategy.ORDER.id);
+        if (orders == null) orders = services.add(Strategy.ORDER, Strategy.ORDER.id);
     }
 
     private boolean declineOrder() {
@@ -1161,34 +1162,35 @@ final class CountSchedule<K> implements AutoCloseable {
         if (readyOrder != null) { readyOrder.close(); readyOrder = null; }
         if (guidedOrder != null) { guidedOrder.close(); guidedOrder = null; }
         discardOrder();
-        registerOrders();
-        orders.finish();
+        if (orders != null) orders.finish();
         if (pausedWindow) pausedWindow = false;
+        // Only this concrete word was refused. Other constructors can use
+        // its released space on their own visits. Do not restart the scan.
+        if (!alternatives) return offerAlternatives(false);
         return false;
     }
 
     private void registerRecurrence() {
         recurrenceTried = true;
-        if (services == null) services = new AnytimeQueue(budget);
         services.optional(Strategy.RECURRENCE, Strategy.RECURRENCE.id);
-        registerOrders();
     }
 
     // After the initial scan stalls the independent proposals all have
     // their inputs. No strategy runs a private retry loop before the next
     // strategy can start. In particular a chain need not wait for every
     // rotation of the same unsuccessful order.
-    private boolean offerAlternatives() {
+    private boolean offerAlternatives(boolean retry) {
         budget.checkpoint();
         if (orderEnabled && fired != null && !batchSensitive && blockedEndpoint(true)) return finish(Result.DEAD);
         alternatives = true;
-        small = orderEnabled && smallMultiset();
+        small = retry && smallMultiset();
+        if (services == null) services = new AnytimeQueue(budget);
         if (!recurrenceTried && fired != null && !batchSensitive && original.length >= 3)
             registerRecurrence();
-        registerOrders();
+        if (retry) registerOrders();
         if (fired != null) services.optional(Strategy.PERIOD, Strategy.PERIOD.id);
         if (!small && !batchSensitive) services.optional(Strategy.CHAIN, Strategy.CHAIN.id);
-        retryOrder = orderEnabled;
+        retryOrder = retry;
         return false;
     }
 
@@ -1211,7 +1213,7 @@ final class CountSchedule<K> implements AutoCloseable {
             return false;
         }
         if (preferredOnly) return finish(Result.UNKNOWN);
-        if (!alternatives) return offerAlternatives();
+        if (!alternatives) return offerAlternatives(true);
         if (!guidedTried && !small) {
             guidedTried = true;
             guidedOrder = new CountScheduleOrder<>(model, summaries, budget);

@@ -1,5 +1,8 @@
 # Integer search services
 
+See [fixed-count scheduling](count-schedule.md) for order proposals,
+partial-order reduction, complete-horizon encoding and their proof scopes.
+
 `IntegerCountSearch` owns a partition of the order's count domain.
 `IntegerCountBranch` owns one node, the current propagation and LP state,
 its split witnesses, and one typed continuation for a proposed vector.

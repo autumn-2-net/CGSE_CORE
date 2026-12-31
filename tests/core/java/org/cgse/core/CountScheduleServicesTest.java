@@ -115,6 +115,36 @@ public final class CountScheduleServicesTest {
         check(budget.reservedBytes() == 0, "Peer cancellation leaked state");
     }
 
+    private static void refusedOrder(boolean temporary) {
+        var disabled = new HashSet<String>();
+        for (var strategy : CountSchedule.Strategy.values())
+            if (strategy != ORDER && strategy != PERIOD) disabled.add(strategy.id);
+        var budget = new PlanningBudget(0, 16_384, 1L << 20, () -> false, System::nanoTime)
+                .disableAlgorithms(disabled);
+        budget.enableAlgorithmMetrics();
+        var input = cycle();
+        try (var model = CountScheduleInput.fixed(input.rules, Map.of(), input.stock, Set.of(), budget);
+             var schedule = new CountSchedule<>(model, input.counts, budget)) {
+            long pressure = budget.availableBytes();
+            budget.reserve(pressure);
+            try {
+                check(!schedule.step(), "Rejected first order lost an eligible period");
+                if (temporary) {
+                    budget.release(pressure);
+                    pressure = 0;
+                }
+                CountFrontierChecks.finish(budget, 1, schedule::step);
+            } finally { budget.release(pressure); }
+            if (temporary) {
+                check(schedule.result() == CountSchedule.Result.WITNESS &&
+                        PERIOD.id.equals(budget.sourceOf(schedule.witness())), "Lost a funded period after a refused scan");
+                CountChainScheduleTest.verify(schedule.witness(), input.rules, input.stock,
+                        Map.of("start", valueOf(3), "move", valueOf(3), "end", valueOf(3)));
+            } else check(schedule.result() == CountSchedule.Result.UNKNOWN, "Missing workspace became proof");
+        }
+        check(budget.reservedBytes() == 0, "Pressure handoff leaked");
+    }
+
     public static void main(String[] args) {
         for (var strategy : CountSchedule.Strategy.values()) {
             long direct = isolated(strategy, true, 0);
@@ -125,6 +155,8 @@ public final class CountScheduleServicesTest {
         isolated(BOUNDED, false, 1);
         peers(false);
         peers(true);
+        refusedOrder(true);
+        refusedOrder(false);
         System.out.println("Isolated schedule services, shared work, rejection, proof and cancellation");
     }
 }
