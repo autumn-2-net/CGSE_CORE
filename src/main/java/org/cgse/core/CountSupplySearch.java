@@ -5,6 +5,7 @@ package org.cgse.core;
 import java.math.BigInteger;
 import java.util.*;
 import java.util.function.BooleanSupplier;
+import java.util.function.Predicate;
 
 /**
  * Propose physical programs with some terminal inputs available for purchase.
@@ -81,15 +82,21 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
     boolean tightTransfer() { return blocked && joint && publication == null; }
 
     private final Map<K, BigInteger> floorsByKey = new LinkedHashMap<>();
+    private Predicate<Map<K, BigInteger>> excludedCorner;
     private CountFunding<K> funded;
     private AnytimeQueue alternatives;
     private AnytimeQueue.Ticket pricesTurn, countsTurn;
+
+    // The full catalogue can sometimes rule out the simultaneous lower
+    // bounds without recompiling them as a funded count problem.
+    void excludeCornerWhen(Predicate<Map<K, BigInteger>> excluded) { excludedCorner = excluded; }
 
     /** Try the same integer and physical search at the propagated purchase
      * corner. The zero-credit proof and the proposal have distinct owners. */
     private void openCorner() {
         if (floorsByKey.isEmpty() || !blocked || funded != null ||
-                !budget.algorithmEnabled("count_supply_corner")) return;
+                !budget.algorithmEnabled("count_supply_corner") ||
+                excludedCorner != null && excludedCorner.test(floorsByKey)) return;
         funded = new CountFunding<>(compiler, target, amount, stock, Map.of(), external, Set.of(),
                 preserve, true, floorsByKey, budget, started);
         alternatives = new AnytimeQueue(budget);

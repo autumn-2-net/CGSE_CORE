@@ -241,11 +241,14 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
         if (missingPreview && completeDomain()) receiptOwner = owner;
     }
 
-    /** The parent may finish certifying an invoice while we are finding
-     * endpoints. Re-check at ordinary transitions, without canceling a
-     * running search or importing its proof into the restricted view. */
-    private boolean capturedShortage() {
-        return receiptOwner != null && receiptOwner.refillingSupport(this);
+    // Closing stock rules out zero-purchase probes. A paid alternative
+    // is a separate event and is needed before deferring invoice search.
+    private boolean captureExcludesStock() {
+        return receiptOwner != null && receiptOwner.excludesOriginal(this);
+    }
+
+    private boolean captureHasBill() {
+        return receiptOwner != null && receiptOwner.hasFundedSupport(this);
     }
 
     GraphPlanningWork<K> deferRefillView() {
@@ -515,7 +518,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
         // The capture may have proved a shortage since this support opened.
         // Park its stock-only turns while pricing, without importing a claim
         // into the child's evidence or skipping any completed join above.
-        boolean refining = sourceStep == SourceStep.SEEDS || inventoryBlocked() || pricingDomain() && capturedShortage();
+        boolean refining = sourceStep == SourceStep.SEEDS || inventoryBlocked() || pricingDomain() && captureHasBill();
         boolean funding = supplySearch != null && sourceStep.balancing();
         if (refining && !pricing && (!funding || balance == null)) return stepSource(slice, costs);
         boolean waitingStock = stockViewDelayed || stockView != null;
@@ -1055,7 +1058,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
     private void redirectUnfundedSource() {
         if (!forceCraft || firstSupply != null || stockSupplyActive() || graph.recipes().size() != 1 ||
                 !choices.isEmpty() || !sources.empty() || compiler.producers(target).size() < 2 ||
-                inventoryBlocked() || capturedShortage()) return;
+                inventoryBlocked() || captureHasBill()) return;
         var key = candidate.missingExact().keySet().iterator().next();
         var recipe = graph.selected().get(target);
         if (recipe == null || external.contains(key) || !compiler.producers(key).isEmpty() ||
@@ -1380,7 +1383,8 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
     }
 
     private boolean canStartQuantity() {
-        return quantities == null && quantityBlocked == null && budget.algorithmEnabled(Service.QUANTITY.id);
+        return quantities == null && quantityBlocked == null && !captureExcludesStock() &&
+                budget.algorithmEnabled(Service.QUANTITY.id);
     }
 
     private void beginQuantity() {
@@ -1701,9 +1705,10 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
         balance = new BalanceTrial<>(compiler, target, amount, stock, external, preserve, missingPreview, budget, started);
         // The zero-credit and positive-credit relaxations own separate cursors.
         // A short direct route can close the request while pricing is still live.
-        if (!capturedShortage() && !supplyTried && !external.contains(target) && budget.algorithmEnabled(Service.FUNDING.id)) {
+        if (!captureHasBill() && !supplyTried && !external.contains(target) && budget.algorithmEnabled(Service.FUNDING.id)) {
             supplyTried = true;
             supplySearch = new CountSupplySearch<>(compiler, target, amount, stock, external, preserve, budget, started);
+            if (receiptOwner != null) supplySearch.excludeCornerWhen(caps -> receiptOwner.excludesCorner(this, caps));
             supplySearch.preferStockWhen(() -> positiveRefillVerified != null && !inventoryBlocked());
         }
         sourceStep = step;
@@ -1763,7 +1768,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
     private boolean offeredOpening;
 
     private void stepSupplySearch() {
-        if ((completeDomain() && originalProofComplete()) || capturedShortage()) supplySearch.originalClosed();
+        if ((completeDomain() && originalProofComplete()) || captureExcludesStock()) supplySearch.originalClosed();
         if (!supplySearch.step() && (missingPreview || !supplySearch.blocked())) {
             // The price and balance passes can outlive the first fully
             // checked bill. Publish that word now, without claiming that
@@ -1866,7 +1871,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
         }
         if (!inventoryBlocked() && balance.preferCounts() && !balance.checking() &&
                 !countAttempted && !quantityDeferred && !external.contains(target)) {
-            if (capturedShortage()) {
+            if (captureHasBill()) {
                 balance.close();
                 balance = null;
                 beginMissingPreview();
@@ -2752,7 +2757,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
     }
 
     private void afterSolve() {
-        if (capturedShortage() && !candidate.feasible()) {
+        if (captureExcludesStock() && !candidate.feasible()) {
             beginMissingPreview();
             return;
         }

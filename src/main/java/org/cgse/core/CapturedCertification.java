@@ -129,15 +129,27 @@ final class CapturedCertification<K> implements AutoCloseable {
 
     CapturedBounds.Facts<K> paid() { return paid; }
 
-    // The entire stock model is already indexed, before attachment to a
-    // specific word. An optimistic closure that still fails after removing
-    // one purchased unit proves tightness for this exact one-key bill.
+    // The full index is borrowed between the stock proof and attachment
+    // to a physical word. An opening-only proof may lack this index.
+    private boolean indexedStock() {
+        return early && rules.size() == sourceSize && paid.has(ORIGINAL_INFEASIBLE);
+    }
+
+    /** Reject just this purchase box, never the unbounded refill problem. */
+    boolean excludes(Map<K, BigInteger> caps) {
+        return indexedStock() && bounds.blocked(caps, null, null);
+    }
+
+    // A positive exact price at equality, or a failed optimistic closure
+    // after removing one unit, proves tightness for this single-key bill.
     private Map<K, BigInteger> tightBill;
     boolean tightSingle(Map<K, BigInteger> payment) {
-        if (!early || rules.size() != sourceSize || !paid.has(ORIGINAL_INFEASIBLE) ||
-                payment.size() != 1) return false;
+        if (payment.size() != 1 || !indexedStock()) return false;
         var key = payment.keySet().iterator().next();
-        if (order.target().equals(key) || order.external().contains(key) ||
+        if (order.target().equals(key) || order.external().contains(key)) return false;
+        var floor = paid.floor();
+        if (floor != null) budget.check();
+        if ((floor == null || !floor.lower().equals(floor.debit(key, payment.get(key)))) &&
                 !bounds.blocked(payment, key, null)) return false;
         tightBill = payment;
         return true;

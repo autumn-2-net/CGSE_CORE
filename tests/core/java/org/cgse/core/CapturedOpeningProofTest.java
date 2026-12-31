@@ -52,10 +52,32 @@ public final class CapturedOpeningProofTest {
         check(b.reservedBytes() == 0, "stock proof leaked");
     }
 
+    private static void corners(List<CapturedCatalog.Entry<String>> recipes) {
+        var budget = new PlanningBudget(0, WORK, RAM, () -> false, System::nanoTime);
+        var order = new CapturedBounds.Order<>("T", 3, Map.of("A", 1L), Set.<String>of(), Map.<String, Long>of(), true);
+        try (var proof = new CapturedCertification<>(recipes, order, null, budget)) {
+            check(!proof.excludes(Map.of()), "no conclusion before indexing");
+            while (!proof.step()) budget.checkpoint();
+            var evidence = proof.paid();
+            check(evidence.has(Claim.ORIGINAL_INFEASIBLE), evidence);
+            // One unit of either A or B fires its own recipe once. The
+            // independent total is exact, including purchases split over both.
+            for (int a = 0; a <= 3; a++) for (int b = 0; b <= 3; b++) {
+                var caps = Map.of(new String("A"), java.math.BigInteger.valueOf(a),
+                        new String("B"), java.math.BigInteger.valueOf(b));
+                check(proof.excludes(caps) == (1 + a + b < 3), caps);
+                check(proof.paid().equals(evidence), "a corner changed the full-order proof");
+            }
+        }
+        check(budget.reservedBytes() == 0, "corner check leaked");
+    }
+
     public static void main(String[] args) {
         var first = row("first", new Input<>(1, List.of(material("A"))), false);
         var second = row("second", new Input<>(1, List.of(material("B"))), false);
         var hidden = row("omitted", new Input<>(1, List.of(material("B"))), true);
+        corners(List.of(first, second));
+        corners(List.of(second, first));
         // Refuse the index either before or after retaining the first producer.
         for (int bytes : new int[]{1600, 4200}) {
             verify(List.of(first, second), Map.of(), Set.of(), true, bytes, true);

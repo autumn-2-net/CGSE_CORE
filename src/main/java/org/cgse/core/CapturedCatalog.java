@@ -1321,9 +1321,9 @@ public final class CapturedCatalog<K> {
                     var archive = merged.result();
                     // An early stock closure need not have a price vector.
                     // Prefer a provably minimal terminal purchase among paid
-                    // single-key receipts without comparing unlike quantities.
+                    // receipts even when the earlier word pays several keys.
                     if (stockCheck != null && !archive.alternatives().isEmpty() &&
-                            archive.missingExact().size() == 1 && challenge < archive.alternatives().size()) {
+                            challenge < archive.alternatives().size()) {
                         var option = challenge < 0 ? archive : archive.alternatives().get(challenge);
                         if (option.missingExact().size() == 1 &&
                                 !producers.containsKey(option.missingExact().keySet().iterator().next()) &&
@@ -2062,10 +2062,18 @@ public final class CapturedCatalog<K> {
 
         // freeze() creates this child from freshly bound entries under the
         // same immutable inventory, exclusions, target and seed requirements.
-        boolean refillingSupport(GraphPlanningWork<K> child) {
+        boolean excludesOriginal(GraphPlanningWork<K> child) {
             return !closed && child != null && child == solving && symbolic != null && symbolic.from(Symbolic.Source.SUPPORT) &&
                     graphMode == GraphMode.FULL && captureComplete && !stateFamilies &&
-                    symbolic.savedPreview != null && certified(CapturedProof.Claim.ORIGINAL_INFEASIBLE);
+                    certified(CapturedProof.Claim.ORIGINAL_INFEASIBLE);
+        }
+
+        boolean hasFundedSupport(GraphPlanningWork<K> child) {
+            return excludesOriginal(child) && symbolic.savedPreview != null;
+        }
+
+        boolean excludesCorner(GraphPlanningWork<K> child, Map<K, BigInteger> caps) {
+            return excludesOriginal(child) && symbolic.stockCheck != null && symbolic.stockCheck.excludes(caps);
         }
 
         private void attachSolver() {
