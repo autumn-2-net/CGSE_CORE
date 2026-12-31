@@ -8,6 +8,8 @@ import java.util.*;
 
 /** One resumable quantity proof over one immutable request and producer scope. */
 final class QuantityAnalysis<K> {
+    static final String ID = "graph.quantity";
+
     private enum Stage { LOOKUP, DOMAIN, SUPPLY, PROPAGATION, HEAVY, LINEAR, CONTINUOUS, PRICES, DONE }
 
     private final GraphCompiler<K> compiler;

@@ -254,7 +254,39 @@ public final class GraphSupplyAdmissionTest {
         }
     }
 
+    // Four units of raw input are necessary if the sibling terminals
+    // cannot start. A coproduct can release one sibling after the first lot.
+    // Any such channel invalidates the restricted shortage argument.
+    private static void support() {
+        for (boolean coupled : List.of(false, true)) {
+            var rows = new ArrayList<GraphRecipe<String>>();
+            for (int i = 0; i < 32; i++) {
+                var side = "side" + i;
+                rows.add(new GraphRecipe<>(side, side,
+                        List.of(new GraphRecipe.Slot<>("other" + i, 1)), Map.of("goal", 1L)));
+            }
+            rows.add(new GraphRecipe<>("main", "main", List.of(new GraphRecipe.Slot<>("basic", 2)),
+                    coupled ? Map.of("goal", 1L, "other0", 1L) : Map.of("goal", 1L)));
+            for (boolean reverse : List.of(false, true)) {
+                if (reverse) Collections.reverse(rows);
+                var order = new Order(rows, Map.of("basic", 3L), 2, false);
+                for (var off : List.of(Set.<String>of(), Set.of("graph.quantity"))) {
+                    var run = run(order, off, 100_000, GraphMode.FULL, true);
+                    if (coupled) {
+                        if (!run.result.feasible() || run.proof) throw new AssertionError("Omitted a possible firing");
+                    } else {
+                        if (!run.proof || !run.result.missing().equals(Map.of("basic", 1L)))
+                            throw new AssertionError("Wrong terminal minimum");
+                        if (off.isEmpty() && visits(run.metrics, "graph.quantity") == 0)
+                            throw new AssertionError("Restricted analysis bypassed its service");
+                    }
+                }
+            }
+        }
+    }
+
     public static void main(String[] args) {
+        support();
         retirement();
         paymentAdmission();
         afterProof();

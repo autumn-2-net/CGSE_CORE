@@ -6,7 +6,6 @@ package org.cgse.core;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 
 /**
  * Necessary first-use test for a source decision. A missing input of the
@@ -16,6 +15,8 @@ import java.util.Set;
  * only a hint. A blocked choice needs a terminal on EVERY alternative.
  */
 final class FirstSupply<K> {
+    static final String ID = "graph.first_supply";
+
     private final GraphCompiler<K> compiler;
     private final Map<K, Long> stock;
     private final PlanningBudget budget;
@@ -33,7 +34,6 @@ final class FirstSupply<K> {
     private GraphRecipe<K> recipe;
     private boolean possible;
     private GraphPlan<K> offered;
-    private QuantityAnalysis<K> quantities;
     private long held;
     int ordinal;
 
@@ -77,7 +77,7 @@ final class FirstSupply<K> {
     boolean applicable() { return options != null; }
 
     boolean step() {
-        for (int i = 0; i < 32; i++) {
+        do {
             if (options == null) {
                 budget.operation(PlanningBudget.Operation.SCAN, 0);
                 var choices = compiler.producers(key);
@@ -120,7 +120,7 @@ final class FirstSupply<K> {
             } else if (upstream.size() == 1) {
                 recipe = upstream.get(0);
             } else return hint();
-        }
+        } while (budget.continueTurn());
         return options != null && cursor == options.size();
     }
 
@@ -153,20 +153,16 @@ final class FirstSupply<K> {
     // siblings have failed the necessary first-use test. For every other
     // backward-reachable material the support must contain ALL producers.
     // Include real coproduct arcs. Never infer absence from a search miss.
-    boolean quantityStep() {
-        if (quantities != null) return quantities.step();
+    boolean prepareSupport() {
         if (support == null) {
             if (!step()) return false;
             if (cursor != options.size() || !covers(offered.target())) return true;
             support = offered.recipes().values().iterator();
         }
-        for (int i = 0; i < 32; i++) {
+        do {
             if (subset != null) {
-                if (!subset.step(budget)) continue;
-                quantities = new QuantityAnalysis<>(subset.result(), offered.target(), offered.amount(), stock,
-                        Set.of(), Map.of(), Set.of(), budget, true);
-                subset = null;
-                return false;
+                if (subset.step(budget)) return true;
+                continue;
             }
             if (required != null && required.hasNext()) {
                 budget.operation(PlanningBudget.Operation.SCAN, 0);
@@ -177,11 +173,11 @@ final class FirstSupply<K> {
                 estimate += 384L + 192L * entry.executionOutputs().size();
                 required = entry.inputs().keySet().iterator();
             } else {
-                if (!budget.tryReserve(estimate)) return true;
+                if (!budget.tryReserveSpare(estimate)) return true;
                 held = estimate;
                 subset = new CatalogIndex<>(List.copyOf(offered.recipes().values()), compiler);
             }
-        }
+        } while (budget.continueTurn());
         return false;
     }
 
@@ -193,11 +189,12 @@ final class FirstSupply<K> {
         return offered.recipes().get(source.id()) == source;
     }
 
-    boolean proved() { return quantities != null && quantities.blocked(); }
+    // Only a proved closed supplier domain is exported. The regular
+    // quantity service owns its search, admission and proof verification.
+    GraphCompiler<K> supportDomain() { return subset == null ? null : subset.result(); }
+    GraphPlan<K> receipt() { return offered; }
 
     void close() {
-        if (quantities != null) quantities.discard();
-        quantities = null;
         subset = null;
         budget.release(held);
         held = 0;

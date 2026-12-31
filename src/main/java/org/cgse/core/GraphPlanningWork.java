@@ -132,12 +132,12 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
     /** The source's next operation. Independent proposals never overwrite
      * this cursor and have their own validation and feedback owners. */
     private enum SourceStep {
-        SELECT("graph.select"), COMPILE("graph.compile"), FIRST_SUPPLY("graph.first_supply"),
+        SELECT("graph.select"), COMPILE("graph.compile"), FIRST_SUPPLY(FirstSupply.ID), SUPPORT(FirstSupply.ID),
         CYCLE("graph.cycle"), REGIONS("graph.regions"), PRICE("graph.price"),
         SERIES("graph.series"), RETURN_SERIES("graph.return_series"),
         BALANCE_ENTRY("graph.balance"), BALANCE_REPAIR("graph.balance"),
         STARTUP("graph.startup"), ALTERNATIVES("graph.source_alternatives"),
-        ASSESS("graph.assess"), STOCK_CLOSURE("graph.stock_closure"), QUANTITIES("graph.quantity"),
+        ASSESS("graph.assess"), STOCK_CLOSURE("graph.stock_closure"), QUANTITIES(QuantityAnalysis.ID),
         VERIFY_BILL("graph.verify_bill"), CONFLICT("graph.conflict"), SEEDS("graph.seeds"),
         OUTPUT_VIEW("graph.output_view"), PAYMENTS("graph.payments"), PREVIEW("graph.preview"),
         COPRODUCTS(GraphCoproducts.ID), UNIT_FLOW(AcyclicUnitFlow.ID), DELIVER("graph.deliver");
@@ -540,7 +540,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
                 canStartQuantity() && !countAttempted &&
                 (balance == null || PlanRetention.preview(latest().plan()) ||
                         catalystPolicy.maxExtraCopies() == 0 && !balance.checking())) {
-            beginQuantity();
+            beginQuantity(compiler);
             quantityDeferred = true;
         }
         if (countSearch == null && countDemand == null && allocating == null && !waitingStock &&
@@ -569,7 +569,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
         PROJECTION("graph.count_proposals", PlanningCostTrace.Origin.INTEGER_COUNTS),
         ALLOCATION("graph.allocation", PlanningCostTrace.Origin.ALLOCATION),
         STOCK_VIEW("graph.stock_view", PlanningCostTrace.Origin.STOCK_VIEW),
-        QUANTITY("graph.quantity", PlanningCostTrace.Origin.COORDINATOR),
+        QUANTITY(QuantityAnalysis.ID, PlanningCostTrace.Origin.COORDINATOR),
         FUNDING("graph.terminal_prices", PlanningCostTrace.Origin.INTEGER_COUNTS),
         RECEIPT("graph.positive_refill", PlanningCostTrace.Origin.COORDINATOR),
         EXCHANGE("graph.receipt_exchange", PlanningCostTrace.Origin.INTEGER_COUNTS);
@@ -1096,6 +1096,22 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
         }
     }
 
+    private boolean checkSupport() {
+        GraphCompiler<K> scope = null;
+        if (canStartQuantity()) {
+            if (!firstSupply.prepareSupport()) return false;
+            scope = firstSupply.supportDomain();
+        }
+        if (scope == null) {
+            dropSupply();
+            sourceStep = SourceStep.PRICE;
+        } else {
+            beginQuantity(scope);
+            sourceStep = SourceStep.QUANTITIES;
+        }
+        return false;
+    }
+
     private boolean priceSourceBranch() {
         if (sourceBill != null) {
             if (!sourceBill.checkOpening(candidate)) return false;
@@ -1103,24 +1119,15 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
             sourceBill.reset();
             sourceBill = null;
             if (accepted) {
-                if (firstSupply != null) firstSupply.afterOffer(candidate);
+                if (firstSupply != null) {
+                    firstSupply.afterOffer(candidate);
+                    sourceStep = SourceStep.SUPPORT;
+                }
                 retainPositiveRefill(terminalBill(candidate));
                 redirectUnfundedSource();
                 return false;
             }
             dropSupply();
-        }
-        if (firstSupply != null) {
-            if (!firstSupply.quantityStep()) return false;
-            boolean blocked = firstSupply.proved();
-            dropSupply();
-            if (blocked) {
-                blockInventory();
-                budget.note("stock_boundary", "closed support");
-                terminalMinimum = candidate;
-                beginMissingPreview();
-                return false;
-            }
         }
         if (prices != null) {
             if (!prices.step()) return false;
@@ -1410,11 +1417,27 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
                 budget.algorithmEnabled(Service.QUANTITY.id);
     }
 
-    private void beginQuantity() {
-        quantities = new QuantityAnalysis<>(compiler, target, amount, stock, external, requiredSeeds, Set.of(), budget, forceCraft);
+    private void beginQuantity(GraphCompiler<K> scope) {
+        quantities = new QuantityAnalysis<>(scope, target, amount, stock, external, requiredSeeds, Set.of(), budget, forceCraft);
     }
 
     private boolean stepQuantityBounds() {
+        if (sourceStep == SourceStep.QUANTITIES && firstSupply != null) {
+            // Every omitted alternative failed a necessary first-use test.
+            // A negative closes stock and attains the verified unit bill.
+            // An inconclusive reduced query cannot suppress the full domain.
+            if (!quantities.step()) return false;
+            var minimum = quantities.blocked() ? firstSupply.receipt() : null;
+            quantities = null;
+            dropSupply();
+            if (minimum != null) {
+                blockInventory();
+                budget.note("stock_boundary", "closed support");
+                terminalMinimum = minimum;
+                beginMissingPreview();
+            } else sourceStep = SourceStep.PRICE;
+            return false;
+        }
         if (activation != null) return stepActivation();
         if (!quantityDeferred && quantities.readyToShare()) {
             quantityDeferred = true;
@@ -1547,6 +1570,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
             case SELECT -> { return selectSourceBranch(); }
             case COMPILE -> { return compileSourceBranch(slice); }
             case FIRST_SUPPLY -> { return selectSupply(); }
+            case SUPPORT -> { return checkSupport(); }
             case REGIONS -> { return solveSourceBranch(); }
             case PRICE -> { return opening == null ? priceSourceBranch() : stepOpening(); }
             case STARTUP -> { return stepBootstrapCandidate(); }
@@ -2570,7 +2594,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
 
     private PlanningCostTrace.Origin costOrigin() {
         return switch (sourceStep) {
-            case SELECT, COMPILE, REGIONS, ALTERNATIVES, CONFLICT, PRICE, FIRST_SUPPLY -> PlanningCostTrace.Origin.SOURCE_GRAPH;
+            case SELECT, COMPILE, REGIONS, ALTERNATIVES, CONFLICT, PRICE, FIRST_SUPPLY, SUPPORT -> PlanningCostTrace.Origin.SOURCE_GRAPH;
             case STARTUP -> bootstrap == null ? PlanningCostTrace.Origin.SOURCE_GRAPH : PlanningCostTrace.Origin.BOOTSTRAP;
             case SERIES, BALANCE_ENTRY, BALANCE_REPAIR, RETURN_SERIES, CYCLE -> PlanningCostTrace.Origin.ALLOCATION;
             case SEEDS -> PlanningCostTrace.Origin.SEED_OPTIMIZATION;
@@ -2833,7 +2857,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
                     Set.of(), preserve, forceCraft, !stock.isEmpty() && !cyclicStockTried, budget, started);
         }
         if (!candidate.feasible() && canStartQuantity()) {
-            beginQuantity();
+            beginQuantity(compiler);
             sourceStep = SourceStep.QUANTITIES;
             return;
         }
