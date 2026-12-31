@@ -12,6 +12,7 @@ import java.util.concurrent.TimeUnit;
 public final class AlgorithmTraceTest {
     public static void main(String[] arguments) throws Exception {
         instances();
+        dormant();
         retirement();
         divisions();
         provenance();
@@ -53,6 +54,30 @@ public final class AlgorithmTraceTest {
                 .findFirst().orElseThrow().id();
         if (owner == 0 || stats.changes().size() != 2 || stats.changes().stream().anyMatch(a -> a.instance() != owner))
             throw new AssertionError("Attribution changed during handoff " + stats.changes());
+    }
+
+    private static void dormant() {
+        var b = new PlanningBudget(0, 1000, () -> false).disableAlgorithms(Set.of("off"));
+        b.enableAlgorithmMetrics();
+        var q = new AnytimeQueue(b);
+        var a = q.dormant("A", "alpha");
+        var c = q.dormant("C", "gamma");
+        q.dormant("D", "unused");
+        var required = q.dormant("driver", null);
+        if (q.dormant("off", "off") != null || q.select() != null || !b.algorithmMetrics().instances().isEmpty())
+            throw new AssertionError("armed an unavailable algorithm");
+        required.ready(true);
+        c.ready(true);
+        a.ready(true);
+        var first = q.select();
+        if (first != a) throw new AssertionError("discovery changed declaration order");
+        try (var turn = first.begin()) { b.check(); }
+        a.ready(false);
+        a.ready(true);
+        q.finish();
+        var stats = b.algorithmMetrics();
+        if (stats.instances().size() != 2 || !stats.algorithms().keySet().equals(Set.of("alpha", "gamma")))
+            throw new AssertionError("phantom waits or duplicated instance " + stats.instances());
     }
 
     private static void retirement() throws Exception {

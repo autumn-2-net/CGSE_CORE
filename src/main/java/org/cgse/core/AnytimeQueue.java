@@ -61,6 +61,13 @@ final class AnytimeQueue {
         return budget.algorithmEnabled(algorithm) ? add(key, algorithm) : null;
     }
 
+    /** Preserve declaration order on the first tie without starting a wait
+     * clock for an algorithm whose applicability is not yet known. */
+    synchronized Ticket dormant(Object key, String algorithm) {
+        if (algorithm != null && !budget.algorithmEnabled(algorithm)) return null;
+        return register(key, algorithm, 0, 0, false);
+    }
+
     // An existing cursor may have paid for some of its setup before it
     // joins a portfolio. Estimates set the first visit only, never eligibility.
     Ticket add(Object key, long estimatedVisitTicks, long paidTicks) {
@@ -68,9 +75,13 @@ final class AnytimeQueue {
     }
 
     synchronized Ticket add(Object key, String algorithm, long estimatedVisitTicks, long paidTicks) {
+        return register(key, algorithm, estimatedVisitTicks, paidTicks, true);
+    }
+
+    private Ticket register(Object key, String algorithm, long estimatedVisitTicks, long paidTicks, boolean ready) {
         if (finished) throw new IllegalStateException("Finished search queue");
         if (paidTicks < 0 || estimatedVisitTicks < 0) throw new IllegalArgumentException("Negative service");
-        Ticket ticket = new Ticket(Objects.requireNonNull(key), algorithm, estimatedVisitTicks > 0);
+        Ticket ticket = new Ticket(Objects.requireNonNull(key), algorithm, estimatedVisitTicks > 0, ready);
         ticket.cost = Math.max(1, estimatedVisitTicks);
         ticket.credit(paidTicks);
         tasks.add(ticket);
@@ -131,7 +142,8 @@ final class AnytimeQueue {
 
     final class Ticket {
         private final Object key;
-        private final AlgorithmTrace.Probe probe;
+        private volatile AlgorithmTrace.Probe probe;
+        private String deferredName;
         private final boolean sized;
         private double service = floor, correction, pendingCap;
         // Outstanding service held back by the local minimum. Equivalent
@@ -139,7 +151,7 @@ final class AnytimeQueue {
         // spread of its own children instead.
         private double deferred;
         private long order = sequence++, cost = 1, quantum;
-        private volatile boolean ready = true;
+        private volatile boolean ready;
         private boolean leased, active, done, progress;
         private boolean hasPeer;
         // Last observed independent leaves, never the number of wrappers
@@ -147,10 +159,13 @@ final class AnytimeQueue {
         // unvisited registration has not demonstrated any activity yet.
         private long lanes, rivals;
 
-        private Ticket(Object key, String algorithm, boolean sized) {
+        private Ticket(Object key, String algorithm, boolean sized, boolean ready) {
             this.key = key;
-            var trace = budget.traceAlgorithms();
-            probe = algorithm == null || trace == null ? null : trace.register(algorithm);
+            this.ready = ready;
+            if (algorithm != null && budget.tracingAlgorithms()) {
+                if (ready) probe = budget.traceAlgorithms().register(algorithm);
+                else deferredName = algorithm;
+            }
             this.sized = sized;
         }
 
@@ -272,6 +287,10 @@ final class AnytimeQueue {
                 if (value && !ready && service < floor) {
                     service = floor;
                     correction = deferred = pendingCap = 0;
+                }
+                if (value && !done && deferredName != null) {
+                    probe = budget.traceAlgorithms().register(deferredName);
+                    deferredName = null;
                 }
                 ready = value && !done;
                 if (probe != null) probe.pending(!active && !done, ready);
