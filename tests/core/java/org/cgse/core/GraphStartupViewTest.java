@@ -79,6 +79,7 @@ public final class GraphStartupViewTest {
         }
         crowdedSourcesAndForcedSeeds();
         projectedScope();
+        unrelatedCatalog();
         lifecycle();
         System.out.println("Startup views: " + checked + " restored witnesses, stock changes, primary planning and lifecycle passed");
     }
@@ -183,6 +184,27 @@ public final class GraphStartupViewTest {
                 compiler.compile("goal", Map.of(), Set.of(), b) == full &&
                 full.selected().get("A") == one, "A projection escaped into the full graph");
         check(b.reservedBytes() == 0, "Projected scope leaked");
+    }
+
+    private static void unrelatedCatalog() {
+        for (int noise : new int[]{0, 8192}) {
+            var rows = new ArrayList<>(recipes());
+            for (int i = 0; i < noise; i++)
+                rows.add(recipe("n" + i, Map.of("unused" + i, 1L), Map.of("unused" + (i + 1), 1L)));
+            var compiler = new GraphCompiler<>(rows);
+            var graph = graph(compiler);
+            var b = new PlanningBudget(0, 4096, 4096, 0, 64L << 20, () -> false, System::nanoTime);
+            try (var view = new GraphOutputView<>(compiler, graph, "crystal", 10, stock(), Map.of(),
+                    Set.of(), Set.of(), true, true, CatalystPolicy.MINIMAL, b, 0)) {
+                while (!view.step()) {}
+                var answer = view.result();
+                check(answer != null && answer.feasible(), "could not fund the original sequence");
+                replay(answer, stock());
+                for (var recipe : answer.recipes().values())
+                    check(rows.stream().anyMatch(x -> x == recipe), "synthetic recipe escaped");
+            }
+            check(b.reservedBytes() == 0 && b.cachePreparationWork() == 0, "noise or disabled retention leaked");
+        }
     }
 
     private static void lifecycle() {

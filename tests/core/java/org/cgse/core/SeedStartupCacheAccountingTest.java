@@ -72,7 +72,14 @@ public final class SeedStartupCacheAccountingTest {
         replay(c, cut - 1, false);
         check(warm.searchWork() == cold.searchWork() && warm.compilationWork() == 0 &&
                 warm.cacheAccessWork() > 0 && warm.cachePreparationWork() == 0, "borrow used the wrong account");
+        // A terminal-only word can finish before consulting a scoped
+        // table. Exercise a spent producer from the retained support too.
+        var borrowed = budget(writer.searchWork(), 0);
+        long hits = c.cacheMetrics().caches().get("startup_index").hits();
+        guard(c, borrowed, true);
         var cache = c.cacheMetrics().caches().get("startup_index");
+        check(cache.hits() > hits && borrowed.searchWork() < writer.searchWork(),
+                "a covered material failed to borrow the published basis");
         check(cache.entries() == 1 && cache.hits() > 0 && cache.misses() > 0 && writer.cachePreparationWork() == 1,
                 "missing publication or access metrics");
         System.out.println("Startup search " + warm.searchWork() + ", replay cut " + cut);

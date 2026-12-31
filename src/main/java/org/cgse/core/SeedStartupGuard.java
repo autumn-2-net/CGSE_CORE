@@ -16,19 +16,14 @@ import java.util.*;
 final class SeedStartupGuard<K> implements AutoCloseable {
     private record Wait(int recipe, long amount) {}
     private final PlanningBudget budget;
-    private final Set<String> excluded;
+    private SeedSourceIndex<K> index;
     private final SequenceSummary<K> summary;
     private final Map<K, Long> stock, retained;
     private final Set<K> external;
     private final K target;
     private final long amount;
-    private Map<K, List<GraphRecipe<K>>> producers = new LinkedHashMap<>();
-    private Map<K, List<GraphRecipe<K>>> returned = new LinkedHashMap<>();
-    private final GraphRecipeCatalog<K> catalog;
-    private final boolean shareIndex;
-    private boolean firstLookup = true;
-    private boolean borrowedIndex;
-    private long indexMemory;
+    private Map<K, List<GraphRecipe<K>>> producers, returned;
+    private Set<K> transfers, lotGains;
     private final Map<K, Long> lost = new LinkedHashMap<>();
     private final Set<K> visited = new HashSet<>(), unlimited = new HashSet<>();
     private final ArrayDeque<K> pending = new ArrayDeque<>(), supplied = new ArrayDeque<>();
@@ -41,8 +36,8 @@ final class SeedStartupGuard<K> implements AutoCloseable {
     private final List<Integer> blocked = new ArrayList<>();
     private Iterator<K> keys;
     private Iterator<GraphRecipe<K>> recipes;
-    private GraphRecipe<K> indexing, scanning, enabling;
-    private Iterator<K> indexedOutputs, enabledOutputs;
+    private GraphRecipe<K> scanning, enabling;
+    private Iterator<K> enabledOutputs;
     private Iterator<Map.Entry<K, Long>> scannedInputs, walkedInputs;
     private Iterator<GraphRecipe<K>> walkedRecipes;
     private final ArrayDeque<GraphRecipe<K>> enabled = new ArrayDeque<>();
@@ -60,12 +55,7 @@ final class SeedStartupGuard<K> implements AutoCloseable {
     private enum Phase { PROBE, INDEX, ROOTS, PROPAGATE, DEFICITS, CONVERSION, DONE }
     private Phase phase = Phase.INDEX;
     private int visitedCapacity;
-    private Set<K> transfers = new HashSet<>();
-    private boolean indexedDebits;
-    private Iterator<K> debits;
-    private Set<K> lotGains = new HashSet<>();
-    private boolean targetChecked;
-    private K pendingRoot;
+    private boolean targetChecked, filtered;
     private StartupDebit<K, GraphRecipe<K>> indirect;
     private CapturedStateReturnClosure<K> wear;
 
@@ -79,13 +69,10 @@ final class SeedStartupGuard<K> implements AutoCloseable {
                      Map<K, Long> stock, Map<K, Long> retained, Set<K> external,
                      K target, long amount, PlanningBudget budget) {
         this.summary = summary; this.stock = stock;
-        this.excluded = excluded;
+        this.index = new SeedSourceIndex<>(available, excluded, target, budget);
         this.retained = retained; this.external = external; this.target = target;
         this.amount = amount; this.budget = budget;
-        catalog = excluded.isEmpty() && available instanceof GraphRecipeCatalog<K> indexed ? indexed : null;
-        shareIndex = catalog != null && budget.algorithmEnabled("startup_index");
-        recipes = available.iterator();
-        if (catalog != null && catalog.producerIndexAvailable()) {
+        if (index.indexed()) {
             phase = Phase.PROBE;
             keys = summary.required().keySet().iterator();
         }
@@ -100,22 +87,36 @@ final class SeedStartupGuard<K> implements AutoCloseable {
 
     void isolatedWear(CapturedStateReturnClosure<K> certificate) { wear = certificate; }
 
-    /** Only the stock-independent, unfiltered cold scan can be shared. */
     GraphRecipeCatalog<K> pendingIndex() {
-        return phase == Phase.INDEX && shareIndex ? catalog : null;
+        return phase == Phase.INDEX && index != null ? index.pendingIndex() : null;
     }
 
     private boolean advance() {
-        // Poll for an immutable donor at recipe boundaries. Borrowing
-        // must not add an otherwise empty step to the enclosing replay.
-        if (shareIndex && (firstLookup || phase == Phase.INDEX && indexing == null)) {
-            var known = catalog.startup(budget);
-            if (firstLookup || known != null) catalog.recordStartup(known != null);
-            firstLookup = false;
-            if (known != null) {
-                borrowIndex(known);
-                finishIndex();
+        if (phase == Phase.PROBE || phase == Phase.INDEX) {
+            boolean completeIndex = index.probe();
+            if (completeIndex || phase == Phase.INDEX) {
+                if (!index.step()) return false;
+                var data = index.result();
+                producers = data.growing();
+                returned = data.returned();
+                transfers = data.transfers();
+                lotGains = data.lotGains();
+                filtered = !completeIndex && index.indexed();
+                keys = filtered ? index.roots() : summary.required().keySet().iterator();
+                phase = Phase.ROOTS;
+                if (!completeIndex) return false;
             }
+        }
+        if (finite == null && joined == null && (phase == Phase.PROBE || phase == Phase.ROOTS) &&
+                !keys.hasNext() && (targetChecked || summary.required().containsKey(target))) {
+            // No material or proof operation is left on this cursor. The
+            // handoff itself must not consume another search operation.
+            budget.checkpoint();
+            keys = null;
+            if (phase == Phase.PROBE && !index.empty()) phase = Phase.INDEX;
+            else if (phase == Phase.ROOTS && !scanPending.isEmpty()) phase = Phase.PROPAGATE;
+            else { phase = Phase.DONE; return true; }
+            return false;
         }
         budget.check();
         if (finite != null) {
@@ -168,94 +169,26 @@ final class SeedStartupGuard<K> implements AutoCloseable {
             if (!activeConsumers.hasNext()) { activeConsumers = null; suppliedKey = null; }
             return false;
         }
-        if (phase == Phase.INDEX) {
-            if (debits != null) {
-                K input = debits.next();
-                long delta = balance(indexing, input);
-                if ((delta < 0 || delta == 0 && indexing.inputs().get(input) > indexing.outputs().getOrDefault(input, 0L))
-                        && transfers.add(input)) {
-                    reserve(64);
-                    indexMemory += 64;
-                }
-                if (!debits.hasNext()) {
-                    debits = null;
-                    if (indexedOutputs == null) indexing = null;
-                }
+        if (phase == Phase.PROBE || phase == Phase.ROOTS) {
+            K key;
+            if (keys.hasNext()) key = keys.next();
+            else { key = target; targetChecked = true; }
+            if (!filtered && (external.contains(key) || !spendsAfterDelivery(summary, key, target, amount))) return false;
+            if (phase == Phase.PROBE) {
+                index.root(key);
                 return false;
             }
-            if (indexedOutputs != null) {
-                if (!indexedOutputs.hasNext()) { indexedOutputs = null; indexing = null; return false; }
-                K key = indexedOutputs.next();
-                if (indexing.outputs().get(key) > indexing.inputs().getOrDefault(key, 0L)) {
-                    if (!indexedDebits) {
-                        indexedDebits = true;
-                        if (!indexing.inputs().isEmpty()) debits = indexing.inputs().keySet().iterator();
-                    }
-                    reserve(96); indexMemory += 96;
-                    producers.computeIfAbsent(key, ignored -> new ArrayList<>()).add(indexing);
-                } else {
-                    reserve(96); indexMemory += 96;
-                    returned.computeIfAbsent(key, ignored -> new ArrayList<>()).add(indexing);
-                    if (balance(indexing, key) > 0 && lotGains.add(key)) {
-                        reserve(64);
-                        indexMemory += 64;
-                    }
-                }
-                if (!indexedOutputs.hasNext()) { indexedOutputs = null; if (debits == null) indexing = null; }
-            } else if (recipes.hasNext()) {
-                indexing = recipes.next();
-                if (excluded.contains(indexing.id())) { indexing = null; return false; }
-                // An unused producer still makes its output a produced
-                // material. Never mistake that output for raw supply.
-                indexedDebits = false;
-                indexedOutputs = indexing.outputs().keySet().iterator();
-            } else {
-                // The current guard needs the computed tables even with
-                // retention disabled. Only the immutable transfer is optional.
-                if (shareIndex) budget.prepareCache("startup_index", () -> {
-                    if (!budget.tryCacheScan(1)) return;
-                    var known = catalog.rememberStartup(producers, returned, transfers, lotGains, indexMemory);
-                    if (known != null) borrowIndex(known);
-                });
-                finishIndex();
-            }
-        } else if (phase == Phase.PROBE || phase == Phase.ROOTS) {
-            // Only consumed, produced inputs can lose a restart token. If the
-            // candidate spends only terminal material, the closure cannot add
-            // a seed obligation. Inspect each key once before building it.
-            if (pendingRoot != null || keys.hasNext() || !targetChecked && !summary.required().containsKey(target)) {
-                K key;
-                if (pendingRoot != null) { key = pendingRoot; pendingRoot = null; }
-                else if (keys.hasNext()) key = keys.next();
-                else { key = target; targetChecked = true; }
-                if (!external.contains(key) && spendsAfterDelivery(summary, key, target, amount)) {
-                    // Every net-growing producer has a physical output. If none
-                    // of the consumed keys has one, building the full startup
-                    // index cannot discover a root. A hit only requests indexing.
-                    if (phase == Phase.PROBE) {
-                        if (catalog.hasProducer(key)) {
-                            phase = Phase.INDEX;
-                            pendingRoot = key;
-                        }
-                        return false;
-                    }
-                    if (!producers.containsKey(key) || wear != null && wear.isolatedWear(key)) return false;
-                    if (unresolvedRoots.add(key)) reserve(48);
-                    enqueueScan(key);
-                    // A finite intermediate stock may enable a conversion
-                    // once without being sufficient for a whole startup lot.
-                    var sources = producers.get(key);
-                    if (transfers.contains(key) && !batchGain(key))
-                        joined = new TransferFloor(key, sources);
-                    if (sources.size() == 1 && sources.get(0).outputs().size() == 1 &&
-                            (sources.get(0).inputs().size() == 1 || transfers.contains(key)))
-                        finite = new ClosedGain<>(key, external, k -> batchGain(k) ? null : producers.get(k), budget);
-                }
-            } else {
-                keys = null;
-                if (scanPending.isEmpty()) { phase = Phase.DONE; return true; }
-                phase = Phase.PROPAGATE;
-            }
+            var sources = producers.get(key);
+            if (sources == null || wear != null && wear.isolatedWear(key)) return false;
+            if (unresolvedRoots.add(key)) reserve(48);
+            enqueueScan(key);
+            // A finite intermediate stock may enable a conversion once
+            // without being sufficient for a whole startup lot.
+            boolean transfer = transfers.contains(key);
+            if (transfer && !batchGain(key)) joined = new TransferFloor(key, sources);
+            if (sources.size() == 1 && sources.get(0).outputs().size() == 1 &&
+                    (sources.get(0).inputs().size() == 1 || transfer))
+                finite = new ClosedGain<>(key, external, k -> batchGain(k) ? null : producers.get(k), budget);
         } else if (phase == Phase.PROPAGATE) {
             if (scannedInputs == null && scanRoot != null && unlimited.contains(scanRoot)) recipes = null;
             if (scannedInputs != null) {
@@ -279,8 +212,8 @@ final class SeedStartupGuard<K> implements AutoCloseable {
                 recipes = unlimited.contains(key) ? null : producers.getOrDefault(key, List.of()).iterator();
             } else {
                 // Only the backward dependencies of spent inputs can affect
-                // their restart closure. The producer index still covers the
-                // entire allowed catalog, including unused alternatives.
+                // their restart closure. Its supplier rows include unused
+                // alternatives and every material in the backward support.
                 recipes = null;
                 reserve(48L * (summary.required().size() + 1L));
                 var ordered = new ArrayList<>(summary.required().keySet());
@@ -360,8 +293,7 @@ final class SeedStartupGuard<K> implements AutoCloseable {
 
     /** Upper bound on per-firing net balance for any allowed push size. */
     private long balance(GraphRecipe<K> recipe, K key) {
-        long variable = recipe.inputs().getOrDefault(key, 0L) - recipe.configurationInputs().getOrDefault(key, 0L);
-        return recipe.executionOutputs().getOrDefault(key, 0L) - variable;
+        return SeedSourceIndex.balance(recipe, key);
     }
 
     /**
@@ -638,20 +570,6 @@ final class SeedStartupGuard<K> implements AutoCloseable {
         return result.max(BigInteger.valueOf(lost.getOrDefault(key, 0L)));
     }
 
-    private void finishIndex() {
-        recipes = null; indexing = null; indexedOutputs = debits = null;
-        if (keys == null) keys = summary.required().keySet().iterator();
-        phase = Phase.ROOTS;
-    }
-
-    private void borrowIndex(GraphRecipeCatalog.Startup<K> index) {
-        // A completed catalog index contains no stock, exclusions, pending
-        // checks or decisions. A cancelled partial index is never published.
-        producers = index.growing(); returned = index.returned();
-        transfers = index.transfers(); lotGains = index.lotGains(); borrowedIndex = true;
-        budget.release(indexMemory); memory -= indexMemory; indexMemory = 0;
-    }
-
     static <K> boolean spendsAfterDelivery(SequenceSummary<K> summary, K key, K target, long amount) {
         return summary.delta(key).compareTo(key.equals(target) ? BigInteger.valueOf(amount) : BigInteger.ZERO) < 0;
     }
@@ -768,12 +686,13 @@ final class SeedStartupGuard<K> implements AutoCloseable {
         if (finite != null) { finite.close(); finite = null; }
         if (conversion != null) { conversion.close(); conversion = null; }
         budget.release(memory); memory = 0;
-        if (!borrowedIndex && producers != null) { producers.clear(); returned.clear(); }
-        producers = null; returned = null; transfers = lotGains = null; debits = null; indexMemory = 0;
+        if (index != null) { index.close(); index = null; }
+        producers = returned = null;
+        transfers = lotGains = null;
         pending.clear(); supplied.clear(); enabled.clear(); waiting.clear(); actions.clear(); blocked.clear(); visited.clear(); unlimited.clear();
         scanned.clear(); scanKeys.clear(); scanPending.clear(); unresolvedRoots.clear();
-        indexedOutputs = null; enabledOutputs = null; scannedInputs = null; walkedInputs = null; walkedRecipes = null;
-        keys = null; recipes = null; pendingRoot = null;
-        activeConsumers = null; indexing = null; scanning = null; enabling = null; suppliedKey = null;
+        enabledOutputs = null; scannedInputs = null; walkedInputs = null; walkedRecipes = null;
+        keys = null; recipes = null;
+        activeConsumers = null; scanning = null; enabling = null; suppliedKey = null;
     }
 }

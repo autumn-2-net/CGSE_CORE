@@ -15,9 +15,15 @@ final class GraphRecipeCatalog<K> extends AbstractList<GraphRecipe<K>> implement
     record Read<K>(int preceding, GraphRecipe<K> recipe) {}
     private final Map<K, List<Read<K>>> reads;
     record Startup<K>(Map<K, List<GraphRecipe<K>>> growing, Map<K, List<GraphRecipe<K>>> returned,
-                      Set<K> transfers, Set<K> lotGains) {}
+                      Set<K> transfers, Set<K> lotGains, Set<K> roots) {
+        // A growing node in the closed support can also be a new root
+        // if its global transfer flag is already known to be positive.
+        boolean covers(K key) {
+            return roots == null || roots.contains(key) || growing.containsKey(key) && transfers.contains(key);
+        }
+    }
     private volatile Startup<K> startup;
-    private long startupBytes, startupHits, startupMisses;
+    private long startupBytes, startupHits, startupMisses, replacements;
 
     GraphRecipeCatalog(List<GraphRecipe<K>> recipes, Map<K, List<GraphRecipe<K>>> index) {
         this(recipes, index, null);
@@ -71,6 +77,8 @@ final class GraphRecipeCatalog<K> extends AbstractList<GraphRecipe<K>> implement
         };
     }
 
+    boolean hasStartup() { return startup != null; }
+
     Startup<K> startup(PlanningBudget budget) {
         try {
             budget.cacheScan();
@@ -89,19 +97,17 @@ final class GraphRecipeCatalog<K> extends AbstractList<GraphRecipe<K>> implement
     }
 
     /** The caller transfers a completed index and must never mutate it again. */
-    synchronized Startup<K> rememberStartup(Map<K, List<GraphRecipe<K>>> index,
-                                           Map<K, List<GraphRecipe<K>>> returned, Set<K> transfers, Set<K> lotGains, long bytes) {
-        if (startup == null && bytes <= MAX_STARTUP_BYTES) {
-            startupBytes = bytes;
-            startup = new Startup<>(Collections.unmodifiableMap(index), Collections.unmodifiableMap(returned),
-                    Collections.unmodifiableSet(transfers), Collections.unmodifiableSet(lotGains));
-        }
-        return startup;
+    synchronized boolean rememberStartup(Startup<K> entry, long bytes) {
+        if (bytes > MAX_STARTUP_BYTES || startup != null && startup.roots() == null) return false;
+        if (startup != null) replacements++;
+        startupBytes = bytes;
+        startup = entry;
+        return true;
     }
 
     synchronized GraphCompiler.CacheEntry startupMetrics() {
         return new GraphCompiler.CacheEntry(startup == null ? 0 : 1,
                 startup == null ? 0 : startup.growing.size() + startup.returned.size(), startupBytes,
-                startupHits, startupMisses, 0);
+                startupHits, startupMisses, replacements);
     }
 }
