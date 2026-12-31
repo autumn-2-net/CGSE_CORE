@@ -11,6 +11,7 @@ import sys
 import time
 import threading
 from discovery import extra_tests, java_tests, verify_manifest
+import corpus_store
 
 BASE = Path(__file__).resolve().parent
 ROOT = BASE.parent
@@ -121,13 +122,15 @@ def main():
                  'extra_tests': extras,
                  'fixtures': [p.relative_to(BASE).as_posix() if p.is_relative_to(BASE) else str(p)
                               for p in sorted(args.fixture_dir.resolve().rglob('*.json'))],
-                 'corpus': json.loads((BASE / 'cases/manifest.json').read_text(encoding='utf-8'))['cases'],
+                 'corpus': corpus_store.manifest(BASE)['cases'],
                  'probes': json.loads((BASE / 'probes/manifest.json').read_text(encoding='utf-8'))['probes'],
                  'archived_scenarios': json.loads((BASE / 'datasets/scenarios.json').read_text(encoding='utf-8'))['files'],
                  'scope': 'Archived scenario inputs are preserved data, not all standalone assertions. Named full-capture regressions run via datasets/suite.json; native/argument-dependent campaigns retain their explicit drivers.'}
     (output / 'inventory.json').write_text(json.dumps(inventory, indent=2), encoding='utf-8')
     if args.suite == 'all':
-        verify_manifest(BASE, inventory['corpus'], ['cases/graph', 'cases/count-model'], '.json')
+        store = corpus_store.volume(BASE)
+        verify_manifest(BASE, inventory['corpus'], ['cases/graph', 'cases/count-model'], '.json',
+                        store.locations if store else ())
         verify_manifest(BASE, inventory['probes'], ['probes/java'], '.java')
     if args.list_tests:
         for item in inventory['java'] + extras:
@@ -244,8 +247,7 @@ def main():
             boundaries_helper = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(boundaries_helper)
             boundary = json.loads((BASE / 'regression/count-boundaries.json').read_text(encoding='utf-8'))
-            manifest = json.loads((BASE / 'cases/manifest.json').read_text(encoding='utf-8'))
-            records = [c for c in manifest['cases'] if c['kind'] == 'count-model']
+            records = [c for c in inventory['corpus'] if c['kind'] == 'count-model']
             # An order-sensitive boundary must use the complete corpus stream,
             # not the different permutation obtained by shuffling a subset.
             ordered = {order: {c['id']: c for c in boundaries_helper.count_model_order(records, order)}
@@ -296,7 +298,7 @@ def main():
             cost_limits = {}
             for entry in manifest['cases']:
                 source = BASE / entry['source']
-                raw = source.read_text(encoding='utf-8')
+                raw = corpus_store.raw(BASE, entry['source']).decode('utf-8')
                 if hashlib.sha256(raw.encode('utf-8')).hexdigest() != entry['sha256_lf']:
                     raise ValueError('Execution boundary source changed: ' + str(source))
                 for order in entry['orders']:

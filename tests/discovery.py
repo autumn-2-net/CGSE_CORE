@@ -23,7 +23,7 @@ def java_tests(directory):
     return result
 
 
-def verify_manifest(base, records, directories, suffix):
+def verify_manifest(base, records, directories, suffix, packed=()):
     """New archived inputs must be registered, not silently omitted by all.
 
     Their oracle, scope and required arguments cannot be safely guessed from a
@@ -38,6 +38,9 @@ def verify_manifest(base, records, directories, suffix):
         declared.add(path.as_posix())
     actual = {p.relative_to(base).as_posix() for directory in directories
               for p in (base / directory).rglob('*' + suffix) if p.is_file()}
+    if actual.intersection(packed):
+        raise ValueError('Found loose files shadowing packed cases')
+    actual.update(packed)
     if declared != actual:
         missing = sorted(str(p) for p in declared - actual)
         unregistered = sorted(str(p) for p in actual - declared)

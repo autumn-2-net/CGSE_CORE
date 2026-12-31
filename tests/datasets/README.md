@@ -7,10 +7,10 @@ AE/JEI stress run, and catalog-reference scenarios found across other campaigns.
 not truncated or sampled: the archive includes full raw JEI exports, complete
 inventory/catalog inputs and all identified stock/request scenario files.
 
-`index.json` maps every original path to its compressed object, original byte
-length and SHA-256, and compressed byte length and SHA-256. Duplicate original
-files share one object. Gzip headers use an empty filename and `mtime=0`; JSON
-inside is preserved byte-for-byte, including original formatting and keys.
+`index.json` maps each original path to a member of [captures.cgpk](../packed/README.md).
+The original byte lengths and SHA-256 hashes cover the decoded files. Identical
+files share one member. Historical gzip lengths and digests are retained for
+the optional legacy export. JSON formatting, encodings and keys are unchanged.
 
 The import includes every JSON/JSONL at the roots of the seven named capture
 campaigns in `import_sources.py`, every JSON/JSONL under
@@ -180,7 +180,8 @@ transport update. Run artifacts are written under `build/` and are not fixtures.
 To regenerate the archive from the original checkout, preserving original files:
 
 ```text
-python tests/datasets/import_sources.py <path-to-core-ae-cycle>
+python tests/datasets/import_sources.py <path-to-core-ae-cycle> --output build/stage/datasets
+python tests/pack_corpus.py build --base build/stage --packed build/volumes --volume captures
 ```
 
 Compression is reproducible with the same Python/zlib version. Original content

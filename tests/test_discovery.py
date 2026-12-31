@@ -114,7 +114,7 @@ class DiscoveryTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             tests = Path(directory) / 'tests'
             tests.mkdir()
-            for name in ('run.py', 'discovery.py'):
+            for name in ('run.py', 'discovery.py', 'corpus_store.py', 'cgpack.py'):
                 shutil.copyfile(BASE / name, tests / name)
             for folder, file, value in [('probes', 'manifest.json', {'probes': []}),
                                         ('cases', 'manifest.json', {'cases': []}),

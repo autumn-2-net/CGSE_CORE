@@ -6,13 +6,21 @@ import json
 import random
 import re
 import struct
+import sys
 
 BASE=Path(__file__).resolve().parent
+if str(BASE.parent) not in sys.path:
+    sys.path.append(str(BASE.parent))
+import corpus_store
+
+
+def case_manifest():
+    return corpus_store.manifest(BASE.parent)
 
 
 def load_case(record):
     """The canonical source and the index must agree, including explicit UNKNOWN."""
-    case = json.loads((BASE.parent / record['path']).read_text(encoding='utf-8'))
+    case = corpus_store.load(BASE.parent, record['path'])
     if (case.get('expected') not in ('UNKNOWN', 'SAT', 'UNSAT')
             or case.get('expectation_conflict') or record.get('expectation_conflict')
             or any(case[k] != record[k] for k in ('id', 'kind', 'expected'))):
@@ -30,7 +38,7 @@ def count_reference(record, required, evidence):
     # SAT requires an actual witness checked against the input rows. A new
     # negative assertion needs matching independent results on that exact input.
     if required == 'UNSAT':
-        raw = (BASE.parent / record['path']).read_bytes().replace(b'\r\n', b'\n')
+        raw = corpus_store.raw(BASE.parent, record['path'])
         hashes = {hashlib.sha256(data).hexdigest() for data in (raw, raw.replace(b'\n', b'\r\n'))}
         replies = evidence.get('oracles', {})
         if (evidence.get('id') != record['id'] or evidence.get('sha256') not in hashes
@@ -125,7 +133,7 @@ def write_models(path,cases):
 
 
 def run(args,output,execute):
-    manifest=json.loads((BASE/'manifest.json').read_text(encoding='utf-8'))
+    manifest=case_manifest()
     shard,shards=map(int,args.shard.split('/'))
     spec=importlib.util.spec_from_file_location('fixture_helpers',BASE.parent/'regression/run.py')
     helpers=importlib.util.module_from_spec(spec);spec.loader.exec_module(helpers)

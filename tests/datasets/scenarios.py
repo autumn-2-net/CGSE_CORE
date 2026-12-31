@@ -2,7 +2,6 @@
 from pathlib import Path
 import argparse
 import collections
-import gzip
 import hashlib
 import json
 import os
@@ -11,7 +10,7 @@ import struct
 import subprocess
 import sys
 
-from run import BASE, ROOT, PREFIX, verify, write_catalog, sha256
+from run import BASE, ROOT, PREFIX, verify, write_catalog, sha256, capture_text
 from scenario_sources import records, is_scenario
 
 
@@ -57,7 +56,7 @@ def main():
         entry = index[PREFIX + source]
         verify(entry)
         used.append(entry)
-        with gzip.open(BASE / entry['path'], 'rt', encoding='utf-8') as stream:
+        with capture_text(entry) as stream:
             return json.load(stream)
 
     original = read(args.source)

@@ -176,7 +176,7 @@ budget runs out. An unresolved result is never accepted as UNSAT or reported as 
 | Stable oracles | `--suite oracles` | 25 independent oracle programs, 64 pinned count-model boundaries and one archived graph-order boundary at explicit work caps |
 | View | `--suite view` | Exact summary/ring data plus optional headless SVG/PNG exporter |
 | Fixed counterexamples | `--suite fixtures --keep-going` | All 247 curated fixtures, three deterministic order permutations by default |
-| Full graph corpus | `--suite corpus --keep-going` | All graph and count-model records listed in `cases/manifest.json` |
+| Full graph corpus | `--suite corpus --keep-going` | All graph and count-model records indexed by [the packed corpus](packed/README.md) |
 | Count models | `--suite models --keep-going` | 274 exact integer models; historical first LCG allowance by default, explicit retained/view/main-count entries |
 | Planner/runtime benchmark | `--suite benchmarks --timeout 600` | Original `GraphBenchmark`: chain, shared diamond, coproducts, growth/cycles and runtime batch dispatch |
 | Portable probes | `--suite probes --keep-going` | Self-contained historical programs with compatible current APIs; test-only external dependencies require `--classpath` |
@@ -688,8 +688,10 @@ bindings, physical input slots, configuration/reusable flags, external supply an
 request flags. Each canonical record has a content-derived ID, origin file/JSON
 pointer, original names, oracle truth, seed and budget. Byte-identical source aliases
 are recorded in `provenance/duplicates.json`; original archive members are listed in
-`provenance/archive-entries.json`. Complete captures are gzip compressed with original
-and compressed SHA-256 checksums in `datasets/index.json`.
+`provenance/archive-entries.json`. The original SHA-256 checksums in
+`datasets/index.json` apply to decoded members of `packed/captures.cgpk`.
+Use `python tests/pack_corpus.py verify` to validate all three volumes without
+running any solvers. See [the binary layout and export commands](packed/README.md).
 
 `CountJumpBoundaryTest` exercises 643 exact integer-boundary cases through the
 hinge sweep, its low-memory alternative and retained continuations. Gains of
@@ -1015,7 +1017,8 @@ JSONL result for `SAT`, `UNSAT`, `UNKNOWN`, `LIMIT` or `ERROR`. The standard cou
 model suite (`--suite models`) separately returns exit status 2 for unresolved work.
 
 Original independent Python oracle/model generators are preserved under
-`oracles/reference`, with source-format inputs/certificates under `oracles/inputs`.
+`oracles/reference`. Their inputs and certificates use the logical prefix
+`oracles/inputs` inside `packed/oracles.cgpk`.
 They are historical references and retain their original campaign paths; the formal
 entries in the table above are self-contained in this repository. No production JAR
 contains these sources or inputs. Optional solver coordinates are in

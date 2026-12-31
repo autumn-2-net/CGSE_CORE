@@ -3,7 +3,7 @@ import argparse
 import json
 from pathlib import Path
 import re
-from run import load_case
+from run import case_manifest, load_case
 
 BASE = Path(__file__).resolve().parent
 
@@ -13,7 +13,7 @@ def main():
     parser.add_argument('--case', default='.', help='Regex matching canonical ID or original name')
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args()
-    manifest = json.loads((BASE / 'manifest.json').read_text(encoding='utf-8'))
+    manifest = case_manifest()
     selected = []
     for entry in manifest['cases']:
         if entry['kind'] != 'count-model' or not re.search(args.case, entry['id'] + ' ' + ' '.join(entry['names'])):

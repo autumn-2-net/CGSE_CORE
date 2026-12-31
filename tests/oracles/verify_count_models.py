@@ -14,8 +14,11 @@ import json
 from pathlib import Path
 import re
 import time
+import sys
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.append(str(ROOT / 'tests'))
+import corpus_store
 
 
 def valid(model, values):
@@ -112,7 +115,7 @@ def main():
     ledger = json.loads(args.ledger.read_text('utf-8'))['canonical_models']
     selected = {c['id'] for c in ledger['remaining'] if c['expected'] == 'UNKNOWN'}
     selected.update(c['id'] for c in ledger['unsupported'])
-    cases = [c for c in json.loads((ROOT / 'tests/cases/manifest.json').read_text('utf-8'))['cases']
+    cases = [c for c in corpus_store.manifest(ROOT / 'tests')['cases']
              if c['id'] in selected and re.search(args.case, ' '.join(c['names']))]
     if not cases:
         parser.error('No models selected')
@@ -121,7 +124,7 @@ def main():
               'versions': {s: importlib.metadata.version(packages[s]) for s in args.engines}, 'cases': []}
     args.output.parent.mkdir(parents=True, exist_ok=True)
     for case in cases:
-        raw = (ROOT / 'tests' / case['path']).read_bytes()
+        raw = corpus_store.raw(ROOT / 'tests', case['path'])
         model = json.loads(raw)['model']
         entry = {k: case[k] for k in ['id', 'names', 'expected']}
         entry['sha256'] = hashlib.sha256(raw).hexdigest()

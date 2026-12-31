@@ -25,9 +25,14 @@ def digest(path):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('source', type=Path, help='Original core-ae-cycle checkout; read only')
+    parser.add_argument('--output', type=Path, help='Staging directory for the loose datasets tree')
     parser.add_argument('--inventory', type=Path, help='Optional prior migration inventory; filesystem discovery still checks all campaigns')
     args = parser.parse_args()
     source = args.source.resolve()
+    output = args.output.resolve() if args.output else BASE
+    if output == BASE and (BASE.parent / 'packed/captures.cgpk').exists():
+        parser.error('Set --output to a staging directory before repacking the archive')
+    output.mkdir(parents=True, exist_ok=True)
     entries, content = [], {}
     files = set()
     for campaign in CAMPAIGNS:
@@ -100,12 +105,12 @@ def main():
             entry.update(content[sha])
         else:
             relative = Path('captures') / path.relative_to(source / '.local')
-            destination = BASE / (relative.as_posix() + '.gz')
+            destination = output / (relative.as_posix() + '.gz')
             destination.parent.mkdir(parents=True, exist_ok=True)
             with path.open('rb') as src, destination.open('wb') as raw:
                 with gzip.GzipFile(filename='', mode='wb', fileobj=raw, compresslevel=9, mtime=0) as compressed:
                     shutil.copyfileobj(src, compressed, 1 << 20)
-            values = {'path': destination.relative_to(BASE).as_posix(), 'gzip_sha256': digest(destination),
+            values = {'path': destination.relative_to(output).as_posix(), 'gzip_sha256': digest(destination),
                       'gzip_bytes': destination.stat().st_size}
             entry.update(values)
             content[sha] = values
@@ -119,13 +124,13 @@ def main():
                 'original_bytes': sum(e['bytes'] for e in entries),
                 'unique_original_bytes': sum(next(e['bytes'] for e in entries if e['sha256'] == sha) for sha in content),
                 'gzip_bytes': sum(e['gzip_bytes'] for e in content.values()), 'files': entries}
-    (BASE / 'index.json').write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+    (output / 'index.json').write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
     scenario_index = {'schema': 'cgse-catalog-reference-scenarios-v1', 'json_paths_scanned': len(candidates),
                       'unique_json_contents_scanned': len(scanned), 'invalid_json': invalid,
                       'large_json_audit': large_files,
                       'source_files': len(scenarios), 'groups': sum(s['groups'] for s in scenarios),
                       'requests': sum(s['requests'] for s in scenarios), 'files': scenarios}
-    (BASE / 'scenarios.json').write_text(json.dumps(scenario_index, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+    (output / 'scenarios.json').write_text(json.dumps(scenario_index, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
     print(json.dumps({k: v for k, v in manifest.items() if k != 'files'}, ensure_ascii=False, indent=2), flush=True)
 
 

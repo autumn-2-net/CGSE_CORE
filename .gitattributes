@@ -10,6 +10,7 @@ gradlew text eol=lf
 *.gz binary
 *.zip binary
 *.jar binary
+*.cgpk binary
 # Captured oracle material has provenance checksums over its original bytes.
 tests/oracles/inputs/** -text
 tests/oracles/reference/** -text

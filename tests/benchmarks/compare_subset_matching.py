@@ -46,7 +46,7 @@ def main():
     spec = importlib.util.spec_from_file_location('count_inputs', ROOT / 'tests/cases/run.py')
     helper = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(helper)
-    population = [r for r in json.loads((ROOT / 'tests/cases/manifest.json').read_text(encoding='utf-8'))['cases'] if r['kind'] == 'count-model']
+    population = [r for r in helper.case_manifest()['cases'] if r['kind'] == 'count-model']
     models = [case for order in range(3) for case in helper.count_model_order(population, order)
               if case['id'].partition('/order=')[0] == CASE]
     helper.write_models(output / 'models.bin', models)

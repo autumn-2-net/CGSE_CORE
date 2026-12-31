@@ -2,8 +2,10 @@
 from pathlib import Path
 import argparse
 import collections
+import functools
 import gzip
 import hashlib
+import io
 import json
 import os
 import random
@@ -14,6 +16,8 @@ import sys
 
 BASE = Path(__file__).resolve().parent
 ROOT = BASE.parents[1]
+sys.path.append(str(BASE.parent))
+from cgpack import Pack
 PREFIX = 'core-ae-cycle/.local/'
 CAMPAIGN = 'mixed-jei-stress-20261007/'
 
@@ -26,13 +30,31 @@ def sha256(path):
     return value.hexdigest()
 
 
+@functools.lru_cache(maxsize=1)
+def archive(base):
+    path = base.parent / 'packed/captures.cgpk'
+    return Pack(path) if path.is_file() else None
+
+
+def capture(entry):
+    pack = archive(BASE)
+    if pack is None:
+        return gzip.open(BASE / entry['path'], 'rb')
+    return pack.open(entry['path'])
+
+
+def capture_text(entry):
+    return io.TextIOWrapper(capture(entry), encoding='utf-8')
+
+
 def verify(entry, compressed=True):
     path = BASE / entry['path']
-    if compressed and (path.stat().st_size != entry['gzip_bytes'] or sha256(path) != entry['gzip_sha256']):
+    if archive(BASE) is None and compressed and (
+            path.stat().st_size != entry['gzip_bytes'] or sha256(path) != entry['gzip_sha256']):
         raise ValueError('Compressed capture mismatch: ' + entry['path'])
     digest = hashlib.sha256()
     size = 0
-    with gzip.open(path, 'rb') as stream:
+    with capture(entry) as stream:
         for block in iter(lambda: stream.read(1 << 20), b''):
             digest.update(block)
             size += len(block)
@@ -80,7 +102,7 @@ def main():
     sys.stdout.reconfigure(errors='replace')
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--java-home', default=os.environ.get('JAVA_HOME'))
-    parser.add_argument('--verify-only', action='store_true', help='Check every unique gzip and original-byte SHA-256')
+    parser.add_argument('--verify-only', action='store_true', help='Verify every unique member against its original SHA-256')
     parser.add_argument('--source', default=CAMPAIGN + 'manual.json', help='Original path below core-ae-cycle/.local/')
     parser.add_argument('--extra', choices=['extra.json', 'extra-configured.json', 'extra-physical.json', 'extra-virtual.json'], default='extra-virtual.json')
     parser.add_argument('--modes', default='manual,random', help='Comma-separated manual/manual-first/extra-first/random')
@@ -105,7 +127,7 @@ def main():
     entries = {entry['source']: entry for entry in manifest['files']}
     if args.verify_only:
         unique = {entry['sha256']: entry for entry in entries.values()}
-        for index, entry in enumerate(unique.values(), 1):
+        for index, entry in enumerate(sorted(unique.values(), key=lambda e: e['path']), 1):
             verify(entry)
             if index % 20 == 0: print(f'Verified {index}/{len(unique)} unique captures', flush=True)
         scenarios = json.loads((BASE / 'scenarios.json').read_text(encoding='utf-8'))
@@ -122,6 +144,10 @@ def main():
             if entry['sha256'] != descriptor['sha256'] or entry['bytes'] != descriptor['bytes']:
                 raise ValueError('Large-input audit mismatch: ' + descriptor['source'])
         archived = {path.relative_to(BASE).as_posix() for path in (BASE / 'captures').rglob('*.gz')}
+        if archive(BASE) is not None:
+            if archived:
+                raise ValueError('Unexpected loose captures alongside packed data')
+            archived = set(archive(BASE))
         if archived != {entry['path'] for entry in entries.values()}:
             raise ValueError('Capture directory and source index disagree')
         print(f"Verified {len(unique)} unique captures / {len(entries)} original source paths", flush=True)
@@ -137,7 +163,7 @@ def main():
     def read(source):
         entry = entries[PREFIX + source]
         verify(entry)
-        with gzip.open(BASE / entry['path'], 'rt', encoding='utf-8') as stream:
+        with capture_text(entry) as stream:
             return json.load(stream), entry
     manual, manual_entry = read(args.source)
     extra, extra_entry = read(CAMPAIGN + args.extra)

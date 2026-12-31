@@ -142,7 +142,7 @@ def main():
     spec = importlib.util.spec_from_file_location('count_inputs', ROOT / 'tests/cases/run.py')
     helper = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(helper)
-    manifest = json.loads((ROOT / 'tests/cases/manifest.json').read_text(encoding='utf-8'))
+    manifest = helper.case_manifest()
     records = [c for c in manifest['cases'] if c['kind'] == 'count-model']
     selected = [c for c in records if re.search(args.case, c['id'] + ' ' + ' '.join(c['names']))]
     if not selected:

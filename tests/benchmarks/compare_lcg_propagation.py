@@ -48,17 +48,17 @@ def main():
     spec = importlib.util.spec_from_file_location('count_inputs', ROOT / 'tests/cases/run.py')
     helper = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(helper)
-    manifest = json.loads((ROOT / 'tests/cases/manifest.json').read_text(encoding='utf-8'))
+    manifest = helper.case_manifest()
     records = [c for c in manifest['cases'] if c['kind'] == 'count-model' and re.search(args.case, c['id'] + ' ' + ' '.join(c['names']))]
     if args.engine == 'pb':
         def boolean_model(record):
-            model = json.loads((ROOT / 'tests' / record['path']).read_text(encoding='utf-8'))['model']
+            model = helper.load_case(record)['model']
             return len(model['lower']) <= 1024 and all(hi is not None and 0 <= int(hi) - int(lo) <= 1
                     for lo, hi in zip(model['lower'], model['upper']))
         records = [c for c in records if boolean_model(c)]
     if not records:
         parser.error('No count models selected')
-    helper.write_models(output / 'models.bin', [json.loads((ROOT / 'tests' / c['path']).read_text(encoding='utf-8')) for c in records])
+    helper.write_models(output / 'models.bin', [helper.load_case(c) for c in records])
     java_dir = Path(args.java_home) / 'bin'
     ext = '.exe' if (java_dir / 'java.exe').exists() else ''
     harness = [ROOT / path for path in ['tests/benchmarks/java/LcgPropagationBenchmark.java',
