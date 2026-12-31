@@ -141,6 +141,10 @@ def main():
     parser.add_argument('--mib', type=int, default=256)
     parser.add_argument('--workers', type=int, default=0, help='0 steps synchronously, positive uses the scheduler')
     parser.add_argument('--judge', action='store_true', help='After Java exits, reject contradictory decisions')
+    metrics = parser.add_mutually_exclusive_group()
+    metrics.add_argument('--no-metrics', action='store_true', help='Disable optional statistics')
+    metrics.add_argument('--profile', type=Path, help='Write per-order service and revision tables to a NEW directory')
+    parser.add_argument('--disable', action='append', default=[], metavar='ALGORITHM', help='Disable an optional service (repeatable)')
     args = parser.parse_args()
     if args.work <= 0 or args.mib <= 0 or args.workers < 0 or args.batch_size <= 0:
         parser.error('Positive work/memory/batch size and a nonnegative worker count are required')
@@ -154,6 +158,8 @@ def main():
         parser.error('Provide --cp containing the Java test driver and planner')
     command = [args.java, '-ea', f'-XX:ActiveProcessorCount={max(1, args.workers)}',
                '-cp', args.cp, 'org.cgse.core.PackedOrders', str(args.work), str(args.mib << 20), str(args.workers)]
+    if args.no_metrics or args.profile or args.disable:
+        command.extend(['false' if args.no_metrics else 'true', str(args.profile or ''), *args.disable])
     run(command, args.base, args.ids, args.batch_size, args.judge, sys.stdout)
 
 

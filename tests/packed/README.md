@@ -156,6 +156,32 @@ Set-Content -Encoding utf8 build/orders.txt 'M000001 K000220 E000075 M000001'
 python tests/benchmarks/packed_orders.py --cp $classes --work 100000 --workers 2 --judge --ids build/orders.txt --batch-size 2
 ```
 
+### Optional service accounting
+
+Use `--profile` with a fresh directory for each run. Repeated IDs retain
+their input ordinals. Disable a service with `--disable` and its registered
+algorithm ID. Repeat the flag to run an ablation of multiple services.
+
+```powershell
+python tests/benchmarks/packed_orders.py --cp $classes --work 100000 --workers 2 --judge --profile build/usage M000001 K000220 E000075 M000001
+python tests/benchmarks/packed_orders.py --cp $classes --work 100000 --workers 2 --judge --profile build/ablation --disable graph.stock.local --disable graph.stock.local_cost M000001 K000220 E000075 M000001
+```
+
+* `orders.tsv` reports search and compiler ticks, their unassigned portions,
+  tick scale, selection overhead, maximum concurrency and peak charged bytes.
+* `services.tsv` gives per-instance exclusive work, queue service, waiting
+  and CPU time, memory observations, event counts and first verification.
+  Sum service search ticks plus other search ticks to check the order total.
+  Check compiler ticks the same way. Relay ticks and queue credits are
+  separate from work. Peak bytes are observations and cannot be summed.
+* `changes.tsv` links accepted revisions to the producing service and
+  records their budget position and delivery and proof status.
+
+The default prints the compact order summary. Use `--no-metrics` for the
+unprofiled path. It reports -1 for the unavailable verification timestamp.
+The CLI uses a worker pool only when `--workers` is positive. Each order has
+a fresh catalog and budget, even when the JVM is warm.
+
 ## Judge references
 
 Keep a separate judge volume. Neither a case reader nor a production

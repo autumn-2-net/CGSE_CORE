@@ -5,6 +5,7 @@ package org.cgse.core;
 
 import java.io.*;
 import java.math.BigInteger;
+import java.nio.file.*;
 import java.util.*;
 import java.util.concurrent.ExecutionException;
 
@@ -13,7 +14,62 @@ import static org.cgse.core.PrimitivePlanOracle.*;
 
 /** Blind v2 replay. Only the model and limit reach this process. */
 public final class PackedOrders {
-    private static void solve(DataInputStream in, long limit, long bytes, PlanningScheduler scheduler) throws Exception {
+    /** Write service and adoption rows only after the last worker has left.
+     * An ordinal separates repeated orders in a single cold/warm comparison. */
+    private record Profile(BufferedWriter orders, BufferedWriter services, BufferedWriter changes) {
+        private static BufferedWriter table(Path dir, String file) throws IOException {
+            return dir == null ? null : Files.newBufferedWriter(dir.resolve(file), StandardOpenOption.CREATE_NEW);
+        }
+
+        private static void row(BufferedWriter writer, Object... values) throws IOException {
+            for (int i = 0; i < values.length; i++) {
+                if (i != 0) writer.write('\t');
+                writer.write(String.valueOf(values[i]));
+            }
+            writer.newLine();
+        }
+
+        void headers() throws IOException {
+            row(orders, "ordinal", "id", "search_ticks", "compile_ticks", "other_search_ticks",
+                    "other_compile_ticks", "ticks_per_work", "selections", "selection_ns", "peak_workers",
+                    "peak_bytes", "elapsed_ns");
+            row(services, "ordinal", "id", "algorithm", "instance", "search_ticks", "compile_ticks",
+                    "aux_ticks", "relay_ticks", "service_ticks", "cpu_ns", "active_ns", "queued_ns",
+                    "waiting_ns", "dispatches", "peak_visit_bytes", "peak_request_bytes", "first_verified_search",
+                    "first_verified_compile", "first_verified_ns", "candidates", "constraints", "conflicts",
+                    "proofs", "improvements");
+            row(changes, "ordinal", "id", "revision", "algorithm", "instance", "elapsed_ns", "search",
+                    "compile", "amount", "deliverable", "original_infeasible", "result");
+        }
+
+        void write(int ordinal, String name, PlanningBudget budget, long elapsed) throws IOException {
+            var trace = budget.algorithmMetrics();
+            row(orders, ordinal, name, trace.searchTicks(), trace.compilationTicks(),
+                    trace.unassignedSearchTicks(), trace.unassignedCompilationTicks(), AlgorithmMetrics.TICKS_PER_WORK,
+                    trace.selections(), trace.selectionNanos(), budget.metrics().peakActiveWorkers(),
+                    budget.peakBytes(), elapsed);
+            for (var instance : trace.instances()) {
+                var use = instance.usage();
+                var events = use.events();
+                row(services, ordinal, name, instance.algorithm(), instance.id(), use.searchTicks(),
+                        use.compilationTicks(), use.auxiliaryTicks(), use.relayTicks(), use.serviceTicks(),
+                        use.cpuNanos(), use.activeNanos(), use.queuedNanos(), use.waitingNanos(), use.dispatches(),
+                        use.peakVisitBytes(), use.peakRequestBytes(), use.firstVerifiedSearchWork(),
+                        use.firstVerifiedCompilationWork(), use.firstVerifiedNanos(),
+                        events.getOrDefault(AlgorithmEvent.CANDIDATE, 0L), events.getOrDefault(AlgorithmEvent.CONSTRAINT, 0L),
+                        events.getOrDefault(AlgorithmEvent.CONFLICT, 0L), events.getOrDefault(AlgorithmEvent.PROOF, 0L),
+                        events.getOrDefault(AlgorithmEvent.IMPROVEMENT, 0L));
+            }
+            for (var change : trace.changes()) {
+                row(changes, ordinal, name, change.revision(), change.algorithm(), change.instance(), change.elapsedNanos(),
+                        change.searchWork(), change.compilationWork(), change.amount(), change.deliverable(),
+                        change.originalInfeasible(), change.result());
+            }
+        }
+    }
+
+    private static void solve(DataInputStream in, long limit, long bytes, PlanningScheduler scheduler,
+                              int ordinal, boolean metrics, Profile profile, Set<String> disabled) throws Exception {
         String name = string(in), target = string(in);
         long amount = in.readLong();
         var exact = new LinkedHashMap<String, BigInteger>();
@@ -41,7 +97,9 @@ public final class PackedOrders {
             primitives.put(id + "#0", new GraphRecipe<>(id + "#0", id, slots, outputs));
         }
         var budget = new PlanningBudget(0, limit, bytes, () -> false, System::nanoTime);
-        budget.enableMetrics();
+        if (!disabled.isEmpty()) budget.disableAlgorithms(disabled);
+        if (metrics) budget.enableMetrics();
+        if (profile != null) budget.enableAlgorithmMetrics();
         String status;
         GraphPlan<String> plan = null;
         PlanningSnapshot<String> snapshot;
@@ -67,6 +125,8 @@ public final class PackedOrders {
         }
         long elapsed = budget.elapsedNanos();
         if (budget.reservedBytes() != 0) throw new AssertionError(name + " retained " + budget.reservedBytes());
+        if (scheduler == null) budget.closeMemory();
+        if (profile != null) profile.write(ordinal, name, budget, elapsed);
         if (plan == null && snapshot != null) plan = snapshot.plan();
         boolean proof = snapshot != null && snapshot.originalInfeasible();
         String bill = "-";
@@ -79,19 +139,27 @@ public final class PackedOrders {
         }
         System.out.printf("%s\t%s\t%s\t%d\t%d\t%d\t%d\t%d\t%d\t%s%n", name, decision, status,
                 budget.searchWork(), budget.compilationWork(), budget.peakBytes(),
-                budget.nextMetrics().firstVerifiedElapsedNanos(), elapsed, total, bill);
+                metrics ? budget.nextMetrics().firstVerifiedElapsedNanos() : -1L, elapsed, total, bill);
     }
 
     public static void main(String[] args) throws Exception {
         long work = Long.parseLong(args[0]);
         long memory = Long.parseLong(args[1]);
         int workers = Integer.parseInt(args[2]);
-        try (var input = new DataInputStream(new BufferedInputStream(System.in));
+        boolean metrics = args.length < 4 || Boolean.parseBoolean(args[3]);
+        Path dir = args.length < 5 || args[4].isEmpty() ? null : Files.createDirectory(Path.of(args[4]));
+        var disabled = args.length > 5 ? Set.copyOf(Arrays.asList(args).subList(5, args.length)) : Set.<String>of();
+        try (var orders = Profile.table(dir, "orders.tsv");
+             var services = Profile.table(dir, "services.tsv");
+             var changes = Profile.table(dir, "changes.tsv");
+             var input = new DataInputStream(new BufferedInputStream(System.in));
              var scheduler = workers > 0 ? new PlanningScheduler(workers, 16, 4096, 2_000_000L) : null) {
             System.out.println("id\tdecision\tstatus\tsearch\tcompile\tpeak_bytes\tfirst_verified_ns\telapsed_ns\trows\tbill");
+            Profile profile = dir == null ? null : new Profile(orders, services, changes);
+            if (profile != null) profile.headers();
             int n = input.readInt();
             if (n <= 0) throw new IOException("Missing orders");
-            for (int i = 0; i < n; i++) solve(input, work, memory, scheduler);
+            for (int i = 0; i < n; i++) solve(input, work, memory, scheduler, i + 1, metrics, profile, disabled);
             if (input.read() != -1) throw new IOException("Trailing input");
         }
     }
