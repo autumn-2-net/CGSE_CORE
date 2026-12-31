@@ -51,14 +51,24 @@ public final class CountWorkerReceiptTest {
         var waiting = new AtomicBoolean();
         var limited = new AtomicBoolean();
         var job = new PlanningScheduler.Work<GraphPlan<Key>>() {
+            boolean afterWave;
             public boolean advance(PlanningScheduler.Slice slice) {
-                if (waiting.get() && late) probe.expired = true;
+                // A donated proposal can pause before verification. Inject at
+                // the first drained wave with an actual receipt or worker fault,
+                // before the coordinator gets to harvest that event.
+                if (afterWave && late &&
+                        (mode.startsWith("deadline") ? order.latest().plan() != null : probe.fired.get()))
+                    probe.expired = true;
+                afterWave = false;
                 budget.checkpoint();
                 return wave.advance(slice);
             }
             public CompletableFuture<?> waitingFor() {
                 var next = owner.waitingFor();
-                if (next != null) waiting.set(true);
+                if (next != null) {
+                    afterWave = true;
+                    waiting.set(true);
+                }
                 return next;
             }
             public GraphPlan<Key> result() { return owner.result(); }
