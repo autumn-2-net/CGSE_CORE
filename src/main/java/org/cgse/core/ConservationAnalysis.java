@@ -80,10 +80,14 @@ final class ConservationAnalysis<K> implements AutoCloseable {
 
     /** Preserve the compiler-owned index. The counters consumed by
      * propagation are always private to the current stock snapshot. */
+    private boolean sharedIndex() {
+        return compiler.lifetime == GraphCompiler.Lifetime.CATALOG && recipes == compiler.catalog() && excluded.isEmpty();
+    }
+
     private boolean bind() {
         if (ports != null) return true;
         if (building == null) {
-            if (recipes == compiler.catalog() && excluded.isEmpty()) {
+            if (sharedIndex()) {
                 ports = compiler.quantityReceipts.ports(target, budget);
                 // An unproductive dot product must fit within the exact
                 // traversal that the retained incidence index saved.
@@ -100,7 +104,7 @@ final class ConservationAnalysis<K> implements AutoCloseable {
             ports = building.take();
             building = null;
             memory += ports.bytes();
-            if (recipes == compiler.catalog() && excluded.isEmpty()) {
+            if (sharedIndex()) {
                 budget.prepareCache("conservation_ports", () -> {
                     if (budget.tryCacheScan(1) && compiler.quantityReceipts.retain(ports)) {
                         budget.release(ports.bytes());
@@ -146,6 +150,9 @@ final class ConservationAnalysis<K> implements AutoCloseable {
             boundedInputsOnly = supply.boundedInputsOnly();
             supply.close();
             supply = null;
+            // An ephemeral domain has no later order to borrow this basis.
+            // Verified price receipts can still feed this order's allocation.
+            if (compiler.lifetime == GraphCompiler.Lifetime.ORDER) return beginElimination();
             phase = Phase.LOOKUP;
             probe = compiler.conservation.lookup(target, excluded, budget);
         }

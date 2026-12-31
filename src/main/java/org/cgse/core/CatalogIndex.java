@@ -14,13 +14,18 @@ public final class CatalogIndex<K> {
     private Map<K, List<GraphRecipeCatalog.Read<K>>> reads;
     private int cursor;
     private final GraphMode mode;
+    private final GraphCompiler.Lifetime lifetime;
     private final List<GraphRecipe<K>> verification;
     private Iterator<K> outputs;
     private Iterator<Map.Entry<K, List<GraphRecipe<K>>>> freezing;
     private GraphCompiler<K> result;
 
     public CatalogIndex(List<GraphRecipe<K>> catalog) {
-        this(catalog, null);
+        this(catalog, GraphMode.FULL, null, GraphCompiler.Lifetime.CATALOG);
+    }
+
+    static <K> CatalogIndex<K> projection(List<GraphRecipe<K>> recipes) {
+        return new CatalogIndex<>(recipes, GraphMode.FULL, null);
     }
 
     CatalogIndex(List<GraphRecipe<K>> catalog, GraphCompiler<K> parent) {
@@ -29,6 +34,12 @@ public final class CatalogIndex<K> {
     }
 
     CatalogIndex(List<GraphRecipe<K>> catalog, GraphMode mode, List<GraphRecipe<K>> verification) {
+        this(catalog, mode, verification, GraphCompiler.Lifetime.ORDER);
+    }
+
+    private CatalogIndex(List<GraphRecipe<K>> catalog, GraphMode mode, List<GraphRecipe<K>> verification,
+                         GraphCompiler.Lifetime lifetime) {
+        this.lifetime = lifetime;
         this.catalog = List.copyOf(catalog);
         this.mode = mode;
         this.verification = verification;
@@ -46,7 +57,7 @@ public final class CatalogIndex<K> {
         budget.compilationCheck();
         var frozen = advance();
         if (frozen == null) return false;
-        result = new GraphCompiler<>(frozen, frozen.producerIndex(), mode, verification);
+        result = new GraphCompiler<>(frozen, frozen.producerIndex(), mode, verification, lifetime);
         return true;
     }
 

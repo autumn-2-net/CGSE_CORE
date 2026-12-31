@@ -225,7 +225,28 @@ public final class ResourceReuseBoundaryTest {
         }
     }
 
+    private static void owners() {
+        var rows = network(0);
+        var bill = new Request("T", 3, 1, Set.of(), true);
+        for (boolean durable : List.of(false, true)) {
+            var index = durable ? new CatalogIndex<>(rows) : CatalogIndex.projection(rows);
+            var work = budget(1_000_000, 8192);
+            while (!index.step(work)) {}
+            var compiler = index.result();
+            query(compiler, bill, work);
+            var metrics = compiler.cacheMetrics().caches().get("conservation_ports");
+            check(metrics.entries() == (durable ? 1 : 0), "Wrong structural index owner");
+            // Both owners can exchange an actual proof inside the order.
+            check(compiler.quantityReceipts.present(), "Dropped the same-order proof");
+            var replay = budget(1, 0);
+            replay.check();
+            query(compiler, bill, replay);
+            check(!replay.workRejected() && replay.cacheAccessWork() > 0, "Reproved the deficit");
+        }
+    }
+
     public static void main(String[] args) {
+        owners();
         allocationBoundary();
         changedStock();
         snapshot();

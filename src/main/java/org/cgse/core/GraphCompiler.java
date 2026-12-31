@@ -19,6 +19,11 @@ import java.util.concurrent.CancellationException;
 /** Immutable catalog index. Inventory changes do not invalidate the compiled structure. */
 public final class GraphCompiler<K> {
 
+    /** A projected matrix is owned by a single order. Only a durable
+     * catalog can amortize a structural cache across later submissions.
+     * Neither lifetime says anything about proof coverage. */
+    enum Lifetime { CATALOG, ORDER }
+    final Lifetime lifetime;
     private final GraphRecipeCatalog<K> catalog;
     private final GraphMode mode;
     private final List<GraphRecipe<K>> verificationCatalog;
@@ -290,12 +295,12 @@ public final class GraphCompiler<K> {
     }
 
     public GraphCompiler(List<GraphRecipe<K>> catalog) {
-        this(catalog, GraphMode.FULL, null);
+        this(CatalogIndex.direct(catalog), null, GraphMode.FULL, null, Lifetime.CATALOG);
     }
 
     /** Derived search catalogs keep their parent's scope and physical verification model. */
     GraphCompiler(List<GraphRecipe<K>> catalog, GraphMode mode, List<GraphRecipe<K>> verificationCatalog) {
-        this(CatalogIndex.direct(catalog), null, mode, verificationCatalog);
+        this(CatalogIndex.direct(catalog), null, mode, verificationCatalog, Lifetime.ORDER);
     }
 
     /** Source preferences need not cover all of the physical catalog. */
@@ -305,13 +310,19 @@ public final class GraphCompiler<K> {
 
     GraphCompiler(List<GraphRecipe<K>> catalog, Map<K, List<GraphRecipe<K>>> producers,
                   List<GraphRecipe<K>> verificationCatalog) {
-        this(catalog, producers, GraphMode.ACYCLIC, verificationCatalog);
+        this(catalog, producers, GraphMode.ACYCLIC, verificationCatalog, Lifetime.ORDER);
     }
 
     /** Borrow a source ordering. Only a pre-indexed immutable catalog
      * can also vouch for physical provider membership. */
     GraphCompiler(List<GraphRecipe<K>> catalog, Map<K, List<GraphRecipe<K>>> producers,
                   GraphMode mode, List<GraphRecipe<K>> verificationCatalog) {
+        this(catalog, producers, mode, verificationCatalog, Lifetime.CATALOG);
+    }
+
+    GraphCompiler(List<GraphRecipe<K>> catalog, Map<K, List<GraphRecipe<K>>> producers,
+                  GraphMode mode, List<GraphRecipe<K>> verificationCatalog, Lifetime lifetime) {
+        this.lifetime = lifetime;
         this.catalog = catalog instanceof GraphRecipeCatalog<K> indexed ? indexed : new GraphRecipeCatalog<>(catalog, null);
         this.producers = producers != null ? producers : java.util.Objects.requireNonNull(this.catalog.producerIndex());
         this.mode = java.util.Objects.requireNonNull(mode);

@@ -122,7 +122,7 @@ final class CapturedBindingTrial<K> implements AutoCloseable {
         if (domain == null) {
             if (indexing == null) {
                 reserve(384L + 192L * recipes.size());
-                indexing = new CatalogIndex<>(recipes);
+                indexing = CatalogIndex.projection(recipes);
             }
             if (!indexing.step(budget)) return false;
             domain = indexing.result().beginDomain(target, additional, GraphMode.ACYCLIC, budget);

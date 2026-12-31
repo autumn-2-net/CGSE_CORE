@@ -1790,7 +1790,7 @@ public final class CapturedCatalog<K> {
                     return;
                 }
                 if (supportTrial.size() == 0) { retireSource(); return; }
-                indexing = new CatalogIndex<>(supportTrial.recipes());
+                indexing = CatalogIndex.projection(supportTrial.recipes());
             }
 
             private void unknown() {
@@ -2143,7 +2143,7 @@ public final class CapturedCatalog<K> {
                     var recipe = active.get(flattenSources.next()).fixed;
                     if (recipe != null) concrete.add(recipe);
                 } else {
-                    indexing = new CatalogIndex<>(concrete);
+                    indexing = CatalogIndex.projection(concrete);
                     concrete = new ArrayList<>();
                 }
             } else if (indexing.step(budget)) {
