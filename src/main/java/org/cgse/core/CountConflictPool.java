@@ -51,20 +51,19 @@ final class CountConflictPool implements AutoCloseable, PlanningBudget.Reclaimab
     private final Map<CountConflict, Long> aliases = new LinkedHashMap<>();
     private final PlanningBudget budget;
     private List<CountConflict> cached = List.of();
+    private Entry newest;
     private long memory, learned, reused, evicted, subsumed, revision;
 
     CountConflictPool(PlanningBudget budget) {
         this.budget = budget;
     }
 
-    void add(Collection<CountConflict> proofs) { admit(proofs); }
+    void add(Collection<CountConflict> proofs) { admit(proofs, false); }
 
     /** Already verified guards need their storage and postings only. Do not
-     * run an additional subsumption search while importing a saved fact. */
-    void transfer(Collection<CountConflict> proofs) { admit(proofs, true); }
-
-    /** Zero if settled, otherwise retry when this much room is available. */
-    long admit(Collection<CountConflict> proofs) { return admit(proofs, false); }
+     * run an additional subsumption search while importing a saved fact.
+     * Zero if settled, otherwise retry when this much room is available. */
+    long transfer(Collection<CountConflict> proofs) { return admit(proofs, true); }
 
     private long admit(Collection<CountConflict> proofs, boolean transfer) {
         if (proofs.isEmpty() || cached == ROOT) return 0;
@@ -79,7 +78,8 @@ final class CountConflictPool implements AutoCloseable, PlanningBudget.Reclaimab
         }
         long retry = 0;
         for (var conflict : proofs) {
-            budget.checkpoint();
+            if (transfer) budget.cacheScan();
+            else budget.checkpoint();
             if (entries.containsKey(conflict) || aliases.containsKey(conflict)) continue;
             long bytes = retainedBytes(conflict, transfer);
             if (!budget.tryReserveSpare(bytes)) {
@@ -139,6 +139,7 @@ final class CountConflictPool implements AutoCloseable, PlanningBudget.Reclaimab
         memory += next.bytes;
         cached = null;
         next.revision = ++revision;
+        newest = next;
         learned++;
     }
 
@@ -157,10 +158,16 @@ final class CountConflictPool implements AutoCloseable, PlanningBudget.Reclaimab
 
     List<CountConflict> since(long version) {
         if (version == revision) return List.of();
+        // The usual publication appends one clause between visits. Its
+        // activity rank is irrelevant to a one-element differential.
+        if (version == revision - 1 && newest != null && newest.revision == revision) {
+            budget.cacheScan();
+            return List.of(newest.conflict);
+        }
         if (version <= 0 || cached == ROOT) return snapshot();
         var result = new ArrayList<CountConflict>();
         for (var value : snapshot()) {
-            budget.operation(PlanningBudget.Operation.SCAN, 0);
+            budget.cacheScan();
             if (entries.get(value).revision > version) result.add(value);
         }
         return result;
@@ -192,6 +199,7 @@ final class CountConflictPool implements AutoCloseable, PlanningBudget.Reclaimab
     }
 
     private void unlink(Entry entry) {
+        if (entry == newest) newest = null;
         for (var key : entry.rows.keySet()) {
             var hits = index.get(key);
             hits.remove(entry);
@@ -257,6 +265,7 @@ final class CountConflictPool implements AutoCloseable, PlanningBudget.Reclaimab
     }
 
     private void clear() {
+        newest = null;
         entries.clear();
         index.clear();
         aliases.clear();

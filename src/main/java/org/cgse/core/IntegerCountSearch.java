@@ -36,6 +36,7 @@ final class IntegerCountSearch<K> implements AutoCloseable {
     private boolean sharedFrontier;
     private OrderProofs<K> proofs;
     private OrderProofs<K>.Exchange exchange;
+    private boolean joining;
     private CountBranchHistory branchHistory;
     private CountScheduleContinuations<K> scheduleContinuations;
     private final PlanningBudget.Charges preparation = new PlanningBudget.Charges();
@@ -188,13 +189,16 @@ final class IntegerCountSearch<K> implements AutoCloseable {
                 return true;
             }
             if (compiling && budget.yieldRequested()) return false;
+            if (proofs != null) {
+                if (exchange == null) exchange = proofs.connect(model, choiceConflicts);
+                if (!exchange.ready()) return false;
+            }
             // Start with one pass over the coordinates. Subsequent service
             // follows measured visits, including every donated partition.
             tree = lanes.add("tree", "count_tree",
                     ((long) model.keys.size() + model.recipes.size()) * PlanningBudget.WORK_SCALE, 0);
             execution = CountExecution.deferred(model, budget);
-            if (proofs != null) {
-                exchange = proofs.connect(model, choiceConflicts);
+            if (exchange != null) {
                 if (acceptRootProof()) return true;
                 exchange.receive();
             }
@@ -307,23 +311,32 @@ final class IntegerCountSearch<K> implements AutoCloseable {
         this.compiler = destination;
         this.proofs = proofs;
         exchange = proofs.connect(model, choiceConflicts);
-        if (acceptRootProof()) return Handoff.TRANSFERRED;
-        exchange.publish();
-        if (reuseCountFacts()) return Handoff.TRANSFERRED;
-        retainReplays();
-        model.recoveryTemplates = destination.recoveryTemplates;
-        model.rowTemplates = destination.rowTemplates;
+        // This search has already passed the destination's own scope check.
+        // A third model may own the order clauses. Its comparison belongs
+        // to the adopted search, never to another attempt at taking it.
+        joining = !finishHandoff();
+        if (partitionComplete()) return Handoff.TRANSFERRED;
         if (!sameOrder) {
             // Recipe order diversifies actual branching and candidate search.
             // A complete supply match permits clauses, not removal of that arm.
-            exchange.receive();
             budget.note("integer_counts_share", "complete_scope; distinct_order; recipes=" + model.recipes.size());
             return Handoff.SHARED;
         }
-        exchange.receive();
         budget.note("integer_counts_transfer", "complete_scope; recipes=" + model.recipes.size() +
                 "; retained_work=" + service.work() + "; branches=" + branches);
         return Handoff.TRANSFERRED;
+    }
+
+    private boolean finishHandoff() {
+        if (!exchange.ready()) return false;
+        if (acceptRootProof()) return true;
+        exchange.publish();
+        if (reuseCountFacts()) return true;
+        retainReplays();
+        model.recoveryTemplates = compiler.recoveryTemplates;
+        model.rowTemplates = compiler.rowTemplates;
+        exchange.receive();
+        return true;
     }
 
     /** Pull original order clauses into an optional program view. No reverse inference is made. */
@@ -354,8 +367,12 @@ final class IntegerCountSearch<K> implements AutoCloseable {
              var cuts = budget.retained(materialConflicts);
              var retained = budget.retained(checkpoints);
              var costs = budget.trace(budget.traceContext() == null ? PlanningCostTrace.Origin.INTEGER_COUNTS : null, PlanningCostTrace.Stage.SEARCH)) {
-            if (tree == null) {
-                if (!prepare()) return false;
+            if (tree == null || joining) {
+                if (joining) {
+                    if (complete || stopped.get()) return true;
+                    if (!finishHandoff()) return false;
+                    joining = false;
+                } else if (!prepare()) return false;
                 if (complete || stopped.get()) return true;
                 if (!partitionComplete() && budget.yieldRequested()) return false;
             }
@@ -395,6 +412,7 @@ final class IntegerCountSearch<K> implements AutoCloseable {
             try {
                 // A visit can resume on another worker or after another full-model
                 // frontier. Exchange only new revisions while the workers are idle.
+                if (!exchange.ready()) return false;
                 if (acceptRootProof()) return finish(true);
                 exchange.receive();
                 exchange.publish();

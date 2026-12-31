@@ -16,6 +16,7 @@ public final class CountTransferTurnsTest {
 
     public static void main(String[] args) {
         for (var mode : Mode.values()) run(mode);
+        for (boolean reverse : List.of(false, true)) adopted(reverse);
         for (var resource : Resource.values()) {
             compare(resource, false);
             compare(resource, true);
@@ -76,6 +77,42 @@ public final class CountTransferTurnsTest {
         return new GraphRecipe<>("r" + i, "r" + i,
                 List.of(new GraphRecipe.Slot<>("p" + i, 1), new GraphRecipe.Slot<>("tool", 1)),
                 Map.of("T", 1L, "tool", 1L));
+    }
+
+    // A third frontier already owns the order clauses. Once the destination
+    // takes this scout it must finish that comparison on its own visits.
+    private static void adopted(boolean reverse) {
+        var rows = new ArrayList<GraphRecipe<String>>();
+        for (int i = 0; i < WIDTH; i++) rows.add(source(i));
+        var owner = new GraphCompiler<>(rows);
+        var origin = new GraphCompiler<>(rows);
+        if (reverse) Collections.reverse(rows);
+        var destination = new GraphCompiler<>(rows);
+        var b = new PlanningBudget(0, 100_000, 100_000, 0, 4L << 20, () -> false, System::nanoTime);
+        var model = RecipeCountModel.forProofs(owner, "T", 1, EMPTY, EMPTY, Set.of(), Set.of(), true, b);
+        try (var proofs = new OrderProofs<>(model, b);
+             var search = new IntegerCountSearch<>(origin, "T", 1, EMPTY, EMPTY, Set.of(), Set.of(),
+                     false, true, b, 0)) {
+            // Every recipe requires an unavailable p_i.
+            proofs.publish(model, List.of(new CountConflict(List.of())));
+            check(search.prepare() && search.admitted(), "no frontier");
+            b.charge(b.remainingWork());
+            b.compilationCharge(b.remainingCompilationWork());
+            long paid = b.threadTicks();
+            var result = new IntegerCountSearch.Handoff[1];
+            CountFrontierChecks.finish(b, 1, () -> {
+                result[0] = search.joinFullSearch(destination, "T", 1, EMPTY, EMPTY, Set.of(), Set.of(),
+                        false, true, b, 0, proofs);
+                return result[0] != IntegerCountSearch.Handoff.PENDING;
+            });
+            check(result[0] == (reverse ? IntegerCountSearch.Handoff.SHARED : IntegerCountSearch.Handoff.TRANSFERRED),
+                    "abandoned retained owner");
+            check(!search.infeasible() && proofs.model == model, "adopted an unfinished comparison");
+            int turns = CountFrontierChecks.finish(b, 1, search::step);
+            check(turns > WIDTH / 8 && search.infeasible() && !b.workRejected() && b.threadTicks() == paid,
+                    "did not resume the adopted exchange");
+        }
+        check(b.reservedBytes() == 0, "adoption leak");
     }
 
     private static Map<String, Long> goals(String a, String b) {

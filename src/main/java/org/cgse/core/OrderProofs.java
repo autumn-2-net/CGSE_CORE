@@ -14,7 +14,6 @@ final class OrderProofs<K> implements AutoCloseable, PlanningBudget.Reclaimable 
     private final CountConflictPool conflicts;
     private static final CountConflict ROOT = new CountConflict(List.of());
     private final Set<Map<K, Integer>> sourceCores = new LinkedHashSet<>();
-    private Map<String, Integer> ids;
     private long jumps, imported, propagated, memory;
     private boolean rootBlocked;
     private long prefixRevision = -1;
@@ -29,14 +28,14 @@ final class OrderProofs<K> implements AutoCloseable, PlanningBudget.Reclaimable 
     void adopt(RecipeCountModel<K> value) {
         if (model != null) return;
         model = value;
-        ids = positions(value);
     }
 
     void publish(RecipeCountModel<K> from, Collection<CountConflict> learned) {
         if (learned.isEmpty()) return;
-        if (!compatible(from)) return;
+        var columns = columns(from);
+        if (columns == Columns.FOREIGN) return;
         recordRoot(learned);
-        Collection<CountConflict> mapped = from == model ? learned : translate(learned, from, ids);
+        var mapped = columns == Columns.ALIGNED ? learned : translate(learned, from, model);
         imported += mapped.size();
         conflicts.add(mapped);
     }
@@ -54,17 +53,21 @@ final class OrderProofs<K> implements AutoCloseable, PlanningBudget.Reclaimable 
     boolean rootBlocked() { return rootBlocked; }
 
     List<CountConflict> forModel(RecipeCountModel<K> to) {
-        if ((!rootBlocked && conflicts.isEmpty()) || !compatible(to)) return List.of();
+        if (!rootBlocked && conflicts.isEmpty()) return List.of();
+        var columns = columns(to);
+        if (columns == Columns.FOREIGN) return List.of();
         if (rootBlocked) return List.of(ROOT);
-        if (to == model) return conflicts.snapshot();
-        return translate(conflicts.snapshot(), model, positions(to));
+        var rows = conflicts.snapshot();
+        return columns == Columns.ALIGNED ? rows : translate(rows, model, to);
     }
 
-    private Map<String, Integer> positions(RecipeCountModel<K> to) {
-        if (to.closure != null && to.recipes == to.closure.recipes()) return to.closure.bindings().columns;
-        Map<String, Integer> positions = new HashMap<>();
-        for (int i = 0; i < to.recipes.size(); i++) positions.put(to.recipes.get(i).id(), i);
-        return positions;
+    private enum Columns { FOREIGN, ALIGNED, PERMUTED }
+
+    private Columns columns(RecipeCountModel<K> other) {
+        if (model != null && model == other) return Columns.ALIGNED;
+        var match = new Match(other);
+        while (!match.step()) { /* A direct snapshot has no suspended owner. */ }
+        return match.result;
     }
 
     /** Two independent directions. A pause with no new publication is
@@ -73,13 +76,27 @@ final class OrderProofs<K> implements AutoCloseable, PlanningBudget.Reclaimable 
         private final RecipeCountModel<K> local;
         private final CountConflictPool pool;
         private final Delivery incoming = new Delivery(), outgoing = new Delivery();
+        private Match match;
+        private Columns columns;
 
         private Exchange(RecipeCountModel<K> local, CountConflictPool pool) {
             this.local = local;
             this.pool = pool;
+            if (local == model) columns = Columns.ALIGNED;
         }
 
-        boolean closesModel() { return rootBlocked && compatible(local); }
+        /** These two frozen models belong to this exchange only. Do not
+         * compare either domain until it has a fact to offer. */
+        boolean ready() {
+            if (columns != null || !rootBlocked && conflicts.isEmpty() && pool.isEmpty()) return true;
+            if (match == null) match = new Match(local);
+            if (!match.step()) return false;
+            columns = match.result;
+            match = null;
+            return true;
+        }
+
+        boolean closesModel() { return rootBlocked && ready() && columns != Columns.FOREIGN; }
 
         void receive() { incoming.transfer(conflicts, pool); }
         void publish() { outgoing.transfer(pool, conflicts); }
@@ -94,17 +111,23 @@ final class OrderProofs<K> implements AutoCloseable, PlanningBudget.Reclaimable 
                 boolean lost = evictions != destination.evictions();
                 if (!lost && seen == revision) return;
                 if (attempted == revision && attemptedEvictions == destination.evictions() && retry > budget.availableBytes()) return;
-                if (!compatible(local)) return;
+                if (!ready() || columns == Columns.FOREIGN) return;
                 var rows = source.since(lost ? 0 : seen);
                 // Record an unconditional proof before an optional remapping
                 // of other clauses can run out of work.
                 if (source == pool) recordRoot(rows);
-                if (local != model) {
-                    if (source == pool) rows = translate(rows, local, ids);
-                    else rows = translate(rows, model, positions(local));
+                if (columns == Columns.PERMUTED) {
+                    if (source == pool) rows = translate(rows, local, model);
+                    else rows = translate(rows, model, local);
                 }
                 if (source == pool) imported += rows.size();
-                retry = destination.admit(rows);
+                // A transfer only appends facts the sender already owns. If
+                // nothing else was due in the opposite direction, do not
+                // translate those same facts back on the very next visit.
+                var reverse = this == incoming ? outgoing : incoming;
+                boolean current = reverse.seen == destination.revision() && reverse.evictions == source.evictions();
+                retry = destination.transfer(rows);
+                if (current) reverse.seen = destination.revision();
                 attempted = revision;
                 attemptedEvictions = destination.evictions();
                 // No advance on a partial import. A later withdrawal by
@@ -122,18 +145,117 @@ final class OrderProofs<K> implements AutoCloseable, PlanningBudget.Reclaimable 
         return new Exchange(owner, pool);
     }
 
-    private boolean compatible(RecipeCountModel<K> other) {
-        // A smaller recipe catalog, a changed target or newly funded inventory
-        // invalidates general count clauses. In particular, bootstrap/preview
-        // requests never inherit their parent's proofs.
-        return model != null && (model == other || model.sourceCatalog != null && other.sourceCatalog != null &&
-                model.graphMode == other.graphMode && model.verificationExcluded.equals(other.verificationExcluded) &&
-                PlanningInventory.sameAmounts(model.stock, other.stock) && model.goals.equals(other.goals) &&
-                model.productionGoals.equals(other.productionGoals) && model.external.equals(other.external) &&
-                model.recipes.size() == other.recipes.size() && new HashSet<>(model.recipes).equals(new HashSet<>(other.recipes)));
+    /** A count conflict concerns the full balance and scheduling model.
+     * Failed automatic seed verification alone cannot generate a conflict.
+     * Moving a live search still requires CountSourceMatch's stronger check.
+     * Each complete closure already has exactly one column per recipe id. */
+    private final class Match {
+        private final RecipeCountModel<K> other;
+        private Iterator<String> excluded;
+        private Iterator<K> stock, supply;
+        private Iterator<Map.Entry<K, BigInteger>> goals, production;
+        private int column, slot;
+        private GraphRecipe<K> left, right;
+        private Iterator<Map.Entry<K, Long>> outputs;
+        private Columns result = Columns.ALIGNED;
+
+        Match(RecipeCountModel<K> other) { this.other = other; }
+
+        boolean step() {
+            if (result == Columns.FOREIGN) return true;
+            try {
+                do {
+                    if (excluded == null) {
+                        budget.cacheScan();
+                        if (!open()) return decline();
+                    } else if (excluded.hasNext()) {
+                        budget.cacheScan();
+                        if (!other.verificationExcluded.contains(excluded.next())) return decline();
+                    } else if (stock.hasNext()) {
+                        if (!PlanningInventory.matchesBatch(model.stock, other.stock, stock, budget)) return decline();
+                    } else if (goals.hasNext()) {
+                        if (!sameAmount(goals, other.goals)) return decline();
+                    } else if (production.hasNext()) {
+                        if (!sameAmount(production, other.productionGoals)) return decline();
+                    } else if (supply.hasNext()) {
+                        budget.cacheScan();
+                        if (!other.external.contains(supply.next())) return decline();
+                    } else if (left != null && slot < left.slots().size()) {
+                        budget.cacheScan();
+                        if (!left.slots().get(slot).equals(right.slots().get(slot))) return decline();
+                        slot++;
+                    } else if (outputs != null && outputs.hasNext()) {
+                        budget.cacheScan();
+                        var item = outputs.next();
+                        if (!item.getValue().equals(right.outputs().get(item.getKey()))) return decline();
+                    } else if (column < model.recipes.size()) {
+                        budget.cacheScan();
+                        if (!recipe()) return decline();
+                    } else {
+                        budget.checkpoint();
+                        return true;
+                    }
+                } while (!budget.yieldRequested());
+                return false;
+            } catch (RuntimeException failure) {
+                result = Columns.FOREIGN;
+                budget.failedLookup("order_conflicts", failure);
+                return true;
+            }
+        }
+
+        private boolean decline() {
+            result = Columns.FOREIGN;
+            return true;
+        }
+
+        private boolean open() {
+            if (model == null || other == null || model.sourceCatalog == null || other.sourceCatalog == null ||
+                    model.sourceScope == null || other.sourceScope == null ||
+                    model.graphMode != other.graphMode || !model.keys.get(0).equals(other.keys.get(0)) ||
+                    model.verificationExcluded.size() != other.verificationExcluded.size() ||
+                    model.stock.size() != other.stock.size() || model.external.size() != other.external.size() ||
+                    model.goals.size() != other.goals.size() || model.productionGoals.size() != other.productionGoals.size() ||
+                    model.recipes.size() != other.recipes.size()) return false;
+            excluded = model.verificationExcluded == other.verificationExcluded ? Collections.emptyIterator()
+                    : model.verificationExcluded.iterator();
+            stock = model.stock == other.stock ? Collections.emptyIterator() : model.stock.keySet().iterator();
+            goals = model.goals.entrySet().iterator();
+            production = model.productionGoals.entrySet().iterator();
+            supply = model.external == other.external ? Collections.emptyIterator() : model.external.iterator();
+            if (model.recipes == other.recipes) column = model.recipes.size();
+            return true;
+        }
+
+        private boolean sameAmount(Iterator<Map.Entry<K, BigInteger>> values, Map<K, BigInteger> destination) {
+            budget.cacheScan();
+            var item = values.next();
+            var amount = destination.get(item.getKey());
+            return amount != null && PlanningInventory.sameExact(item.getValue(), amount);
+        }
+
+        private boolean recipe() {
+            left = model.recipes.get(column);
+            right = other.recipes.get(column++);
+            if (!left.id().equals(right.id())) {
+                result = Columns.PERMUTED;
+                right = other.closure.bindings().get(left.id());
+                if (right == null) return false;
+            }
+            if (left == right) {
+                left = null;
+                return true;
+            }
+            if (!left.binding().equals(right.binding()) || left.slots().size() != right.slots().size() ||
+                    left.outputs().size() != right.outputs().size()) return false;
+            slot = 0;
+            outputs = left.outputs().entrySet().iterator();
+            return true;
+        }
     }
 
-    private List<CountConflict> translate(Collection<CountConflict> values, RecipeCountModel<K> from, Map<String, Integer> to) {
+    private List<CountConflict> translate(Collection<CountConflict> values, RecipeCountModel<K> from, RecipeCountModel<K> to) {
+        var positions = to.closure.bindings().columns;
         List<CountConflict> result = new ArrayList<>();
         for (var conflict : values) {
             List<ExactLinearProgram.Constraint> assumptions = new ArrayList<>();
@@ -141,7 +263,7 @@ final class OrderProofs<K> implements AutoCloseable, PlanningBudget.Reclaimable 
                 Map<Integer, BigInteger> terms = new LinkedHashMap<>();
                 for (var term : row.terms().entrySet()) {
                     budget.check();
-                    terms.put(to.get(from.recipes.get(term.getKey()).id()), term.getValue());
+                    terms.put(positions.get(from.recipes.get(term.getKey()).id()), term.getValue());
                 }
                 assumptions.add(new ExactLinearProgram.Constraint(terms, row.upper()));
             }

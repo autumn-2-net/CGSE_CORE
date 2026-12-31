@@ -5,6 +5,7 @@ package org.cgse.core;
 
 import java.math.BigInteger;
 import java.util.*;
+import java.util.concurrent.CancellationException;
 
 public final class CountConflictExchangeTest {
     private static void check(boolean ok, String why) {
@@ -77,8 +78,145 @@ public final class CountConflictExchangeTest {
         check(b.reservedBytes() == 0, "leaked handoff memory");
     }
 
+    private enum Scope { COPY, REVERSE, EXCLUDED, INVENTORY, GOAL, AMOUNT, FORCE, EXTERNAL,
+                         BINDING, SLOT, OUTPUT, TERMINAL, CANCEL }
+
+    private static GraphRecipe<String> recipe(int i, Scope change) {
+        String id = "r" + i;
+        var inputs = new ArrayList<GraphRecipe.Slot<String>>();
+        inputs.add(new GraphRecipe.Slot<>("ore", 1));
+        if (i == 63) {
+            for (int j = 0; j < 128; j++)
+                inputs.add(new GraphRecipe.Slot<>("ore", 1, change == Scope.SLOT && j == 127 ? 128 : j));
+        }
+        return new GraphRecipe<>(id, change == Scope.BINDING && i == 63 ? "other" : id,
+                inputs, Map.of("plate", change == Scope.OUTPUT && i == 63 ? 2L : 1L));
+    }
+
+    private static CountConflict twice(int i) {
+        return new CountConflict(List.of(CountConflict.bound(i, BigInteger.TWO, true)));
+    }
+
+    // Identical recipe ids and capped inventory views cannot certify the
+    // scope. All 64 original columns spend at least one of the single ore.
+    private static void scope(Scope change) {
+        var b = new PlanningBudget(0, 100_000, 100_000, 0, 16L << 20, () -> false, System::nanoTime);
+        var first = new ArrayList<GraphRecipe<String>>();
+        var second = new ArrayList<GraphRecipe<String>>();
+        var amounts = new LinkedHashMap<String, BigInteger>();
+        amounts.put("ore", BigInteger.ONE);
+        for (int i = 0; i < 64; i++) {
+            first.add(recipe(i, Scope.COPY));
+            second.add(recipe(i, change));
+            amounts.put("k" + i, BigInteger.ONE);
+        }
+        if (change == Scope.REVERSE) Collections.reverse(second);
+        var wide = BigInteger.ONE.shiftLeft(80);
+        amounts.put("last", wide);
+        var stock = PlanningInventory.exactSnapshot(amounts);
+        if (change == Scope.INVENTORY) amounts.put("last", wide.add(BigInteger.ONE));
+        var copy = PlanningInventory.exactSnapshot(amounts);
+        var goals = Map.of("k0", 1L);
+        var external = Set.of("supply");
+        var excluded = Set.of("disabled");
+        var owner = RecipeCountModel.forProofs(new GraphCompiler<>(first), "plate", 1, stock, goals,
+                external, excluded, true, b);
+        var other = new GraphCompiler<>(second);
+        try (var shared = new OrderProofs<>(owner, b); var pool = new CountConflictPool(b);
+             var local = change == Scope.TERMINAL
+                     ? RecipeCountModel.terminalProposal(other, "plate", 1, copy, goals, external, excluded, true, b)
+                     : RecipeCountModel.forProofs(other, "plate", change == Scope.AMOUNT ? 2 : 1, copy,
+                             change == Scope.GOAL ? Map.of("k0", 2L) : goals,
+                             change == Scope.EXTERNAL ? Set.of("other") : external,
+                             change == Scope.EXCLUDED ? Set.of("inactive") : excluded, change != Scope.FORCE, b)) {
+            var fact = twice(0);
+            shared.publish(owner, List.of(fact));
+            var exchange = shared.connect(local, pool);
+            boolean permuted = change == Scope.REVERSE;
+            if (!permuted) b.charge(b.remainingWork());
+            b.compilationCharge(b.remainingCompilationWork());
+            long start = b.threadTicks();
+            int turns = 0;
+            do {
+                long before = b.serviceTicks();
+                boolean done = CountFrontierChecks.visit(b, 1, exchange::ready);
+                check(b.serviceTicks() - before <= PlanningBudget.WORK_SCALE, "unsplit comparison " + change);
+                check(pool.isEmpty() && b.threadTicks() == start, "partial import or paid scope check");
+                if (done) break;
+                check(++turns < 512, "no matching progress");
+                if (change == Scope.CANCEL && turns == 20) {
+                    b.cancel();
+                    try { exchange.ready(); throw new AssertionError("ignored cancellation"); }
+                    catch (CancellationException expected) { check(pool.isEmpty(), "partial export"); }
+                    return;
+                }
+            } while (true);
+            exchange.receive();
+            if (change != Scope.COPY && !permuted) {
+                check(pool.isEmpty() && !b.workRejected(), "foreign fact admitted " + change);
+                long done = b.serviceTicks();
+                exchange.receive();
+                check(b.serviceTicks() == done, "rechecked a rejected frozen scope");
+                return;
+            }
+            check(turns > 64, "wide scope was not split");
+            var received = pool.snapshot();
+            if (permuted) {
+                check(received.equals(List.of(twice(63))) && b.threadTicks() > start, "free or wrong remapping");
+            } else {
+                check(received.size() == 1 && received.get(0) == fact && start == b.threadTicks() &&
+                        !b.workRejected(), "rebuilt an aligned fact");
+            }
+            long paid = b.threadTicks();
+            exchange.publish();
+            check(paid == b.threadTicks(), "immediate reverse translation");
+        } finally {
+            check(b.reservedBytes() == 0, "scope leak " + change);
+        }
+    }
+
+    private static void simultaneous() {
+        var b = new PlanningBudget(0, 100_000, () -> false);
+        try (var shared = new OrderProofs<>(model(b, "T"), b);
+             var local = model(b, "T"); var pool = new CountConflictPool(b)) {
+            var exchange = shared.connect(local, pool);
+            shared.publish(shared.model, List.of(twice(0)));
+            pool.add(List.of(twice(1)));
+            exchange.receive();
+            exchange.publish();
+            var both = List.of(twice(0), twice(1));
+            check(pool.snapshot().containsAll(both) && shared.forModel(local).containsAll(both),
+                    "skipped an independent pending publication");
+        }
+        check(b.reservedBytes() == 0, "bidirectional exchange leak");
+    }
+
+    private static void incremental() {
+        var b = new PlanningBudget(0, 100_000, () -> false);
+        try (var shared = new OrderProofs<>(model(b, "T"), b);
+             var local = model(b, "T"); var pool = new CountConflictPool(b)) {
+            var exchange = shared.connect(local, pool);
+            long previous = -1;
+            for (int i = 1; i <= 128; i++) {
+                shared.publish(shared.model, List.of(clause(i)));
+                long paid = b.threadTicks(), service = b.serviceTicks();
+                exchange.receive();
+                exchange.publish();
+                long delta = b.serviceTicks() - service;
+                check(paid == b.threadTicks() && delta > 0, "recharged a settled proof");
+                if (i > 2) check(previous == delta, "single append rescanned the pool");
+                previous = delta;
+            }
+            check(pool.snapshot().size() == 128, "incomplete differential");
+        }
+        check(b.reservedBytes() == 0, "incremental exchange leak");
+    }
+
     public static void main(String[] args) {
         exchange(false);
         exchange(true);
+        simultaneous();
+        incremental();
+        for (var change : Scope.values()) scope(change);
     }
 }

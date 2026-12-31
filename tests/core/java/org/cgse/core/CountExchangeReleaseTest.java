@@ -29,7 +29,7 @@ public final class CountExchangeReleaseTest {
         return RecipeCountModel.create(c, "plate", 1, STOCK, Map.of(), Set.of(), Set.of(), false, b);
     }
     public static void main(String[] args) {
-        for (String mode : args.length == 0 ? "control work cancel fault fatal".split(" ") : args)
+        for (String mode : args.length == 0 ? "aligned control work cancel fault fatal".split(" ") : args)
             sample(mode);
     }
 
@@ -38,23 +38,27 @@ public final class CountExchangeReleaseTest {
         trial(mode, at);
     }
     private static long trial(String mode, long at) {
-        var c = new GraphCompiler<>(List.of(new GraphRecipe<>("press", "press",
-                List.of(new GraphRecipe.Slot<>("ore", 1)), Map.of("plate", 1L))));
+        var press = new GraphRecipe<>("press", "press",
+                List.of(new GraphRecipe.Slot<>("ore", 1)), Map.of("plate", 1L));
+        var other = new GraphRecipe<>("other", "other", press.slots(), press.outputs());
+        var c = new GraphCompiler<>(List.of(press, other));
+        boolean aligned = mode.equals("aligned");
+        var receiver = aligned ? c : new GraphCompiler<>(List.of(other, press));
         var memory = new PlanningMemory(MEMORY);
         var stop = new Stop();
         var b = stop.budget = new PlanningBudget(0, WORK, WORK, 0, MEMORY, stop, System::nanoTime).memory(memory);
         try {
             var base = create(c, b);
             try (var proofs = new OrderProofs<>(base, b)) {
-                // 1 ore permits one plate, excluding x_press >= 2 and x_press >= 3.
+                // One ore excludes two batches of either recipe. Only
+                // the reversed receiver pays for a coordinate change.
                 var row = new ExactLinearProgram.Constraint(Map.of(0, BigInteger.ONE.negate()), BigInteger.TWO.negate());
-                var secondRow = new ExactLinearProgram.Constraint(Map.of(0, BigInteger.ONE.negate()),
-                        BigInteger.valueOf(-3));
+                var secondRow = new ExactLinearProgram.Constraint(Map.of(1, BigInteger.ONE.negate()), BigInteger.TWO.negate());
                 proofs.publish(base, List.of(new CountConflict(List.of(row)), new CountConflict(List.of(secondRow))));
                 if (!proofs.hasCountConflicts()) throw new AssertionError("missing scope");
                 if (at < 0) {
-                    try (var second = create(c, b)) {
-                        if (second == null) throw new AssertionError();
+                    try (var second = create(receiver, b)) {
+                        if (second == null || (second.recipes.get(0) == press) != aligned) throw new AssertionError();
                         return b.searchWork();
                     }
                 }
@@ -62,11 +66,11 @@ public final class CountExchangeReleaseTest {
                 // Registration is lazy. The first preparation visits compile
                 // the model and receive the translated facts before tree search.
                 stop.afterCompilation = at;
-                if (mode.equals("work")) b.charge(WORK - at);
+                if (aligned || mode.equals("work")) b.charge(WORK - at);
                 if (Set.of("cancel", "fault", "fatal").contains(mode)) stop.at = mode;
                 long held = b.reservedBytes(), shared = memory.used();
                 boolean accepted = false, registered = false;
-                try (var search = new IntegerCountSearch<>(c, "plate", 1, STOCK, Map.of(), Set.of(), Set.of(),
+                try (var search = new IntegerCountSearch<>(receiver, "plate", 1, STOCK, Map.of(), Set.of(), Set.of(),
                         false, false, b, 0, proofs)) {
                     registered = true;
                     try {
@@ -78,10 +82,14 @@ public final class CountExchangeReleaseTest {
                             throw new AssertionError("failed preparation did not restore ownership", failure);
                         throw failure;
                     }
-                    if (!mode.equals("control")) throw new AssertionError("expected stop");
-                    while (!search.step()) {}
-                    PlanVerifier.verify(search.result());
-                    accepted = search.result() != null && search.result().feasible() && !search.infeasible();
+                    if (aligned) {
+                        accepted = search.admitted() && b.searchWork() == WORK && !b.workRejected();
+                    } else {
+                        if (!mode.equals("control")) throw new AssertionError("expected stop");
+                        while (!search.step()) {}
+                        PlanVerifier.verify(search.result());
+                        accepted = search.result() != null && search.result().feasible() && !search.infeasible();
+                    }
                 } catch (PlanningBudget.Exhausted limit) {
                     if (!mode.equals("work") || limit.limit() != PlanningBudget.Limit.SEARCH_LIMIT ||
                             b.searchWork() <= WORK) throw limit;
