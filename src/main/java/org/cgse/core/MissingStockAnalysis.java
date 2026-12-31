@@ -34,6 +34,8 @@ final class MissingStockAnalysis<K> implements AutoCloseable {
     private final List<GraphRecipe<K>> recipes;
     private int[] waiting;
     private int indexing;
+    private Iterator<Map.Entry<K, Long>> inputs;
+    private Iterator<K> checking;
     private final Map<K, List<Integer>> consumers = new HashMap<>();
     private final Set<K> produced = new HashSet<>();
     private final Set<K> unbounded = new HashSet<>();
@@ -85,6 +87,24 @@ final class MissingStockAnalysis<K> implements AutoCloseable {
         if (complete) return true;
         if (closed) throw new IllegalStateException("Missing stock analysis is closed");
         if (building != null) return finish();
+        if (inputs != null) return readInputs();
+        if (checking != null) return checkRequirements(verifyTarget);
+        if (indexedWaking != null && wakeCursor < indexedWaking.length) {
+            // The shared adjacency is a superset of the private waiting
+            // list. Matching an edge that this request has already funded
+            // is cache traversal. Only a real notification propagates stock.
+            budget.cacheScan();
+            int id = indexedWaking[wakeCursor++];
+            if (waiting[id] > 0 && stock.getOrDefault(wakingKey, 0L) < recipes.get(id).inputs().get(wakingKey))
+                wake(id);
+            return false;
+        }
+        indexedWaking = null;
+        if (waking != null && waking.hasNext()) {
+            wake(waking.next());
+            return false;
+        }
+        waking = null;
         budget.operation(PlanningBudget.Operation.SCAN, 1);
         if (prefix != null) {
             if (!prefix.step()) return false;
@@ -104,33 +124,10 @@ final class MissingStockAnalysis<K> implements AutoCloseable {
                 waiting[id] = -1;
                 return false;
             }
-            int count = 0;
             reserve(64);
-            for (var input : recipe.inputs().entrySet()) {
-                budget.operation(PlanningBudget.Operation.SCAN, 1);
-                K key = input.getKey();
-                if (!available(key, input.getValue())) {
-                    if (sharedIndex == null) {
-                        reserve(80);
-                        consumers.computeIfAbsent(key, ignored -> new ArrayList<>()).add(id);
-                    }
-                    count++;
-                }
-            }
-            waiting[id] = count;
-            if (count == 0) ready.add(id);
-            return false;
+            inputs = recipe.inputs().entrySet().iterator();
+            return readInputs();
         }
-        if (indexedWaking != null && wakeCursor < indexedWaking.length) {
-            wake(indexedWaking[wakeCursor++]);
-            return false;
-        }
-        indexedWaking = null;
-        if (waking != null && waking.hasNext()) {
-            wake(waking.next());
-            return false;
-        }
-        waking = null;
         if (outputs != null && outputs.hasNext()) {
             K key = outputs.next();
             if (firing.executionOutputs().containsKey(key) && produced.add(key)) reserve(64);
@@ -158,12 +155,39 @@ final class MissingStockAnalysis<K> implements AutoCloseable {
         }
         if (compiler == null) return complete = true;
         blocked = force ? !produced.contains(target) && !external.contains(target) : !available(target, 1);
+        checking = required.iterator();
+        return checkRequirements(verifyTarget);
+    }
+
+    private boolean readInputs() {
+        int id = indexing - 1;
+        while (inputs.hasNext()) {
+            budget.operation(PlanningBudget.Operation.SCAN, 1);
+            var input = inputs.next();
+            K key = input.getKey();
+            if (!available(key, input.getValue())) {
+                if (sharedIndex == null) {
+                    reserve(80);
+                    consumers.computeIfAbsent(key, ignored -> new ArrayList<>()).add(id);
+                }
+                waiting[id]++;
+            }
+            if (!budget.continueTurn() && inputs.hasNext()) return false;
+        }
+        inputs = null;
+        if (waiting[id] == 0) ready.add(id);
+        return false;
+    }
+
+    private boolean checkRequirements(boolean verifyTarget) {
         // The closure is a relaxation. A single unreachable requirement
         // settles the negative, irrespective of the remaining seeds.
-        if (!blocked) for (K key : required) {
+        while (!blocked && checking.hasNext()) {
             budget.operation(PlanningBudget.Operation.SCAN, 1);
-            if (!available(key, 1)) { blocked = true; break; }
+            if (!available(checking.next(), 1)) blocked = true;
+            if (!blocked && !budget.continueTurn() && checking.hasNext()) return false;
         }
+        checking = null;
         if (!blocked && verifyTarget) {
             prefix = FirstProduction.begin(compiler, target, stock, external, excluded, budget);
             if (prefix != null) return false;
@@ -184,12 +208,8 @@ final class MissingStockAnalysis<K> implements AutoCloseable {
     }
 
     private void wake(int id) {
-        if (waiting[id] > 0) {
-            // The shared index includes already funded ports. The private
-            // index contains only deficient ports and needs no second test.
-            if (sharedIndex != null && stock.getOrDefault(wakingKey, 0L) >= recipes.get(id).inputs().get(wakingKey)) return;
-            if (--waiting[id] == 0) ready.add(id);
-        }
+        budget.operation(PlanningBudget.Operation.SCAN, 1);
+        if (--waiting[id] == 0) ready.add(id);
     }
 
     private K wakingKey;

@@ -17,6 +17,7 @@ public final class HistoricalWorkAccountingTest {
             startup(quantity, false);
             startup(quantity, true);
         }
+        indexedNotifications();
         System.out.println("Source choices and backward witnesses unchanged across paid work, 8 startup controls");
     }
 
@@ -72,6 +73,58 @@ public final class HistoricalWorkAccountingTest {
         }
         if (visits == 0 || b.reservedBytes() != 0) throw new AssertionError("Missing backward handoff or leaked workspace");
         return new Receipt(result, b.nodes() - foreign, visits);
+    }
+
+    // An already funded edge, a row blocked on another input and a
+    // disabled source all occur in static consumer lists but do not need
+    // a stock notification. The target really does need one.
+    private static void indexedNotifications() {
+        var rows = new ArrayList<GraphRecipe<String>>();
+        var disabled = new HashSet<String>();
+        var stock = new LinkedHashMap<String, Long>();
+        var seeds = new LinkedHashSet<String>();
+        var wide = new LinkedHashMap<String, Long>();
+        stock.put("A", 1L);
+        stock.put("S", 1L);
+        rows.add(recipe("source", Map.of("S", 1L), Map.of("A", 1L)));
+        for (int i = 0; i < 512; i++) {
+            String id = "one" + i;
+            rows.add(recipe(id, Map.of("A", 1L, "missing", 1L), Map.of("X", 1L)));
+            if ((i & 1) != 0) disabled.add(id);
+            stock.put(id, 1L);
+            seeds.add(id);
+            wide.put(id, 1L);
+        }
+        wide.put("A", 2L);
+        rows.add(recipe("end", wide, Map.of("goal", 1L)));
+        // No target shortcut. This case focuses on the closure.
+        stock.put("goal", 1L);
+        var compiler = new GraphCompiler<>(rows);
+        var cold = budget();
+        boolean used = false;
+        for (int pass = 0; pass < 3; pass++) {
+            var b = pass == 0 ? cold : new PlanningBudget(0, cold.searchWork(), 128L << 20,
+                    () -> false, System::nanoTime);
+            try (var search = new MissingStockAnalysis<>(compiler, "goal", stock, Set.of(), seeds, disabled, true, b)) {
+                boolean complete;
+                do {
+                    long start = b.serviceTicks();
+                    long paid = b.searchTicks();
+                    complete = CountFrontierChecks.visit(b, 1, search::step);
+                    // At most one extra adjacent edge. A prepared index may
+                    // atomically encode one port including a new material.
+                    if (b.searchTicks() - paid > PlanningBudget.WORK_SCALE + PlanningBudget.Operation.SCAN.ticks ||
+                            b.serviceTicks() - start > PlanningBudget.WORK_SCALE +
+                                    PlanningBudget.Operation.INTEGER.ticks + 2L * PlanningBudget.Operation.SCAN.ticks)
+                        throw new AssertionError("Uninterruptible opening scan");
+                } while (!complete);
+                if (search.blocked()) throw new AssertionError("Missed notification");
+            }
+            if (b.reservedBytes() != 0) throw new AssertionError("Retained startup state");
+            if (b.searchTicks() != cold.searchTicks()) throw new AssertionError("Paid for irrelevant consumers");
+            used |= b.cacheAccessWork() > cold.cacheAccessWork();
+        }
+        if (!used) throw new AssertionError("No indexed notification");
     }
 
     private static void startup(int quantity, boolean warm) {
