@@ -669,13 +669,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
                         stepStockSupply(slice);
                         if (reviewing(Producer.STOCK_SUPPLY)) turn.progress();
                     }
-                    case COUNTS -> {
-                        // Keep stock competition and the first payable quote
-                        // visible while a bound child prices the same graph.
-                        if (!firstPrice && !stockSupplyActive() && catalystPolicy.maxExtraCopies() == 0 &&
-                                !pricing && (!paying || receiptOwner == null)) turn.focus();
-                        return counts(slice);
-                    }
+                    case COUNTS -> { return counts(slice); }
                     case PROJECTION -> stepCountDemand();
                     case ALLOCATION -> { return stepAllocationTurn(); }
                     case STOCK_VIEW -> {

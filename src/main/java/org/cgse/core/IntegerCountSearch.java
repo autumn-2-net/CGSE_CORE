@@ -496,6 +496,12 @@ final class IntegerCountSearch<K> implements AutoCloseable {
                 } while (reachability != null && !turn.yielded());
                 return false;
             }
+            // Sharing the root bounds unlocks all pending views. Retire this
+            // preference once there are alternatives or a real partition.
+            // A whole search tree cannot inherit the privilege of that pass.
+            var root = frontier.single();
+            if (root != null && root.ownsPartition && root.current.isEmpty() && root.propagating != null)
+                turn.focus();
             return stepTree(slice);
         }
     }

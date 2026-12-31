@@ -1839,7 +1839,6 @@ final class IntegerCountBranch<K> implements AutoCloseable {
                 case FAILURE -> repairCounts();
                 case COVER, CLIQUES, ROUNDING_CUTS, GOMORY -> separate(kind);
                 case RECOVERY -> {
-                    turn.focus();
                     if (!recovery.step()) return;
                     var body = recovery.witness();
                     recovery.close();
