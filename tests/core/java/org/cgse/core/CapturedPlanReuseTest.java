@@ -54,6 +54,19 @@ public final class CapturedPlanReuseTest {
             check(!account.failureDetail().startsWith("PROVEN_INFEASIBLE"), "stale diagnosis " + mode + " " + account.failureDetail());
             check(account.reservedBytes() == 0 && !preview.feasible() && !preview.missingExact().isEmpty(), "retry ownership");
 
+            // Reusing a proposal is optional. Its removal must not skip
+            // validation of a fresh order or keep a replay cursor alive.
+            var disabled = budget().disableAlgorithms(Set.of("graph.replay"));
+            disabled.enableAlgorithmMetrics();
+            var fresh = new RequestPlanningWork<>(fixed, capture, "out", 1, now, Set.of(), null, false, false,
+                    "DEFAULT", CatalystPolicy.MINIMAL, false, false, disabled, () -> false, ignored -> {}).reuseCandidate(retry);
+            var direct = PlanRetention.solve(fresh, disabled);
+            check(direct.feasible() && !accepted(disabled) && !fresh.latest().originalInfeasible() &&
+                    !disabled.algorithmMetrics().algorithms().containsKey("graph.replay") && disabled.reservedBytes() == 0,
+                    "Replay consumed disabled service " + mode);
+            PlanVerifier.verify(direct);
+            PlanVerifier.verifyRuntimeInventory(direct);
+
             // A proposed retry can go stale before submission.
             var lost = budget();
             var stale = new RequestPlanningWork<>(fixed, capture, "out", 1, was, Set.of(), null, false, false,

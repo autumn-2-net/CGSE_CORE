@@ -174,8 +174,9 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         requireConfigurable();
         if (graphMode == GraphMode.ACYCLIC) return this;
         dropReplay();
-        reuseVerification = previous == null ? null : new PlanReuseVerification<>(previous, compiler, target, amount,
-                stock, external, requiredSeeds, preserve, forceCraft, budget, started, Set.of());
+        reuseVerification = previous == null || !budget.algorithmEnabled(PlanReuseVerification.ID) ? null :
+                new PlanReuseVerification<>(previous, compiler, target, amount, stock, external, requiredSeeds,
+                        preserve, forceCraft, budget, started, Set.of());
         return this;
     }
 
@@ -433,7 +434,9 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
     private boolean drive(PlanningScheduler.Slice slice, PlanningCostTrace.Scope costs) {
         startedWork = true;
         if (reuseVerification != null && domainPrepared && result == null && waitingFor() == null) {
-            if (replayRace == null && !reuseVerification.expanded()) return stepReuseVerification();
+            if (replayRace == null && !reuseVerification.expanded()) {
+                try (var scope = budget.algorithm(PlanReuseVerification.ID)) { return stepReuseVerification(); }
+            }
             var current = latest().plan();
             if (originalProofComplete() || current != null && current.feasible()) dropReplay();
             else {
@@ -1551,6 +1554,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         var reused = reuseVerification.result();
         dropReplay();
         if (reused == null) return false;
+        budget.attribute(reused, PlanReuseVerification.ID);
         result = approve(reused);
         budget.phase(PlanningBudget.Phase.COMPLETE);
         sourceStep = SourceStep.DELIVER;

@@ -414,7 +414,7 @@ public final class CapturedCatalog<K> {
 
         Work reuseCandidate(GraphPlan<K> previous, boolean allowRebind) {
             requireConfigurable();
-            reuseCandidate = previous;
+            reuseCandidate = budget.algorithmEnabled(PlanReuseVerification.ID) ? previous : null;
             this.allowRebind = allowRebind;
             return this;
         }
@@ -474,7 +474,7 @@ public final class CapturedCatalog<K> {
                 // Direct step users have the same guarantee as the scheduler:
                 // a cut in the optional verifier cannot erase a paid result.
                 boolean retained = inventoryProof || certification != null && PlanRetention.usable(publication.result().plan()) ||
-                        symbolic != null && (symbolic.savedPreview != null || symbolic.verified != null || symbolic.supportReceipt != null) ||
+                        symbolic != null && (symbolic.savedPreview != null || symbolic.delivery != null || symbolic.supportReceipt != null) ||
                         startupChoices != null && startupChoices.result() != null || refillCandidate != null ||
                         !preserve && reachable != null && reachable.result() != null;
                 if (!retained || PlanRetention.inFlight(waitingFor())) throw limit;
@@ -547,10 +547,10 @@ public final class CapturedCatalog<K> {
         // An already-selected binding can outlive the turn that proposed
         // it. Charge its fixed replay separately from the producer's search.
         private String serviceId() {
-            if (certification != null) return symbolic != null && symbolic.priceResume != null ?
+            if (certification != null) return symbolic != null && symbolic.pricing() ?
                     Symbolic.Source.PRICE.id : "capture.certify";
             if (startupVerification != null) return "capture.startup_check";
-            if (replay != null && !replay.expanded()) return "graph.replay";
+            if (replay != null && !replay.expanded()) return PlanReuseVerification.ID;
             if (cursor == Cursor.SYMBOLIC && symbolic != null) return symbolic.serviceId();
             return cursor.id;
         }
@@ -567,7 +567,7 @@ public final class CapturedCatalog<K> {
                 // optional invoice upgrade must not restart the search on
                 // the space just freed by closing that child. Explicit
                 // proof continuations have their own owner.
-                boolean resume = symbolic != null && symbolic.priceResume != null;
+                boolean resume = symbolic != null && symbolic.pricing();
                 boolean deliver = !resume && requestStop != null &&
                         certified(CapturedProof.Claim.ORIGINAL_INFEASIBLE) &&
                         PlanRetention.preview(publication.result().plan());
@@ -625,6 +625,7 @@ public final class CapturedCatalog<K> {
             if (!replay.step()) return false;
             var checked = replay.result();
             if (checked != null) {
+                budget.attribute(checked, PlanReuseVerification.ID);
                 coverage = new Coverage(++revision, replay.domains(), false);
                 // Prior bounds concern the other physical word.
                 publication = null;
@@ -640,72 +641,73 @@ public final class CapturedCatalog<K> {
 
         private boolean searchOne(PlanningScheduler.Slice slice) {
             if (cursor != Cursor.SOLVE) budget.phase(PlanningBudget.Phase.BUILD);
-            if (cursor == Cursor.SYMBOLIC) {
-                if (symbolic.supportChecks != null) symbolic.checkSupport();
-                else {
-                    var proposed = symbolic.step(slice);
-                    if (proposed != null) consider(proposed);
-                }
-                return result != null;
-            }
-            if (cursor == Cursor.INDEX) {
-                indexPotentialProducer();
-            } else if (cursor == Cursor.DISCOVER) {
-                expandOrDiscover();
-            } else if (cursor == Cursor.FREEZE) {
-                freeze();
-            } else if (cursor == Cursor.STATE_CAPACITY) {
-                if (fixedTools != null && statePlanning == null) {
-                    if (fixedTools.step()) {
-                        var view = fixedTools.result();
-                        if (view == null) nextStateTrial();
-                        else {
-                            budget.note("candidate_fixed_tools", "stocked; negative_proofs=false");
-                            statePlanning = new CapturedStatePlanning<>(view, target, amount, stock, external, requiredSeeds,
-                                    preserve, forceCraft, budget, catalystPolicy);
-                        }
-                    }
-                    return false;
-                }
-                if (statePlanning.step()) {
-                    var plan = statePlanning.result(); statePlanning.close(); statePlanning = null;
-                    if (plan != null) {
-                        rememberStockKeys = stateStock == null;
-                        closeStateStock();
-                        allocationView = true;
-                        finish(plan, GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL);
-                    } else nextStateTrial();
-                }
-            } else if (cursor == Cursor.STATE_SUPPORT) {
-                if (stateSupport.step()) {
-                    stateSourceIndices = sharedProducers ? stateSupport.retainedIndices() : null;
-                    boolean probe = stateHintTrial || stateSupport.unindexed();
-                    var selected = stateSupport.result(); stateSupport.close(); stateSupport = null;
-                    if (selected != null && sharedProducers) stateSupports.retain(target, requiredSeeds.keySet(), selected, budget);
-                    if (selected == null && probe && beginStateRecovery()) return false;
-                    beginStatePlanning(selected == null ? entries : selected);
-                }
-            } else if (cursor == Cursor.STATE_STOCK) {
-                if (stateStock.step()) {
-                    var projected = stateStock.result();
-                    if (projected == null) retryFullStock();
+            switch (cursor) {
+                case INDEX -> indexPotentialProducer();
+                case DISCOVER -> expandOrDiscover();
+                case FREEZE -> freeze();
+                case STATE_CAPACITY -> stepCapacity();
+                case STATE_SUPPORT -> stepStateSupport();
+                case STATE_STOCK -> stepStateStock();
+                case RECOVERY -> stepRecovery();
+                case SYMBOLIC -> {
+                    if (symbolic.supportChecks != null) symbolic.checkSupport();
                     else {
-                        budget.note("candidate_state_stock", "projected=" + projected.size() + "; inventory=" + stock.size() +
-                                "; negative_proofs=false");
-                        startStatePlanning(projected);
+                        var proposed = symbolic.step(slice);
+                        if (proposed != null) consider(proposed);
                     }
                 }
-            } else if (cursor == Cursor.RECOVERY) {
-                if (recoveryChoices != null) {
-                    if (recoveryChoices.step()) completeRecovery();
-                } else if (refillRecovery.step()) {
-                    var recovered = refillRecovery.result(); refillRecovery.close(); refillRecovery = null;
-                    finishRecovery(recovered);
+                case SOLVE -> {
+                    if (stepSolver(slice)) acceptSolve(solving.result());
                 }
-            } else {
-                if (stepSolver(slice)) acceptSolve(solving.result());
             }
             return result != null;
+        }
+
+        private void stepCapacity() {
+            if (fixedTools != null && statePlanning == null) {
+                if (fixedTools.step()) {
+                    var view = fixedTools.result();
+                    if (view == null) nextStateTrial();
+                    else {
+                        budget.note("candidate_fixed_tools", "stocked; negative_proofs=false");
+                        statePlanning = new CapturedStatePlanning<>(view, target, amount, stock, external, requiredSeeds,
+                                preserve, forceCraft, budget, catalystPolicy);
+                    }
+                }
+                return;
+            }
+            if (statePlanning.step()) {
+                var plan = statePlanning.result(); statePlanning.close(); statePlanning = null;
+                if (plan != null) {
+                    rememberStockKeys = stateStock == null;
+                    closeStateStock();
+                    allocationView = true;
+                    finish(plan, GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL);
+                } else nextStateTrial();
+            }
+        }
+
+        private void stepStateSupport() {
+            if (stateSupport.step()) {
+                stateSourceIndices = sharedProducers ? stateSupport.retainedIndices() : null;
+                boolean probe = stateHintTrial || stateSupport.unindexed();
+                var selected = stateSupport.result(); stateSupport.close(); stateSupport = null;
+                if (selected != null && sharedProducers) stateSupports.retain(target, requiredSeeds.keySet(), selected, budget);
+                if (selected == null && probe && beginStateRecovery()) return;
+                beginStatePlanning(selected == null ? entries : selected);
+            }
+        }
+
+        private void stepStateStock() {
+            if (stateStock.step()) {
+                var projected = stateStock.result();
+                if (projected == null) retryFullStock();
+                else {
+                    budget.note("candidate_state_stock", "projected=" + projected.size() + "; inventory=" + stock.size() +
+                            "; negative_proofs=false");
+                    startStatePlanning(projected);
+                }
+            }
         }
 
         // State restoration and force checks have finished. Publishing
@@ -730,10 +732,24 @@ public final class CapturedCatalog<K> {
             // startup check (if needed) also gates the pre-recovery word.
             refillCandidate = plan;
             if (!preserve) publishRecovery(plan);
-            refillRecovery = new CapturedRefillRecovery<>(CapturedCatalog.this, entries, plan, stock, external,
-                    requiredSeeds, forceCraft, catalystPolicy, budget);
-            if (!preserve) refillRecovery.publishTo(this::publishRecovery);
             cursor = Cursor.RECOVERY;
+        }
+
+        private void stepRecovery() {
+            if (recoveryChoices != null) {
+                if (recoveryChoices.step()) completeRecovery();
+                return;
+            }
+            if (refillRecovery == null) {
+                refillRecovery = new CapturedRefillRecovery<>(CapturedCatalog.this, entries, refillCandidate, stock,
+                        external, requiredSeeds, forceCraft, catalystPolicy, budget);
+                if (!preserve) refillRecovery.publishTo(this::publishRecovery);
+            }
+            if (!refillRecovery.step()) return;
+            var recovered = refillRecovery.result();
+            refillRecovery.close();
+            refillRecovery = null;
+            finishRecovery(recovered);
         }
 
         private void publishRecovery(GraphPlan<K> checked) {
@@ -1025,12 +1041,12 @@ public final class CapturedCatalog<K> {
          * the immutable domains into a disposable physical verification trial.
          */
         private final class Symbolic implements AutoCloseable {
-            private enum Stage { TERMINAL, EXCHANGE, STOCK, FLOW, STOCK_CHECK, RESTORE, CHECK_DOMAIN, VERIFY, STARTUP, RESUME_STOCK, RESUME_SUPPORT, DELIVER }
+            private enum Stage {
+                TERMINAL, EXCHANGE, STOCK, FLOW, STOCK_CHECK, RESTORE, CHECK_DOMAIN,
+                VERIFY, STARTUP, RESUME_STOCK, RESUME_SUPPORT
+            }
             private Stage stage;
-            private GraphPlan<K> verified;
-            private GraphPlan.Result verdict;
-            private Iterator<DomainState> recording;
-            private List<DomainCoverage> scopes;
+            private Delivery delivery;
             private int retained;
             private CapturedBindingTrial<K> trial;
             private CapturedTerminalMatching<K> terminal;
@@ -1052,6 +1068,7 @@ public final class CapturedCatalog<K> {
             private static final String OPENING = "capture.startup_probe";
 
             private String serviceId() {
+                if (delivery != null) return "capture.coverage";
                 if (merged != null) return "capture.archive";
                 if (supportChecks != null) return "capture.verify";
                 return switch (stage) {
@@ -1062,7 +1079,6 @@ public final class CapturedCatalog<K> {
                     case RESTORE, CHECK_DOMAIN -> "capture.restore";
                     case VERIFY -> "capture.verify";
                     case STARTUP -> OPENING;
-                    case DELIVER -> "capture.coverage";
                     default -> Cursor.SYMBOLIC.id;
                 };
             }
@@ -1343,6 +1359,10 @@ public final class CapturedCatalog<K> {
             }
 
             GraphPlan<K> step(PlanningScheduler.Slice slice) {
+                if (delivery != null) {
+                    if (delivery.step() == TaskState.FINISHED) deliver();
+                    return null;
+                }
                 if (merged != null) {
                     if (!merged.step()) return null;
                     var archive = merged.result();
@@ -1517,11 +1537,6 @@ public final class CapturedCatalog<K> {
                             if (!loans.isEmpty()) budget.note("candidate_refill", "checking one circulating input");
                             verify();
                         }
-                    }
-                    case DELIVER -> {
-                        if (recording.hasNext()) {
-                            recordOne(recording.next());
-                        } else deliver();
                     }
                 }
                 return null;
@@ -1918,8 +1933,9 @@ public final class CapturedCatalog<K> {
                 approved(plan, GraphPlan.Result.INCOMPLETE_MODEL);
             }
 
-            private Stage priceResume;
             private CapturedCertification<K> pendingPrice;
+
+            private boolean pricing() { return delivery != null && delivery.provisional; }
 
             private void resumeStock() {
                 if (terminal != null) startFlow();
@@ -1928,9 +1944,7 @@ public final class CapturedCatalog<K> {
             }
 
             private void resumePriced(GraphPlan<K> plan) {
-                stage = priceResume;
-                priceResume = null;
-                verified = null;
+                delivery = null;
                 retain(plan);
                 if (stage == Stage.RESUME_STOCK) {
                     resumeStock();
@@ -1954,51 +1968,75 @@ public final class CapturedCatalog<K> {
                 cursor = Cursor.SYMBOLIC;
                 // Do not let a potentially wide optional support take the work
                 // needed to prove the primary on the original closed catalogue.
-                priceResume = (stage == Stage.RESUME_SUPPORT ||
+                boolean provisional = (stage == Stage.RESUME_SUPPORT ||
                         stage == Stage.RESUME_STOCK && !supplying && savedPreview == null) &&
                         !limitedHandoff && !plan.feasible() && canProbeStartup() && captureComplete &&
                         budget.algorithmEnabled(Source.PRICE.id) &&
-                        (plan.missingExact().size() > 1 || !plan.missingExact().containsKey(target)) ? stage : null;
+                        (plan.missingExact().size() > 1 || !plan.missingExact().containsKey(target));
                 if ((stage == Stage.RESUME_STOCK || stage == Stage.RESUME_SUPPORT) &&
-                        !limitedHandoff && !plan.feasible() && priceResume == null) {
+                        !limitedHandoff && !plan.feasible() && !provisional) {
                     retain(plan);
                     return;
                 }
                 retained = 0;
-                verified = plan;
-                verdict = reason;
-                recording = active.values().iterator();
-                scopes = new ArrayList<>(active.size());
-                stage = Stage.DELIVER;
+                delivery = new Delivery(plan, reason, provisional);
                 budget.note("candidate_symbolic", "verified; mode=" + graphMode + "; result=" + reason +
                         "; missing_keys=" + plan.missingExact().size());
             }
 
-            private void recordOne(DomainState state) {
-                List<BigInteger> resolved;
-                if (exchanges != null) resolved = List.copyOf(state.additional);
-                else if (verified == savedPreview) resolved = List.of();
-                else resolved = trial == null ? List.copyOf(state.additional) : trial.selected(state.index);
-                if (!verified.feasible() && !savedBindings.isEmpty()) {
-                    var all = new LinkedHashSet<BigInteger>();
-                    for (var prior : savedBindings) all.addAll(prior.selected(state.index));
-                    all.addAll(resolved);
-                    resolved = List.copyOf(all);
+            // The producer stays parked on its actual cursor. Recording a
+            // completed word never rewinds the producer or resolves a slot.
+            private final class Delivery {
+                final GraphPlan<K> verified;
+                final GraphPlan.Result verdict;
+                final boolean provisional;
+                private final Iterator<DomainState> recording = active.values().iterator();
+                private List<DomainCoverage> rows = new ArrayList<>(active.size());
+                private Coverage completed;
+
+                Delivery(GraphPlan<K> verified, GraphPlan.Result verdict, boolean provisional) {
+                    this.verified = verified;
+                    this.verdict = verdict;
+                    this.provisional = provisional;
                 }
-                retained += resolved.size();
-                var domain = state.domain;
-                scopes.add(new DomainCoverage(entries.get(state.index).id(), domain.coveredPrefix(),
-                        domain.size(), resolved, domain.captureComplete()));
+
+                TaskState step() {
+                    if (!recording.hasNext()) return TaskState.FINISHED;
+                    recordOne(recording.next());
+                    return TaskState.YIELDED;
+                }
+
+                private void recordOne(DomainState state) {
+                    List<BigInteger> resolved;
+                    if (exchanges != null) resolved = List.copyOf(state.additional);
+                    else if (verified == savedPreview) resolved = List.of();
+                    else resolved = trial == null ? List.copyOf(state.additional) : trial.selected(state.index);
+                    if (!verified.feasible() && !savedBindings.isEmpty()) {
+                        var all = new LinkedHashSet<BigInteger>();
+                        for (var prior : savedBindings) all.addAll(prior.selected(state.index));
+                        all.addAll(resolved);
+                        resolved = List.copyOf(all);
+                    }
+                    retained += resolved.size();
+                    var domain = state.domain;
+                    rows.add(new DomainCoverage(entries.get(state.index).id(), domain.coveredPrefix(),
+                            domain.size(), resolved, domain.captureComplete()));
+                }
+
+                Coverage finish() {
+                    // A limit handoff owns the rest of these prepaid rows.
+                    if (completed != null) return completed;
+                    while (recording.hasNext()) recordOne(recording.next());
+                    completed = new Coverage(++revision, rows, false);
+                    rows = null;
+                    return completed;
+                }
             }
 
             void deliver() {
-                // Only the limit handoff can reach here with unfinished rows.
-                // Capacity was reserved before solving, with no new search.
-                while (recording.hasNext()) recordOne(recording.next());
-                coverage = new Coverage(++revision, scopes, false);
-                scopes = null;
-                certify(verified, verdict);
-                if (priceResume == Stage.RESUME_STOCK && certification != null) {
+                coverage = delivery.finish();
+                certify(delivery.verified, delivery.verdict);
+                if (pricing() && stage == Stage.RESUME_STOCK && certification != null) {
                     // A paid plan is provisional. Give its proof a fair turn
                     // beside attempts to recover a real stock-only delivery.
                     pendingPrice = certification;
@@ -2388,7 +2426,7 @@ public final class CapturedCatalog<K> {
             if (closed) throw new IllegalStateException("Closed captured planning work");
             budget.checkCancellation();
             limitedHandoff = true;
-            if (symbolic != null && symbolic.exchanges != null && symbolic.verified == null)
+            if (symbolic != null && symbolic.exchanges != null && symbolic.delivery == null)
                 symbolic.savedPreview = symbolic.savedPreview.withLimitedAlternatives();
             if (certification != null) {
                 publishPaid(certification);
@@ -2407,7 +2445,7 @@ public final class CapturedCatalog<K> {
                 symbolic.deliver();
                 return result;
             }
-            if (symbolic != null && symbolic.verified != null) {
+            if (symbolic != null && symbolic.delivery != null) {
                 symbolic.deliver();
                 return result;
             }
