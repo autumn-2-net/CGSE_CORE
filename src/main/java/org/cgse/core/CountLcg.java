@@ -217,6 +217,8 @@ final class CountLcg implements CountCursor.Learning {
     // Borrowed only by CountSupportedSearch; its consequences never leave that
     // candidate owner as proof rows, root bounds or learned clauses.
     private CountEqualitySupport equalitySupport;
+    private int supportRow = -1, supportTrail;
+    private long supportStart;
     private int[] domainMasks, domainFull;
     private Hole[][] holeReasons;
     private List<Hole> holeTrail;
@@ -383,6 +385,7 @@ final class CountLcg implements CountCursor.Learning {
         while (initialized < low.length) {
             charge();
             int i = initialized++;
+            if (domainMasks != null) initializeDomain(i);
             // Only nonnegative counts can use the root catalog dictionary.
             if (proofSource != null && rootLow[i].signum() < 0) proofSource = null;
             boundTrail.add(new ArrayList<>());
@@ -690,6 +693,10 @@ final class CountLcg implements CountCursor.Learning {
         // from charge() used to lose a dequeued row or half of an explanation.
         // A suspended search retains its queue, trail, activities and clauses.
         try {
+            if (supportRow >= 0) {
+                propagateSupport();
+                return false;
+            }
             if (checking != null) {
                 if (checking.current()) return checkAndBranch();
                 checking = null;
@@ -727,8 +734,13 @@ final class CountLcg implements CountCursor.Learning {
                     long before = work;
                     int beforeTrail = trail.size();
                     propagate(id);
-                    if (conflict == null && equalitySupport != null) propagateSupport(id);
-                    if (rowPool != null) rowPool.observed(id, trail.size() - beforeTrail + (conflict == null ? 0 : low.length), work - before, decisions);
+                    if (conflict == null && equalitySupport != null) {
+                        supportRow = id;
+                        supportStart = before;
+                        supportTrail = beforeTrail;
+                        if (!budget.yieldRequested()) propagateSupport();
+                    } else if (rowPool != null) rowPool.observed(id, trail.size() - beforeTrail +
+                            (conflict == null ? 0 : low.length), work - before, decisions);
                 }
                 return false;
             }
@@ -785,7 +797,7 @@ final class CountLcg implements CountCursor.Learning {
     }
 
     private boolean propagated() {
-        return queue.isEmpty() && conflict == null && pendingClause == null &&
+        return supportRow < 0 && queue.isEmpty() && conflict == null && pendingClause == null &&
                 (holePending == null || holePending.isEmpty());
     }
 
@@ -1314,10 +1326,12 @@ final class CountLcg implements CountCursor.Learning {
         return this;
     }
 
-    void expandEqualityDomains() {
+    boolean supporting() { return supportRow >= 0; }
+
+    boolean expandEqualityDomains() {
         if (domainMasks == null) throw new IllegalStateException("Expansion requires private equality domains");
         long mark = nestedMark();
-        try { equalitySupport.expandDomains(this::enqueue); }
+        try { return equalitySupport.expandDomains(this::enqueue); }
         finally {
             finishNested(mark);
         }
@@ -1326,7 +1340,7 @@ final class CountLcg implements CountCursor.Learning {
     static long domainBytes(int variables) { return 512L + 512L * variables; }
 
     boolean supportDomains() {
-        if (equalitySupport == null || indexingStarted || domainMasks != null)
+        if (equalitySupport == null || initialized != 0 || indexingStarted || domainMasks != null)
             throw new IllegalStateException("Domains require a fresh private support search");
         // Include retained ArrayList capacity after undo as well as the
         // per-value reason pointers; popping a trail does not shrink its array.
@@ -1338,25 +1352,36 @@ final class CountLcg implements CountCursor.Learning {
         holeReasons = new Hole[low.length][];
         holeTrail = new ArrayList<>();
         holePending = new BitSet(low.length);
-        for (int i = 0; i < low.length; i++) {
-            charge();
-            if (high[i] == null) continue;
-            BigInteger width = high[i].subtract(low[i]);
-            if (width.signum() < 0 || width.compareTo(BigInteger.valueOf(15)) > 0) continue;
-            domainFull[i] = domainMasks[i] = (1 << (width.intValue() + 1)) - 1;
-            holeReasons[i] = new Hole[16];
-        }
         return true;
     }
 
-    private void propagateSupport(int rowId) {
+    private void initializeDomain(int i) {
+        charge();
+        if (high[i] == null) return;
+        BigInteger width = high[i].subtract(low[i]);
+        if (width.signum() < 0 || width.compareTo(BigInteger.valueOf(15)) > 0) return;
+        domainFull[i] = domainMasks[i] = (1 << (width.intValue() + 1)) - 1;
+        holeReasons[i] = new Hole[16];
+    }
+
+    // Finish the dequeued row before any decision, trail change or domain
+    // expansion. A worker handoff does not revisit arithmetic or the queue.
+    private void propagateSupport() {
         long mark = nestedMark();
-        CountEqualitySupport.Result result;
-        try { result = equalitySupport.propagate(rowId, low, high, domainMasks); }
+        try {
+            if (!equalitySupport.propagate(supportRow, low, high, domainMasks)) return;
+        }
         finally {
             finishNested(mark);
         }
-        if (result == null) return;
+        var result = equalitySupport.result();
+        if (result != null) applySupport(result);
+        if (rowPool != null) rowPool.observed(supportRow, trail.size() - supportTrail +
+                (conflict == null ? 0 : low.length), work - supportStart, decisions);
+        supportRow = -1;
+    }
+
+    private void applySupport(CountEqualitySupport.Result result) {
         List<Literal> why;
         if (domainMasks != null) why = supportReason(result.variables());
         else {

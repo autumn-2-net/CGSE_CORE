@@ -23,6 +23,7 @@ final class CountSupportedSearch implements CountContinuation {
     private BigInteger[] counts;
     private long work;
     private boolean complete, expandPending;
+    private Runnable unpaired;
 
     private CountSupportedSearch(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower, BigInteger[] upper,
                                  PlanningBudget budget) {
@@ -30,16 +31,17 @@ final class CountSupportedSearch implements CountContinuation {
     }
 
     static CountSupportedSearch create(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower, BigInteger[] upper,
-                                       PlanningBudget budget, boolean domains, Runnable blocked) {
+                                       long terms, PlanningBudget budget, boolean domains,
+                                       Runnable blocked, Runnable unpaired) {
         // Its private discrete explanations do not have an exported proof
         // format. Proof tasks retain the existing independently checked arms.
         if (budget.proofJournal() != null) return null;
         var result = new CountSupportedSearch(rows, lower, upper, budget);
         long before = budget.threadTicks();
         try {
-            result.support = CountEqualitySupport.create(rows, lower, upper, budget, blocked);
+            result.support = CountEqualitySupport.create(rows, lower, upper, terms, budget, blocked);
             if (result.support == null) return null;
-            result.search = new CountLcg(rows, lower, upper, budget);
+            result.search = new CountLcg(rows, lower, upper, budget, terms);
             if (!result.search.indexed()) {
                 if (blocked != null && result.search.admissionMemoryLimited()) blocked.run();
                 result.close();
@@ -52,12 +54,12 @@ final class CountSupportedSearch implements CountContinuation {
                 return null;
             }
             result.expandPending = domains;
+            result.unpaired = unpaired;
             return result;
         } catch (RuntimeException | Error failure) {
             result.close();
             throw failure;
         } finally {
-            // Setup is charged before the portfolio selects its first turn.
             result.work = result.charges.add(budget, before);
         }
     }
@@ -67,9 +69,20 @@ final class CountSupportedSearch implements CountContinuation {
         budget.checkpoint();
         long before = budget.threadTicks();
         try {
-            if (expandPending && search.exploredBox()) {
+            if (!support.paired()) {
+                if (!support.prepare()) return false;
+                if (!support.paired()) {
+                    if (unpaired != null) unpaired.run();
+                    close();
+                    return true;
+                }
+                unpaired = null;
+                if (!budget.continueTurn()) return false;
+            }
+            if (expandPending && !search.supporting() && search.exploredBox()) {
+                if (!search.expandEqualityDomains()) return false;
                 expandPending = false;
-                search.expandEqualityDomains();
+                if (!budget.continueTurn()) return false;
             }
             if (!search.step()) return false;
             counts = search.counts();
@@ -89,6 +102,6 @@ final class CountSupportedSearch implements CountContinuation {
         complete = true;
         if (search != null) search.close();
         if (support != null) support.close();
-        search = null; support = null;
+        search = null; support = null; unpaired = null;
     }
 }

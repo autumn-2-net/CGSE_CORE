@@ -46,11 +46,11 @@ public final class CountEqualityPressureTest {
         long held = b.availableBytes() - CountEqualitySupport.workspaceBytes(N, rows.size(), terms);
         check(b.tryReserve(held), "Unable to create pressure");
         int[] refused = {0};
-        var denied = CountSupportedSearch.create(rows, lower, upper, b, false, () -> refused[0]++);
+        var denied = CountEqualityQueries.search(rows, lower, upper, b, false, () -> refused[0]++);
         check(denied == null && refused[0] == 1 && b.reservedBytes() == held, "Partial setup retained");
         // Real allocation can reclaim parked storage not counted as immediately available.
         var previous = b.parked(shortage -> { b.release(held); return true; });
-        try (var admitted = CountSupportedSearch.create(rows, lower, upper, b, true, () -> refused[0]++)) {
+        try (var admitted = CountEqualityQueries.search(rows, lower, upper, b, true, () -> refused[0]++)) {
             check(admitted != null && refused[0] == 1, "Reclaimable workspace not tried");
         } finally {
             b.parked(previous);
@@ -81,7 +81,7 @@ public final class CountEqualityPressureTest {
             b.proofJournal(new CountProof.Journal(1L << 20));
             // A proof-aware sibling may have room to resume too. Check
             // the private owner itself and the price of polling the group.
-            check(CountSupportedSearch.create(rows, lower, upper, b, true, null) == null,
+            check(CountEqualityQueries.search(rows, lower, upper, b, true, null) == null,
                     "Private support entered the proof journal");
             search.resumable();
             b.proofJournal(null);

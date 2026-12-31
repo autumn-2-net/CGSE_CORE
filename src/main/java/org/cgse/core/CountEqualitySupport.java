@@ -16,351 +16,500 @@ final class CountEqualitySupport implements AutoCloseable {
     /** Borrowed until the next call. All bounds describe the same input box. */
     record Result(int[] variables, BigInteger[] lower, BigInteger[] upper, boolean empty, int[] supports) {}
 
+    private static final class Box {
+        final BigInteger[] low, high;
+        final int[] masks;
+        boolean masked;
+        Result result;
+
+        Box(int size) {
+            low = new BigInteger[size];
+            high = new BigInteger[size];
+            masks = new int[size];
+        }
+    }
+
     private static final class Equation {
         final ExactLinearProgram.Constraint row;
         final int[] ids;
-        final BigInteger[] coefficients, previousLow, previousHigh;
-        final int[] previousMasks;
-        boolean previousMasked;
-        Result previousResult;
+        final BigInteger[] coefficients;
+        Box previous;
 
         Equation(ExactLinearProgram.Constraint row) {
             this.row = row;
             ids = row.terms().keySet().stream().mapToInt(Integer::intValue).toArray();
             coefficients = row.terms().values().toArray(BigInteger[]::new);
-            previousLow = new BigInteger[ids.length];
-            previousHigh = new BigInteger[ids.length];
-            previousMasks = new int[ids.length];
         }
     }
 
     private final PlanningBudget budget;
-    // One private propagator is visited sequentially, including worker
-    // handoffs. The existing 64 KiB scratch reservation covers these arrays.
-    // Only exact result arrays escape; no equation cache borrows this scratch.
-    private long[] prefix = new long[(MAX_TERMS + 1) * STRIDE];
-    private long[] suffix = new long[(MAX_TERMS + 1) * STRIDE];
-    private int[] width = new int[MAX_TERMS], coefficient = new int[MAX_TERMS];
-    private int[] allowed = new int[MAX_TERMS], shifts = new int[MAX_TERMS];
-    private int[] minimum = new int[MAX_TERMS], maximum = new int[MAX_TERMS], supports = new int[MAX_TERMS];
-    private boolean[] negative = new boolean[MAX_TERMS];
     private Equation[] equations;
     private BigInteger[] anchors;
+    private Pairing pairing;
+    private Propagation propagation;
     private long memory, calls, changes, failures, expandedCalls;
+    private int pairs, expanding;
     private boolean expanded;
-
-    private CountEqualitySupport(PlanningBudget budget, long memory) {
-        this.budget = budget;
-        this.memory = memory;
-    }
 
     static long workspaceBytes(int variables, int rows, long terms) {
         return 65536L + 512L * terms + 192L * rows + 128L * variables;
     }
 
     static CountEqualitySupport create(List<ExactLinearProgram.Constraint> rows, BigInteger[] low,
-                                       BigInteger[] high, PlanningBudget budget) {
-        return create(rows, low, high, budget, null);
-    }
-
-    static CountEqualitySupport create(List<ExactLinearProgram.Constraint> rows, BigInteger[] low,
-                                       BigInteger[] high, PlanningBudget budget, Runnable blocked) {
-        if (low.length > 512 || rows.size() > 2048 || low.length != high.length) return null;
-        long terms = 0;
-        for (var row : rows) terms += row.terms().size();
-        if (terms > 16384) return null;
-        // Pairing maps, cached boxes, exact arithmetic and the largest live
-        // prefix/suffix arrays (including temporary shifted words) are covered.
-        // Cached pre-update endpoints and supported hulls can each retain
-        // distinct 1024-bit integers after the LCG trail has backtracked.
+                                       BigInteger[] high, long terms, PlanningBudget budget, Runnable blocked) {
+        if (low.length > 512 || rows.size() > 2048 || low.length != high.length || terms > 16384) return null;
+        // The owning shape scan already counted every original term. The
+        // reservation includes pairing maps, retained boxes, exact endpoints
+        // and the single live prefix/suffix computation.
         long bytes = workspaceBytes(low.length, rows.size(), terms);
         if (!budget.tryReserve(bytes)) {
             if (blocked != null) blocked.run();
             return null;
         }
-        var result = new CountEqualitySupport(budget, bytes);
         try {
-            var known = new HashMap<Map<Integer, BigInteger>, Integer>();
-            for (int r = 0; r < rows.size(); r++) {
-                budget.check();
-                var row = rows.get(r);
-                Integer before = known.get(row.terms());
-                if (before == null || row.upper().compareTo(rows.get(before).upper()) < 0) known.put(row.terms(), r);
-            }
-            result.equations = new Equation[rows.size()];
-            result.anchors = low.clone();
-            int pairs = 0;
-            for (int r = 0; r < rows.size(); r++) {
-                budget.check();
-                var row = rows.get(r);
-                if (result.equations[r] != null || row.terms().size() < 2 || row.terms().size() > MAX_TERMS) continue;
-                var opposite = new HashMap<Integer, BigInteger>();
-                boolean small = row.upper().bitLength() <= 1024, weighted = false;
-                for (var term : row.terms().entrySet()) {
-                    budget.check();
-                    int i = term.getKey();
-                    if (i < 0 || i >= low.length || low[i] == null || high[i] == null) { small = false; break; }
-                    BigInteger width = high[i].subtract(low[i]);
-                    small &= width.signum() >= 0 && width.compareTo(BigInteger.valueOf(MAX_WIDTH)) <= 0 &&
-                            Math.max(low[i].bitLength(), high[i].bitLength()) <= 1024 && term.getValue().bitLength() <= 1024;
-                    weighted |= term.getValue().abs().compareTo(BigInteger.ONE) > 0;
-                    opposite.put(i, term.getValue().negate());
-                }
-                Integer reverse = known.get(opposite);
-                if (!small || !weighted || reverse == null || reverse == r || !row.upper().negate().equals(rows.get(reverse).upper())) continue;
-                var equation = new Equation(row);
-                result.equations[r] = result.equations[reverse] = equation;
-                pairs++;
-            }
-            if (pairs == 0) { result.close(); return null; }
-            budget.note("count_equality_support", "pairs=" + pairs + "; variables=" + low.length + "; private_candidate_scope");
-            return result;
+            return new CountEqualitySupport(rows, low, high, budget, bytes);
         } catch (RuntimeException | Error failure) {
-            result.close();
+            budget.release(bytes);
             throw failure;
         }
     }
 
-    Result propagate(int rowId, BigInteger[] low, BigInteger[] high) {
-        return propagate(rowId, low, high, null);
+    private CountEqualitySupport(List<ExactLinearProgram.Constraint> rows, BigInteger[] low,
+                                 BigInteger[] high, PlanningBudget budget, long bytes) {
+        this.budget = budget;
+        memory = bytes;
+        equations = new Equation[rows.size()];
+        anchors = low.clone();
+        pairing = new Pairing(rows, high);
     }
 
-    /** Strengthen the same private model after its initial search opportunity.
-     * Cached refusals must be reconsidered, including equations whose bounds
-     * did not change. This changes propagation, not the domain or proof scope. */
-    void expandDomains(IntConsumer wake) {
-        if (expanded) return;
-        expanded = true;
-        for (int r = 0; r < equations.length; r++) {
-            budget.check();
-            if (equations[r] != null) {
-                // Invalidate once at the transition rather than adding a
-                // phase comparison to every ordinary exact-box cache hit.
-                equations[r].previousLow[0] = null;
-                equations[r].previousResult = null;
-                wake.accept(r);
-            }
-        }
-        budget.note("count_equality_expansion", "bounded_sum_range=" + MAX_RANGE + "; max_terms=" + MAX_TERMS);
-    }
-
-    /** Optional masks use the original lower-bound offsets, not the current
-     * hull. Both holes and bounds are part of the exact cache key. The caller
-     * owns their scoped explanations and restores masks on backtracking. */
-    Result propagate(int rowId, BigInteger[] low, BigInteger[] high, int[] masks) {
-        // The parent may append certified rows later. Only the immutable,
-        // originally paired equations participate in this private analysis.
-        if (rowId >= equations.length || equations[rowId] == null) return null;
-        Equation equation = equations[rowId];
-        int n = equation.ids.length;
-        budget.cacheScan();
-        boolean same = equation.previousMasked == (masks != null);
-        for (int k = 0; same && k < n; k++) {
-            budget.cacheScan();
-            int i = equation.ids[k];
-            same &= low[i].equals(equation.previousLow[k]) && high[i].equals(equation.previousHigh[k]);
-            if (masks != null) same &= masks[i] == equation.previousMasks[k];
-        }
-        if (same) return equation.previousResult;
-        // Preserve the last complete entry if propagation stops. A refused
-        // write cannot discard the consequence just derived for this box.
-        Result result = compute(equation, low, high, masks);
-        if (!budget.tryCacheScan(1 + (masks == null ? 2 : 3) * n)) return result;
-        for (int k = 0; k < n; k++) {
-            equation.previousLow[k] = low[equation.ids[k]];
-            equation.previousHigh[k] = high[equation.ids[k]];
-            if (masks != null) equation.previousMasks[k] = masks[equation.ids[k]];
-        }
-        equation.previousMasked = masks != null;
-        equation.previousResult = result;
-        return result;
-    }
-
-    private Result compute(Equation equation, BigInteger[] low, BigInteger[] high, int[] masks) {
-        int n = equation.ids.length;
-        BigInteger target = equation.row.upper(), gcd = BigInteger.ZERO;
-        int free = 0;
-        for (int k = 0; k < n; k++) {
-            budget.check();
-            int i = equation.ids[k];
-            BigInteger a = equation.coefficients[k];
-            negative[k] = a.signum() < 0;
-            target = target.subtract(a.multiply(negative[k] ? high[i] : low[i]));
-            width[k] = high[i].subtract(low[i]).intValueExact();
-            if (masks != null) {
-                BigInteger offset = low[i].subtract(anchors[i]);
-                if (offset.signum() < 0 || offset.compareTo(BigInteger.valueOf(MAX_WIDTH)) > 0 ||
-                        width[k] < 0 || width[k] + offset.intValue() > MAX_WIDTH) return null;
-                shifts[k] = offset.intValue();
-                allowed[k] = (masks[i] >>> shifts[k]) & ((1 << (width[k] + 1)) - 1);
-                if (allowed[k] == 0) return empty(equation);
-            }
-            if (width[k] > 0 && a.signum() != 0) { gcd = gcd.gcd(a); free++; }
-        }
-        // Keep the initial short-residual path. The later masked phase admits
-        // up to twelve coordinates by their bounded sum range, never by
-        // enumerating the Cartesian product of their sixteen-value domains.
-        if (free < 2 || free > 4 && (!expanded || masks == null) || gcd.signum() == 0) return null;
-        calls++;
-        if (target.signum() < 0 || target.mod(gcd).signum() != 0) return empty(equation);
-        target = target.divide(gcd);
-        if (target.bitLength() > 30) return null;
-        int rhs = target.intValue(), range = 0;
-        for (int k = 0; k < n; k++) {
-            budget.check();
-            BigInteger value = width[k] == 0 ? BigInteger.ZERO : equation.coefficients[k].abs().divide(gcd);
-            if (value.compareTo(BigInteger.valueOf(MAX_RANGE)) > 0) return null;
-            coefficient[k] = value.intValue();
-            range += coefficient[k] * width[k];
-        }
-        if (rhs > range) return empty(equation);
-        if (range > MAX_RANGE) return null;
-        if (free > 4) expandedCalls++;
-        if (rhs > range / 2) {
-            rhs = range - rhs;
-            for (int k = 0; k < n; k++) negative[k] = !negative[k];
-        }
-        int words = (rhs >>> 6) + 1;
-        // Clear every active row, even when the preceding equation used a
-        // different arity/range or exited after finding an empty domain.
-        for (int k = 0; k <= n; k++) {
-            Arrays.fill(prefix, k * STRIDE, k * STRIDE + words, 0L);
-            Arrays.fill(suffix, k * STRIDE, k * STRIDE + words, 0L);
-        }
-        prefix[0] = 1;
-        suffix[n * STRIDE + (rhs >>> 6)] = 1L << (rhs & 63);
-        long lastMask = -1L >>> (63 - (rhs & 63));
-        long wordWork = 1L + (range >>> 6);
-        for (int k = 0; k < n; k++) {
-            spread(k, words, wordWork, masks != null, true);
-            prefix[(k + 1) * STRIDE + words - 1] &= lastMask;
-        }
-        if ((prefix[n * STRIDE + (rhs >>> 6)] & (1L << (rhs & 63))) == 0) return empty(equation);
-        for (int k = n - 1; k >= 0; k--) {
-            spread(k, words, wordWork, masks != null, false);
-        }
-        boolean changed = false;
-        for (int k = 0; k < n; k++) {
-            int min = width[k] + 1, max = -1, support = 0;
-            for (int v = 0; v <= width[k]; v++) {
-                budget.charge(wordWork);
-                if (masks != null && (allowed[k] & (1 << (negative[k] ? width[k] - v : v))) == 0) continue;
-                if (intersects(k * STRIDE, (k + 1) * STRIDE, words, coefficient[k] * v)) {
-                    int value = negative[k] ? width[k] - v : v;
-                    min = Math.min(min, value);
-                    max = Math.max(max, value);
-                    support |= 1 << value;
+    boolean prepare() {
+        if (pairing == null) return true;
+        do {
+            if (pairing.step()) {
+                pairing = null;
+                if (pairs > 0) {
+                    propagation = new Propagation();
+                    budget.note("count_equality_support", "pairs=" + pairs + "; variables=" + anchors.length +
+                            "; private_candidate_scope");
                 }
+                return true;
             }
-            if (max < 0) return empty(equation);
-            minimum[k] = min;
-            maximum[k] = max;
-            supports[k] = support;
-            changed |= min > 0 || max < width[k];
-            if (masks != null) changed |= support != allowed[k];
-        }
-        if (!changed) return null;
-        // Most propagations make no deletion. Allocate exact, cache-owned
-        // endpoints only after finding a change, preserving earlier results
-        // when another equation overwrites the reusable word workspace.
-        var resultLow = new BigInteger[n];
-        var resultHigh = new BigInteger[n];
-        int[] resultMasks = masks == null ? null : new int[n];
-        for (int k = 0; k < n; k++) {
-            resultLow[k] = low[equation.ids[k]].add(BigInteger.valueOf(minimum[k]));
-            resultHigh[k] = low[equation.ids[k]].add(BigInteger.valueOf(maximum[k]));
-            if (masks != null) {
-                int span = ((1 << (width[k] + 1)) - 1) << shifts[k];
-                resultMasks[k] = (masks[equation.ids[k]] & ~span) | (supports[k] << shifts[k]);
-            }
-        }
-        changes++;
-        return new Result(equation.ids, resultLow, resultHigh, false, resultMasks);
-    }
-
-
-    /** Minkowski sum with a finite value set. A contiguous interval uses a
-     * binary decomposition; sparse holes retain their literal shifted union. */
-    private void spread(int k, int words, long wordWork, boolean masked, boolean forward) {
-        int values = masked ? allowed[k] : (1 << (width[k] + 1)) - 1;
-        if (negative[k]) values = Integer.reverse(values) >>> (31 - width[k]);
-        int from = (forward ? k : k + 1) * STRIDE;
-        int to = (forward ? k + 1 : k) * STRIDE;
-        int first = Integer.numberOfTrailingZeros(values), size = Integer.bitCount(values);
-        if (size >= 4 && (values >>> first) == (1 << size) - 1) {
-            budget.charge(wordWork);
-            if (forward) left(from, to, words, coefficient[k] * first);
-            else right(from, to, words, coefficient[k] * first);
-            int remaining = size - 1;
-            for (int next = 1; remaining > 0; next <<= 1) {
-                int part = Math.min(next, remaining);
-                budget.charge(wordWork);
-                expand(to, words, coefficient[k] * part, forward);
-                remaining -= part;
-            }
-        } else {
-            for (int bits = values; bits != 0; bits &= bits - 1) {
-                budget.charge(wordWork);
-                int shift = coefficient[k] * Integer.numberOfTrailingZeros(bits);
-                if (forward) left(from, to, words, shift);
-                else right(from, to, words, shift);
-            }
-        }
-    }
-
-    /** OR one shifted copy in place. Traverse opposite to the shift so a
-     * newly inserted bit cannot be read again as an unbounded extra copy. */
-    private void expand(int at, int words, int shift, boolean forward) {
-        int whole = shift >>> 6, bits = shift & 63;
-        if (forward) {
-            for (int i = words - 1; i >= whole; i--) {
-                long value = prefix[at + i - whole] << bits;
-                if (bits != 0 && i > whole) value |= prefix[at + i - whole - 1] >>> (64 - bits);
-                prefix[at + i] |= value;
-            }
-        } else {
-            for (int i = 0; i + whole < words; i++) {
-                long value = suffix[at + i + whole] >>> bits;
-                if (bits != 0 && i + whole + 1 < words) value |= suffix[at + i + whole + 1] << (64 - bits);
-                suffix[at + i] |= value;
-            }
-        }
-    }
-
-    /** OR an unsigned left shift into a different prefix row, truncated to words. */
-    private void left(int from, int to, int words, int shift) {
-        int whole = shift >>> 6, bits = shift & 63;
-        for (int i = whole; i < words; i++) {
-            long value = prefix[from + i - whole] << bits;
-            if (bits != 0 && i > whole) value |= prefix[from + i - whole - 1] >>> (64 - bits);
-            prefix[to + i] |= value;
-        }
-    }
-
-    /** OR an unsigned right shift into a different suffix row. */
-    private void right(int from, int to, int words, int shift) {
-        int whole = shift >>> 6, bits = shift & 63;
-        for (int i = 0; i + whole < words; i++) {
-            long value = suffix[from + i + whole] >>> bits;
-            if (bits != 0 && i + whole + 1 < words) value |= suffix[from + i + whole + 1] << (64 - bits);
-            suffix[to + i] |= value;
-        }
-    }
-
-    /** Tests P & (S >>> shift) without constructing either temporary bitset. */
-    private boolean intersects(int before, int after, int words, int shift) {
-        int whole = shift >>> 6, bits = shift & 63;
-        for (int i = 0; i + whole < words; i++) {
-            long value = suffix[after + i + whole] >>> bits;
-            if (bits != 0 && i + whole + 1 < words) value |= suffix[after + i + whole + 1] << (64 - bits);
-            if ((prefix[before + i] & value) != 0) return true;
-        }
+        } while (budget.continueTurn());
         return false;
     }
 
-    private Result empty(Equation equation) {
-        failures++;
-        return new Result(equation.ids, null, null, true, null);
+    boolean paired() { return propagation != null; }
+
+    /** Index the strongest bound per direction before pairing any row.
+     * Rows wider than the supported equations can never be their opposite. */
+    private final class Pairing {
+        private final List<ExactLinearProgram.Constraint> rows;
+        private final BigInteger[] high;
+        private final Map<Map<Integer, BigInteger>, Integer> known = new HashMap<>();
+        private final Map<Integer, BigInteger> opposite = new HashMap<>();
+        private Iterator<Map.Entry<Integer, BigInteger>> terms;
+        private int indexed, candidate;
+        private boolean small, weighted;
+
+        Pairing(List<ExactLinearProgram.Constraint> rows, BigInteger[] high) {
+            this.rows = rows;
+            this.high = high;
+        }
+
+        boolean step() {
+            if (indexed < rows.size()) {
+                budget.check();
+                int id = indexed++;
+                var row = rows.get(id);
+                if (eligible(row)) {
+                    Integer before = known.get(row.terms());
+                    if (before == null || row.upper().compareTo(rows.get(before).upper()) < 0)
+                        known.put(row.terms(), id);
+                }
+                return false;
+            }
+            if (candidate == rows.size()) return true;
+            var row = rows.get(candidate);
+            budget.check();
+            if (terms == null) {
+                if (equations[candidate] != null || !eligible(row)) {
+                    candidate++;
+                    return candidate == rows.size();
+                }
+                small = row.upper().bitLength() <= 1024;
+                weighted = false;
+                terms = row.terms().entrySet().iterator();
+                opposite.clear();
+                return false;
+            }
+            var term = terms.next();
+            int i = term.getKey();
+            if (i < 0 || i >= anchors.length || anchors[i] == null || high[i] == null) small = false;
+            else {
+                var width = high[i].subtract(anchors[i]);
+                small &= width.signum() >= 0 && width.compareTo(BigInteger.valueOf(MAX_WIDTH)) <= 0 &&
+                        Math.max(anchors[i].bitLength(), high[i].bitLength()) <= 1024 && term.getValue().bitLength() <= 1024;
+                weighted |= term.getValue().abs().compareTo(BigInteger.ONE) > 0;
+                opposite.put(i, term.getValue().negate());
+                if (terms.hasNext()) return false;
+            }
+            if (small && weighted) {
+                Integer reverse = known.get(opposite);
+                if (reverse != null && reverse != candidate && row.upper().negate().equals(rows.get(reverse).upper())) {
+                    equations[candidate] = equations[reverse] = new Equation(row);
+                    pairs++;
+                }
+            }
+            terms = null;
+            candidate++;
+            return candidate == rows.size();
+        }
+
+        private boolean eligible(ExactLinearProgram.Constraint row) {
+            int size = row.terms().size();
+            return size >= 2 && size <= MAX_TERMS;
+        }
+    }
+
+    /** Wake both orientations after invalidating all cached short-mode
+     * refusals. No propagation may consume a partially expanded table. */
+    boolean expandDomains(IntConsumer wake) {
+        if (expanded) return true;
+        if (propagation.active()) throw new IllegalStateException("Expansion during support propagation");
+        do {
+            budget.check();
+            var equation = equations[expanding];
+            if (equation != null) {
+                equation.previous = null;
+                wake.accept(expanding);
+            }
+            if (++expanding == equations.length) {
+                expanded = true;
+                budget.note("count_equality_expansion", "bounded_sum_range=" + MAX_RANGE + "; max_terms=" + MAX_TERMS);
+                return true;
+            }
+        } while (budget.continueTurn());
+        return false;
+    }
+
+    /** Bounds and masks are owned by the current private LCG trail until
+     * this request returns true. Appended rows have no precomputed pairing. */
+    boolean propagate(int rowId, BigInteger[] low, BigInteger[] high, int[] masks) {
+        if (expanding != 0 && !expanded) throw new IllegalStateException("Incomplete domain expansion");
+        return propagation.step(rowId, low, high, masks);
+    }
+
+    Result result() { return propagation.result; }
+
+    /** One private worker advances the propagation, including after
+     * migration. Equation caches own only their input box and final result. */
+    private final class Propagation {
+        private enum Phase { LOOKUP, KEY, NORMALIZE, RANGE, CLEAR, PREFIX, SUFFIX, SUPPORT, RESULT, DONE }
+        private final long[] prefix = new long[(MAX_TERMS + 1) * STRIDE];
+        private final long[] suffix = new long[(MAX_TERMS + 1) * STRIDE];
+        private final int[] width = new int[MAX_TERMS], coefficient = new int[MAX_TERMS];
+        private final int[] allowed = new int[MAX_TERMS], shifts = new int[MAX_TERMS];
+        private final int[] minimum = new int[MAX_TERMS], maximum = new int[MAX_TERMS], supports = new int[MAX_TERMS];
+        private final boolean[] negative = new boolean[MAX_TERMS];
+        private Phase phase = Phase.DONE;
+        private final Box[] scratch = new Box[MAX_TERMS + 1];
+        private Box box;
+        private int row, n, k, free, rhs, range, words;
+        private BigInteger[] low, high;
+        private int[] masks;
+        private Equation equation;
+        private BigInteger target, gcd;
+        private boolean changed;
+        private Result result;
+
+        boolean active() { return phase != Phase.DONE; }
+
+        boolean step(int id, BigInteger[] low, BigInteger[] high, int[] masks) {
+            if (!active()) {
+                result = null;
+                if (id >= equations.length || equations[id] == null) return true;
+                equation = equations[id];
+                n = equation.ids.length;
+                row = id;
+                this.low = low;
+                this.high = high;
+                this.masks = masks;
+                phase = Phase.LOOKUP;
+            } else if (row != id || this.low != low || this.high != high || this.masks != masks)
+                throw new IllegalStateException("Pending propagation uses different inputs");
+            do {
+                switch (phase) {
+                    case LOOKUP -> {
+                        budget.cacheScan();
+                        var previous = equation.previous;
+                        if (previous == null || previous.masked != (masks != null)) begin();
+                        else { k = 0; phase = Phase.KEY; }
+                    }
+                    case KEY -> compare();
+                    case NORMALIZE -> normalize();
+                    case RANGE -> scale();
+                    case CLEAR -> clear();
+                    case PREFIX, SUFFIX -> spread();
+                    case SUPPORT -> checkValue();
+                    case RESULT -> endpoint();
+                    case DONE -> throw new IllegalStateException();
+                }
+            } while (active() && budget.continueTurn());
+            return !active();
+        }
+
+        private void compare() {
+            budget.cacheScan();
+            int i = equation.ids[k];
+            var before = equation.previous;
+            if (!low[i].equals(before.low[k]) || !high[i].equals(before.high[k]) ||
+                    masks != null && masks[i] != before.masks[k]) begin();
+            else if (++k == n) complete(before.result);
+        }
+
+        private void begin() {
+            if (scratch[n] == null) scratch[n] = new Box(n);
+            box = scratch[n];
+            box.masked = masks != null;
+            k = free = 0;
+            target = equation.row.upper();
+            gcd = BigInteger.ZERO;
+            phase = Phase.NORMALIZE;
+        }
+
+        private void normalize() {
+            budget.check();
+            int i = equation.ids[k];
+            var a = equation.coefficients[k];
+            box.low[k] = low[i];
+            box.high[k] = high[i];
+            negative[k] = a.signum() < 0;
+            target = target.subtract(a.multiply(negative[k] ? box.high[k] : box.low[k]));
+            width[k] = box.high[k].subtract(box.low[k]).intValueExact();
+            if (box.masked) {
+                box.masks[k] = masks[i];
+                var offset = box.low[k].subtract(anchors[i]);
+                if (offset.signum() < 0 || offset.compareTo(BigInteger.valueOf(MAX_WIDTH)) > 0 ||
+                        width[k] < 0 || width[k] + offset.intValue() > MAX_WIDTH) { complete(null); return; }
+                shifts[k] = offset.intValue();
+                allowed[k] = (box.masks[k] >>> shifts[k]) & ((1 << (width[k] + 1)) - 1);
+                if (allowed[k] == 0) { complete(empty()); return; }
+            } else allowed[k] = (1 << (width[k] + 1)) - 1;
+            if (width[k] > 0 && a.signum() != 0) { gcd = gcd.gcd(a); free++; }
+            if (++k < n) return;
+            if (free < 2 || free > 4 && (!expanded || !box.masked) || gcd.signum() == 0) {
+                finish(null);
+                return;
+            }
+            calls++;
+            if (target.signum() < 0 || target.mod(gcd).signum() != 0) { finish(empty()); return; }
+            target = target.divide(gcd);
+            if (target.bitLength() > 30) { finish(null); return; }
+            rhs = target.intValue();
+            range = k = 0;
+            phase = Phase.RANGE;
+        }
+
+        private void scale() {
+            budget.check();
+            var value = width[k] == 0 ? BigInteger.ZERO : equation.coefficients[k].abs().divide(gcd);
+            if (value.compareTo(BigInteger.valueOf(MAX_RANGE)) > 0) { finish(null); return; }
+            coefficient[k] = value.intValue();
+            range += coefficient[k] * width[k];
+            if (++k < n) return;
+            if (rhs > range) { finish(empty()); return; }
+            if (range > MAX_RANGE) { finish(null); return; }
+            if (free > 4) expandedCalls++;
+            if (rhs > range / 2) {
+                rhs = range - rhs;
+                for (int i = 0; i < n; i++) negative[i] = !negative[i];
+            }
+            words = (rhs >>> 6) + 1;
+            k = word = 0;
+            phase = Phase.CLEAR;
+        }
+
+        private int word, pending, whole, offset, from, to, values, remaining, part, value;
+        private long lastMask;
+
+        private void clear() {
+            int count = (budget.scanBatch(2 * (words - word)) + 1) / 2;
+            budget.operations(PlanningBudget.Operation.SCAN, 1, 2 * count);
+            int at = k * STRIDE + word;
+            Arrays.fill(prefix, at, at + count, 0L);
+            Arrays.fill(suffix, at, at + count, 0L);
+            word += count;
+            if (word < words) return;
+            word = 0;
+            if (++k <= n) return;
+            prefix[0] = 1;
+            suffix[n * STRIDE + words - 1] = 1L << (rhs & 63);
+            lastMask = -1L >>> (63 - (rhs & 63));
+            k = 0;
+            phase = Phase.PREFIX;
+            beginSpread();
+        }
+
+        // Contiguous domains use binary decomposition. Holes keep their
+        // literal shifted union. No Cartesian enumeration is introduced.
+        private void beginSpread() {
+            values = allowed[k];
+            if (negative[k]) values = Integer.reverse(values) >>> (31 - width[k]);
+            int first = Integer.numberOfTrailingZeros(values), size = Integer.bitCount(values);
+            remaining = 0;
+            if (size >= 4 && (values >>> first) == (1 << size) - 1) {
+                values = 1 << first;
+                remaining = size - 1;
+                part = 1;
+            }
+            to = (phase == Phase.PREFIX ? k + 1 : k) * STRIDE;
+            pending = 0;
+        }
+
+        private void shift(int amount) {
+            whole = amount >>> 6;
+            offset = amount & 63;
+            pending = Math.max(0, words - whole);
+        }
+
+        private void spread() {
+            boolean forward = phase == Phase.PREFIX;
+            if (pending == 0) {
+                if (values != 0) {
+                    from = (forward ? k : k + 1) * STRIDE;
+                    shift(coefficient[k] * Integer.numberOfTrailingZeros(values));
+                    values &= values - 1;
+                } else {
+                    int copies = Math.min(part, remaining);
+                    part <<= 1;
+                    remaining -= copies;
+                    from = to;
+                    shift(coefficient[k] * copies);
+                }
+            }
+            if (pending == 0) budget.operation(PlanningBudget.Operation.SCAN, 1);
+            else {
+                // Charge the word actually read. Traverse against the shift
+                // direction so an in-place expansion cannot reuse a new bit.
+                budget.check();
+                if (forward) {
+                    int i = --pending;
+                    long bits = prefix[from + i] << offset;
+                    if (offset != 0 && i > 0) bits |= prefix[from + i - 1] >>> (64 - offset);
+                    prefix[to + i + whole] |= bits;
+                } else {
+                    int i = words - whole - pending--;
+                    suffix[to + i] |= shifted(from, i);
+                }
+            }
+            if (pending != 0 || values != 0 || remaining != 0) return;
+            if (forward) {
+                prefix[to + words - 1] &= lastMask;
+                if (++k == n) {
+                    if ((prefix[n * STRIDE + words - 1] & (1L << (rhs & 63))) == 0) {
+                        finish(empty());
+                        return;
+                    }
+                    k--;
+                    phase = Phase.SUFFIX;
+                }
+            } else if (--k < 0) {
+                phase = Phase.SUPPORT;
+                k = 0;
+                changed = false;
+                beginValues();
+                return;
+            }
+            beginSpread();
+        }
+
+        private long shifted(int row, int i) {
+            long bits = suffix[row + i + whole] >>> offset;
+            if (offset != 0 && i + whole + 1 < words)
+                bits |= suffix[row + i + whole + 1] << (64 - offset);
+            return bits;
+        }
+
+        private void beginValues() {
+            minimum[k] = width[k] + 1;
+            maximum[k] = -1;
+            supports[k] = 0;
+            value = pending = 0;
+        }
+
+        /** P & (S >>> shift) can stop at the first supporting word. */
+        private void checkValue() {
+            int raw = negative[k] ? width[k] - value : value;
+            if (pending == 0 && (allowed[k] & (1 << raw)) != 0) shift(coefficient[k] * value);
+            if (pending == 0) budget.operation(PlanningBudget.Operation.SCAN, 1);
+            else {
+                budget.check();
+                int i = words - whole - pending--;
+                if ((prefix[k * STRIDE + i] & shifted((k + 1) * STRIDE, i)) != 0) {
+                    minimum[k] = Math.min(minimum[k], raw);
+                    maximum[k] = Math.max(maximum[k], raw);
+                    supports[k] |= 1 << raw;
+                    pending = 0;
+                } else if (pending != 0) return;
+            }
+            if (++value <= width[k]) return;
+            if (maximum[k] < 0) { finish(empty()); return; }
+            changed |= minimum[k] > 0 || maximum[k] < width[k] || box.masked && supports[k] != allowed[k];
+            if (++k < n) { beginValues(); return; }
+            if (!changed) { finish(null); return; }
+            result = new Result(equation.ids, new BigInteger[n], new BigInteger[n], false, box.masked ? new int[n] : null);
+            k = 0;
+            phase = Phase.RESULT;
+        }
+
+        private void endpoint() {
+            budget.check();
+            result.lower[k] = box.low[k].add(BigInteger.valueOf(minimum[k]));
+            result.upper[k] = box.low[k].add(BigInteger.valueOf(maximum[k]));
+            if (box.masked) {
+                int span = ((1 << (width[k] + 1)) - 1) << shifts[k];
+                result.supports[k] = (box.masks[k] & ~span) | (supports[k] << shifts[k]);
+            }
+            if (++k == n) {
+                changes++;
+                finish(result);
+            }
+        }
+
+        private Result empty() {
+            failures++;
+            return new Result(equation.ids, null, null, true, null);
+        }
+
+        // The paid calculation already owns its exact input box and any
+        // derived endpoints. Publication swaps references, never reruns or
+        // snapshots the deduction. A refused write preserves the old entry.
+        private void finish(Result answer) {
+            try {
+                if (budget.tryCacheScan(1)) {
+                    var spare = equation.previous;
+                    box.result = answer;
+                    equation.previous = box;
+                    if (spare != null) spare.result = null;
+                    scratch[n] = spare;
+                }
+            } catch (PlanningBudget.Exhausted failure) {
+                if (failure.limit() != PlanningBudget.Limit.TIMEOUT) throw failure;
+                budget.checkCancellation();
+            }
+            complete(answer);
+        }
+
+        private void complete(Result answer) {
+            phase = Phase.DONE;
+            result = answer;
+            equation = null;
+            box = null;
+            low = high = null;
+            masks = null;
+            target = gcd = null;
+        }
     }
 
     @Override public void close() {
@@ -369,9 +518,8 @@ final class CountEqualitySupport implements AutoCloseable {
                 "; expanded_calls=" + expandedCalls);
         equations = null;
         anchors = null;
-        prefix = suffix = null;
-        width = coefficient = allowed = shifts = minimum = maximum = supports = null;
-        negative = null;
+        pairing = null;
+        propagation = null;
         budget.release(memory);
         memory = 0;
     }

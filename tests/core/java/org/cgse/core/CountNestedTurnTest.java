@@ -33,7 +33,7 @@ public final class CountNestedTurnTest {
             try {
                 for (boolean domains : new boolean[]{false, true}) {
                     var budget = new PlanningBudget(0, 4_000_000, 64L << 20, () -> false, System::nanoTime);
-                    try (var s = CountSupportedSearch.create(rows, low, high, budget, domains, null)) {
+                    try (var s = CountEqualityQueries.search(rows, low, high, budget, domains, null)) {
                         check(s != null, "Support not admitted");
                         for (int visit = 0; visit < 32; visit++) {
                             long q = visit % 3 == 0 ? 4096 : visit % 3 == 1 ? 1 : 137;

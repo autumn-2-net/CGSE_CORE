@@ -37,7 +37,7 @@ public final class CountSupportedSearchTest {
     private static BigInteger[] solve(Model m, long quantum, ExecutorService worker, boolean domains) throws Exception {
         var budget = new PlanningBudget(0, 4_000_000, 64L << 20, () -> false, System::nanoTime);
         BigInteger[] result;
-        try (var search = CountSupportedSearch.create(m.rows, m.low, m.high, budget, domains, null)) {
+        try (var search = CountEqualityQueries.search(m.rows, m.low, m.high, budget, domains, null)) {
             check(search != null && search.matches(m.rows, m.low, m.high), "Scope missing");
             var other = m.high.clone(); other[0] = other[0].add(BigInteger.ONE);
             check(!search.matches(m.rows, m.low, other), "Changed stock reused");
@@ -84,13 +84,13 @@ public final class CountSupportedSearchTest {
     private static void limits(boolean domains) {
         Model m = model(144, 1);
         var budget = new PlanningBudget(0, 4_000_000, 1, () -> false, System::nanoTime);
-        check(CountSupportedSearch.create(m.rows, m.low, m.high, budget, domains, null) == null && budget.reservedBytes() == 0, "Memory refusal leaked");
+        check(CountEqualityQueries.search(m.rows, m.low, m.high, budget, domains, null) == null && budget.reservedBytes() == 0, "Memory refusal leaked");
         budget = new PlanningBudget(0, 4_000_000, 64L << 20, () -> false, System::nanoTime);
         var journal = new CountProof.Journal(1L << 20); budget.proofJournal(journal);
-        check(CountSupportedSearch.create(m.rows, m.low, m.high, budget, domains, null) == null && budget.reservedBytes() == 0, "Private support entered proof export");
+        check(CountEqualityQueries.search(m.rows, m.low, m.high, budget, domains, null) == null && budget.reservedBytes() == 0, "Private support entered proof export");
         var cancelled = new AtomicBoolean();
         budget = new PlanningBudget(0, 4_000_000, 64L << 20, cancelled::get, System::nanoTime);
-        try (var search = CountSupportedSearch.create(m.rows, m.low, m.high, budget, domains, null)) {
+        try (var search = CountEqualityQueries.search(m.rows, m.low, m.high, budget, domains, null)) {
             search.step(); cancelled.set(true);
             try { search.step(); throw new AssertionError("Ignored cancellation"); }
             catch (CancellationException expected) {}
@@ -115,7 +115,7 @@ public final class CountSupportedSearchTest {
         }
         var budget = new PlanningBudget(0, 4_000_000, 64L << 20, () -> false, System::nanoTime);
         var worker = Executors.newSingleThreadExecutor();
-        try (var search = CountSupportedSearch.create(rows, low, high, budget, domains, null)) {
+        try (var search = CountEqualityQueries.search(rows, low, high, budget, domains, null)) {
             // An unrelated peer consumes real request work. The support
             // search has to cross its former private ceiling without losing
             // the trail or counting service on a different worker twice.
@@ -146,7 +146,7 @@ public final class CountSupportedSearchTest {
         check(budget.reservedBytes() == 0, "Retained search leaked workspace");
         budget = new PlanningBudget(0, 20000, 64L << 20, () -> false, System::nanoTime);
         boolean exhausted = false;
-        try (var search = CountSupportedSearch.create(rows, low, high, budget, domains, null)) {
+        try (var search = CountEqualityQueries.search(rows, low, high, budget, domains, null)) {
             CountFrontierChecks.finish(budget, 137, search::step);
         } catch (PlanningBudget.Exhausted expected) { exhausted = true; }
         check(exhausted && budget.reservedBytes() == 0, "Request cutoff leaked or became an empty proof");

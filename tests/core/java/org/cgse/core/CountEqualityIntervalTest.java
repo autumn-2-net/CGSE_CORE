@@ -30,7 +30,7 @@ public final class CountEqualityIntervalTest {
             }
             var rows = pair(terms, rhs);
             var budget = new PlanningBudget(0, 2_000_000, 16L << 20, () -> false, System::nanoTime);
-            try (var support = CountEqualitySupport.create(rows, lo, hi, budget)) {
+            try (var support = CountEqualityQueries.create(rows, lo, hi, budget)) {
                 check(support != null, "Refused valid intervals");
                 for (int shape = 0; shape < 5; shape++) {
                     for (int i = 0; i < n; i++) masks[i] = switch (shape) {
@@ -55,7 +55,7 @@ public final class CountEqualityIntervalTest {
                                BigInteger[] low, BigInteger[] high, int[] masks, int orientation) {
         int[] expected = new int[low.length];
         enumerate(row, root, low, high, masks, new BigInteger[low.length], 0, expected);
-        var result = support.propagate(orientation, low, high, masks);
+        var result = CountEqualityQueries.propagate(support, orientation, low, high, masks);
         if (result == null) {
             BigInteger gcd = BigInteger.ZERO, range = BigInteger.ZERO;
             for (var coefficient : row.terms().values()) gcd = gcd.gcd(coefficient);

@@ -35,7 +35,7 @@ public final class CountEqualitySupportTest {
             if (seed % 11 == 0) rhs = rhs.add(BigInteger.ONE);
             var rows = pair(terms, rhs);
             var budget = budget(16L << 20);
-            try (var support = CountEqualitySupport.create(rows, low, high, budget)) {
+            try (var support = CountEqualityQueries.create(rows, low, high, budget)) {
                 check(support != null, "Missing exact pair");
                 audit(support, rows.get(0), low, high, 0);
                 // Opposite wakeups, a narrower descendant, and restored bounds
@@ -56,7 +56,7 @@ public final class CountEqualitySupportTest {
                               BigInteger[] low, BigInteger[] high, int rowId) {
         var minimum = new BigInteger[low.length]; var maximum = new BigInteger[low.length];
         enumerate(row, low, high, low.clone(), 0, minimum, maximum);
-        var result = support.propagate(rowId, low, high);
+        var result = CountEqualityQueries.propagate(support, rowId, low, high);
         int free = 0;
         for (int i = 0; i < low.length; i++) if (!low[i].equals(high[i])) free++;
         if (minimum[0] == null) {
@@ -100,33 +100,33 @@ public final class CountEqualitySupportTest {
         BigInteger[] low = {BigInteger.ZERO, BigInteger.ZERO}, high = {BigInteger.valueOf(7), BigInteger.valueOf(7)};
         var rows = pair(Map.of(0, BigInteger.valueOf(7), 1, BigInteger.valueOf(11)), BigInteger.valueOf(65));
         var budget = budget(1);
-        check(CountEqualitySupport.create(rows, low, high, budget) == null && budget.reservedBytes() == 0, "Memory refusal leaked");
+        check(CountEqualityQueries.create(rows, low, high, budget) == null && budget.reservedBytes() == 0, "Memory refusal leaked");
         budget = budget(16L << 20);
         var interval = List.of(rows.get(0), new ExactLinearProgram.Constraint(rows.get(1).terms(), rows.get(1).upper().add(BigInteger.ONE)));
-        check(CountEqualitySupport.create(interval, low, high, budget) == null, "Interval mistaken for equality");
+        check(CountEqualityQueries.create(interval, low, high, budget) == null, "Interval mistaken for equality");
         var wide = high.clone(); wide[0] = BigInteger.valueOf(8192);
-        check(CountEqualitySupport.create(rows, low, wide, budget) == null, "Expanded long domain");
+        check(CountEqualityQueries.create(rows, low, wide, budget) == null, "Expanded long domain");
         var unbounded = high.clone(); unbounded[1] = null;
-        check(CountEqualitySupport.create(rows, low, unbounded, budget) == null, "Expanded unbounded domain");
-        try (var support = CountEqualitySupport.create(rows, low, high, budget)) {
-            var before = support.propagate(0, low, high);
+        check(CountEqualityQueries.create(rows, low, unbounded, budget) == null, "Expanded unbounded domain");
+        try (var support = CountEqualityQueries.create(rows, low, high, budget)) {
+            var before = CountEqualityQueries.propagate(support, 0, low, high);
             check(before != null && !before.empty(), "Missing nonconvex boundary");
             long work = budget.threadTicks(), service = budget.serviceTicks(), prepared = budget.cachePreparationWork();
-            check(support.propagate(1, low, high) == before, "Lost paired exact-box reuse");
+            check(CountEqualityQueries.propagate(support, 1, low, high) == before, "Lost paired exact-box reuse");
             check(budget.threadTicks() == work && budget.serviceTicks() > service && budget.cacheAccessWork() > 0 &&
                     prepared > 0 && prepared == budget.cachePreparationWork(), "Exact-box lookup used order or save work");
             var child = low.clone(); child[0] = BigInteger.valueOf(4);
-            check(support.propagate(0, child, high).empty(), "Missed empty descendant");
+            check(CountEqualityQueries.propagate(support, 0, child, high).empty(), "Missed empty descendant");
             check(budget.threadTicks() > work, "New box propagation escaped order work");
-            check(!support.propagate(0, low, high).empty(), "Cached descendant poisoned parent");
-            check(support.propagate(100, low, high) == null, "Appended row used stale pairing");
+            check(!CountEqualityQueries.propagate(support, 0, low, high).empty(), "Cached descendant poisoned parent");
+            check(CountEqualityQueries.propagate(support, 100, low, high) == null, "Appended row used stale pairing");
         }
         check(budget.reservedBytes() == 0, "Boundary workspace leaked");
         budget = new PlanningBudget(0, 10000, 10000, 0, 16L << 20, () -> false, System::nanoTime);
-        try (var support = CountEqualitySupport.create(rows, low, high, budget)) {
-            var first = support.propagate(0, low, high);
+        try (var support = CountEqualityQueries.create(rows, low, high, budget)) {
+            var first = CountEqualityQueries.propagate(support, 0, low, high);
             long work = budget.threadTicks();
-            var second = support.propagate(1, low, high);
+            var second = CountEqualityQueries.propagate(support, 1, low, high);
             check(!first.empty() && !second.empty() && Arrays.equals(first.lower(), second.lower()) &&
                     Arrays.equals(first.upper(), second.upper()) && budget.threadTicks() > work &&
                     budget.cachePreparationWork() == 0, "Disabled write lost a supported hull or kept a result");
@@ -136,8 +136,8 @@ public final class CountEqualitySupportTest {
             var checks = new AtomicInteger();
             budget = new PlanningBudget(0, 1_000_000, 16L << 20, () -> checks.incrementAndGet() >= stop, System::nanoTime);
             boolean cancelled = false;
-            try (var support = CountEqualitySupport.create(rows, low, high, budget)) {
-                if (support != null) support.propagate(0, low, high);
+            try (var support = CountEqualityQueries.create(rows, low, high, budget)) {
+                if (support != null) CountEqualityQueries.propagate(support, 0, low, high);
             } catch (CancellationException expected) { cancelled = true; }
             check(cancelled && budget.reservedBytes() == 0, "Cancellation did not release support");
         }

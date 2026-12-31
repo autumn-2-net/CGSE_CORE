@@ -66,7 +66,7 @@ public final class CountEqualityAdmissionTest {
             try (var models = CountModelViews.create(rows, low, high, budget)) {
                 models.compileLight();
                 try (CountContinuation arm = messages ? CountMessageSearch.create(rows, low, high, budget)
-                        : CountSupportedSearch.create(rows, low, high, budget, true, null)) {
+                        : CountEqualityQueries.search(rows, low, high, budget, true, null)) {
                     check(arm != null, "Lost candidate engine");
                     CountFrontierChecks.finish(budget, 37, arm::step);
                     check(arm.counts() != null, "Lost equality witness");
@@ -76,7 +76,7 @@ public final class CountEqualityAdmissionTest {
                             domains.version() == 0 && models.conflictVersion() == 0, "Private domains escaped to facts");
                 }
                 budget.proofJournal(new CountProof.Journal(1L << 20));
-                check(CountSupportedSearch.create(rows, low, high, budget, true, null) == null &&
+                check(CountEqualityQueries.search(rows, low, high, budget, true, null) == null &&
                         CountMessageSearch.create(rows, low, high, budget) == null, "Unexplained domains in proof");
             }
             check(budget.reservedBytes() == 0, "Portfolio ownership leaked");

@@ -44,6 +44,7 @@ final class CountViewDiscovery {
     private boolean equalitySupportAttempted, equalityDomainsAttempted, equalityMessageAttempted;
     private record WaitingEquality(CountModelViews.View view, Engine engine, long bytes) {}
     private List<WaitingEquality> waiting;
+    private final EnumMap<Engine, Set<CountModelViews.View>> unpaired = new EnumMap<>(Engine.class);
     private record PartitionCheck(long version, int fixed, long pendingBytes) {}
     private final Map<CountModelViews.View, PartitionCheck> partitionViews = new IdentityHashMap<>();
     private boolean integerJumpAttempted;
@@ -303,10 +304,18 @@ final class CountViewDiscovery {
     }
 
     private boolean launchSupport(CountModelViews.View view, boolean discrete, Runnable blocked) {
-        var domains = models.domains(view);
-        var search = CountSupportedSearch.create(view.rows(), domains.lower(), domains.upper(), budget, discrete, blocked);
-        if (search == null) return false;
         Engine engine = discrete ? Engine.EQUALITY_DOMAINS : Engine.EQUALITY_SUPPORT;
+        if (unpaired.containsKey(engine) && unpaired.get(engine).contains(view)) return false;
+        var domains = models.domains(view);
+        // The shape test is necessary, not sufficient. Pair on this
+        // engine's turns and resume discovery of later views if it fails.
+        var search = CountSupportedSearch.create(view.rows(), domains.lower(), domains.upper(),
+                view.shape().terms(), budget, discrete, blocked, () -> {
+                    unpaired.computeIfAbsent(engine, k -> Collections.newSetFromMap(new IdentityHashMap<>())).add(view);
+                    if (discrete) equalityDomainsAttempted = false;
+                    else equalitySupportAttempted = false;
+                });
+        if (search == null) return false;
         registry.register(view, engine).attach(search);
         return true;
     }
@@ -370,6 +379,7 @@ final class CountViewDiscovery {
 
     void clear() {
         partitionViews.clear();
+        unpaired.clear();
         waiting = null;
         packingViews = null;
         compiling = null;

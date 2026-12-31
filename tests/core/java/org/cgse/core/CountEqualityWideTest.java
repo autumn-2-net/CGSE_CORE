@@ -35,8 +35,8 @@ public final class CountEqualityWideTest {
             if (seed % 13 == 0) rhs = rhs.add(BigInteger.ONE);
             var rows = CountEqualitySupportTest.pair(terms, rhs);
             var budget = budget();
-            try (var support = CountEqualitySupport.create(rows, lo, hi, budget)) {
-                support.expandDomains(r -> {});
+            try (var support = CountEqualityQueries.create(rows, lo, hi, budget)) {
+                CountEqualityQueries.expand(support, r -> {});
                 audit(support, rows.get(0), lo, lo, hi, masks, 0);
                 audit(support, rows.get(0), lo, lo, hi, masks, 1);
                 var child = lo.clone(); child[0] = hi[0];
@@ -61,18 +61,18 @@ public final class CountEqualityWideTest {
         for (int i = 0; i < n; i++) terms.put(i, i == 0 ? BigInteger.ONE : BigInteger.TWO);
         var rows = CountEqualitySupportTest.pair(terms, BigInteger.valueOf(15));
         var budget = budget();
-        try (var support = CountEqualitySupport.create(rows, lo, hi, budget)) {
-            check(support.propagate(0, lo, hi, masks) == null, "Initial search was replaced");
+        try (var support = CountEqualityQueries.create(rows, lo, hi, budget)) {
+            check(CountEqualityQueries.propagate(support, 0, lo, hi, masks) == null, "Initial search was replaced");
             var wakeups = new ArrayList<Integer>();
-            support.expandDomains(wakeups::add);
+            CountEqualityQueries.expand(support, wakeups::add);
             check(wakeups.equals(List.of(0, 1)), "Unchanged paired rows were not woken");
-            var result = support.propagate(0, lo, hi, masks);
+            var result = CountEqualityQueries.propagate(support, 0, lo, hi, masks);
             check(result != null && !result.empty(), "Cached initial refusal hid expanded supports");
             for (int k = 0; k < n; k++) if (result.variables()[k] == 0)
                 check(result.supports()[k] == 0xaaaa, "Even x has no support in an odd total");
-            check(support.propagate(1, lo, hi, masks) == result, "Lost expanded exact-cache reuse");
-            support.expandDomains(r -> { throw new AssertionError("Repeated expansion renewed work"); });
-            check(support.propagate(0, lo, hi) == null, "Hull-only admission changed");
+            check(CountEqualityQueries.propagate(support, 1, lo, hi, masks) == result, "Lost expanded exact-cache reuse");
+            CountEqualityQueries.expand(support, r -> { throw new AssertionError("Repeated expansion renewed work"); });
+            check(CountEqualityQueries.propagate(support, 0, lo, hi) == null, "Hull-only admission changed");
             audit(support, rows.get(0), lo, lo, hi, masks, 0);
         }
         check(budget.reservedBytes() == 0, "Expansion/cache leaked");
@@ -86,9 +86,9 @@ public final class CountEqualityWideTest {
             var rows = CountEqualitySupportTest.pair(Map.of(0, BigInteger.valueOf(weight), 1, BigInteger.valueOf(1022),
                     2, BigInteger.ONE, 3, BigInteger.ONE, 4, BigInteger.ONE), BigInteger.ONE);
             var budget = budget();
-            try (var support = CountEqualitySupport.create(rows, lo, hi, budget)) {
-                support.expandDomains(r -> {});
-                var result = support.propagate(0, lo, hi, masks);
+            try (var support = CountEqualityQueries.create(rows, lo, hi, budget)) {
+                CountEqualityQueries.expand(support, r -> {});
+                var result = CountEqualityQueries.propagate(support, 0, lo, hi, masks);
                 if (weight == 1023) audit(support, rows.get(0), lo, lo, hi, masks, 0);
                 else check(result == null, "Oversized range was expanded");
             }
@@ -100,7 +100,7 @@ public final class CountEqualityWideTest {
                               BigInteger[] lo, BigInteger[] hi, int[] masks, int rowId) {
         int[] expected = new int[lo.length];
         enumerate(row, anchors, lo, hi, masks, lo.clone(), 0, expected);
-        var result = support.propagate(rowId, lo, hi, masks);
+        var result = CountEqualityQueries.propagate(support, rowId, lo, hi, masks);
         boxes++;
         if (expected[0] == 0) {
             check(result != null && result.empty(), "Missed empty original domain");

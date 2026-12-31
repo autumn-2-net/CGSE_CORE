@@ -43,8 +43,8 @@ public final class CountEqualityWordTest {
             var rows = new ArrayList<>(first);
             rows.addAll(CountEqualitySupportTest.pair(secondTerms, secondRhs));
             var budget = budget();
-            try (var support = CountEqualitySupport.create(rows, anchors, high, budget)) {
-                support.expandDomains(r -> {});
+            try (var support = CountEqualityQueries.create(rows, anchors, high, budget)) {
+                CountEqualityQueries.expand(support, r -> {});
                 var saved = audit(support, first.get(0), 0, anchors, anchors, high, masks);
                 var savedLow = saved == null || saved.empty() ? null : saved.lower().clone();
                 var savedHigh = saved == null || saved.empty() ? null : saved.upper().clone();
@@ -54,7 +54,7 @@ public final class CountEqualityWordTest {
                     check(Arrays.equals(savedLow, saved.lower()) && Arrays.equals(savedHigh, saved.upper()) &&
                             Arrays.equals(savedMasks, saved.supports()), "Scratch escaped into an earlier result");
                 }
-                check(support.propagate(1, anchors, high, masks) == saved, "Opposite cache lost its owned result");
+                check(CountEqualityQueries.propagate(support, 1, anchors, high, masks) == saved, "Opposite cache lost its owned result");
                 var child = anchors.clone(); child[0] = high[0];
                 audit(support, first.get(0), 0, anchors, child, high, masks);
                 var holes = masks.clone();
@@ -84,7 +84,7 @@ public final class CountEqualityWordTest {
             for (int rhs : new int[] {0, 1, weight, weight + 1, weight + 2, total - 1, total}) {
                 var rows = CountEqualitySupportTest.pair(terms, BigInteger.valueOf(rhs));
                 var budget = budget();
-                try (var support = CountEqualitySupport.create(rows, lo, hi, budget)) {
+                try (var support = CountEqualityQueries.create(rows, lo, hi, budget)) {
                     audit(support, rows.get(0), 0, lo, lo, hi, masks);
                     audit(support, rows.get(0), 1, lo, lo, hi, null);
                     audit(support, rows.get(0), 0, lo, lo, hi, new int[] {1, 3, 3});
@@ -100,7 +100,7 @@ public final class CountEqualityWordTest {
         int[] ids = row.terms().keySet().stream().mapToInt(Integer::intValue).toArray();
         int[] expected = new int[low.length];
         enumerate(row, ids, 0, low.clone(), anchors, low, high, masks, expected);
-        var result = support.propagate(rowId, low, high, masks);
+        var result = CountEqualityQueries.propagate(support, rowId, low, high, masks);
         boxes++;
         if (expected[ids[0]] == 0) {
             check(result != null && result.empty(), "Original empty tuple set not detected");

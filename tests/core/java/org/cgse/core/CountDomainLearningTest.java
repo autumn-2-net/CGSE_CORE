@@ -58,12 +58,12 @@ public final class CountDomainLearningTest {
                                     BigInteger[] lo, BigInteger[] hi, boolean expanded,
                                     List<BigInteger[]> witnesses, int priority, String detail) {
         var budget = new PlanningBudget(0, 4_000_000, 32L << 20, () -> false, System::nanoTime);
-        try (var support = CountEqualitySupport.create(rows, lo, hi, budget);
+        try (var support = CountEqualityQueries.create(rows, lo, hi, budget);
              var search = new CountLcg(rows, lo, hi, budget)) {
             check(support != null, "No equality support");
             search.supportEqualities(support);
             check(search.supportDomains(), "No equality domains");
-            if (expanded) search.expandEqualityDomains();
+            if (expanded) while (!search.expandEqualityDomains()) {}
             if (priority >= 0) search.lowFirstRange(priority, priority + 1);
             long version = -1;
             var checked = new HashSet<CountConflict>();
@@ -98,7 +98,7 @@ public final class CountDomainLearningTest {
         BigInteger[] hi = {BigInteger.valueOf(3), BigInteger.ONE, BigInteger.ONE};
         var rows = CountEqualitySupportTest.pair(Map.of(0, BigInteger.ONE, 1, BigInteger.TWO, 2, BigInteger.valueOf(3)), BigInteger.valueOf(3));
         var budget = new PlanningBudget(0, 4_000_000, 32L << 20, () -> false, System::nanoTime);
-        try (var support = CountEqualitySupport.create(rows, lo, hi, budget);
+        try (var support = CountEqualityQueries.create(rows, lo, hi, budget);
              var search = new CountLcg(rows, lo, hi, budget)) {
             search.supportEqualities(support);
             long lease = budget.availableBytes() - 1;
