@@ -730,10 +730,20 @@ final class IntegerCountSearch<K> implements AutoCloseable {
                 branch.close();
                 continue;
             }
+            // collectSettled already retained every priced sibling. Once
+            // a delivery exists, this search only drains in-flight physical
+            // replays (the same policy as stepMeasured). Do not pay to build
+            // children, scouts or fresh vector replays which cannot run.
+            if (best != null) {
+                if (branch.state == IntegerCountBranch.State.OPEN && branch.replay != null)
+                    suspend(branch);
+                else branch.close();
+                continue;
+            }
             // A root already validating a candidate does not need a duplicate
             // count model. Offer the structural projection once the ordinary
             // root starts solving or needs a different physical order.
-            if (compileRecovery && budget.algorithmEnabled("count_suffix") && !shellPrepared && best == null && branch.ownsPartition &&
+            if (compileRecovery && budget.algorithmEnabled("count_suffix") && !shellPrepared && branch.ownsPartition &&
                     branch.current.isEmpty() && branch.state == IntegerCountBranch.State.OPEN &&
                     !branch.partitioned && branch.scheduling == null && branch.replay == null &&
                     branch.lower != null && branch.upper != null) {
@@ -745,7 +755,7 @@ final class IntegerCountSearch<K> implements AutoCloseable {
             // Invite an independent small-state scout, not a contradiction.
             executionScoutRequested |= branch.failureNeighborhood != null;
             executionBlocked |= branch.needsRepair || branch.executionRefined;
-            if (best == null && branch.needsRepair && !repairScheduled) enqueueRepair();
+            if (branch.needsRepair && !repairScheduled) enqueueRepair();
             try {
                 shareFeedback(branch);
             } catch (PlanningBudget.Exhausted limit) {
@@ -789,32 +799,22 @@ final class IntegerCountSearch<K> implements AutoCloseable {
                 continue;
             }
             switch (branch.state) {
-                case OPEN -> {
-                    suspensions++;
-                    // A resumed split parent still owns the same retained
-                    // frontier throughout its visit. Putting it back behind
-                    // fresh children after one worker quantum defeats the
-                    // reserved continuation turns as the child queue grows.
-                    if (branch.deferredVisit) deferred.addLast(branch);
-                    else pending.addLast(branch);
-                }
+                case OPEN -> suspend(branch);
                 case FOUND -> branch.close();
                 case SPLIT -> {
                     // Keep owned root searches across the split. Children keep
                     // complete coverage; local cutoffs of this optional parent
                     // neither remove children nor open another domain.
                     if (branch.retainSplitWitness()) {
-                        suspensions++;
                         branch.deferredVisit = true;
-                        deferred.addLast(branch);
+                        suspend(branch);
                     } else branch.close();
                 }
                 case UNRESOLVED -> {
                     var next = resumeUnresolved(branch);
                     if (next != null) {
-                        suspensions++;
                         next.deferredVisit = true;
-                        deferred.addLast(next);
+                        suspend(next);
                     }
                 }
                 case PRUNED -> {
@@ -824,6 +824,13 @@ final class IntegerCountSearch<K> implements AutoCloseable {
                 default -> branch.close();
             }
         }
+    }
+
+    private void suspend(IntegerCountBranch<K> branch) {
+        suspensions++;
+        // A resumed parent remains a continuation across worker grants.
+        if (branch.deferredVisit) deferred.addLast(branch);
+        else pending.addLast(branch);
     }
 
     // Consume a stopped worker. Resumable cursors keep their coverage.

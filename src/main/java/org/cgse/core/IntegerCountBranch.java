@@ -1574,10 +1574,9 @@ final class IntegerCountBranch<K> implements AutoCloseable {
     private void priceWitness() {
         witnessExecutions = Arrays.stream(counts).reduce(BigInteger.ZERO, BigInteger::add);
         preference = PlanPreference.of(plan, replay.verifiedSummary(), witnessExecutions);
-        if (lowerCost != null && lowerCost.cannotImprove(preference)) {
-            partitioned = true;
-            budget.note("count_cost_bound", "witness_attains_componentwise_lower_bound; no_improvement_branches");
-        } else partitionCounts();
+        // This tree optimizes only among physical replays already started.
+        // A verified delivery cannot require covering its complement. Keep
+        // partitions for rejected words and unresolved physical orderings.
         if (witnessSchedule != null) {
             scheduleContinuations.remember(counts, witnessSchedule.witness());
             witnessSchedule.close();
