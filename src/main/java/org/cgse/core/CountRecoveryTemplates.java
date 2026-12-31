@@ -3,6 +3,7 @@
 
 package org.cgse.core;
 
+import java.math.BigInteger;
 import java.util.*;
 
 /** Completed private-seam programs owned by one immutable catalog. Never caches a solve result. */
@@ -55,46 +56,78 @@ final class CountRecoveryTemplates<K> {
                 new GraphCompiler.CacheEntry(preparing ? 1 : 0, 0, preparing ? PREPARATION_BYTES : 0, 0, 0, 0), List.copyOf(compilers));
     }
 
-    Template<K> reuse(RecipeCountModel<K> model) {
-        List<Template<K>> snapshot;
-        synchronized (this) {
-            reusable |= requested;
-            requested = true;
-            if (templates.isEmpty()) { misses++; return null; }
-            snapshot = List.copyOf(templates);
+    synchronized Match match(RecipeCountModel<K> model) {
+        reusable |= requested;
+        requested = true;
+        return new Match(model, List.copyOf(templates));
+    }
+
+    /** Match an immutable snapshot without holding the catalog while yielding or polling cancellation. */
+    final class Match {
+        private final RecipeCountModel<K> model;
+        private final List<Template<K>> snapshot;
+        private final Iterator<Map.Entry<K, BigInteger>> goals;
+        private final Set<K> boundaries = new HashSet<>();
+        private int slot, position;
+        private Template<K> candidate;
+        private boolean done;
+
+        private Match(RecipeCountModel<K> model, List<Template<K>> snapshot) {
+            this.model = model;
+            this.snapshot = snapshot;
+            goals = model.goals.entrySet().iterator();
         }
-        // Match the current order outside the catalog monitor. In particular,
-        // budget callbacks may wait or cancel without blocking another request.
-        Set<K> goals = boundaries(model);
-        for (var value : snapshot) {
-            if (value.sources.size() != model.recipes.size() || !value.goals.equals(goals) || !value.external.equals(model.external)) continue;
-            boolean same = true;
-            for (int i = 0; i < value.sources.size(); i++) {
-                model.budget.check();
-                // Keep order, bindings, slots and configuration semantics. Net
-                // columns or recipe ids alone cannot identify an execution.
-                if (value.sources.get(i) != model.recipes.get(i)) {
-                    same = false;
-                    break;
+
+        boolean step() {
+            if (done) return true;
+            do {
+                if (candidate != null) {
+                    if (position == candidate.sources.size()) return complete();
+                    model.budget.check();
+                    // Same ids or net columns do not establish equal binding and configuration semantics.
+                    if (candidate.sources.get(position) != model.recipes.get(position)) candidate = null;
+                    position++;
+                } else if (slot == snapshot.size()) {
+                    return complete();
+                } else if (goals.hasNext()) {
+                    model.budget.check();
+                    var goal = goals.next();
+                    if (goal.getValue().signum() != 0) boundaries.add(goal.getKey());
+                } else {
+                    var value = snapshot.get(slot++);
+                    if (value.sources.size() != model.recipes.size() || !value.goals.equals(boundaries) ||
+                            !value.external.equals(model.external)) continue;
+                    candidate = value;
+                    // A frozen closure can share the exact list. Equal lists
+                    // from another compilation are checked recipe by recipe.
+                    position = value.sources == model.recipes ? value.sources.size() : 0;
+                }
+            } while (model.budget.continueTurn());
+            return false;
+        }
+
+        Template<K> result() {
+            if (!done) throw new IllegalStateException("Incomplete template match");
+            return candidate;
+        }
+
+        private boolean complete() {
+            synchronized (CountRecoveryTemplates.this) {
+                if (candidate == null) misses++;
+                else {
+                    // Eviction cannot invalidate this snapshot or resurrect its entry.
+                    if (templates.remove(candidate)) templates.add(0, candidate);
+                    hits++;
                 }
             }
-            if (!same) continue;
-            synchronized (this) {
-                // An evicted immutable snapshot remains valid for this caller,
-                // but must not be reinserted over newer resident entries.
-                if (templates.remove(value)) templates.add(0, value);
-                hits++;
-            }
-            return value;
+            done = true;
+            return true;
         }
-        synchronized (this) { misses++; }
-        return null;
     }
 
     Template<K> remember(RecipeCountModel<K> model, Collection<GraphRecipe<K>> recipes,
                          Collection<GraphRecipe<K>> retained, Map<String, PlanStep> bodies) {
-        if (recipes.isEmpty() || recipes.size() > 2048 || retained.size() > 2048 ||
-                model.recipes.size() > 2048 || bodies.size() > 4096 || model.external.size() > 256) return null;
+        if (recipes.isEmpty()) return null;
         synchronized (this) {
             if (!reusable || preparing) return null;
             preparing = true;
@@ -109,6 +142,8 @@ final class CountRecoveryTemplates<K> {
                 if (value != null) {
                     templates.add(0, value);
                     weight += value.weight;
+                    // Each entry also owns up to two child compiler caches.
+                    // Bound their number separately from the shared structural weight.
                     while (templates.size() > 8 || weight > MAX_WEIGHT) {
                         weight -= templates.remove(templates.size() - 1).weight;
                         evictions++;
@@ -122,7 +157,7 @@ final class CountRecoveryTemplates<K> {
                                 Collection<GraphRecipe<K>> retained, Map<String, PlanStep> bodies) {
         // One bounded independent workspace per catalog. Discovery and current
         // source matching still use solver work; these copies only benefit reuse.
-        long size = model.recipes.size() + recipes.size() + retained.size() + 4L * bodies.size()
+        long size = (long) model.recipes.size() + recipes.size() + retained.size() + 4L * bodies.size()
                 + model.goals.size() + model.external.size();
         if (size > MAX_WEIGHT || !model.budget.tryCacheScan((int) size)) return null;
         for (var recipe : recipes) {
@@ -139,18 +174,8 @@ final class CountRecoveryTemplates<K> {
         }
         Set<K> goals = new HashSet<>();
         for (var goal : model.goals.entrySet()) if (goal.getValue().signum() != 0) goals.add(goal.getKey());
-        if (goals.size() > 256) return null;
         var value = new Template<>(model, complete, kept, bodies, Set.copyOf(goals), size);
         model.budget.checkpoint();
         return value;
-    }
-
-    private Set<K> boundaries(RecipeCountModel<K> model) {
-        Set<K> goals = new HashSet<>();
-        model.goals.forEach((key, amount) -> {
-            model.budget.check();
-            if (amount.signum() != 0) goals.add(key);
-        });
-        return Set.copyOf(goals);
     }
 }

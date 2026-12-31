@@ -22,11 +22,18 @@ public final class RecoveryCacheBudgetTest {
         System.out.println("Recovery cache: independent admission, full-source identities, stock/quantity boundaries, concurrent preparation and matching passed");
     }
 
+    private static CountRecoveryTemplates.Template<String> lookup(CountRecoveryTemplates<String> cache,
+                                                                     RecipeCountModel<String> model) {
+        var cursor = cache.match(model);
+        while (!cursor.step()) {}
+        return cursor.result();
+    }
+
     private static void accounts() {
         for (int mode = 0; mode < 3; mode++) {
             var cache = new CountRecoveryTemplates<String>(); var b = budget();
             try (var model = model(RECIPES, 1, 1, Set.of(), b)) {
-                cache.reuse(model); cache.reuse(model); b.threadWork(); b.threadSearchWork();
+                lookup(cache, model); lookup(cache, model); b.threadWork(); b.threadSearchWork();
                 long modelBytes = b.reservedBytes();
                 if (mode == 1) { b.charge(b.remainingWork()); b.reserve(b.availableBytes()); }
                 if (mode == 2) b.tryCacheScan((int) PlanningBudget.CACHE_PREPARATION_WORK * 4);
@@ -44,7 +51,7 @@ public final class RecoveryCacheBudgetTest {
             try (var fresh = model(RECIPES, 7, 7, Set.of(), budget())) {
                 if (mode == 2) check(cache.remember(fresh, MACROS, MACROS, BODIES) != null, "Quota refusal prevented retry");
                 long before = fresh.budget.searchWork();
-                check(cache.reuse(fresh) != null && fresh.budget.searchWork() > before, "Current source matching was skipped or uncharged");
+                check(lookup(cache, fresh) != null && fresh.budget.searchWork() > before, "Current source matching was skipped or uncharged");
             }
         }
     }
@@ -52,7 +59,7 @@ public final class RecoveryCacheBudgetTest {
     private static void scopes() {
         var cache = new CountRecoveryTemplates<String>();
         try (var first = model(RECIPES, 1, 1, Set.of(), budget())) {
-            cache.reuse(first); cache.reuse(first); check(cache.remember(first, MACROS, MACROS, BODIES) != null, "No scope fixture");
+            lookup(cache, first); lookup(cache, first); check(cache.remember(first, MACROS, MACROS, BODIES) != null, "No scope fixture");
         }
         for (int variant = 0; variant < 5; variant++) {
             var recipes = new ArrayList<>(RECIPES); Set<String> external = Set.of();
@@ -61,7 +68,7 @@ public final class RecoveryCacheBudgetTest {
             if (variant == 3) recipes.add(recipe("new-producer", "fuel", "mid"));
             if (variant == 4) external = Set.of("ore");
             try (var model = model(recipes, 11, 9, external, budget())) {
-                check((cache.reuse(model) != null) == (variant == 0), "Source/external boundary ignored: " + variant);
+                check((lookup(cache, model) != null) == (variant == 0), "Source/external boundary ignored: " + variant);
             }
         }
         try (var model = model(RECIPES, 1, 1, Set.of(), budget())) {
@@ -77,7 +84,7 @@ public final class RecoveryCacheBudgetTest {
             var cache = new CountRecoveryTemplates<String>(); var checks = new AtomicInteger(); var armed = new AtomicBoolean(); int limit = cut;
             var b = new PlanningBudget(0, 4_000_000, 128L << 20, () -> armed.get() && checks.incrementAndGet() >= limit, System::nanoTime);
             try (var model = model(RECIPES, 1, 1, Set.of(), b)) {
-                cache.reuse(model); cache.reuse(model); long before = b.nodes(), peak = b.peakBytes(); armed.set(true);
+                lookup(cache, model); lookup(cache, model); long before = b.nodes(), peak = b.peakBytes(); armed.set(true);
                 try { cache.remember(model, MACROS, MACROS, BODIES); } catch (CancellationException expected) {}
                 check(b.nodes() == before && b.peakBytes() == peak && cache.cacheMetrics().preparation().estimatedBytes() == 0,
                         "Cancelled retention leaked or charged the solver");
@@ -91,7 +98,7 @@ public final class RecoveryCacheBudgetTest {
         for (int scans = 0; scans <= 15; scans++) {
             var cache = new CountRecoveryTemplates<String>(); var b = budget();
             try (var model = model(RECIPES, 1, 1, Set.of(), b)) {
-                cache.reuse(model); cache.reuse(model); long before = b.nodes(), peak = b.peakBytes();
+                lookup(cache, model); lookup(cache, model); long before = b.nodes(), peak = b.peakBytes();
                 check(b.tryCacheScan((int) PlanningBudget.CACHE_PREPARATION_WORK * 4 - scans), "Cannot set partial quota");
                 check((cache.remember(model, MACROS, MACROS, BODIES) != null) == (scans >= 14), "Wrong partial retention boundary: " + scans);
                 check(b.nodes() == before && b.peakBytes() == peak && b.failureDetail().isEmpty() &&
@@ -101,7 +108,7 @@ public final class RecoveryCacheBudgetTest {
         var cache = new CountRecoveryTemplates<String>(); var clock = new AtomicLong();
         var b = new PlanningBudget(1, 4_000_000, 128L << 20, () -> false, clock::get);
         try (var model = model(RECIPES, 1, 1, Set.of(), b)) {
-            cache.reuse(model); cache.reuse(model); clock.set(1_000_000);
+            lookup(cache, model); lookup(cache, model); clock.set(1_000_000);
             try { cache.remember(model, MACROS, MACROS, BODIES); throw new AssertionError("Timeout ignored"); }
             catch (PlanningBudget.Exhausted expected) { check(expected.limit() == PlanningBudget.Limit.TIMEOUT, "Wrong timeout"); }
             check(cache.cacheMetrics().entry().entries() == 0 && cache.cacheMetrics().preparation().estimatedBytes() == 0,
@@ -112,7 +119,7 @@ public final class RecoveryCacheBudgetTest {
     private static void concurrency(boolean remembering) throws Exception {
         var cache = new CountRecoveryTemplates<String>();
         try (var initial = model(RECIPES, 1, 1, Set.of(), budget())) {
-            cache.reuse(initial); cache.reuse(initial); cache.remember(initial, MACROS, MACROS, BODIES);
+            lookup(cache, initial); lookup(cache, initial); cache.remember(initial, MACROS, MACROS, BODIES);
         }
         var entered = new CountDownLatch(1); var release = new CountDownLatch(1); var armed = new AtomicBoolean();
         var b = new PlanningBudget(0, 4_000_000, 128L << 20, () -> {
@@ -126,11 +133,11 @@ public final class RecoveryCacheBudgetTest {
         var pool = Executors.newFixedThreadPool(2);
         try (var left = model(RECIPES, 3, 3, Set.of(), b); var right = model(RECIPES, 5, 5, Set.of(), budget())) {
             armed.set(true);
-            var first = pool.submit(() -> { if (remembering) cache.remember(left, MACROS, MACROS, BODIES); else cache.reuse(left); });
+            var first = pool.submit(() -> { if (remembering) cache.remember(left, MACROS, MACROS, BODIES); else lookup(cache, left); });
             check(entered.await(5, TimeUnit.SECONDS), "No recovery callback");
             var second = pool.submit(() -> {
                 check(cache.cacheMetrics().entry().entries() >= 1, "Complete entry disappeared");
-                check(cache.reuse(right) != null, "Concurrent current-stock request lost its template");
+                check(lookup(cache, right) != null, "Concurrent current-stock request lost its template");
                 if (remembering) {
                     check(cache.cacheMetrics().preparation().estimatedBytes() > 0, "Unaccounted recovery preparation");
                     check(cache.remember(right, MACROS, MACROS, BODIES) == null && right.budget.cachePreparationWork() == 0,
@@ -147,7 +154,7 @@ public final class RecoveryCacheBudgetTest {
     private static void evictedSnapshot() throws Exception {
         var cache = new CountRecoveryTemplates<String>();
         try (var model = model(RECIPES, 1, 1, Set.of(), budget())) {
-            cache.reuse(model); cache.reuse(model); check(cache.remember(model, MACROS, MACROS, BODIES) != null, "No eviction fixture");
+            lookup(cache, model); lookup(cache, model); check(cache.remember(model, MACROS, MACROS, BODIES) != null, "No eviction fixture");
         }
         var entered = new CountDownLatch(1); var release = new CountDownLatch(1); var armed = new AtomicBoolean();
         var b = new PlanningBudget(0, 4_000_000, 128L << 20, () -> {
@@ -160,7 +167,7 @@ public final class RecoveryCacheBudgetTest {
         }, System::nanoTime);
         var pool = Executors.newSingleThreadExecutor();
         try (var waiting = model(RECIPES, 1, 1, Set.of(), b)) {
-            armed.set(true); var old = pool.submit(() -> cache.reuse(waiting));
+            armed.set(true); var old = pool.submit(() -> lookup(cache, waiting));
             check(entered.await(5, TimeUnit.SECONDS), "Snapshot did not pause");
             for (int i = 0; i < 8; i++) try (var next = model(RECIPES, 1, 1, Set.of("boundary" + i), budget())) {
                 check(cache.remember(next, MACROS, MACROS, BODIES) != null, "Replacement failed");
@@ -169,7 +176,7 @@ public final class RecoveryCacheBudgetTest {
             check(before.entries() == 8 && before.evictions() == 1, "Template cache is unbounded");
             release.countDown(); check(old.get(5, TimeUnit.SECONDS) != null, "Valid evicted snapshot was lost");
             try (var fresh = model(RECIPES, 1, 1, Set.of(), budget())) {
-                check(cache.reuse(fresh) == null, "Evicted snapshot was resurrected");
+                check(lookup(cache, fresh) == null, "Evicted snapshot was resurrected");
             }
             var after = cache.cacheMetrics().entry();
             check(before.entries() == after.entries() && before.estimatedBytes() == after.estimatedBytes(), "Snapshot changed residency");
