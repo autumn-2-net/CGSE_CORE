@@ -18,6 +18,8 @@ final class PlanChannel<K> implements PlanningSnapshot.Source<K> {
     enum Scope { EXACT, SUBSET, DELIVERY_ONLY }
 
     private volatile PlanningSnapshot<K> head;
+    private final PlanningSubmission.Clock clock;
+    private long verifiedAt;
     private PlanChannel<K> parent;
     private Scope scope;
     // A token rather than the source channel, so finished producers can retire.
@@ -39,7 +41,7 @@ final class PlanChannel<K> implements PlanningSnapshot.Source<K> {
         boolean blocked = facts.has(CapturedProof.Claim.ORIGINAL_INFEASIBLE);
         var evidence = capture == null ? null : new CapturedProof.Receipt<>(capture, result, facts);
         commit(PlanRetention.usable(word) ? word : null, blocked, true, token, true, evidence,
-                blocked && evidence != null && head.originalReceipt() == null ? evidence.inventory() : null);
+                blocked && evidence != null && head.originalReceipt() == null ? evidence.inventory() : null, System.nanoTime());
     }
 
     PlanChannel(long amount) {
@@ -47,6 +49,11 @@ final class PlanChannel<K> implements PlanningSnapshot.Source<K> {
     }
 
     PlanChannel(long amount, PlanningBudget budget) {
+        this(amount, budget, null);
+    }
+
+    PlanChannel(long amount, PlanningBudget budget, PlanningSubmission.Clock clock) {
+        this.clock = clock;
         tracing = budget != null && budget.tracingAlgorithms() ? new java.lang.ref.WeakReference<>(budget) : null;
         head = new PlanningSnapshot<>(0, amount, null, false);
     }
@@ -72,7 +79,7 @@ final class PlanChannel<K> implements PlanningSnapshot.Source<K> {
         boolean proof = exact && head.originalInfeasible() && head.requestedAmount() == parent.head.requestedAmount();
         var receipt = head.receipt();
         if (!exact && receipt != null && receipt.mode() != GraphMode.ACYCLIC) receipt = null;
-        parent.commit(plan, proof, exact, token, true, receipt, proof ? head.originalReceipt() : null);
+        parent.commit(plan, proof, exact, token, true, receipt, proof ? head.originalReceipt() : null, verifiedAt);
     }
 
     void proveOriginal() { commit(null, true, true, token, false); }
@@ -143,11 +150,12 @@ final class PlanChannel<K> implements PlanningSnapshot.Source<K> {
     synchronized void retire() { retired = true; }
 
     private void commit(GraphPlan<K> candidate, boolean proof, boolean exact, Object source, boolean selected) {
-        commit(candidate, proof, exact, source, selected, null, null);
+        commit(candidate, proof, exact, source, selected, null, null, System.nanoTime());
     }
 
     private synchronized void commit(GraphPlan<K> candidate, boolean proof, boolean exact, Object source, boolean selected,
-                                     CapturedProof.Receipt<K> offered, CapturedProof.Receipt<K> original) {
+                                     CapturedProof.Receipt<K> offered, CapturedProof.Receipt<K> original,
+                                     long checked) {
         if (retired && source != token) return;
         var old = head;
         var previous = old.plan();
@@ -201,7 +209,12 @@ final class PlanChannel<K> implements PlanningSnapshot.Source<K> {
             if (budget.sourceOf(next) == null && PlanRetention.sameWitness(previous, next)) budget.inherit(next, previous);
             if (budget.sourceOf(next) == null) budget.attribute(next, budget.currentAlgorithmName());
         }
-        head = new PlanningSnapshot<>(old.revision() + 1, old.requestedAmount(), next, blocked, receipt, shortage);
+        var publication = new PlanningSnapshot<>(old.revision() + 1, old.requestedAmount(), next, blocked, receipt, shortage);
+        if (adopted && !PlanRetention.sameWitness(previous, next)) {
+            verifiedAt = checked;
+            if (clock != null) clock.publish(verifiedAt, next.feasible());
+        }
+        head = publication;
         if (parent != null) relay();
         else if (budget != null) budget.publication(head, previous, !old.originalInfeasible() && blocked);
     }

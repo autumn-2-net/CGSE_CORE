@@ -73,6 +73,12 @@ public final class RequestPlanningWork<K> implements PlanningScheduler.Work<Grap
     private final GraphCompiler<K> compiler;
     private final K target;
     private final PlanChannel<K> outcomes;
+    private final PlanningSubmission.Clock delivery = new PlanningSubmission.Clock();
+
+    PlanningSubmission.Clock deliveryClock() { return delivery; }
+
+    /** Includes kernel timings for synchronous work. Host receipt requires submitProgressive. */
+    public PlanningSubmission.Timing timing() { return delivery.snapshot(); }
 
     /** Read the last admitted evidence without driving or finishing the search. */
     public PlanningSnapshot<K> latest() { return outcomes.latest(); }
@@ -167,7 +173,7 @@ public final class RequestPlanningWork<K> implements PlanningScheduler.Work<Grap
         if (catalog == null) firstMode = compiler.mode();
         this.target = target;
         this.amount = amount;
-        this.outcomes = new PlanChannel<>(amount, budget);
+        this.outcomes = new PlanChannel<>(amount, budget, delivery);
         productionOrder = checkpoint != null && checkpoint.previous() != null && checkpoint.previous().producingTarget();
         if (productionOrder && emitable.contains(target)) {
             emitable = new java.util.LinkedHashSet<>(emitable);
@@ -600,7 +606,7 @@ public final class RequestPlanningWork<K> implements PlanningScheduler.Work<Grap
         if (selected.feasible() && selectedIncomplete) {
             // A restricted positive witness is valid, but its seed/material
             // optimality cannot cover routes absent from the captured model.
-                selected = selected.restrictedArchive();
+            selected = selected.restrictedArchive();
         }
         selected = outcomes.settle(selected);
         if ((fallbackBudget == null ? firstLimit : secondLimit) == null) {
@@ -616,6 +622,7 @@ public final class RequestPlanningWork<K> implements PlanningScheduler.Work<Grap
         // Reporting and closing an attempt may themselves observe cancellation.
         // Historical evidence stays readable but is not permission to submit.
         checkRequestCancellation();
+        delivery.returned();
         completed = true;
         return true;
     }
@@ -807,6 +814,7 @@ public final class RequestPlanningWork<K> implements PlanningScheduler.Work<Grap
 
     @Override
     public void close() {
+        if (started) delivery.returned();
         outcomes.retire();
         closed = true;
         if (suffix != null) { suffix.close(); suffix = null; }

@@ -106,6 +106,12 @@ public final class PlanningScheduler implements AutoCloseable {
         return null;
     }
 
+    /** Same owner, queue and cancellation protocol as submit(), with early read access. */
+    public <K> PlanningSubmission<K> submitProgressive(RequestPlanningWork<K> work, PlanningBudget budget) {
+        return new PlanningSubmission<>(work.updates(), submit(work, budget),
+                budget.cancellationFlag(), work.deliveryClock());
+    }
+
     public <T> CompletableFuture<T> submit(Work<T> work, PlanningBudget budget) {
         Job<T> job = new Job<>(work, budget);
         var bound = boundAccount(work);

@@ -1153,6 +1153,9 @@ public final class PlanningBudget {
 
     boolean explicitlyCancelled() { return cancelRequested.get(); }
 
+    /** Passive observation only. Do not expose a cancellation setter or retain the account. */
+    BooleanSupplier cancellationFlag() { return cancelRequested::get; }
+
     public void cancel() {
         if (cancelRequested.compareAndSet(false, true)) {
             var listener = cancelListener;
