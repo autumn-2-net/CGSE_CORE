@@ -535,8 +535,9 @@ final class IntegerCountSearch<K> implements AutoCloseable {
 
     private List<IntegerCountBranch<K>> take(PlanningScheduler.Slice slice, int residentLimit) {
         List<IntegerCountBranch<K>> selected = new ArrayList<>();
-        budget.dispatch((long) pending.size() + deferred.size());
-        int width = slice == null ? 1 : slice.searchWidth();
+        long ready = (long) pending.size() + deferred.size();
+        budget.dispatch(ready);
+        int width = slice == null ? 1 : slice.searchWidth(ready);
         int resident = 0;
         boolean partition = false;
         for (var branch : pending) if (branch.initialized) {

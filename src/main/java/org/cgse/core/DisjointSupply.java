@@ -5,6 +5,7 @@ package org.cgse.core;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
@@ -281,6 +282,10 @@ final class DisjointSupply<K> implements AutoCloseable {
     }
 
     private boolean rebalance(int width) {
+        if (width <= lanes.size()) return false;
+        // Both active and idle stacks are paid for. Avoid probing a donor
+        // on every visit when even one extra receiver would not fit.
+        width = (int) Math.min(width, (long) lanes.size() + idle.size() + budget.availableBytes() / laneBytes());
         // Only a drained owner may touch a lane. If no receiver fits,
         // the original cursor retains all unvisited alternatives.
         for (int i = 0, donors = lanes.size(); i < donors && lanes.size() < width; i++) {
@@ -331,13 +336,18 @@ final class DisjointSupply<K> implements AutoCloseable {
         }
         if (!drain()) return false;
         if (lanes.isEmpty() || witness.get() != null) return true;
-        int workers = slice == null ? 1 : slice.searchWidth();
-        // Even a serial request can alternate the root subtree with
-        // its complement, drawing both from the same reversible stack.
-        boolean canShare = rebalance(Math.max(2, workers));
-        if (lanes.size() > 1 && workers > 1 && lanes.size() <= slice.searchWidth()) {
-            var tasks = new ArrayList<Supplier<Boolean>>(lanes.size());
-            for (var lane : lanes) tasks.add(() -> lane.run(slice, canShare));
+        // A serial request can alternate the root subtree with its
+        // complement. A parallel donation also needs room after sharing.
+        boolean canShare = rebalance(slice == null || slice.parallelism() == 1 ? 2 : slice.searchWidth());
+        int ready = slice == null ? 1 : slice.searchWidth(lanes.size());
+        if (ready > 1) {
+            var tasks = new ArrayList<Supplier<Boolean>>(ready);
+            for (int i = 0; i < ready; i++) {
+                var lane = lanes.get(i);
+                tasks.add(() -> lane.run(slice, canShare));
+            }
+            // Shrinking a wave must neither serialize it nor starve its suffix.
+            if (ready < lanes.size()) Collections.rotate(lanes, -ready);
             owner = slice;
             wave = slice.fork(PlanningBudget.Phase.SOLVE, tasks);
         } else {

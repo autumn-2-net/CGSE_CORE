@@ -214,8 +214,8 @@ final class ProgramPortfolio<K> implements AutoCloseable {
             return false;
         }
         var first = trials.get((Move) next.key());
-        int width = slice == null ? 1 : slice.searchWidth();
-        if (width > 1 && trials.size() > 1) {
+        int width = slice == null ? 1 : slice.searchWidth(trials.size());
+        if (width > 1) {
             primary.ready(false);
             var jobs = new ArrayList<Supplier<Boolean>>();
             jobs.add(first::visit);
@@ -224,11 +224,13 @@ final class ProgramPortfolio<K> implements AutoCloseable {
                 if (ticket == null) break;
                 jobs.add(trials.get((Move) ticket.key())::visit);
             }
-            wave = slice.fork(PlanningBudget.Phase.SOLVE, jobs);
-        } else {
-            first.visit();
-            harvested();
+            if (jobs.size() > 1) {
+                wave = slice.fork(PlanningBudget.Phase.SOLVE, jobs);
+                return false;
+            }
         }
+        first.visit();
+        harvested();
         return false;
     }
 

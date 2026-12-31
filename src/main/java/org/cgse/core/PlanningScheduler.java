@@ -293,17 +293,35 @@ public final class PlanningScheduler implements AutoCloseable {
             return workers;
         }
 
-        // A donated branch needs at least a unit of service. If only the
-        // local continuation fits, advance it inline and split on a later
-        // visit. This never reserves work or rejects a search strategy.
-        int searchWidth() {
-            return workers == 1 ? 1 : (int) Math.max(1, Math.min(workers, account.forkRoom() / PlanningBudget.WORK_SCALE));
+        int searchWidth() { return searchWidth(workers); }
+
+        int searchWidth(long ready) {
+            return workers == 1 || ready <= 1 ? 1 : width(ready, account.remainingWork());
+        }
+
+        int compilationWidth(int ready) {
+            return workers == 1 || ready <= 1 ? 1 : width(ready, account.remainingCompilationWork());
+        }
+
+        // Each independent worker needs one paid operation. Request work and
+        // a competing ticket are shared. FIFO time is per worker, so parallel
+        // lanes inherit the same remaining duration without dividing it again.
+        // One lane denotes inline execution, including at the budget boundary.
+        private int width(long ready, long remaining) {
+            if (donationTicks() < PlanningBudget.WORK_SCALE) return 1;
+            long capacity = Math.min(remaining, account.forkRoom() / PlanningBudget.WORK_SCALE);
+            return (int) Math.max(1, Math.min(Math.min(workers, ready), capacity));
+        }
+
+        private long donationTicks() {
+            var current = account.measuredWorker().visit;
+            return current == null ? 0 : current.donationTicks();
         }
 
         /** A stolen continuation shares the worker's original visit. Pay for
          * the handoff only if at least one service unit remains after it. */
         boolean tryDispatchWorker() {
-            if (!account.canTransfer()) return false;
+            if (!account.canTransfer() || account.remainingWork() == 0) return false;
             checkOwner();
             account.dispatch();
             return true;
@@ -335,6 +353,7 @@ public final class PlanningScheduler implements AutoCloseable {
             if (size > workers) throw new IllegalArgumentException("Too many parallel partitions");
             // Only immutable labels cross workers, never an active timing scope.
             var context = account.traceContext();
+            var grant = size == 0 ? 0 : donationTicks();
             var route = size == 0 ? null : account.route();
             var children = new ArrayList<CompletableFuture<R>>(size);
             for (int i = 0; i < size; i++) children.add(new CompletableFuture<>());
@@ -374,8 +393,8 @@ public final class PlanningScheduler implements AutoCloseable {
                             try {
                                 R value;
                                 try (var timing = account.work(phase); var costs = account.trace(context);
-                                     var visit = new WorkerVisit(stepsPerSlice, nanosPerSlice).beginPartition(account);
-                                     var service = route == null ? null : route.enter((long) stepsPerSlice * PlanningBudget.WORK_SCALE)) {
+                                     var visit = new WorkerVisit(stepsPerSlice, nanosPerSlice).beginPartition(account, grant);
+                                     var service = route == null ? null : route.enter(Math.max(1L, grant))) {
                                     checkOwner();
                                     account.checkPartition(phase);
                                     value = partition.get();

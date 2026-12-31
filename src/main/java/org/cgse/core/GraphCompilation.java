@@ -137,21 +137,26 @@ public final class GraphCompilation<K> implements PlanningScheduler.Cursor<Graph
         if (!closed && parallelEdges == null && slice != null && phase == 2 && nodes.size() >= 512 &&
                 slice.parallelism() > 1 && cursor < nodes.size() && cursor >= mergeEnd && edgeInputs == null &&
                 edgeProducers == null && packedEdges == null && packedInput == 0) {
-            forkEdges(slice);
-            return false;
+            int width = slice.compilationWidth(1 + (nodes.size() - cursor - 1) / EDGE_BLOCK);
+            if (width > 1) {
+                forkEdges(slice, width);
+                return false;
+            }
         }
         return step();
     }
 
     // close() must see the whole wave, including its scratch allowance and
     // drain barrier, before it can retire any worker-owned storage.
-    private synchronized void forkEdges(PlanningScheduler.Slice slice) {
+    private synchronized void forkEdges(PlanningScheduler.Slice slice, int width) {
         if (closed) throw new IllegalStateException("Graph compilation retired");
-        if (extraLanes == null) prepareLanes(slice.parallelism());
-        List<Supplier<Boolean>> partitions = new ArrayList<>();
+        if (width > 2) {
+            if (extraLanes == null) prepareLanes(width);
+            width = Math.min(width, extraLanes.length + 2);
+        }
+        List<Supplier<Boolean>> partitions = new ArrayList<>(width);
         int next = cursor;
-        int width = Math.min(slice.parallelism(), extraLanes.length + 2);
-        for (int i = 0; i < width && next < nodes.size(); i++) {
+        for (int i = 0; i < width; i++) {
             int start = next, end = start + Math.min(nodes.size() - start, EDGE_BLOCK);
             int[] links = i == 0 ? stack : i == 1 ? nextEdge : extraLanes[i - 2];
             partitions.add(() -> collectEdges(start, end, links));
@@ -452,7 +457,7 @@ public final class GraphCompilation<K> implements PlanningScheduler.Cursor<Graph
             }
             return;
         }
-        if (extraLanes != null) releaseLanes();
+        if (extraLanes != null && nodes.size() - cursor <= 2 * EDGE_BLOCK) releaseLanes();
         if (cursor >= nodes.size()) {
             cursor = 0;
             phase = 3;
@@ -519,10 +524,13 @@ public final class GraphCompilation<K> implements PlanningScheduler.Cursor<Graph
         // scratch lanes. Extra lanes are optional: leave room for every edge
         // even if no two inputs share a producer.
         extraLanes = NO_EXTRA_LANES;
-        int extra = Math.min(width, 1 + (nodes.size() - cursor - 1) / EDGE_BLOCK) - 2;
+        long free = budget.availableBytes();
+        if (edgeBound > free / EDGE_BYTES) return;
+        long perLane = 24L + 4L * nodes.size();
+        int extra = (int) Math.min(width - 2, (free - edgeBound * EDGE_BYTES - 24) / perLane);
         if (extra <= 0) return;
-        long bytes = 24L + (24L + 4L * nodes.size()) * extra;
-        if (edgeBound <= (budget.availableBytes() - bytes) / EDGE_BYTES && budget.tryReserveSpare(bytes)) {
+        long bytes = 24 + perLane * extra;
+        if (budget.tryReserveSpare(bytes)) {
             laneBytes = bytes;
             extraLanes = new int[extra][nodes.size()];
         }

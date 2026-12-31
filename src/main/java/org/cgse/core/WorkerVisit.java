@@ -24,8 +24,11 @@ final class WorkerVisit implements AutoCloseable {
 
     private boolean partition;
 
-    WorkerVisit beginPartition(PlanningBudget account) {
+    WorkerVisit beginPartition(PlanningBudget account, long ticks) {
         partition = true;
+        // A submitted supplier always owes its first transition. Further
+        // continuations and steals inherit only the sender's unused service.
+        carried = (long) limit * WORK_SCALE - Math.max(WORK_SCALE, ticks);
         return begin(account);
     }
 
@@ -55,23 +58,25 @@ final class WorkerVisit implements AutoCloseable {
     boolean partition() { return partition; }
 
     boolean canTransfer() {
-        return partition && hasRoom(2) && System.nanoTime() - deadline < 0;
+        return partition && remainingTicks() >= 2L * WORK_SCALE && System.nanoTime() - deadline < 0;
     }
 
-    boolean spent() {
-        return !hasRoom(1);
+    boolean spent() { return remainingTicks() < WORK_SCALE; }
+
+    // Forward a duration, never a reference to this worker's mutable clocks.
+    // Admissions and paid work constrain the same slice and do not add up.
+    long donationTicks() {
+        return Math.min((long) (limit - steps) * WORK_SCALE, remainingTicks());
     }
 
-    private boolean hasRoom(int units) {
-        // Sum unrounded deltas before applying the existing ceil rule.
-        long remaining = (limit - (long) units) * WORK_SCALE - carried;
-        if (remaining < 0) return false;
+    private long remainingTicks() {
+        long remaining = (long) limit * WORK_SCALE - carried;
         for (var w = accounts; w != null; w = w.priorAccount) {
             long used = w.serviceTicks() - w.visitStart;
-            if (Long.compareUnsigned(used, remaining) > 0) return false;
+            if (Long.compareUnsigned(used, remaining) > 0) return 0;
             remaining -= used;
         }
-        return true;
+        return remaining;
     }
 
     boolean finished() {
