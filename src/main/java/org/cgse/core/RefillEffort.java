@@ -24,4 +24,10 @@ enum RefillEffort {
     boolean stop(BalanceTrial<?> balance) {
         return this != OPEN && !balance.checking() && balance.needsExchange();
     }
+
+    // Keep the compact paid word when another full support traversal would
+    // still leave this demand short. Other openings have their own costs.
+    boolean stop(DemandExpansion<?> demand) {
+        return this != OPEN && demand.unrolling();
+    }
 }

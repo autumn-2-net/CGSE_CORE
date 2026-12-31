@@ -43,7 +43,6 @@ final class CountPayments<K> implements AutoCloseable {
     private final boolean feedback;
     private boolean minimum, defer, unchanged, unitMinimum;
     private boolean exploreAllocations, stockClosed;
-    private boolean compactPreview;
     private RefillBoundaryDiagnostics<K> diagnostics;
     private GraphPlan<K> last, finished, initialResult;
     private Consumer<GraphPlan<K>> publish;
@@ -191,6 +190,12 @@ final class CountPayments<K> implements AutoCloseable {
                 if (origin.refill != null) {
                     if (checked != null) memory += origin.refill.takeResultCharge();
                     retire(origin);
+                } else if (origin.packet != null) {
+                    // A period has one proposal. Its immutable word may remain
+                    // in the archive, but the assembly is no longer borrowed.
+                    origin.packet.close();
+                    origin.packet = null;
+                    if (checked == null) retire(origin);
                 }
                 awaiting = null;
                 orderGaps = null;
@@ -393,6 +398,7 @@ final class CountPayments<K> implements AutoCloseable {
         // Prefix pricing is mandatory. A seed portfolio is admitted before
         // construction. Every other move is a distinct optional proposal.
         if (key != Task.PREFIX && key != Task.SEEDS && !budget.algorithmEnabled(key.id)) return null;
+        if (key == Task.ORDER && !CountReordering.enabled(budget)) return null;
         budget.reserve(256);
         memory += 256;
         var trial = new Trial(key, plan);
@@ -539,7 +545,6 @@ final class CountPayments<K> implements AutoCloseable {
                     return refill.step() && offer(refill);
                 }
                 case TRANSFER -> {
-                    if (compactPreview && (transfers == null || !transfers.assembling())) return true;
                     if (transfers == null) transfers = new CountTransfers<>(compiler, base, order,
                             held, mandatory, external, excluded, force, exploreAllocations, exchangeOnly, budget);
                     transfers.prioritize(effort());
@@ -557,14 +562,7 @@ final class CountPayments<K> implements AutoCloseable {
                         schedule.summary(summary());
                         if (prior != null) schedule.include(prior, sources.completedOrder());
                     }
-                    done = schedule.step();
-                    // Only a paid preview with a closed stock domain may give
-                    // up wide retries. Drain assemblies and keep the compact
-                    // prefix, period and pruning moves on the verified word.
-                    if (schedule.unrolling() && effort() != RefillEffort.OPEN) {
-                        compactPreview = true;
-                        return true;
-                    }
+                    done = schedule.step(effort());
                     offer(schedule.offered(), done);
                     if (schedule.offered() != null) book.borrow(schedule);
                     return done;
@@ -590,7 +588,7 @@ final class CountPayments<K> implements AutoCloseable {
                 case MASKS -> {
                     if (funding == null) {
                         if (!openings.next(book.result())) return false;
-                        if (!openings.ready() || (compactPreview && openings.coordinate() == null)) {
+                        if (!openings.ready()) {
                             if (PlanRetention.sameWitness(openingLeader, book.result()))
                                 adjust(openingLeader, Task.MASKS);
                             openingLeader = null;

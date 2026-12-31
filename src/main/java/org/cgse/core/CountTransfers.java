@@ -69,7 +69,6 @@ final class CountTransfers<K> implements AutoCloseable {
     }
 
     AllocationSearch.Candidate<K> proposal() { return offered ? assembly : null; }
-    boolean assembling() { return phase == Phase.ASSEMBLE; }
 
     // Resume the same predecessor search only after the attempted word
     // has been independently priced. An incomparable payment is visible,

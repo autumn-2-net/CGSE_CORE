@@ -13,7 +13,12 @@ import java.util.*;
  * Both issue proposals to the same verification and archive queue.
  */
 final class CountReordering<K> implements AutoCloseable {
-    private enum Route { FIXED, DEMAND }
+    private static final String FIXED = "count_reorder_fixed", DEMAND = "count_reorder_demand";
+
+    static boolean enabled(PlanningBudget budget) {
+        return budget.algorithmEnabled(FIXED) || budget.algorithmEnabled(DEMAND);
+    }
+
     private final GraphCompiler<K> compiler;
     private final GraphPlan<K> original;
     private final Map<K, Long> stock, mandatory;
@@ -39,10 +44,9 @@ final class CountReordering<K> implements AutoCloseable {
     private K reduced;
     private BigInteger previous, retry;
     private AnytimeQueue orders;
-    private IncumbentOrder<K> fixed;
-    private DemandExpansion<K> searching;
-    private AllocationSearch.Candidate<K> assembling;
-    private GraphPlan<K> offer;
+    private Fixed fixed;
+    private Demand demand;
+    private AllocationSearch.Candidate<K> receipt;
 
     CountReordering(GraphCompiler<K> compiler, GraphPlan<K> plan, Map<K, Long> held,
                     Set<K> external, Map<K, Long> mandatory, Set<String> excluded,
@@ -61,35 +65,26 @@ final class CountReordering<K> implements AutoCloseable {
         missing = plan.missingExact().entrySet().iterator();
     }
 
-    GraphPlan<K> offered() { return offer; }
-
-    boolean unrolling() { return assembling == null && searching != null && searching.unrolling(); }
+    GraphPlan<K> offered() { return receipt == null ? null : receipt.plan; }
 
     void summary(SequenceSummary<K> source) { summary = source; }
 
     // Only the variable-count move can use producers displaced by a
     // source change. The fixed word and its receipt keep their own IDs.
     void include(Map<String, GraphRecipe<K>> previous, RefillProducerOrder<K> order) {
-        if (order == null || previous == support || compiler.mode() != GraphMode.FULL) return;
+        if (order == null || previous == support || compiler.mode() != GraphMode.FULL ||
+                !budget.algorithmEnabled(DEMAND)) return;
         displaced = previous.entrySet().iterator();
         domain = order;
     }
 
-    void share(RefillWitnessCheck<K> check) { check.fromAssembly(assembling); }
+    void share(RefillWitnessCheck<K> check) { check.fromAssembly(receipt); }
 
-    boolean step() {
+    boolean step(RefillEffort effort) {
         budget.checkpoint();
-        if (offer != null) {
-            assembling.close(); assembling = null;
-            offer = null;
-        }
-        if (assembling != null) {
-            if (!assembling.step()) return false;
-            offer = assembling.plan;
-            if (offer == null) { assembling.close(); assembling = null; }
-            return false;
-        }
-        if (orders != null) return order();
+        // PaymentBook has finished borrowing this verified proposal.
+        if (receipt != null) { receipt.close(); receipt = null; }
+        if (orders != null) return order(effort);
         if (bounds != null) {
             if (!bounds.step()) return false;
             while (checked < bounds.size()) {
@@ -98,9 +93,10 @@ final class CountReordering<K> implements AutoCloseable {
                 if (original.missingExact().containsKey(key) && (bounds.usedUp(checked) ||
                         !returned.contains(key) && !goals.containsKey(key) && !external.contains(key) &&
                         !original.seeds().containsKey(key) && bounds.repeatedReduction(checked))) {
-                    budget.reserve(64);
-                    memory += 64;
-                    skipped.add(key);
+                    if (budget.tryReserveSpare(64)) {
+                        memory += 64;
+                        skipped.add(key);
+                    }
                 }
                 checked++;
                 if (budget.yieldRequested()) return false;
@@ -116,12 +112,14 @@ final class CountReordering<K> implements AutoCloseable {
         do {
             budget.check();
             if (!prepared) {
-                if (inputs.hasNext()) fund(inputs.next());
-                else if (outputs.hasNext()) {
+                if (inputs.hasNext()) {
+                    if (!fund(inputs.next())) return true;
+                } else if (outputs.hasNext()) {
                     K key = outputs.next();
-                    if (original.missingExact().containsKey(key) && returned.add(key)) {
-                        budget.reserve(64);
+                    if (original.missingExact().containsKey(key) && !returned.contains(key)) {
+                        if (!budget.tryReserveAfterCache(64)) return true;
                         memory += 64;
+                        returned.add(key);
                     }
                 } else if (displaced.hasNext()) {
                     var entry = displaced.next();
@@ -144,11 +142,11 @@ final class CountReordering<K> implements AutoCloseable {
                     outputs = recipe.outputs().keySet().iterator();
                 } else if (seeds.hasNext()) {
                     var seed = seeds.next();
-                    fund(seed.getKey());
+                    if (!fund(seed.getKey())) return true;
                     goals.put(seed.getKey(), BigInteger.valueOf(seed.getValue()));
                 } else {
                     K target = original.target();
-                    fund(target);
+                    if (!fund(target)) return true;
                     BigInteger reserve = goals.getOrDefault(target, BigInteger.ZERO);
                     if (force) reserve = reserve.max(PlanningInventory.exactAmount(stock, target));
                     goals.put(target, reserve.add(BigInteger.valueOf(original.amount())));
@@ -180,12 +178,13 @@ final class CountReordering<K> implements AutoCloseable {
         return false;
     }
 
-    private void fund(K key) {
-        if (held.containsKey(key)) return;
-        budget.reserve(384);
+    private boolean fund(K key) {
+        if (held.containsKey(key)) return true;
+        if (!budget.tryReserveAfterCache(384)) return false;
         memory += 384;
         held.put(key, external.contains(key) ? original.initialExact().getOrDefault(key, BigInteger.ZERO) :
                 PlanningInventory.exactAmount(stock, key).add(original.missingExact().getOrDefault(key, BigInteger.ZERO)));
+        return true;
     }
 
     private void launch(BigInteger opening) {
@@ -194,14 +193,14 @@ final class CountReordering<K> implements AutoCloseable {
         // Reordering cannot change a terminal debit. If the old word
         // already starts at this opening or its balance is short, let the
         // variable-count lane handle the change to the end inventory.
-        if (returned.contains(reduced) && (summary == null ||
+        if (budget.algorithmEnabled(FIXED) && returned.contains(reduced) && (summary == null ||
                 summary.required(reduced).compareTo(opening) > 0 &&
                 summary.delta(reduced).add(opening).compareTo(goals.getOrDefault(reduced, BigInteger.ZERO)) >= 0))
-            orders.optional(Route.FIXED, "count_reorder_fixed");
-        orders.optional(Route.DEMAND, "count_reorder_demand");
+            orders.add(fixed = new Fixed(), FIXED);
+        if (budget.algorithmEnabled(DEMAND)) orders.add(demand = new Demand(), DEMAND);
     }
 
-    private boolean order() {
+    private boolean order(RefillEffort effort) {
         var ticket = orders.select();
         if (ticket == null) {
             held.put(reduced, previous);
@@ -209,48 +208,112 @@ final class CountReordering<K> implements AutoCloseable {
             orders = null;
             return false;
         }
-        PlanStep word;
-        var bindings = original.recipes();
-        boolean resumed = false;
+        Ordering route = ticket.key() == fixed ? fixed : demand;
         try (var turn = ticket.begin()) {
-            if (ticket.key() == Route.FIXED) {
-                if (fixed == null) fixed = new IncumbentOrder<>(original, held, goals, external, compiler.mode(), budget);
-                if (!fixed.step()) return false;
-                word = fixed.word();
-                fixed.close(); fixed = null;
-            } else {
-                bindings = support;
-                if (searching == null)
-                    searching = new DemandExpansion<>(bindings, held, goals, external, budget).protectFinalGoals();
-                if (!searching.step()) return false;
-                word = searching.result();
-                // A former loan is a useful return target once deliveries
-                // are covered. Never require it of another permutation.
-                long reserve = original.seeds().getOrDefault(reduced, 0L);
-                if (word != null && reserve > mandatory.getOrDefault(reduced, 0L)) {
-                    var goal = BigInteger.valueOf(reserve);
-                    if (reduced.equals(original.target())) goal = goal.add(BigInteger.valueOf(original.amount()));
-                    resumed = searching.replenish(reduced, goal);
-                }
-                if (!resumed) { searching.close(); searching = null; }
+            var previousFailure = budget.failureDetail();
+            TaskState state;
+            try {
+                state = route.advance(effort);
+            } catch (PlanningBudget.Exhausted limit) {
+                if (limit.limit() != PlanningBudget.Limit.MEMORY_LIMIT) throw limit;
+                // A declined optional workspace only ends this route.
+                budget.failureDetail(previousFailure);
+                state = TaskState.FINISHED;
             }
-            if (!resumed) ticket.finish();
+            if (receipt != null) turn.progress();
+            if (state == TaskState.FINISHED) {
+                ticket.finish();
+                route.close();
+                if (route == fixed) fixed = null;
+                else demand = null;
+            }
         }
-        if (word != null)
+        return false;
+    }
+
+    // Each route owns its cursor and the assembly of its proposed word.
+    // A ready receipt transfers to the book independently of completion.
+    private abstract class Ordering implements AutoCloseable {
+        private AllocationSearch.Candidate<K> assembling;
+
+        abstract TaskState search(RefillEffort effort);
+        abstract void releaseSearch();
+        boolean more() { return false; }
+
+        final TaskState advance(RefillEffort effort) {
+            if (assembling == null) return search(effort);
+            if (!assembling.step()) return TaskState.YIELDED;
+            if (assembling.plan != null) receipt = assembling;
+            else assembling.close();
+            assembling = null;
+            return more() ? TaskState.RUNNABLE : TaskState.FINISHED;
+        }
+
+        final TaskState propose(PlanStep word, Map<String, GraphRecipe<K>> bindings) {
+            if (word == null) return TaskState.FINISHED;
+            budget.produced(word, null);
             assembling = new AllocationSearch.Candidate<>(word, bindings, original.target(), original.amount(),
                     stock, mandatory, external, original.preserveSeeds(), force, true, budget,
                     System.nanoTime(), compiler.mode()).startupCatalog(compiler.mode() == GraphMode.FULL ?
                     compiler.verificationCatalog() : compiler.catalog(), excluded);
-        return false;
+            return TaskState.RUNNABLE;
+        }
+
+        @Override public final void close() {
+            if (assembling != null) { assembling.close(); assembling = null; }
+            releaseSearch();
+        }
+    }
+
+    private final class Fixed extends Ordering {
+        private IncumbentOrder<K> cursor;
+
+        @Override TaskState search(RefillEffort effort) {
+            if (cursor == null) cursor = new IncumbentOrder<>(original, held, goals, external, compiler.mode(), budget);
+            if (!cursor.step()) return TaskState.YIELDED;
+            var word = cursor.word();
+            releaseSearch();
+            return propose(word, original.recipes());
+        }
+
+        @Override void releaseSearch() {
+            if (cursor != null) { cursor.close(); cursor = null; }
+        }
+    }
+
+    private final class Demand extends Ordering {
+        private DemandExpansion<K> cursor;
+
+        @Override TaskState search(RefillEffort effort) {
+            if (cursor == null) cursor = new DemandExpansion<>(support, held, goals, external, budget).protectFinalGoals();
+            else if (cursor.result() != null) {
+                // A former loan is an optional return target. Issue the
+                // first proposal before reserving space for a tighter goal.
+                var goal = BigInteger.valueOf(original.seeds().get(reduced));
+                if (reduced.equals(original.target())) goal = goal.add(BigInteger.valueOf(original.amount()));
+                if (!cursor.replenish(reduced, goal)) return TaskState.FINISHED;
+            }
+            if (!cursor.step()) return effort.stop(cursor) ? TaskState.FINISHED : TaskState.YIELDED;
+            var word = cursor.result();
+            if (word == null || original.seeds().getOrDefault(reduced, 0L) <= mandatory.getOrDefault(reduced, 0L))
+                releaseSearch();
+            return propose(word, support);
+        }
+
+        @Override boolean more() { return cursor != null; }
+
+        @Override void releaseSearch() {
+            if (cursor != null) { cursor.close(); cursor = null; }
+        }
     }
 
     @Override public void close() {
         if (bounds != null) bounds.close();
         bounds = null;
-        if (searching != null) searching.close();
+        if (demand != null) demand.close();
         if (fixed != null) fixed.close();
-        if (assembling != null) assembling.close();
-        searching = null; fixed = null; assembling = null;
+        if (receipt != null) receipt.close();
+        demand = null; fixed = null; receipt = null;
         if (orders != null) orders.finish();
         orders = null;
         budget.release(memory); memory = 0;
