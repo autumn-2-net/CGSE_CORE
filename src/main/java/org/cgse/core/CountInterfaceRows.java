@@ -39,41 +39,4 @@ final class CountInterfaceRows {
     }
 
     List<Constraint> result() { return rows; }
-
-    /** Check original coordinates directly, also for a composition of memo hits. */
-    static final class Check {
-        private int index;
-        private Iterator<Map.Entry<Integer, BigInteger>> terms;
-        private BigInteger left;
-        private boolean failed;
-
-        boolean failed() { return failed; }
-
-        boolean step(List<Constraint> rows, BigInteger[] values, PlanningBudget budget) {
-            while (index < rows.size()) {
-                if (terms == null) {
-                    var row = rows.get(index);
-                    terms = row.terms().entrySet().iterator();
-                    left = row.upper();
-                }
-                if (terms.hasNext()) {
-                    budget.check();
-                    var term = terms.next();
-                    left = CountPrimalGraph.subtract(left, term.getValue(), values[term.getKey()], budget);
-                } else {
-                    budget.operation(PlanningBudget.Operation.SCAN, 0);
-                }
-                if (!terms.hasNext()) {
-                    if (left.signum() < 0) {
-                        failed = true;
-                        return true;
-                    }
-                    index++;
-                    terms = null;
-                }
-                if (!budget.continueTurn()) return index == rows.size();
-            }
-            return true;
-        }
-    }
 }

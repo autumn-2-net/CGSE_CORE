@@ -45,7 +45,7 @@ final class CountInterfaceLayout implements AutoCloseable {
     private final BigInteger[] lower, upper;
     private final List<Constraint> original;
     private final PlanningBudget budget;
-    private final BitSet live = new BitSet();
+    private final BitSet live;
     private CountPrimalGraph graph;
     private CountInterfaceSplit split;
     private CountCutset.Parts components;
@@ -55,11 +55,13 @@ final class CountInterfaceLayout implements AutoCloseable {
     private enum Phase { DOMAIN, GRAPH, SPLIT, BLOCKS, ROUTE, FINISHED }
     private Phase phase = Phase.DOMAIN;
 
-    CountInterfaceLayout(List<Constraint> original, BigInteger[] lower, BigInteger[] upper, PlanningBudget budget) {
+    CountInterfaceLayout(List<Constraint> original, BigInteger[] lower, BigInteger[] upper, BitSet active, PlanningBudget budget) {
         this.original = original;
         this.lower = lower;
         this.upper = upper;
         this.budget = budget;
+        live = active == null ? new BitSet() : active;
+        if (active != null) variable = lower.length;
     }
 
     boolean step() {

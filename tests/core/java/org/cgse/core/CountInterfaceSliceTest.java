@@ -16,6 +16,14 @@ import org.cgse.core.ExactLinearProgram.Constraint;
 public final class CountInterfaceSliceTest {
     public static void main(String[] args) {
         collision();
+        for (boolean impossible : List.of(false, true)) {
+            long ticks = table(impossible, 16384, 1_000_000);
+            long allowed = (ticks + PlanningBudget.WORK_SCALE - 1) / PlanningBudget.WORK_SCALE;
+            for (int grant : new int[]{1, 3, 64}) {
+                if (table(impossible, grant, allowed) != ticks)
+                    throw new AssertionError("Charged a table transition on resume");
+            }
+        }
         for (boolean reverse : List.of(false, true)) {
             for (boolean inconsistent : List.of(false, true)) {
                 long sliced = projected(reverse, inconsistent, 1);
@@ -24,6 +32,35 @@ public final class CountInterfaceSliceTest {
             }
         }
         System.out.println("Interface key interleaving, fixed coordinates and exact assembly passed");
+    }
+
+    private static long table(boolean impossible, int grant, long limit) {
+        int leaves = 128;
+        var low = new BigInteger[leaves + 1];
+        var floor = ONE.shiftLeft(96);
+        Arrays.fill(low, floor);
+        var high = low.clone();
+        Arrays.fill(high, floor.add(ONE));
+        var rows = new ArrayList<Constraint>();
+        // Equality on each edge forces the final root value to be
+        // consistent with every child. The table is a proof in both orders.
+        for (int i = 1; i <= leaves; i++) {
+            var terms = new LinkedHashMap<Integer, BigInteger>();
+            terms.put(i, ONE);
+            terms.put(0, ONE.negate());
+            rows.add(new Constraint(terms, ZERO));
+            rows.add(new Constraint(Map.of(0, ONE, i, ONE.negate()), ZERO));
+        }
+        rows.add(new Constraint(Map.of(1, ONE.negate()), high[1].negate()));
+        if (impossible) rows.add(new Constraint(Map.of(leaves, ONE), floor));
+        var b = new PlanningBudget(0, limit, 8L << 20, () -> false, System::nanoTime);
+        try (var s = new CountSeparator(rows, low, high, b)) {
+            CountFrontierChecks.finish(b, grant, s::step);
+            if (s.infeasible() != impossible || (impossible ? s.counts() != null : !Arrays.equals(s.counts(), high)))
+                throw new AssertionError("Lost exact elimination result");
+        }
+        if (b.reservedBytes() != 0) throw new AssertionError("Leaked table");
+        return b.searchTicks();
     }
 
     private static void collision() {

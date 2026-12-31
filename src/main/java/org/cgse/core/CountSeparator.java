@@ -6,6 +6,8 @@ package org.cgse.core;
 import java.math.BigInteger;
 import java.util.*;
 
+import org.cgse.core.CountSeparatorOrder.Bucket;
+
 /**
  * Exact bucket elimination over bounded separators. Tables preserve every
  * extendible interface assignment, not just one local choice. Complexity is
@@ -14,45 +16,24 @@ import java.util.*;
 final class CountSeparator implements CountContinuation.WithProof {
     private static final String TABLE = "count_separator_table";
     private final PlanningBudget.Meter meter = new PlanningBudget.Meter();
-    private static final class Bucket {
-
-        final int variable;
-        final int[] separator;
-        final List<ExactLinearProgram.Constraint> rows = new ArrayList<>();
-        final List<Bucket> children = new ArrayList<>();
-        final int states, block;
-        final int[][] pages;
-        int cursor, failed, root;
-
-        Bucket(int variable, int[] separator, int states, int block) {
-            this.variable = variable;
-            this.separator = separator;
-            this.states = states;
-            this.block = block;
-            pages = states == 1 ? null : new int[1 + (states - 1) / block][];
-        }
-
-        int get(int code) { return pages == null ? root : pages[code / block][code % block]; }
-        void put(int value) {
-            if (pages == null) root = value;
-            else pages[cursor / block][cursor % block] = value;
-        }
-    }
-
     private final List<ExactLinearProgram.Constraint> original;
     private final BigInteger[] lower, upper;
     private final PlanningBudget budget;
-    private final List<Bucket> buckets = new ArrayList<>();
+    private List<Bucket> buckets = List.of();
+    private CountSeparatorOrder layout;
     private boolean recordingLost;
     private int proofClauses;
     private long proofFixes;
     private int[] domains, assignment;
     private BigInteger[] counts;
-    private long memory, states, completedTuples, structure, retainedValues;
+    private long memory, states, completedTuples;
     private boolean triedInterface, indexable;
-    private int live;
     private int cursor, maxSeparator;
-    private boolean prepared, complete, infeasible;
+    private boolean complete, infeasible;
+    private boolean cell, testing;
+    private int child;
+    private BigInteger[] reconstructed;
+    private final CountRowCheck check = new CountRowCheck();
     private CountInterfaceSearch interfaceSearch;
 
     CountSeparator(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower, BigInteger[] upper, PlanningBudget budget) {
@@ -70,6 +51,7 @@ final class CountSeparator implements CountContinuation.WithProof {
 
     public boolean step() {
         if (complete) return true;
+        budget.checkpoint();
         if (!indexable && !triedInterface) {
             startInterface();
             if (complete) return true;
@@ -90,285 +72,146 @@ final class CountSeparator implements CountContinuation.WithProof {
                         counts == null ? "interface_declined" : "interface_witness");
                 return false;
             }
-            charge();
-            if (!prepared) {
-                prepare();
-                return complete;
-            }
-            if (cursor == buckets.size()) {
-                var candidate = lower.clone();
-                for (int i = buckets.size() - 1; i >= 0; i--) {
-                    var bucket = buckets.get(i);
-                    int value = bucket.get(key(bucket));
-                    if (value < 0) throw new IllegalStateException("Lost separator reconstruction");
-                    assignment[bucket.variable] = value;
-                    candidate[bucket.variable] = lower[bucket.variable].add(BigInteger.valueOf(value));
-                }
-                for (var row : original) {
-                    BigInteger sum = BigInteger.ZERO;
-                    for (var term : row.terms().entrySet()) {
-                        charge();
-                        sum = sum.add(term.getValue().multiply(candidate[term.getKey()]));
-                    }
-                    if (sum.compareTo(row.upper()) > 0) throw new IllegalStateException("Invalid separator witness");
-                }
-                counts = candidate;
-                return finish(false, "verified_witness");
-            }
-            var bucket = buckets.get(cursor);
-            int code = bucket.cursor;
-            if (bucket.failed == 0 && bucket.pages != null) {
-                int page = code / bucket.block;
-                if (bucket.pages[page] == null) {
-                    int size = Math.min(bucket.block, bucket.states - code);
-                    long bytes = 24L + 4L * size;
-                    if (!budget.tryReserveSpare(bytes)) return finish(false, "table_memory_limit");
-                    memory += bytes;
-                    budget.wordOperations(0, size);
-                    bucket.pages[page] = new int[size];
-                }
-                for (int id : bucket.separator) {
-                    assignment[id] = code % domains[id];
-                    code /= domains[id];
-                }
-            }
-            int accepted = -1;
-            for (int value = bucket.failed; value < domains[bucket.variable]; value++) {
-                charge();
-                assignment[bucket.variable] = value;
-                boolean legal = true;
-                for (var child : bucket.children) if (child.get(key(child)) < 0) {
-                    legal = false;
-                    break;
-                }
-                if (legal) for (var row : bucket.rows) {
-                    BigInteger total = BigInteger.ZERO;
-                    for (var term : row.terms().entrySet()) {
-                        charge();
-                        total = total.add(term.getValue().multiply(BigInteger.valueOf(assignment[term.getKey()])));
-                    }
-                    if (total.compareTo(row.upper()) > 0) {
-                        legal = false;
-                        break;
-                    }
-                }
-                if (legal) {
-                    accepted = value;
-                    break;
-                }
-                bucket.failed++;
-                if (budget.yieldRequested() && bucket.failed < domains[bucket.variable]) return false;
-            }
-            if (!recordingLost) {
-                long rejected = (long) bucket.failed + (accepted < 0 && bucket.separator.length > 0 ? 1 : 0);
-                if (rejected > CountProof.MAX_PROOFS - proofClauses) recordingLost = true;
-                else {
-                    proofClauses += (int) rejected;
-                    proofFixes += rejected * bucket.separator.length + bucket.failed;
-                }
-            }
-            bucket.failed = 0;
-            bucket.put(accepted);
-            bucket.cursor++;
-            completedTuples++;
-            if (bucket.cursor == bucket.states) {
-                if (bucket.separator.length == 0 && accepted < 0) return finish(true, "exhaustive_infeasible");
-                cursor++;
-            }
-            return false;
+            if (assignment == null) return prepare();
+            if (cursor == buckets.size()) return reconstruct();
+            return evaluate(buckets.get(cursor));
         }
     }
 
-    private int preparing, preparationCursor;
-    private TreeSet<Integer> order;
-    private long[] costs;
-    private BitSet[] graph;
-    private int[] rank;
-    private CountPrimalGraph primal;
-    private List<ExactLinearProgram.Constraint> shifted;
-
-    private void prepare() {
-        if (preparing == 0) {
-            domains = new int[lower.length];
-            int largest = 0;
-            for (int i = 0; i < lower.length; i++) {
-                charge();
-                if (upper[i] == null) { indexable = false; continue; }
-                var width = upper[i].subtract(lower[i]);
-                if (width.signum() < 0) {
-                    finish(true, "empty_domain");
-                    return;
-                }
-                if (width.compareTo(BigInteger.valueOf(Integer.MAX_VALUE)) >= 0) {
-                    indexable = false;
-                    continue;
-                }
-                domains[i] = width.intValue() + 1;
-                if (domains[i] > 1) live++;
-                largest = Math.max(largest, domains[i]);
-            }
-            preparing = 1;
-            // Prefer cutsets if scanning one wide coordinate alone costs
-            // more than visiting the graph. A decline leaves all finite
-            // bucket decisions available. A clique has no useful cutset.
-            if (!indexable || live > 2 && largest > (long) live + original.size() &&
-                    !coversLive(live)) {
+    private boolean prepare() {
+        if (layout == null) layout = new CountSeparatorOrder(original, lower, upper, budget);
+        switch (layout.prepare()) {
+            case PENDING -> {}
+            case IMPOSSIBLE -> { return finish(true, "fixed_infeasible"); }
+            case TRY_INTERFACE -> startInterface();
+            case UNAVAILABLE -> {
+                layout.close();
+                if (triedInterface) return finish(false, "table_unavailable");
+                indexable = false;
                 startInterface();
-                return;
+                layout = null;
+            }
+            case READY -> {
+                domains = layout.domains;
+                buckets = layout.buckets;
+                maxSeparator = layout.maxSeparator;
+                states = layout.states;
+                assignment = new int[domains.length];
             }
         }
-        if (graph == null) {
-            int n = domains.length;
-            long graphBytes = 8L * ((n + 63L) >>> 6) * live + 128L * live;
-            long bytes = 512L + 96L * n + 144L * original.size() + graphBytes;
-            if (!budget.tryReserveSpare(bytes)) {
-                unavailable();
-                return;
-            }
-            structure = graphBytes;
-            memory += bytes;
-            assignment = new int[n];
-            var active = new BitSet(n);
-            for (int i = 0; i < n; i++) if (domains[i] > 1) active.set(i);
-            primal = new CountPrimalGraph(original, active, n, lower, budget);
-            graph = primal.edges;
-            shifted = primal.shifted;
-            costs = new long[n];
-            rank = new int[n];
-            order = new TreeSet<>(Comparator.<Integer>comparingLong(id -> costs[id]).thenComparingInt(id -> id));
-            return;
-        }
-        if (preparing == 1) {
-            if (!primal.step()) return;
-            if (primal.refused) { unavailable(); return; }
-            if (primal.impossible) { finish(true, "fixed_infeasible"); return; }
-            memory += primal.takeRowBytes();
-            preparing = 2;
-            return;
-        }
-        if (preparationCursor < domains.length) {
-            int id = preparationCursor++;
-            if (graph[id] != null) rank(id);
-            return;
-        }
-        if (!order.isEmpty()) {
-            int best = order.pollFirst();
-            long least = costs[best];
-            if (least == Long.MAX_VALUE) {
-                unavailable();
-                return;
-            }
-            int[] separator = graph[best].stream().toArray();
-            int tuples = (int) (least / domains[best]);
-            // Every non-root tuple must survive for reconstruction.
-            // Reject only a table that cannot fit even in an empty request.
-            if (tuples > 1 && (retainedValues += 4L * tuples) > budget.memoryLimitBytes()) {
-                unavailable();
-                return;
-            }
-            // Minimize the larger of directory length and partly paid tail.
-            // Never materialize an entire speculative exponential table.
-            int block = (int) Math.ceil(Math.sqrt(tuples));
-            long bytes = 256L + 8L * (1 + (tuples - 1) / block) + 32L * separator.length;
-            if (!budget.tryReserveSpare(bytes)) {
-                unavailable();
-                return;
-            }
-            memory += bytes;
-            maxSeparator = Math.max(maxSeparator, separator.length);
-            states += Math.min(least, Long.MAX_VALUE - states);
-            rank[best] = buckets.size();
-            buckets.add(new Bucket(best, separator, tuples, block));
-            // Only neighbours of the eliminated column change cost.
-            for (int id : separator) {
-                order.remove(id);
-                budget.wordOperations(1, (graph[best].length() + 63) >>> 6);
-                graph[id].or(graph[best]);
-                graph[id].clear(id);
-                graph[id].clear(best);
-                rank(id);
-            }
-            return;
-        }
-        for (var row : shifted) {
-            budget.wordOperations(0, row.terms().size());
-            int first = row.terms().keySet().stream().mapToInt(id -> rank[id]).min().orElseThrow();
-            buckets.get(first).rows.add(row);
-        }
-        for (var bucket : buckets) if (bucket.separator.length > 0) {
-            budget.wordOperations(0, bucket.separator.length);
-            int first = Arrays.stream(bucket.separator).map(id -> rank[id]).min().orElseThrow();
-            buckets.get(first).children.add(bucket);
-        }
-        prepared = true;
-        releaseGraph();
-        budget.note("count_separator", "admitted; variables=" + buckets.size() + "; width=" + maxSeparator + "; projected_states=" + states);
-    }
-
-    private boolean coversLive(int live) {
-        for (var row : original) {
-            charge();
-            if (row.terms().size() < live) continue;
-            int seen = 0;
-            for (var term : row.terms().entrySet()) {
-                charge();
-                if (term.getValue().signum() != 0 && domains[term.getKey()] > 1) seen++;
-            }
-            if (seen == live) return true;
-        }
-        return false;
-    }
-
-    private void rank(int id) {
-        int product = 1;
-        for (int i = graph[id].nextSetBit(0); i >= 0; i = graph[id].nextSetBit(i + 1)) {
-            charge();
-            if (product > (Integer.MAX_VALUE - 8) / domains[i]) {
-                product = 0;
-                break;
-            }
-            product *= domains[i];
-        }
-        costs[id] = product == 0 ? Long.MAX_VALUE : (long) product * domains[id];
-        budget.wordOperations(1, Integer.SIZE - Integer.numberOfLeadingZeros(order.size()));
-        order.add(id);
-    }
-
-    private void releaseGraph() {
-        graph = null;
-        rank = null;
-        order = null;
-        costs = null;
-        if (primal != null) primal.close();
-        primal = null;
-        shifted = null;
-        budget.release(structure);
-        memory -= structure;
-        structure = 0;
-    }
-
-    private void unavailable() {
-        if (triedInterface) { finish(false, "table_unavailable"); return; }
-        releaseGraph();
-        buckets.clear();
-        long released = memory - baseBytes(lower.length);
-        budget.release(released);
-        memory -= released;
-        indexable = false;
-        startInterface();
+        return complete;
     }
 
     private void startInterface() {
         triedInterface = true;
         if (CountInterfaceSearch.enabled(budget)) {
-            interfaceSearch = new CountInterfaceSearch(original, lower, upper, budget);
+            interfaceSearch = layout == null ? new CountInterfaceSearch(original, lower, upper, budget)
+                    : new CountInterfaceSearch(layout, budget);
         } else if (!indexable) complete = true;
+    }
+
+    private boolean reconstruct() {
+        if (reconstructed == null) {
+            reconstructed = lower.clone();
+            child = buckets.size();
+        }
+        while (child != 0) {
+            budget.check();
+            var bucket = buckets.get(--child);
+            int value = bucket.get(key(bucket));
+            if (value < 0) throw new IllegalStateException("Lost separator reconstruction");
+            assignment[bucket.variable] = value;
+            reconstructed[bucket.variable] = lower[bucket.variable].add(BigInteger.valueOf(value));
+            if (budget.yieldRequested()) return false;
+        }
+        if (!check.step(original, reconstructed, budget)) return false;
+        if (check.failed()) throw new IllegalStateException("Invalid separator witness");
+        counts = reconstructed;
+        return finish(false, "verified_witness");
+    }
+
+    private boolean evaluate(Bucket bucket) {
+        if (!cell) {
+            budget.check();
+            if (bucket.pages != null && !beginCell(bucket)) return finish(false, "table_memory_limit");
+            cell = true;
+            if (budget.yieldRequested()) return false;
+        }
+        // Only fully checked values enter the certificate. A slice can
+        // end inside the child list or an original inequality.
+        int accepted = -1;
+        while (bucket.failed < domains[bucket.variable]) {
+            if (!testing) {
+                budget.check();
+                assignment[bucket.variable] = bucket.failed;
+                testing = true;
+                child = 0;
+                if (budget.yieldRequested()) return false;
+            }
+            boolean legal = true;
+            while (child < bucket.children.size()) {
+                var dependency = bucket.children.get(child++);
+                if (dependency.get(key(dependency)) < 0) {
+                    legal = false;
+                    break;
+                }
+                if (budget.yieldRequested()) return false;
+            }
+            if (legal) {
+                if (!check.stepOffsets(bucket.rows, assignment, budget)) return false;
+                legal = !check.failed();
+                check.reset();
+            }
+            testing = false;
+            if (legal) {
+                accepted = bucket.failed;
+                break;
+            }
+            bucket.failed++;
+            if (budget.yieldRequested() && bucket.failed < domains[bucket.variable]) return false;
+        }
+        cell = false;
+        if (!recordingLost) {
+            long rejected = (long) bucket.failed + (accepted < 0 && bucket.separator.length > 0 ? 1 : 0);
+            if (rejected > CountProof.MAX_PROOFS - proofClauses) recordingLost = true;
+            else {
+                proofClauses += (int) rejected;
+                proofFixes += rejected * bucket.separator.length + bucket.failed;
+            }
+        }
+        bucket.failed = 0;
+        bucket.put(accepted);
+        bucket.cursor++;
+        completedTuples++;
+        if (bucket.cursor == bucket.states) {
+            if (bucket.separator.length == 0 && accepted < 0) return finish(true, "exhaustive_infeasible");
+            cursor++;
+        }
+        return false;
+    }
+
+    private boolean beginCell(Bucket bucket) {
+        int code = bucket.cursor;
+        int page = code / bucket.block;
+        if (bucket.pages[page] == null) {
+            int size = Math.min(bucket.block, bucket.states - code);
+            long bytes = 24L + 4L * size;
+            if (!budget.tryReserveSpare(bytes)) return false;
+            memory += bytes;
+            budget.wordOperations(0, size);
+            bucket.pages[page] = new int[size];
+        }
+        for (int id : bucket.separator) {
+            assignment[id] = code % domains[id];
+            code /= domains[id];
+        }
+        return true;
     }
 
     private int key(Bucket bucket) {
         int code = 0, scale = 1;
         for (int id : bucket.separator) {
-            charge();
+            budget.check();
             code += assignment[id] * scale;
             scale *= domains[id];
         }
@@ -480,8 +323,6 @@ final class CountSeparator implements CountContinuation.WithProof {
         }
     }
 
-    private void charge() { budget.check(); }
-
     public BigInteger[] counts() {
         return counts == null ? null : counts.clone();
     }
@@ -502,8 +343,12 @@ final class CountSeparator implements CountContinuation.WithProof {
         complete = true;
         if (interfaceSearch != null) interfaceSearch.close();
         interfaceSearch = null;
-        if (primal != null) primal.close();
-        primal = null;
+        if (layout != null) layout.close();
+        layout = null;
+        domains = assignment = null;
+        reconstructed = null;
+        check.reset();
+        buckets = List.of();
         budget.release(memory);
         memory = 0;
     }

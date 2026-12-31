@@ -20,28 +20,27 @@ public final class CountInterfaceServiceTest {
         BigInteger[] low = {z, z, z}, high = {BigInteger.ONE, h, h};
         var outer = new PlanningBudget(0, 4_000_000, 64L << 20, () -> false, System::nanoTime);
         var direct = new PlanningBudget(0, 4_000_000, 64L << 20, () -> false, System::nanoTime);
-        try (var separator = new CountSeparator(rows, low, high, outer)) {
-            check(!separator.step(), "Failed to prepare wide search");
-            long setup = separator.work();
-            direct.charge(setup);
-            try (var local = new CountInterfaceSearch(rows, low, high, direct)) {
-                long mark = outer.serviceTicks(), other = direct.serviceTicks();
-                long nested = direct.threadSearchTicks();
-                int visits = 0;
-                while (true) {
-                    visits++;
-                    boolean done = separator.step();
-                    check(done == local.step(), "Delegation changed the search horizon");
-                    check(outer.searchWork() == direct.searchWork(), "Separator counted the interface visit as a second search operation");
-                    if (done) break;
-                }
-                long localTime = direct.serviceTicks() - other;
-                check(localTime > direct.threadSearchTicks() - nested, "Conditional delegation missing from service");
-                check(outer.serviceTicks() - mark == localTime + visits * (long) PlanningBudget.WORK_SCALE,
-                        "A separator callback should consume one service step");
-                BigInteger[] point = {BigInteger.ONE, BigInteger.valueOf(51), BigInteger.valueOf(51)};
-                check(Arrays.equals(point, local.counts()) && Arrays.equals(point, separator.counts()), "Lost the unique integer assignment");
+        // Cross the routing layer without an elimination prescan. When
+        // table work is enabled its domain check is reused by the child.
+        outer.disableAlgorithms(Set.of("count_separator_table"));
+        try (var separator = new CountSeparator(rows, low, high, outer);
+             var local = new CountInterfaceSearch(rows, low, high, direct)) {
+            long mark = outer.serviceTicks(), other = direct.serviceTicks();
+            long nested = direct.threadSearchTicks();
+            int visits = 0;
+            while (true) {
+                visits++;
+                boolean done = separator.step();
+                check(done == local.step(), "Delegation changed the search horizon");
+                check(outer.searchWork() == direct.searchWork(), "Separator counted the interface visit as a second search operation");
+                if (done) break;
             }
+            long localTime = direct.serviceTicks() - other;
+            check(localTime > direct.threadSearchTicks() - nested, "Conditional delegation missing from service");
+            check(outer.serviceTicks() - mark == localTime + visits * (long) PlanningBudget.WORK_SCALE,
+                    "A separator callback should consume one service step");
+            BigInteger[] point = {BigInteger.ONE, BigInteger.valueOf(51), BigInteger.valueOf(51)};
+            check(Arrays.equals(point, local.counts()) && Arrays.equals(point, separator.counts()), "Lost the unique integer assignment");
         }
         check(outer.reservedBytes() == 0 && direct.reservedBytes() == 0, "Forwarding leaked memory");
         System.out.println("Scoped cutset delegation preserves search and consumes service");

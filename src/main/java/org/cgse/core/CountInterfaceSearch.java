@@ -62,7 +62,7 @@ final class CountInterfaceSearch implements AutoCloseable {
         int cursor, copied;
         Local solving;
         CountInterfaceMemo<Local>.Match matching;
-        CountInterfaceRows.Check test = new CountInterfaceRows.Check();
+        CountRowCheck test = new CountRowCheck();
         boolean composing;
 
         Tuple(BigInteger[] assignment) { this.assignment = assignment; }
@@ -82,12 +82,24 @@ final class CountInterfaceSearch implements AutoCloseable {
     private Local notifying;
     private BigInteger[] next, counts;
     private int[] cutset;
+    private BitSet active;
     private Tuple issuing;
     private int open, carry, removed, measured;
     private long terms, memory, hits, calls, unknown, rejected, tupleBytes;
     private boolean complete, infeasible;
 
     CountInterfaceSearch(List<Constraint> rows, BigInteger[] lower, BigInteger[] upper, PlanningBudget budget) {
+        this(rows, lower, upper, budget, null);
+    }
+
+    /** A prepared table already checked the same frozen domains. Its
+     * active set must remain intact if finite elimination later resumes. */
+    CountInterfaceSearch(CountSeparatorOrder source, PlanningBudget budget) {
+        this(source.original, source.lower, source.upper, budget, source);
+    }
+
+    private CountInterfaceSearch(List<Constraint> rows, BigInteger[] lower, BigInteger[] upper, PlanningBudget budget,
+                                 CountSeparatorOrder source) {
         original = rows;
         this.budget = budget;
         queue = new AnytimeQueue(budget);
@@ -95,8 +107,9 @@ final class CountInterfaceSearch implements AutoCloseable {
         long bytes = 2048L + 448L * n + 128L * rows.size();
         if (!enabled(budget) || !budget.tryReserve(bytes)) complete = true;
         else memory = bytes;
-        this.lower = complete ? null : lower.clone();
-        this.upper = complete ? null : upper.clone();
+        this.lower = complete ? null : source == null ? lower.clone() : lower;
+        this.upper = complete ? null : source == null ? upper.clone() : upper;
+        if (source != null && !complete) active = source.checkedColumns();
     }
 
     boolean step() {
@@ -149,7 +162,8 @@ final class CountInterfaceSearch implements AutoCloseable {
             if (terms > (Long.MAX_VALUE - memory) / 192L || !budget.tryReserve(192L * terms))
                 return finish("layout_memory");
             memory += 192L * terms;
-            layout = new CountInterfaceLayout(original, lower, upper, budget);
+            layout = new CountInterfaceLayout(original, lower, upper, active, budget);
+            active = null;
         }
         if (!layout.step()) return false;
         if (layout.refused()) return finish("layout_memory");
@@ -211,7 +225,7 @@ final class CountInterfaceSearch implements AutoCloseable {
             if (!tuple.composing) {
                 budget.check();
                 tuple.composing = true;
-                tuple.test = new CountInterfaceRows.Check();
+                tuple.test = new CountRowCheck();
             }
             if (!tuple.test.step(original, tuple.assignment, budget)) return false;
             if (tuple.test.failed()) throw new IllegalStateException("Invalid interface composition");
@@ -340,6 +354,7 @@ final class CountInterfaceSearch implements AutoCloseable {
         layout = null;
         blocks = null;
         cutset = null;
+        active = null;
         interfaceRows = null;
         budget.release(memory);
         memory = 0;
