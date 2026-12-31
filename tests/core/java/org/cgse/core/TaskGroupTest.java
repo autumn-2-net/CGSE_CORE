@@ -1,0 +1,192 @@
+// Copyright (c) 2026 autumn
+// SPDX-License-Identifier: MPL-2.0
+
+package org.cgse.core;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Set;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+import static org.cgse.core.TaskState.*;
+
+/** Observe event delivery, lifetime and source identity across worker handoffs. */
+public final class TaskGroupTest {
+    private static void check(boolean ok, String why) {
+        if (!ok) throw new AssertionError(why);
+    }
+
+    private static PlanningBudget budget(AtomicBoolean cancel) {
+        return new PlanningBudget(0, 1_000, 1L << 20, cancel::get, System::nanoTime);
+    }
+
+    private static void fanout() throws Exception {
+        var b = budget(new AtomicBoolean());
+        var scope = new Object();
+        var closed = new ArrayList<Integer>();
+        var all = new ArrayList<Integer>();
+        var second = new ArrayList<Integer>();
+        var hints = new ArrayList<Integer>();
+        var worker = Executors.newSingleThreadExecutor();
+        try (var group = new TaskGroup(b, scope)) {
+            var stream = group.<Integer>topic();
+            var latest = group.<Integer>latest();
+            var out = group.<Integer>topic();
+            group.add("source", c -> {
+                for (int j = 1; j <= 3; ++j) {
+                    int k = j;
+                    check(c.offer(stream, 128, () -> k, closed::add), "declined shared event");
+                    check(c.offer(latest, 64, () -> k), "declined hint");
+                }
+                return FINISHED;
+            }).writes(stream, latest);
+            group.add("view", c -> {
+                var next = c.poll(stream);
+                check(next != null && next.scope() == scope && next.version() == next.value()
+                        && next.source().equals("source"), "lost scope or version");
+                all.add(next.value());
+                c.offer(out, 0, next::value);
+                // Even a premature park cannot lose queued input or the final value at EOF.
+                return WAITING;
+            }).reads(stream).writes(out);
+            group.add("view", c -> {
+                var next = c.poll(stream);
+                check(!closed.contains(next.value()), "released before last reader");
+                second.add(next.value());
+                return WAITING;
+            }).reads(stream);
+            group.add("sink", c -> {
+                var next = c.poll(latest);
+                if (next != null) hints.add(next.value());
+                if (c.poll(out) != null) b.charge(1);
+                return WAITING;
+            }).reads(latest, out);
+            check(group.step() != FINISHED && closed.isEmpty(), "end erased published inputs");
+            int visits = 0;
+            while ((visits % 2 == 0 ? worker.submit(group::step).get() : group.step()) != FINISHED) {
+                check(++visits < 40, "readers stranded");
+            }
+            check(closed.equals(List.of(1, 2, 3)) && all.equals(closed) && second.equals(closed), "bad fanout");
+            check(hints.equals(List.of(3)) && b.searchWork() == 3, "wrong coalescing");
+            check(b.reservedBytes() == 0, "held inputs after exhaustion");
+        } finally { worker.shutdownNow(); }
+    }
+
+    private static void restart() {
+        var b = budget(new AtomicBoolean());
+        var events = new ArrayList<TaskGroup.Input<String>>();
+        try (var g = new TaskGroup(b, b)) {
+            var feed = g.<String>topic();
+            var end = g.<Integer>topic();
+            for (var value : List.of("a", "b")) {
+                g.add("writers", c -> {
+                    c.offer(feed, 0, () -> value);
+                    return FINISHED;
+                }).writes(feed);
+            }
+            g.add("reader", c -> {
+                var input = c.poll(feed);
+                if (input != null) events.add(input);
+                return WAITING;
+            }).reads(feed).writes(end);
+            g.add("unused", c -> { throw new AssertionError("wake without data"); }).reads(end);
+            while (g.step() != FINISHED) {}
+            check(events.size() == 2 && events.get(0).instance() != events.get(1).instance()
+                    && events.get(0).version() + 1 == events.get(1).version(), "lost producer instance");
+            check(b.reservedBytes() == 0, "dangling events");
+        }
+    }
+
+    private static void cancellation(boolean cancel) {
+        var stopped = new AtomicBoolean();
+        var b = budget(stopped);
+        var closed = new ArrayList<Integer>();
+        try (var group = new TaskGroup(b, b)) {
+            var input = group.<Integer>topic();
+            group.add("producer", cursor -> {
+                check(!cursor.offer(input, 2L << 20, () -> { throw new AssertionError(); }), "overcommit");
+                cursor.offer(input, 512, () -> 1, closed::add);
+                return FINISHED;
+            }).writes(input);
+            group.add("consumer", cursor -> {
+                check(cursor.poll(input).version() == 1, "failed offer took a version");
+                throw new IllegalArgumentException("injected failure");
+            }).reads(input);
+            group.step();
+            check(b.reservedBytes() >= 512, "shared data not charged");
+            stopped.set(cancel);
+            try {
+                group.step();
+                throw new AssertionError("expected interruption");
+            } catch (CancellationException ex) {
+                check(cancel, "unexpected cancellation");
+            } catch (IllegalArgumentException ex) {
+                check(!cancel && "injected failure".equals(ex.getMessage()), "masked failure");
+            }
+            check(b.reservedBytes() == 0, "interruption leaked");
+        }
+        check(closed.equals(List.of(1)), "double release");
+    }
+
+    private static void handoff() {
+        var b = budget(new AtomicBoolean());
+        var released = new ArrayList<String>();
+        try (var g = new TaskGroup(b, b)) {
+            var source = g.<String>topic();
+            var shared = g.<StringBuilder>handoff();
+            g.add("owner", c -> {
+                c.offer(source, 256, () -> "seed", released::add);
+                return FINISHED;
+            }).writes(source);
+            g.add("fork", c -> {
+                var parent = c.poll(source);
+                check(c.derive(source, shared, () -> new StringBuilder(parent.value()),
+                        child -> released.add(child.toString())), "detached input");
+                return FINISHED;
+            }).reads(source).writes(shared);
+            g.add("child", c -> {
+                check(released.isEmpty() && b.reservedBytes() >= 256, "parent freed before child");
+                c.poll(shared).value().append("+");
+                return FINISHED;
+            }).reads(shared);
+            try {
+                g.add("second", c -> FINISHED).reads(shared);
+                throw new AssertionError("multiple owners of a mutable cursor");
+            } catch (IllegalArgumentException expected) {}
+            while (g.step() != FINISHED) {}
+            check(released.equals(List.of("seed+", "seed")) && b.reservedBytes() == 0, "bad child close order");
+        }
+    }
+
+    private static void permissions() {
+        var b = budget(new AtomicBoolean()).disableAlgorithms(Set.of("absent"));
+        try (var left = new TaskGroup(b, b); var right = new TaskGroup(b, b)) {
+            var signal = left.<Long>topic();
+            var sink = right.add("sink", c -> {
+                try {
+                    c.offer(signal, 0, () -> 1L);
+                    throw new AssertionError("undeclared output");
+                } catch (IllegalArgumentException expected) { return FINISHED; }
+            });
+            try {
+                sink.reads(signal);
+                throw new AssertionError("foreign owner");
+            } catch (IllegalArgumentException expected) {}
+            left.add("absent", c -> { throw new AssertionError(); }).writes(signal);
+            left.add("reader", c -> { throw new AssertionError(); }).reads(signal);
+            check(left.step() == FINISHED && right.step() == FINISHED, "disabled writer left a blocked reader");
+        }
+    }
+
+    public static void main(String[] args) throws Exception {
+        fanout();
+        restart();
+        cancellation(false);
+        cancellation(true);
+        permissions();
+        handoff();
+        System.out.println("TaskGroupTest PASS");
+    }
+}

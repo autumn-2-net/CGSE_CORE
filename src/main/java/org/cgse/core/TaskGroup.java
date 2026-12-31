@@ -1,0 +1,330 @@
+// Copyright (c) 2026 autumn
+// SPDX-License-Identifier: MPL-2.0
+
+package org.cgse.core;
+
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Objects;
+import java.util.function.Consumer;
+import java.util.function.Supplier;
+
+/**
+ * Dependency graph for cooperating continuations in one model/view. The group
+ * owns no work allowance or policy. AnytimeQueue selects the next runnable
+ * cursor and accounts service. A group is one migratable cursor at the caller.
+ * Independent groups may run in parallel, mutable task state is never shared.
+ *
+ * Declare inputs and outputs before the first visit. A publication is immutable
+ * until the last reader drops it. A reader keeps its current version across
+ * visits, advancing only on a successful poll. A normal topic delivers every
+ * accepted version. A latest topic is for superseding snapshots only, never for
+ * individual constraints or proofs. Failed offers leave the producer in charge
+ * of retrying a required publication. No scheduling state implies a proof.
+ */
+final class TaskGroup implements AutoCloseable {
+    @FunctionalInterface
+    interface Task extends AutoCloseable {
+        TaskState step(Cursor cursor);
+        @Override default void close() {}
+    }
+
+    record Input<T>(Object scope, String source, int instance, long version, T value) {}
+
+    private final PlanningBudget budget;
+    private final Object scope;
+    private final AnytimeQueue queue;
+    private final ArrayList<Cursor> tasks = new ArrayList<>();
+    private int live;
+    private boolean started, closed;
+
+    TaskGroup(PlanningBudget budget, Object scope) {
+        this.budget = Objects.requireNonNull(budget);
+        this.scope = Objects.requireNonNull(scope);
+        queue = new AnytimeQueue(budget);
+    }
+
+    <T> Topic<T> topic() { return new Topic<>(false, false); }
+    <T> Topic<T> latest() { return new Topic<>(true, false); }
+
+    /** One reader may take exclusive ownership of a mutable continuation. */
+    <T> Topic<T> handoff() { return new Topic<>(false, true); }
+
+    final class Topic<T> {
+        private final boolean latest, exclusive;
+        private final ArrayList<Reader<T>> readers = new ArrayList<>();
+        private int writers, listeners;
+        private long version;
+
+        private Topic(boolean latest, boolean exclusive) {
+            this.latest = latest;
+            this.exclusive = exclusive;
+        }
+
+        private void checkOwner(TaskGroup group) {
+            if (TaskGroup.this != group) throw new IllegalArgumentException("Foreign input scope");
+        }
+
+        private Reader<T> reader(Cursor cursor) {
+            for (var reader : readers) if (reader.cursor == cursor) return reader;
+            throw new IllegalArgumentException("Undeclared input");
+        }
+
+        private void finishWriter() {
+            if (--writers == 0) for (var reader : readers) reader.cursor.checkEnd();
+        }
+    }
+
+    private final class Shared<T> {
+        final Input<T> input;
+        final long bytes;
+        final Consumer<T> release;
+        int readers;
+
+        Shared(Cursor source, Topic<T> topic, T value, long bytes, Consumer<T> release) {
+            input = new Input<>(scope, source.id, source.instance, ++topic.version, value);
+            this.bytes = bytes;
+            this.release = release;
+            readers = topic.listeners;
+        }
+
+        void drop() {
+            if (--readers != 0) return;
+            try {
+                if (release != null) release.accept(input.value());
+            } finally {
+                budget.release(bytes);
+            }
+        }
+    }
+
+    private final class Reader<T> {
+        final Topic<T> topic;
+        final Cursor cursor;
+        final ArrayDeque<Shared<T>> pending = new ArrayDeque<>(1);
+        Shared<T> current;
+
+        Reader(Topic<T> topic, Cursor cursor) {
+            this.topic = topic;
+            this.cursor = cursor;
+        }
+
+        void accept(Shared<T> value) {
+            if (cursor.task == null) return;
+            if (topic.latest && !pending.isEmpty()) pending.remove().drop();
+            pending.add(value);
+            if (cursor.waiting) cursor.waiting(false);
+        }
+
+        Input<T> poll() {
+            if (pending.isEmpty()) return null;
+            drop();
+            current = pending.remove();
+            return current.input;
+        }
+
+        void drop() {
+            var old = current;
+            current = null;
+            if (old != null) old.drop();
+        }
+
+        void close() {
+            topic.listeners--;
+            drop();
+            while (!pending.isEmpty()) pending.remove().drop();
+        }
+    }
+
+    Cursor add(String id, Task task) {
+        registering();
+        var cursor = new Cursor(Objects.requireNonNull(id), Objects.requireNonNull(task));
+        if (budget.algorithmEnabled(id)) {
+            tasks.add(cursor);
+            cursor.ticket = queue.add(cursor, id);
+            live++;
+        } else {
+            cursor.task = null;
+            task.close();
+        }
+        return cursor;
+    }
+
+    private void registering() {
+        if (started || closed) throw new IllegalStateException("Task declarations sealed");
+    }
+
+    final class Cursor {
+        private final String id;
+        private final int instance;
+        private final ArrayList<Reader<?>> inputs = new ArrayList<>();
+        private final ArrayList<Topic<?>> outputs = new ArrayList<>();
+        private Task task;
+        private AnytimeQueue.Ticket ticket;
+        private AnytimeQueue.Turn turn;
+        private boolean waiting;
+
+        private Cursor(String id, Task task) {
+            this.id = id;
+            this.task = task;
+            this.instance = tasks.size();
+        }
+
+        String id() { return id; }
+        void focus(long choices) { turn.focus(choices); }
+        void progress() { turn.progress(); }
+
+        Cursor reads(Topic<?>... topics) {
+            registering();
+            if (task != null) for (var topic : topics) subscribe(topic);
+            return this;
+        }
+
+        private <T> void subscribe(Topic<T> topic) {
+            topic.checkOwner(TaskGroup.this);
+            for (var input : inputs) if (input.topic == topic) throw new IllegalArgumentException("Duplicate input");
+            if (topic.exclusive && topic.listeners != 0) throw new IllegalArgumentException("Multiple handoff owners");
+            var reader = new Reader<>(topic, this);
+            inputs.add(reader);
+            topic.readers.add(reader);
+            topic.listeners++;
+            if (!waiting) waiting(true);
+        }
+
+        Cursor writes(Topic<?>... topics) {
+            registering();
+            if (task != null) for (var topic : topics) {
+                topic.checkOwner(TaskGroup.this);
+                if (outputs.contains(topic)) throw new IllegalArgumentException("Duplicate output");
+                outputs.add(topic);
+                topic.writers++;
+            }
+            return this;
+        }
+
+        <T> Input<T> poll(Topic<T> topic) {
+            active();
+            return topic.reader(this).poll();
+        }
+
+        void drop(Topic<?> topic) {
+            active();
+            topic.reader(this).drop();
+        }
+
+        private void active() {
+            if (turn == null || !Thread.holdsLock(TaskGroup.this))
+                throw new IllegalStateException("Cursor outside visit");
+        }
+
+        <T> boolean offer(Topic<T> topic, long payloadBytes, Supplier<T> snapshot) {
+            return offer(topic, payloadBytes, snapshot, null);
+        }
+
+        boolean requested(Topic<?> topic) {
+            active();
+            if (!outputs.contains(topic)) throw new IllegalArgumentException("Undeclared output");
+            return topic.listeners != 0;
+        }
+
+        /** Share a source snapshot with a derived immutable view or a child cursor. */
+        <T> boolean derive(Topic<?> source, Topic<T> channel, Supplier<T> snapshot, Consumer<T> release) {
+            active();
+            var borrowed = source.reader(this).current;
+            if (borrowed == null) throw new IllegalArgumentException("Missing source");
+            if (!offer(channel, 0, snapshot, child -> {
+                try { release.accept(child); }
+                finally { borrowed.drop(); }
+            })) return false;
+            borrowed.readers++;
+            return true;
+        }
+
+        // The factory may also acquire an independently accounted cursor.
+        // Its disposer runs exactly once, including on consumer cancellation.
+        <T> boolean offer(Topic<T> topic, long payloadBytes, Supplier<T> snapshot, Consumer<T> release) {
+            if (!requested(topic)) return false;
+            if (payloadBytes < 0) throw new IllegalArgumentException("Negative payload");
+            long bytes = Math.addExact(payloadBytes, 112L + 8L * topic.listeners);
+            if (!budget.tryReserveSpare(bytes)) return false;
+            try {
+                T data = snapshot.get();
+                if (data == null) return false;
+                var event = new Shared<>(this, topic, data, bytes, release);
+                bytes = 0;
+                for (var reader : topic.readers) reader.accept(event);
+                return true;
+            } finally {
+                budget.release(bytes);
+            }
+        }
+
+        private void waiting(boolean value) {
+            waiting = value;
+            ticket.ready(!value);
+        }
+
+        private void park() {
+            for (var input : inputs) if (!input.pending.isEmpty()) return;
+            waiting(true);
+            checkEnd();
+        }
+
+        private void checkEnd() {
+            if (!waiting || task == null) return;
+            for (var input : inputs) if (input.topic.writers > 0) return;
+            finish();
+        }
+
+        private void finish() {
+            if (task == null) return;
+            var owner = task;
+            task = null;
+            live--;
+            ticket.finish();
+            try {
+                owner.close();
+            } finally {
+                for (var input : inputs) input.close();
+                if (!closed) for (var output : outputs) output.finishWriter();
+            }
+        }
+    }
+
+    synchronized TaskState step() {
+        if (closed) return TaskState.FINISHED;
+        try {
+            budget.checkpoint();
+            if (!started) {
+                started = true;
+                for (var cursor : tasks) cursor.checkEnd();
+            }
+            var ticket = queue.select();
+            if (ticket == null) return live == 0 ? TaskState.FINISHED : TaskState.WAITING;
+            var cursor = (Cursor) ticket.key();
+            try (var turn = ticket.begin()) {
+                cursor.turn = turn;
+                TaskState state;
+                do {
+                    state = Objects.requireNonNull(cursor.task.step(cursor));
+                } while (state == TaskState.RUNNABLE && !turn.yielded());
+                if (state == TaskState.FINISHED) cursor.finish();
+                if (state == TaskState.WAITING) cursor.park();
+                if (live == 0) return TaskState.FINISHED;
+                return state == TaskState.YIELDED ? state : TaskState.RUNNABLE;
+            } finally {
+                cursor.turn = null;
+            }
+        } catch (RuntimeException | Error failure) {
+            close();
+            throw failure;
+        }
+    }
+
+    @Override public synchronized void close() {
+        if (closed) return;
+        closed = true;
+        for (var cursor : tasks) cursor.finish();
+        tasks.clear();
+    }
+}
