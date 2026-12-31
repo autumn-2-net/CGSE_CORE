@@ -139,6 +139,14 @@ the main search cursor exists. If the first attempt stops here, the
 request releases the partial proposal before starting ACYCLIC. The two
 attempts have independent work limits and share the host's memory pool.
 
+When a machine returns an unexpected but permitted state, the runtime
+retires JIT analysis for the paused suffix. An inline receipt lets the
+current dispatch finish recording its payment first. Remaining physical
+receipts still belong to their original owners. Replanning waits for
+those choices to settle. JIT retries an ordinary queue refusal, while
+cancellation, conflicting evidence and fatal errors retire the affected
+work even if the executor wraps them in a rejection.
+
 ## Targeted checks
 
 - `AllocationFrontierTest` checks independent prefix ablation, cancellation,
@@ -154,6 +162,9 @@ attempts have independent work limits and share the host's memory pool.
 - `ReplanFallbackHandoffTest` checks interruption during rebinding on
   GRAPH and JIT, before and after restoring the job. It limits the pool
   to the measured recovery peak and checks the installed inventory.
+- `JitStateRetirementTest` follows a changed state through an outstanding
+  return, reload and suffix replacement. `JitWrappedExitTest` checks the
+  original signal and the workspace balance after a failed submission.
 - `StockViewFeedbackTest`, `RegionBootstrapTest`,
   `CapturedStateRecoveryPipelineTest` and `SeedOrderContinuationTest` check
   rejected witnesses, state changes, deferred activation, retained siblings,

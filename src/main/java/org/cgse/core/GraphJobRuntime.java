@@ -1173,6 +1173,10 @@ public final class GraphJobRuntime<K> {
         if (substituted) {
             needsStateReplan = true;
             reason = "STATE_RETURN_CHANGED";
+            // Other owners can still be outstanding. Retire the invalid
+            // suffix's analysis without waiting for replan admission.
+            // An inline receipt finishes its paid grant at the tick boundary.
+            disableJitTemplates();
         }
         changed();
         // This receipt can release a provider but cannot restart the
