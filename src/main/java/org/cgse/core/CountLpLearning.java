@@ -126,15 +126,16 @@ final class CountLpLearning {
 
         private void retainProjection(Projection next, CountNumericRelaxation.Result proposal) {
             if (projection == null) {
-                // A dense session prices its immutable rows. A sparse continuation
-                // borrows this owner's matrix, so it keeps the original reservation.
+                // A retained dense basis has paid for its immutable rows.
+                // Both sparse and workspace-only dense continuations borrow
+                // this owner's matrix and keep its original reservation.
                 // Keep the inverse, references to each source row and both
                 // endpoint arrays. A paused solve never needs to reserve more
                 // space for lifting than an uninterrupted solve.
                 long bytes = 4096L + 192L * next.low().length + 128L * next.rows().size();
                 liftMemory = Math.min(projectionMemory, 4096L + 1024L * next.low().length + 640L * next.rows().size());
                 projection = next.snapshot(proposal == null);
-                if (sparse == null && projectionMemory > bytes) {
+                if (sparse == null && !numerical.borrowing() && projectionMemory > bytes) {
                     budget.release(projectionMemory - bytes);
                     projectionMemory = bytes;
                 }

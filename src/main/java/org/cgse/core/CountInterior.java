@@ -22,7 +22,7 @@ final class CountInterior implements AutoCloseable {
     private final List<ExactLinearProgram.Constraint> scaled = new ArrayList<>();
     private final BigInteger[] low, high, cost;
     private final PlanningBudget budget;
-    private final CountNumericRelaxation.Session simplex = new CountNumericRelaxation.Session();
+    private final CountNumericRelaxation.Projection simplex;
     private final Margin margin;
     private final int dimension, exponent;
     private final BigInteger unit;
@@ -49,6 +49,8 @@ final class CountInterior implements AutoCloseable {
     private CountInterior(List<ExactLinearProgram.Constraint> rows, BigInteger[] low, BigInteger[] high,
                           PlanningBudget budget, Margin margin, long bytes) {
         this.budget = budget;
+        // This cursor owns one fixed projection through the last pivot.
+        simplex = new CountNumericRelaxation.Projection(budget, false);
         this.low = low;
         this.high = high;
         this.margin = margin;
@@ -99,7 +101,7 @@ final class CountInterior implements AutoCloseable {
             }
             return false;
         }
-        var result = simplex.solve(cost.length, scaled, cost, budget);
+        var result = simplex.solveDense(scaled, cost);
         if (result == null) return !simplex.pending();
         if (result.point() == null) return true;
         var point = new BigInteger[dimension];

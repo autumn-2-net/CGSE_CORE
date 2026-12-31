@@ -15,7 +15,9 @@ final class CountNumericRelaxation {
 
     record Result(double[] point, double[] dual, boolean phaseOneInfeasible, long work, int pivots) {}
 
-    /** One order owns a bounded pair of bases; every reuse checks its matrix and objective. */
+    /** One order owns a bounded pair of bases. The projected operands stay
+     * with their caller through a pending solve. Only a funded snapshot
+     * may keep those operands after returning a completed result. */
     static final class Session implements AutoCloseable {
 
         private record Saved(CountNumericRelaxation solver, List<ExactLinearProgram.Constraint> matrix,
@@ -27,7 +29,7 @@ final class CountNumericRelaxation {
         private BigInteger[] objective;
         private Saved previous;
         private long memory, reused, rebuilt, invalidated, fallbacks, restored;
-        private boolean coldPending, warmPending;
+        private boolean coldPending, warmPending, workspaceOnly;
         private long resumed, warmResumed;
 
         Result solve(int variables, List<ExactLinearProgram.Constraint> rows, BigInteger[] costs,
@@ -72,7 +74,7 @@ final class CountNumericRelaxation {
                         }
                         budget.checkpoint();
                         if (pending() || result != null || !wasWarm) {
-                            if (!pending() && (result == null || result.phaseOneInfeasible())) clearActive();
+                            if (!pending() && (workspaceOnly || result == null || result.phaseOneInfeasible())) clearActive();
                             return result == null ? null : accounted(result, started);
                         }
                         // Numerical trouble or an unproductive dual run may
@@ -146,10 +148,12 @@ final class CountNumericRelaxation {
                     reserved = bytes != Long.MAX_VALUE && budget.tryReserve(bytes);
                 }
                 if (!reserved) {
-                    // Retaining a matrix is optional; its smaller cold workspace
-                    // can still fit under the same request's memory limit.
-                    var result = CountNumericRelaxation.solve(variables, rows, costs, budget);
-                    return result == null ? null : accounted(result, started);
+                    // The caller still owns the projection while pending. The
+                    // workspace includes the row and cost reference arrays
+                    // needed to reject a changed input between complete pivots.
+                    if (!budget.tryReserve(workspace)) return null;
+                    extra = workspace;
+                    workspaceOnly = true;
                 }
                 memory = extra;
                 solver = new CountNumericRelaxation(variables, rows.size(), budget, true);
@@ -191,7 +195,7 @@ final class CountNumericRelaxation {
                 }
                 budget.checkpoint();
                 if (!expanded) rebuilt++;
-                if (!coldPending && (result == null || result.phaseOneInfeasible())) clearActive();
+                if (!coldPending && (workspaceOnly || result == null || result.phaseOneInfeasible())) clearActive();
                 return result == null ? null : accounted(result, started);
             } catch (RuntimeException | Error failure) {
                 clear();
@@ -200,6 +204,7 @@ final class CountNumericRelaxation {
         }
 
         boolean pending() { return coldPending || warmPending; }
+        boolean borrowing() { return workspaceOnly; }
         long resumed() { return resumed; }
         long warmResumed() { return warmResumed; }
 
@@ -270,7 +275,7 @@ final class CountNumericRelaxation {
         }
 
         private void clearActive() {
-            coldPending = warmPending = false;
+            coldPending = warmPending = workspaceOnly = false;
             solver = null;
             matrix = null;
             objective = null;
@@ -414,8 +419,7 @@ final class CountNumericRelaxation {
         long bytes = workspaceBytes(variables, rows.size());
         if (!budget.tryReserve(bytes)) return null;
         try {
-            // The tableau alone fits. Without a retained snapshot this visit
-            // must complete or stop at the request's hard resource boundary.
+            // Synchronous one-shot entry. Scheduled owners use Session or Projection.
             var solver = new CountNumericRelaxation(variables, rows.size(), budget, false);
             solver.initialize(rows, objective, false);
             return solver.solve();
