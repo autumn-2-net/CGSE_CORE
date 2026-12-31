@@ -46,8 +46,11 @@ public final class ConservationKernelTest {
         var first = run(compiler, "K0", 1, stock, Set.of(), Map.of(), Set.of(), budget());
         check(!first.blocked, "Missing feasible cold basis");
         var capture = run(compiler, "K0", 1, stock, Set.of(), Map.of(), Set.of(), budget());
-        check(!capture.blocked && first.work == capture.work, "Repeated request did not complete original analysis");
-        check(compiler.quantityCertificates(Set.of()).isEmpty(), "Feasible warmup unexpectedly published a deficit");
+        check(!capture.blocked && capture.work > 0 && capture.work < first.work,
+                "Reusing the ordered ports must save the scan while still checking the current inventory");
+        check(compiler.cacheMetrics().caches().get("conservation_ports").hits() > 0,
+                "Conservation control did not actually reuse the structure");
+        check(compiler.cacheMetrics().caches().get("quantity_certificate").entries() == 0, "Feasible warmup unexpectedly published a deficit");
         var hot = run(compiler, "K0", 1, stock, Set.of(), Map.of(), Set.of(), budget());
         check(!hot.blocked && hot.work < first.work / 2 && hot.peak < first.peak / 2,
                 "Complete basis did not reduce work/workspace: " + first.work + " -> " + hot.work);

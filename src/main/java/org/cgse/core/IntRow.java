@@ -16,6 +16,7 @@ final class IntRow {
     }
 
     int size() { return size; }
+    void increment(int index) { data[index]++; }
     int get(int index) { return data[index]; }
 
     int[] array() {

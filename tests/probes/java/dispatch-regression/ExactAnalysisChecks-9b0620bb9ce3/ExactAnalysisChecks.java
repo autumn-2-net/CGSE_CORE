@@ -68,14 +68,19 @@ public class ExactAnalysisChecks {
         while(!q.step()){} check(q.blocked(),"shared resource not blocked");
         // Integer bounds can now finish before simplex emits a certificate.
         // Seed this independently valid monotone invariant to test cache scope.
-        if(compiler.quantityCertificates(Set.of()).isEmpty()) {
+        if(compiler.cacheMetrics().caches().get("quantity_certificate").entries()==0) {
             var weights=Map.of("A",BigInteger.ONE,"B",BigInteger.TWO);
             for(var recipe:compiler.catalog()) {
                 BigInteger delta=BigInteger.ZERO;
                 for(var entry:weights.entrySet())delta=delta.add(entry.getValue().multiply(RecipeCountModel.delta(recipe,entry.getKey())));
                 check(delta.signum()<=0,"invalid test certificate");
             }
-            compiler.rememberQuantityCertificate(Set.of(),weights);
+            var query=new ResourceProof.Query<>(Map.of("A",3L),Set.of(),
+                    k->k.equals("B")?BigInteger.TWO:BigInteger.ZERO,Set.of(),compiler.quantityReceipts);
+            try(var proof=new ResourceProof<>(query,compiler.catalog(),weights,budget())){
+                while(!proof.step()){}
+                check(proof.valid()&&compiler.quantityReceipts.present(),"valid receipt not retained");
+            }
         }
         var second=budget();q=new QuantityAnalysis<>(compiler,"B",Long.MAX_VALUE/2+1,Map.of("A",Long.MAX_VALUE),Set.of(),Map.of(),Set.of(),second);
         while(!q.step()){}check(q.blocked(),"cached long deficit");check(second.nodes()<first.nodes(),"cache did not skip solve");
@@ -88,7 +93,7 @@ public class ExactAnalysisChecks {
     }
     static void cover(String name,List<GraphRecipe<String>> recipes,String target,long n,Map<String,Long> stock,ContinuousCoverability.Result expected) {
         var budget=budget();var model=RecipeCountModel.create(new GraphCompiler<>(recipes),target,n,stock,Map.of(),Set.of(),Set.of(),false,budget);
-        var cover=new ContinuousCoverability<>(model,budget);while(!cover.step()){}
+        var cover=new ContinuousCoverability<>(model,budget,null);while(!cover.step()){}
         check(cover.result()==expected,"continuous "+name+" got="+cover.result());model.close();check(budget.reservedBytes()==0,"continuous workspace leak");
     }
     static void continuous() {

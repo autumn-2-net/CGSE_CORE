@@ -17,7 +17,7 @@ public final class QuantityPotentialTest {
             var stock = stock(1, 0, 260);
             var first = budget();
             check(analyze(compiler, 3, stock, Map.of(), Set.of(), Set.of(), first), "missed shared capacity");
-            check(!compiler.quantityCertificates(Set.of()).isEmpty(), "exact weights were not retained");
+            check(compiler.cacheMetrics().caches().get("quantity_certificate").entries() > 0, "exact weights were not retained");
             var warm = budget();
             check(analyze(compiler, 3, stock, Map.of(), Set.of(), Set.of(), warm), "lost cached capacity");
             check(warm.searchWork() < first.searchWork(), "cached proof redid the search");
@@ -75,7 +75,12 @@ public final class QuantityPotentialTest {
              var aid = new QuantityPotential<>(model, "T", base, b)) {
             while (!aid.step()) {}
             check(!aid.certificate().isEmpty(), "excluded-source capacity was missed");
-            compiler.rememberQuantityCertificate(Set.of("late"), aid.certificate());
+            var query = new ResourceProof.Query<>(inventory, Set.of(), model::goal, Set.of("late"), compiler.quantityReceipts);
+            try (var proof = new ResourceProof<>(query, base, aid.certificate(), b)) {
+                while (!proof.step()) {}
+                check(proof.valid(), "excluded-source proof failed independent validation");
+            }
+            check(compiler.quantityReceipts.present(), "excluded proof never reached the cache");
         }
         check(b.reservedBytes() == 0, "excluded proof leaked");
         check(!analyze(compiler, 3, inventory, Map.of(), Set.of(), Set.of(), budget()), "excluded-source certificate escaped its scope");

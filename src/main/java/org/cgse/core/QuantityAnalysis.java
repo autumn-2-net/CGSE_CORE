@@ -24,8 +24,10 @@ final class QuantityAnalysis<K> {
     private boolean linearAttempted;
     private RecipeCountModel<K> model;
     private ExactLinearProgram linear;
-    private Map<K, BigInteger> ray;
-    private ResourceRows<K> original;
+    private final ResourceProof.Query<K> query;
+    private QuantityReceipts<K>.Lookup lookup;
+    private List<QuantityReceipts.Term<K>> prices;
+    private ResourceProof<K> original;
     private ContinuousCoverability<K> continuous;
     private ConservationAnalysis<K> conservation;
     private CountBounds bounds;
@@ -53,14 +55,32 @@ final class QuantityAnalysis<K> {
         this.target = target;
         this.amount = amount;
         this.forceCraft = forceCraft;
+        query = new ResourceProof.Query<>(stock, external, this::goal, excluded, compiler.quantityReceipts);
     }
 
     boolean step() {
         if (phase == 4) return true;
         if (phase == -1) {
             budget.checkpoint();
-            for (var certificate : compiler.quantityCertificates(excluded)) if (deficit(certificate.weights())) return finish(true);
-            conservation = new ConservationAnalysis<>(compiler, target, amount, stock, external, goals, excluded, budget, recipes);
+            if (lookup == null) lookup = query.lookup(budget);
+            switch (lookup.step()) {
+                case CONTINUE -> { return false; }
+                case COVERED -> { return finish(true); }
+                case PRICES -> {
+                    // Check all direct receipts first. A compatible vector is
+                    // only a hint for subsequent paid stock analysis.
+                    var current = lookup.takePrices();
+                    if (prices == null || current.size() < prices.size()) prices = current;
+                    return false;
+                }
+                case MISS -> {
+                    lookup = null;
+                    conservation = new ConservationAnalysis<>(compiler, target, amount, stock, external, goals,
+                            excluded, budget, recipes);
+                    conservation.prices(prices);
+                    prices = null;
+                }
+            }
             phase = 5;
         }
         // This stage already charges its own step, including the first scan.
@@ -182,16 +202,15 @@ final class QuantityAnalysis<K> {
             if (original == null) {
                 if (!linear.step()) return false;
                 if (linear.result() == ExactLinearProgram.Result.INFEASIBLE) {
-                    ray = model.certificate(linear.certificate());
-                    if (deficit(ray)) original = new ResourceRows<>(recipes, ray, budget);
+                    var ray = model.certificate(linear.certificate());
+                    if (!ray.isEmpty()) original = new ResourceProof<>(query, recipes, ray, budget);
                 }
             }
             if (original != null) {
                 if (!original.step()) return false;
-                if (original.valid()) return certified(ray);
+                if (original.valid()) return finish(true);
                 original = null;
             }
-            ray = null;
             var point = linear.result() == ExactLinearProgram.Result.OPTIMAL ? linear.point() : null;
             linear.close();
             linear = null;
@@ -209,11 +228,7 @@ final class QuantityAnalysis<K> {
         }
         if (phase == 9) {
             if (!potential.step()) return false;
-            var weights = potential.certificate();
-            // QuantityPotential receives the exact current goals and stock.
-            // It checked the strict deficit and every allowed recipe. Only
-            // cache hits on a later request require a fresh deficit check.
-            if (!weights.isEmpty()) return certified(weights);
+            if (!potential.certificate().isEmpty()) return finish(true);
             return linearAttempted ? finish(false) : beginLinear();
         }
         return true;
@@ -227,7 +242,7 @@ final class QuantityAnalysis<K> {
     }
 
     private boolean beginPricing() {
-        potential = new QuantityPotential<>(model, target, recipes, budget);
+        potential = new QuantityPotential<>(model, target, recipes, budget, query);
         phase = 9;
         return false;
     }
@@ -240,27 +255,6 @@ final class QuantityAnalysis<K> {
         return false;
     }
 
-    private boolean certified(Map<K, BigInteger> weights) {
-        finish(true);
-        PlanRetention.optional(budget, "quantity_cache", () -> {
-            if (budget.tryCacheScan(weights.size())) compiler.rememberQuantityCertificate(excluded, weights);
-        });
-        return true;
-    }
-
-    private boolean deficit(Map<K, BigInteger> weights) {
-        BigInteger available = BigInteger.ZERO, required = BigInteger.ZERO;
-        for (var entry : weights.entrySet()) {
-            budget.check();
-            K key = entry.getKey();
-            BigInteger weight = entry.getValue();
-            if (weight.signum() < 0 || external.contains(key) && weight.signum() != 0) return false;
-            available = available.add(weight.multiply(PlanningInventory.exactAmount(stock, key)));
-            required = required.add(weight.multiply(goal(key)));
-        }
-        return available.compareTo(required) < 0;
-    }
-
     private BigInteger goal(K key) {
         BigInteger value = BigInteger.valueOf(goals.getOrDefault(key, 0L));
         return key.equals(target) ? value.add(BigInteger.valueOf(amount)) : value;
@@ -269,8 +263,10 @@ final class QuantityAnalysis<K> {
     private boolean finish(boolean value) {
         blocked = value;
         phase = 4;
+        if (original != null) original.close();
         original = null;
-        ray = null;
+        prices = null;
+        lookup = null;
         if (linear != null) linear.close();
         if (continuous != null) continuous.close();
         if (conservation != null) conservation.close();

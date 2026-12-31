@@ -26,7 +26,8 @@ final class QuantityPotential<K> implements AutoCloseable {
     private CountNumericRelaxation.Result candidate;
     private Map<K, BigInteger> proposed, certificate = Map.of();
     private int phase, index, rounds, precision;
-    private ResourceRows<K> original;
+    private final ResourceProof.Query<K> query;
+    private ResourceProof<K> original;
     private long memory, terms, limbs;
 
     static <K> boolean applicable(RecipeCountModel<K> model, K target) {
@@ -49,6 +50,13 @@ final class QuantityPotential<K> implements AutoCloseable {
     }
 
     QuantityPotential(RecipeCountModel<K> model, K target, List<GraphRecipe<K>> recipes, PlanningBudget budget) {
+        this(model, target, recipes, budget, new ResourceProof.Query<>(model.stock, model.external, model::goal,
+                Set.of(), null));
+    }
+
+    QuantityPotential(RecipeCountModel<K> model, K target, List<GraphRecipe<K>> recipes, PlanningBudget budget,
+                      ResourceProof.Query<K> query) {
+        this.query = query;
         this.model = model;
         this.recipes = recipes;
         this.budget = budget;
@@ -60,7 +68,8 @@ final class QuantityPotential<K> implements AutoCloseable {
     boolean step() {
         if (phase == 6) return true;
         try {
-            budget.check();
+            if (original != null) budget.checkpoint();
+            else budget.check();
             return advance();
         } catch (ExactRational.PrecisionLimit limit) {
             return finish();
@@ -195,8 +204,8 @@ final class QuantityPotential<K> implements AutoCloseable {
         if (phase == 3) {
             if (precision == 3) { phase = 4; return false; }
             proposed = weights(new double[]{1e-8, 1e-10, 1e-12}[precision++]);
-            if (proposed != null && deficit(proposed)) {
-                original = new ResourceRows<>(recipes, proposed, budget);
+            if (proposed != null && !proposed.isEmpty()) {
+                original = new ResourceProof<>(query, recipes, proposed, budget);
                 phase = 5;
             }
             return false;
@@ -243,7 +252,7 @@ final class QuantityPotential<K> implements AutoCloseable {
             boolean valid = original.valid();
             original = null;
             if (!valid) { phase = 3; return false; }
-            certificate = Map.copyOf(proposed);
+            certificate = Collections.unmodifiableMap(proposed);
             return finish();
         }
         return phase == 6;
@@ -304,23 +313,6 @@ final class QuantityPotential<K> implements AutoCloseable {
         }
     }
 
-    private boolean deficit(Map<K, BigInteger> weights) {
-        BigInteger available = BigInteger.ZERO, required = BigInteger.ZERO;
-        for (var entry : weights.entrySet()) {
-            budget.check();
-            if (entry.getValue().signum() < 0 || model.external.contains(entry.getKey())) return false;
-            available = available.add(product(entry.getValue(), PlanningInventory.exactAmount(model.stock, entry.getKey())));
-            required = required.add(product(entry.getValue(), model.goal(entry.getKey())));
-        }
-        return available.compareTo(required) < 0;
-    }
-
-    private BigInteger product(BigInteger weight, BigInteger amount) {
-        long words = Math.max(1L, (amount.bitLength() + 63L) / 64);
-        budget.charge(words * ((weight.bitLength() + 63L) / 64));
-        return weight.multiply(amount);
-    }
-
     private boolean finish() {
         budget.note("quantity_potential", "certified=" + !certificate.isEmpty() + "; materials=" + certificate.size() +
                 "; selected=" + selected.cardinality() + "; rounds=" + rounds + "; resumes=" + numerical.resumed());
@@ -340,6 +332,7 @@ final class QuantityPotential<K> implements AutoCloseable {
         objective = costs = null;
         forced = columns = inverse = priorColumns = null;
         candidate = null;
+        if (original != null) original.close();
         original = null;
         proposed = null;
         budget.release(memory);

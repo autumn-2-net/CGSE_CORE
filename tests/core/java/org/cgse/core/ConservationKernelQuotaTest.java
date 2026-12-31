@@ -30,7 +30,7 @@ public final class ConservationKernelQuotaTest {
                     solve(shortRun, "C", units - 1, cache, true);
                     throw new AssertionError("Global limit did not interrupt proof");
                 } catch (PlanningBudget.Exhausted expected) {
-                    check(shortRun.quantityCertificates(Set.of()).isEmpty(), "Partial validation published a proof");
+                    check(shortRun.cacheMetrics().caches().get("quantity_certificate").entries() == 0, "Partial validation published a proof");
                 }
             }
             System.out.println("Exact proof with donor=" + withDonor + " required " + full.ticks + " ticks");

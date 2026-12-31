@@ -9,50 +9,50 @@ import java.util.concurrent.CancellationException;
  * Its optional write must not be a prerequisite to delivering the proof.
  */
 public final class ConservationCacheTest {
+    /** Learn the last paid search point before transfer on a clean run.
+     * No lock callbacks, thread names or private phase numbers are needed. */
     private static final class Gate {
-        GraphCompiler<Key> compiler;
+        final GraphCompiler<String> compiler;
         final String mode;
+        final long cut;
+        PlanningBudget budget;
+        long last = -1;
         int calls;
 
-        Gate(String mode) { this.mode = mode; }
+        Gate(GraphCompiler<String> compiler, String mode, long cut) {
+            this.compiler = compiler;
+            this.mode = mode;
+            this.cut = cut;
+        }
 
-        // Fail only while key A participates in a compiler transaction
-        // following a cold certificate lookup. Constructing or hashing a recipe
-        // outside the optional publication must keep working normally.
-        void write() {
-            if (compiler == null || calls != 0 || !Thread.holdsLock(compiler)) return;
-            var cache = compiler.cacheMetrics().caches().get("quantity_certificate");
-            if (cache.misses() == 0 || cache.entries() != 0) return;
+        boolean stop() {
+            if (budget == null || calls != 0 || budget.cachePreparationWork() == 0 ||
+                    compiler.quantityReceipts.present()) return false;
+            last = budget.searchTicks();
+            if (last != cut) return false;
             calls++;
             if (mode.contains("cancel")) throw new CancellationException("cancel on cache insertion");
             if (mode.contains("error")) throw new LinkageError("fatal cache insertion");
             if (mode.contains("limit")) throw new PlanningBudget.Exhausted(PlanningBudget.Limit.MEMORY_LIMIT);
             if (mode.contains("fault")) throw new IllegalStateException("cache insert fault");
+            return false;
         }
     }
 
-    private record Key(String name, Gate gate) {
-        @Override public int hashCode() {
-            if (gate != null) gate.write();
-            return name.hashCode();
-        }
-    }
-
-    private static GraphRecipe<Key> arc(String id, Key in, long a, Key out, long b) {
+    private static GraphRecipe<String> arc(String id, String in, long a, String out, long b) {
         return new GraphRecipe<>(id, id, List.of(new GraphRecipe.Slot<>(in, a)), Map.of(out, b));
     }
 
-    private static void run(String mode) {
-        var gate = new Gate(mode);
-        var a = new Key("A", gate);
-        var b = new Key("B", null);
-        var t = new Key("T", null);
-        var stock = Map.of(a, 1L);
-        var c = new GraphCompiler<>(List.of(arc("split", a, 1, b, 2), arc("join", b, 2, a, 1), arc("make", b, 1, t, 1)));
-        gate.compiler = c;
+    private static long run(String mode, long cut) {
+        var t = "T";
+        var stock = Map.of("A", 1L);
+        var c = new GraphCompiler<>(List.of(arc("split", "A", 1, "B", 2), arc("join", "B", 2, "A", 1),
+                arc("make", "B", 1, t, 1)));
+        var gate = new Gate(c, mode, cut);
         boolean disabled = mode.contains("disabled");
         var budget = new PlanningBudget(0, 2_000_000, 2_000_000, disabled ? 0 : 2_000_000,
-                64L << 20, () -> false, System::nanoTime);
+                64L << 20, gate::stop, System::nanoTime);
+        gate.budget = budget;
         boolean signal = false;
         try {
             if (mode.startsWith("natural")) {
@@ -76,11 +76,19 @@ public final class ConservationCacheTest {
             if (!mode.contains("error")) throw ex;
             signal = true;
         }
-        if (gate.calls != (disabled ? 0 : 1)) throw new AssertionError(mode + ": cache gate " + gate.calls);
+        if (gate.calls != (disabled || cut == -1 ? 0 : 1)) throw new AssertionError(mode + ": cache gate " + gate.calls);
         if (signal != (mode.contains("cancel") || mode.contains("error"))) throw new AssertionError("signal lost");
         if (budget.reservedBytes() != 0) throw new AssertionError("retained=" + budget.reservedBytes());
         long retained = c.cacheMetrics().caches().get("quantity_certificate").entries();
         if (retained != (mode.contains("control") ? 1 : 0)) throw new AssertionError(mode + ": retained " + retained);
+        return gate.last;
+    }
+
+    private static void run(String mode) {
+        var control = mode.startsWith("natural") ? "naturalcontrol" : "control";
+        long cut = run(control, -1);
+        if (cut < 0) throw new AssertionError("no charged proof transfer");
+        run(mode, cut);
     }
 
     public static void main(String[] args) {

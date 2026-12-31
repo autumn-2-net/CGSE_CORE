@@ -15,6 +15,7 @@ import java.util.function.Function;
  */
 final class ResourceRows<K> {
     private final Iterator<GraphRecipe<K>> recipes;
+    private final Set<String> excluded;
     private final Function<K, BigInteger> weight;
     private final Map<K, BigInteger> support;
     private final PlanningBudget budget;
@@ -25,66 +26,78 @@ final class ResourceRows<K> {
     private boolean debit, complete, valid;
 
     ResourceRows(List<GraphRecipe<K>> domain, Map<K, BigInteger> weights, PlanningBudget budget) {
-        this(domain, weights::get, weights, budget);
+        this(domain, Set.of(), weights::get, weights, budget);
     }
 
     ResourceRows(List<GraphRecipe<K>> domain, Map<K, Integer> ids, BigInteger[] vector, PlanningBudget budget) {
-        this(domain, key -> vector[ids.get(key)], null, budget);
+        this(domain, Set.of(), key -> vector[ids.get(key)], null, budget);
     }
 
-    private ResourceRows(List<GraphRecipe<K>> domain, Function<K, BigInteger> weight,
-                         Map<K, BigInteger> support, PlanningBudget budget) {
+    ResourceRows(List<GraphRecipe<K>> domain, Set<String> excluded, Function<K, BigInteger> weight,
+                 Map<K, BigInteger> support, PlanningBudget budget) {
         recipes = domain.iterator();
+        this.excluded = excluded;
         this.weight = weight;
         this.support = support;
         this.budget = budget;
     }
 
     boolean step() {
+        do { if (advance()) return true; } while (budget.continueTurn());
+        return false;
+    }
+
+    boolean advance() {
         if (complete) return true;
-        do {
-            if (recipe == null) {
-                if (!recipes.hasNext()) {
-                    valid = complete = true;
-                    return true;
-                }
-                recipe = recipes.next();
-                delta = BigInteger.ZERO;
-                if (support != null && support.size() < recipe.inputs().size() + (long) recipe.outputs().size())
-                    prices = support.entrySet().iterator();
-                else {
-                    debit = false;
-                    ports = recipe.outputs().entrySet().iterator();
-                }
+        if (recipe == null) {
+            if (!recipes.hasNext()) {
+                valid = complete = true;
+                return true;
             }
-            budget.check();
-            if (prices != null) {
-                if (prices.hasNext()) {
-                    var term = prices.next();
-                    add(term.getValue(), RecipeCountModel.change(recipe, term.getKey()));
-                    if (prices.hasNext()) continue;
-                }
-                prices = null;
-            } else {
-                if (ports.hasNext()) {
-                    var port = ports.next();
-                    K key = port.getKey();
-                    var value = weight.apply(key);
-                    if (value != null) add(value, debit ? -RecipeCountModel.consumed(recipe, key, port.getValue()) : port.getValue());
-                    if (ports.hasNext()) continue;
-                }
-                if (!debit && !recipe.inputs().isEmpty()) {
-                    debit = true;
-                    ports = recipe.inputs().entrySet().iterator();
-                    continue;
-                }
+            recipe = recipes.next();
+            if (excluded.contains(recipe.id())) {
+                budget.operation(PlanningBudget.Operation.SCAN, 0);
+                return checkedRecipe();
             }
-            if (delta.signum() > 0) return complete = true;
-            recipe = null;
-            // The final paid operation completes the verdict, including at
-            // an exact slice boundary. No extra turn solely to publish.
-            if (!recipes.hasNext()) valid = complete = true;
-        } while (!complete && budget.continueTurn());
+            delta = BigInteger.ZERO;
+            if (support != null && support.size() < recipe.inputs().size() + (long) recipe.outputs().size())
+                prices = support.entrySet().iterator();
+            else {
+                debit = false;
+                ports = recipe.outputs().entrySet().iterator();
+            }
+        }
+        budget.check();
+        if (prices != null) {
+            if (prices.hasNext()) {
+                var term = prices.next();
+                add(term.getValue(), RecipeCountModel.change(recipe, term.getKey()));
+                if (prices.hasNext()) return false;
+            }
+            prices = null;
+        } else {
+            if (ports.hasNext()) {
+                var port = ports.next();
+                K key = port.getKey();
+                var value = weight.apply(key);
+                if (value != null) add(value, debit ? -RecipeCountModel.consumed(recipe, key, port.getValue()) : port.getValue());
+                if (ports.hasNext()) return false;
+            }
+            if (!debit && !recipe.inputs().isEmpty()) {
+                debit = true;
+                ports = recipe.inputs().entrySet().iterator();
+                return false;
+            }
+        }
+        if (delta.signum() > 0) return complete = true;
+        return checkedRecipe();
+    }
+
+    private boolean checkedRecipe() {
+        recipe = null;
+        // The final paid operation completes the verdict, including at
+        // an exact slice boundary. No extra turn solely to publish.
+        if (!recipes.hasNext()) valid = complete = true;
         return complete;
     }
 

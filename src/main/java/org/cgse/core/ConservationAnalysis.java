@@ -17,8 +17,11 @@ final class ConservationAnalysis<K> implements AutoCloseable {
     private final PlanningBudget budget;
     private final K target;
     private final BigInteger amount;
-    private final Map<K, Integer> ids = new LinkedHashMap<>(), producers = new HashMap<>();
-    private final Map<K, List<Integer>> consumers = new HashMap<>();
+    private ConservationPorts.Builder<K> building;
+    private ConservationPorts<K> ports;
+    private Map<K, Integer> ids;
+    private int[] credited, supplied;
+    private ResourceBalance<K> balance;
     private final Map<K, BigInteger> upper = new HashMap<>(), produced = new HashMap<>();
     private final ArrayDeque<Integer> ready = new ArrayDeque<>();
     private List<SupplySchedule.Source<K>> activated;
@@ -26,7 +29,6 @@ final class ConservationAnalysis<K> implements AutoCloseable {
     private int remaining, start;
     private List<BigInteger[]> basis;
     private List<K> keys;
-    private final int[] waiting;
     private BigInteger[][] matrix;
     private int[] positive, remap;
     private ConservationKernel<K> cached;
@@ -36,9 +38,9 @@ final class ConservationAnalysis<K> implements AutoCloseable {
     private ConservationElimination elimination;
     private BigInteger[] vector;
     private int ray;
-    private BigInteger copies, deficit;
-    private int index, coordinate, entry, balanceAt;
-    private ResourceRows<K> original;
+    private BigInteger copies;
+    private int index, coordinate, entry;
+    private ResourceProof<K> original;
     private long growth, scratch;
     private boolean blocked, coproduct;
     private BigInteger largestOutput = BigInteger.ZERO;
@@ -73,42 +75,67 @@ final class ConservationAnalysis<K> implements AutoCloseable {
         // Keep delivery separate from a same-key seed, without long addition.
         this.target = target;
         this.amount = BigInteger.valueOf(amount);
-        ids.put(target, 0);
-        reserve(128L + 40L * recipes.size());
-        waiting = new int[recipes.size()];
+    }
+
+    void prices(List<QuantityReceipts.Term<K>> hint) {
+        if (hint != null) balance = new ResourceBalance<>(hint,
+                key -> PlanningInventory.exactAmount(stock, key), this::goal, budget);
+    }
+
+    /** Preserve the compiler-owned index. The counters consumed by
+     * propagation are always private to the current stock snapshot. */
+    private boolean bind() {
+        if (ports != null) return true;
+        if (building == null) {
+            if (recipes == compiler.catalog() && excluded.isEmpty()) {
+                ports = compiler.quantityReceipts.ports(target, budget);
+            }
+            if (ports == null) {
+                balance = null;
+                building = new ConservationPorts.Builder<>(recipes, target, budget);
+            }
+        }
+        if (building != null) {
+            if (!building.step()) return false;
+            ports = building.take();
+            building = null;
+            memory += ports.bytes();
+            if (recipes == compiler.catalog() && excluded.isEmpty()) {
+                budget.prepareCache("conservation_ports", () -> {
+                    if (budget.tryCacheScan(1) && compiler.quantityReceipts.retain(ports)) {
+                        budget.release(ports.bytes());
+                        memory -= ports.bytes();
+                    }
+                });
+            }
+        }
+        ids = ports.ids();
+        keys = ports.keys();
+        matrixPorts = ports.portCount();
+        reserve(128L + 40L * recipes.size() + 4L * keys.size());
+        credited = new int[keys.size()];
+        supplied = new int[recipes.size()];
+        return true;
     }
 
     boolean step() {
         if (phase == Phase.DONE) return true;
-        if (phase == Phase.INDEX || phase == Phase.SUPPLY || phase == Phase.MATRIX) budget.check();
-        else budget.checkpoint();
         if (phase == Phase.INDEX) {
-            if (index < recipes.size()) {
-                int id = index++;
-                GraphRecipe<K> recipe = recipes.get(id);
-                matrixPorts += ports(recipe);
-                for (K key : recipe.outputs().keySet()) {
-                    budget.check();
-                    ids.computeIfAbsent(key, k -> ids.size());
-                    producers.merge(key, 1, Integer::sum);
-                    reserve(96);
-                }
-                for (var input : recipe.inputs().entrySet()) {
-                    budget.check();
-                    ids.computeIfAbsent(input.getKey(), k -> ids.size());
-                    if (input.getValue().longValue() == recipe.configurationInputs().getOrDefault(input.getKey(), 0L)) continue;
-                    waiting[id]++;
-                    consumers.computeIfAbsent(input.getKey(), k -> new ArrayList<>()).add(id);
-                    reserve(96);
-                }
-                return false;
+            if (!bind()) return false;
+            // When the incidence table was already present, an applicable
+            // dual can terminate this pass without propagation or elimination.
+            // Cold traversal never runs extra proposals on a cache miss.
+            if (balance != null) {
+                if (!balance.step()) return false;
+                if (balance.blocked()) return finish(true);
+                balance = null;
             }
-            keys = new ArrayList<>(ids.keySet());
+            budget.check();
             // A required key can be absent from every recipe. It must
             // still be supplied, but is not a column of the cached kernel.
             for (K key : goals.keySet()) if (!ids.containsKey(key) && !external.contains(key)
                     && PlanningInventory.exactAmount(stock, key).compareTo(goal(key)) < 0) return finish(true);
-            for (K key : keys) if (!producers.containsKey(key) && !external.contains(key)
+            for (K key : keys) if (ports.producers(ids.get(key)) == 0 && !external.contains(key)
                     && publish(key, PlanningInventory.exactAmount(stock, key))) return finish(true);
             // The activation trace is optional. A missing trace may only
             // decline the schedule proposal, never the upper bound itself.
@@ -122,6 +149,8 @@ final class ConservationAnalysis<K> implements AutoCloseable {
             phase = Phase.SUPPLY;
             return false;
         }
+        if (phase == Phase.SUPPLY || phase == Phase.MATRIX) budget.check();
+        else budget.checkpoint();
         if (phase == Phase.SUPPLY) {
             if (!ready.isEmpty()) {
                 if (activated != null && remaining == 0) {
@@ -151,7 +180,8 @@ final class ConservationAnalysis<K> implements AutoCloseable {
                         largestOutput = largestOutput.max(bound);
                         coproduct |= recipe.outputs().size() != 1;
                     }
-                    if (producers.merge(key, -1, Integer::sum) == 0 && !external.contains(key)
+                    int material = ids.get(key);
+                    if (++credited[material] == ports.producers(material) && !external.contains(key)
                             && publish(key, produced.get(key).add(PlanningInventory.exactAmount(stock, key))))
                         return finish(true);
                 }
@@ -361,8 +391,7 @@ final class ConservationAnalysis<K> implements AutoCloseable {
             index++;
             if (!fitVector()) return skip();
             phase = Phase.VALIDATE;
-            coordinate = entry = balanceAt = 0;
-            deficit = BigInteger.ZERO;
+            coordinate = entry = 0;
         }
         // Once a coordinate is nonnegative, no nonnegative repair can
         // decrease it. The complete deficit is evaluated after all repairs.
@@ -391,27 +420,14 @@ final class ConservationAnalysis<K> implements AutoCloseable {
             ray = 0;
             coordinate++;
         }
-        while (balanceAt < vector.length) {
-            int i = balanceAt++;
-            BigInteger weight = vector[i];
-            budget.operation(PlanningBudget.Operation.INTEGER, weight.bitLength());
-            K key = keys.get(i);
-            if (weight.signum() < 0 || weight.signum() > 0 && external.contains(key)) return skip();
-            deficit = deficit.add(weight.multiply(goal(key).subtract(PlanningInventory.exactAmount(stock, key))));
-            if (budget.yieldRequested()) return false;
+        if (original == null) {
+            var query = new ResourceProof.Query<>(stock, external, this::goal, excluded, compiler.quantityReceipts);
+            original = new ResourceProof<>(query, recipes, keys, ids, vector, budget);
         }
-        if (deficit.signum() <= 0) return skip();
-        if (original == null) original = new ResourceRows<>(recipes, ids, vector, budget);
         if (!original.step()) return false;
         boolean valid = original.valid();
         original = null;
         if (!valid) return skip();
-        PlanRetention.optional(budget, "conservation_cache", () -> {
-            if (!budget.tryCacheScan(keys.size())) return;
-            Map<K, BigInteger> weights = new LinkedHashMap<>();
-            for (int i = 0; i < keys.size(); i++) if (vector[i].signum() > 0) weights.put(keys.get(i), vector[i]);
-            compiler.rememberQuantityCertificate(excluded, weights);
-        });
         return finish(true);
     }
 
@@ -440,7 +456,11 @@ final class ConservationAnalysis<K> implements AutoCloseable {
     private boolean publish(K key, BigInteger value) {
         if (value.compareTo(goal(key)) < 0) return true;
         upper.put(key, value);
-        for (int consumer : consumers.getOrDefault(key, List.of())) if (--waiting[consumer] == 0) ready.add(consumer);
+        var consumers = ports.consumers(ids.get(key));
+        if (consumers != null) for (int i = 0; i < consumers.size(); i++) {
+            int consumer = consumers.get(i);
+            if (++supplied[consumer] == ports.dependencies(consumer)) ready.add(consumer);
+        }
         return false;
     }
 
@@ -482,6 +502,13 @@ final class ConservationAnalysis<K> implements AutoCloseable {
     @Override
     public void close() {
         releaseSources();
+        if (building != null) building.close();
+        building = null;
+        balance = null;
+        ports = null;
+        ids = null;
+        keys = null;
+        credited = supplied = null;
         if (capture != null) capture.close();
         capture = null;
         if (elimination != null) elimination.close();
@@ -490,6 +517,7 @@ final class ConservationAnalysis<K> implements AutoCloseable {
         positive = remap = null;
         cached = null;
         basis = null;
+        if (original != null) original.close();
         original = null;
         vector = null;
         budget.release(memory);

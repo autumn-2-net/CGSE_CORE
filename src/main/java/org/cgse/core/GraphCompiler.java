@@ -41,7 +41,7 @@ public final class GraphCompiler<K> {
     private GraphSourceIndex<K> sourceIndex;
     private boolean catalogIndexRequested, catalogIndexReusable, preparingIndex;
     private long indexMinimumTicks;
-    private final List<QuantityCertificate<K>> quantityCertificates = new ArrayList<>();
+    final QuantityReceipts<K> quantityReceipts = new QuantityReceipts<>(this);
     private final Map<ConservationKey<K>, ConservationEntry<K>> conservationBases = new LinkedHashMap<>(16, 0.75f, true);
     private boolean preparingConservation;
     final CountSessions countSessions = new CountSessions();
@@ -132,8 +132,7 @@ public final class GraphCompiler<K> {
         values.put("demand_program", entry("demand_program", demandPrograms.size(), demandWeight, demandBytes));
         values.put("demand_preparation", entry("demand_preparation", preparingDemand ? 1 : 0,
                 0, preparingDemand ? GraphDemandProgram.MAX_BYTES : 0));
-        long certificateWeight = quantityCertificates.stream().mapToLong(c -> c.weights.size() + c.excluded.size()).sum();
-        values.put("quantity_certificate", entry("quantity_certificate", quantityCertificates.size(), certificateWeight, 192L * certificateWeight));
+        quantityReceipts.metrics(values);
         long conservationWeight = 0, conservationBytes = 0;
         for (var item : conservationBases.entrySet()) {
             var kernel = item.getValue().kernel;
@@ -538,27 +537,6 @@ public final class GraphCompiler<K> {
     synchronized void countOverlap(boolean reused) {
         lookup("count_overlap", reused ? Boolean.TRUE : null);
     }
-
-    synchronized List<QuantityCertificate<K>> quantityCertificates(Set<String> excluded) {
-        var matches = quantityCertificates.stream().filter(certificate -> certificate.excluded().equals(excluded)).toList();
-        lookup("quantity_certificate", matches.isEmpty() ? null : matches);
-        return matches;
-    }
-
-    synchronized void rememberQuantityCertificate(Set<String> excluded, Map<K, BigInteger> weights) {
-        // This compiler owns one immutable effective catalog. A replacement
-        // pattern/multiplier creates another compiler and cannot inherit proofs.
-        if (weights.size() > 128 || excluded.size() > 192) return;
-        var entry = new QuantityCertificate<K>(Set.copyOf(excluded), Map.copyOf(weights));
-        quantityCertificates.remove(entry);
-        quantityCertificates.add(0, entry);
-        while (quantityCertificates.size() > 16) {
-            quantityCertificates.remove(quantityCertificates.size() - 1);
-            evicted("quantity_certificate");
-        }
-    }
-
-    record QuantityCertificate<K>(Set<String> excluded, Map<K, BigInteger> weights) {}
 
     private record ConservationKey<K>(K target, Set<String> excluded) {}
 
