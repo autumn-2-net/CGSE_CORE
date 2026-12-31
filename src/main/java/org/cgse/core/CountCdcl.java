@@ -117,6 +117,7 @@ final class CountCdcl implements CountCursor.Learning {
     private CountProof.Source proofSource;
     private int[] conflict;
     private BigInteger[] counts;
+    private Verification checking;
     private int cursor, head, level, decisions, conflicts, restarts, nextRestart = 32, removed, minimized;
     private int branchable;
     private int recursivelyMinimized;
@@ -241,6 +242,7 @@ final class CountCdcl implements CountCursor.Learning {
         // Return only between complete propagation or analysis operations.
         // A partially updated watch list cannot cross a service handoff.
         try {
+            if (checking != null) return checking.step();
             charge();
             if (conflict != null) {
                 analyze();
@@ -276,28 +278,60 @@ final class CountCdcl implements CountCursor.Learning {
                 nextRestart = conflicts + 32 * luby(restarts + 1);
                 return false;
             }
-            int best = choose();
-            if (best >= 0) {
+            if (trail.size() < branchable) {
+                int best = choose();
+                if (best < 0) throw new IllegalStateException("Unassigned Boolean variable missing from decision queue");
                 level++;
                 decisions++;
                 assign(2 * best + (phase[best] >= 0 ? phase[best] : polarity[best] >= 0 ? 1 : 0), null);
                 return false;
             }
-            var candidate = lower.clone();
-            for (int i = 0; i < candidate.length; i++) if (values[i] == 1) candidate[i] = candidate[i].add(BigInteger.ONE);
-            for (var row : original) {
-                BigInteger value = BigInteger.ZERO;
-                for (var term : row.terms().entrySet()) {
-                    charge();
-                    value = value.add(term.getValue().multiply(candidate[term.getKey()]));
-                }
-                if (value.compareTo(row.upper()) > 0) throw new IllegalStateException("CDCL witness violates original row");
-            }
-            counts = candidate;
-            return finish("verified_witness");
+            checking = new Verification();
+            return !budget.yieldRequested() && checking.step();
         } catch (Stop stop) {
             counts = null;
             return finish("memory_limit");
+        }
+    }
+
+    // The trail is complete and both propagation queues are empty. Replace
+    // the final unsuccessful decision scan with materialization, then check
+    // each original coefficient once, including across worker handoffs.
+    private final class Verification {
+        private final BigInteger[] candidate = new BigInteger[lower.length];
+        private int variable, row;
+        private Iterator<Map.Entry<Integer, BigInteger>> terms;
+        private BigInteger value;
+
+        boolean step() {
+            budget.checkpoint();
+            while (variable < candidate.length) {
+                charge();
+                var base = lower[variable];
+                candidate[variable] = values[variable] == 1 ? base.add(BigInteger.ONE) : base;
+                variable++;
+                if (budget.yieldRequested() && (variable < candidate.length || !original.isEmpty())) return false;
+            }
+            while (row < original.size()) {
+                var input = original.get(row);
+                if (terms == null) {
+                    terms = input.terms().entrySet().iterator();
+                    value = BigInteger.ZERO;
+                }
+                while (terms.hasNext()) {
+                    charge();
+                    var term = terms.next();
+                    value = value.add(term.getValue().multiply(candidate[term.getKey()]));
+                    if (budget.yieldRequested() && terms.hasNext()) return false;
+                }
+                if (value.compareTo(input.upper()) > 0) throw new IllegalStateException("CDCL witness violates original row");
+                terms = null;
+                row++;
+                if (budget.yieldRequested() && row < original.size()) return false;
+            }
+            checking = null;
+            counts = candidate;
+            return finish("verified_witness");
         }
     }
 
@@ -1054,11 +1088,15 @@ final class CountCdcl implements CountCursor.Learning {
         imported.add(value);
         if (proofScope != null) proofSteps.add(value);
         incoming.addLast(new Clause(literals.stream().toArray(), true, 0));
+        // An admitted clause can undo the pending assignment. A rejected
+        // or duplicate fact leaves its already paid verification intact.
+        checking = null;
         return true;
     }
 
     @Override
     public void close() {
+        checking = null;
         decisionQueue = null;
         budget.release(memory);
         memory = 0;
