@@ -4,6 +4,7 @@
 package org.cgse.core;
 
 import java.util.Arrays;
+import java.util.function.LongConsumer;
 
 /**
  * An immutable exchange basis after preparation. One pass over an input
@@ -34,10 +35,19 @@ final class CountPackingLayout implements AutoCloseable {
 
     static CountPackingLayout create(CountPackingPopulation.Member[] parents, long[][] load, long[] value,
             long target, int[] columns, int[] byLoss, CountPackingVolume.Prior prior, PlanningBudget budget) {
+        return create(parents, load, value, target, columns, byLoss, prior, budget, null);
+    }
+
+    static CountPackingLayout create(CountPackingPopulation.Member[] parents, long[][] load, long[] value,
+            long target, int[] columns, int[] byLoss, CountPackingVolume.Prior prior, PlanningBudget budget,
+            LongConsumer denied) {
         if (prior == null || parents.length == 0 || parents[0].amount != null) return null;
         int n = value.length, d = prior.price.length + 1;
         long bytes = 512L + 88L * n + 8L * n * d + 16L * d;
-        if (!budget.tryReserveSpare(bytes)) return null;
+        if (!budget.tryReserveSpare(bytes)) {
+            if (denied != null) denied.accept(bytes);
+            return null;
+        }
         try {
             var basis = new CountPackingLayout(parents, load, value, target, columns, byLoss, prior, budget, bytes);
             if (!(basis.gap > 0.) || !Double.isFinite(basis.gap)) return null;
@@ -85,6 +95,8 @@ final class CountPackingLayout implements AutoCloseable {
         radius = Math.min(n, Math.max(2, (count + d + 1) / 2));
         budget.wordOperations(4 * n, 2 * n);
     }
+
+    long bytes() { return memory; }
 
     boolean ready() { return ready; }
 

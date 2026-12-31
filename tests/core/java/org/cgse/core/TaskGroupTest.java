@@ -329,7 +329,80 @@ public final class TaskGroupTest {
         check(b.reservedBytes() == 0, "failed disposer stranded sibling resources");
     }
 
+    private static void capacityWait(boolean release, boolean latest) {
+        var b = budget(new AtomicBoolean());
+        long held = b.availableBytes() / 2;
+        b.reserve(held);
+        var disposed = new ArrayList<Integer>();
+        var received = new ArrayList<Integer>();
+        try (var g = new TaskGroup(b, b)) {
+            var input = latest ? g.<Integer>latest() : g.<Integer>topic();
+            var seen = g.<Integer>topic();
+            g.add("seed", c -> {
+                c.offer(input, 32, () -> 1, disposed::add);
+                return FINISHED;
+            }).writes(input);
+            g.add("later", c -> {
+                check(c.poll(seen) != null, "premature publication");
+                c.offer(input, 32, () -> 2, disposed::add);
+                if (release) b.release(held);
+                return FINISHED;
+            }).reads(seen).writes(input);
+            g.add("consumer", c -> {
+                var version = c.poll(input);
+                if (received.isEmpty()) {
+                    check(version.value() == 1, "missing first input");
+                    received.add(0);
+                    c.offer(seen, 32, () -> 1);
+                    return c.retry(input, held + 1);
+                }
+                check(release && b.availableBytes() > held, "woken without space");
+                received.add(version.value());
+                return WAITING;
+            }).reads(input).writes(seen);
+            int turns = 0;
+            while (g.step() != FINISHED) check(++turns < 12, "polled blocked cursor");
+        }
+        if (!release) b.release(held);
+        check(disposed.equals(List.of(1, 2)) && b.reservedBytes() == 0, "held retry payloads");
+        var expected = !release ? List.of(0) : latest ? List.of(0, 2) : List.of(0, 1, 2);
+        check(received.equals(expected), "lost or duplicated input " + received);
+    }
+
+    private static void interruptedJoin(boolean cancel) {
+        var stop = new AtomicBoolean();
+        var b = budget(stop);
+        var released = new ArrayList<Integer>();
+        try (var g = new TaskGroup(b, b)) {
+            var parent = g.<Integer>topic();
+            var guard = g.<Integer>topic();
+            g.add("seed", c -> {
+                c.offer(parent, 32, () -> 1, released::add);
+                c.offer(guard, 32, () -> 2);
+                return FINISHED;
+            }).writes(parent, guard);
+            g.add("guarded", c -> {
+                check(c.poll(parent) != null && c.poll(guard) != null, "retry bypassed join");
+                if (!cancel) c.drop(guard);
+                return c.retry(parent, b.availableBytes());
+            }).joins(parent, guard);
+            g.step();
+            g.step();
+            stop.set(cancel);
+            try {
+                check(g.step() == FINISHED && !cancel, "parked join ignored EOF or cancellation");
+            } catch (CancellationException expected) {
+                check(cancel, "unexpected cancellation");
+            }
+        }
+        check(released.equals(List.of(1)) && b.reservedBytes() == 0, "stranded retry");
+    }
+
     public static void main(String[] args) throws Exception {
+        interruptedJoin(false);
+        interruptedJoin(true);
+        for (boolean release : new boolean[]{false, true})
+            for (boolean latest : new boolean[]{false, true}) capacityWait(release, latest);
         mixedInputs();
         quiescence();
         unchargedCancellation();

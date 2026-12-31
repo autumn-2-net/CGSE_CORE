@@ -99,14 +99,20 @@ final class CountPackingTasks implements AutoCloseable {
                 var input = cursor.poll(parents);
                 if (input == null) return WAITING;
                 next = CountPackingLayout.create(input.value(), pool.load, pool.value, model.target,
-                        pool.order, pool.byLoss, prior, budget);
+                        pool.order, pool.byLoss, prior, budget,
+                        bytes -> cursor.retry(parents, bytes + cursor.envelope(layouts)));
                 if (next == null) {
                     cursor.drop(parents);
                     return WAITING;
                 }
             }
             if (!next.advance()) return RUNNABLE;
-            if (!cursor.derive(parents, layouts, () -> next, CountPackingLayout::close)) next.close();
+            if (!cursor.derive(parents, layouts, () -> next, CountPackingLayout::close)) {
+                long bytes = next.bytes() + cursor.envelope(layouts);
+                next.close();
+                next = null;
+                return cursor.retry(parents, bytes);
+            }
             next = null;
             cursor.drop(parents);
             return WAITING;
@@ -202,6 +208,10 @@ final class CountPackingTasks implements AutoCloseable {
                 var input = cursor.poll(layouts);
                 if (input != null) {
                     seed(input.value());
+                    if (pairs == null) {
+                        long bytes = CountPackingPairs.storage(input.value(), pool.words);
+                        if (bytes > 0) return cursor.retry(layouts, bytes);
+                    }
                     cursor.drop(layouts);
                 }
             }
@@ -212,6 +222,8 @@ final class CountPackingTasks implements AutoCloseable {
                 cursor.drop(centers);
             }
             if (pairs == null || !pairs.ready()) return WAITING;
+            long bytes = pairs.prepareIndex();
+            if (bytes != 0) return cursor.awaitSpace(bytes);
             if (!pairs.step()) return pairs.ready() ? RUNNABLE : WAITING;
             if (pairs.supply(pool.endpoint.bits, pool.endpoint.free) >= 0) pool.deliver(cursor, pool.endpoint);
             return FINISHED;

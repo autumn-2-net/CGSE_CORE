@@ -40,6 +40,7 @@ final class TaskGroup implements AutoCloseable {
     private final ArrayList<Cursor> tasks = new ArrayList<>();
     private int live;
     private final ArrayDeque<Cursor> notifications = new ArrayDeque<>();
+    private final ArrayList<Cursor> deferred = new ArrayList<>();
     private boolean started, closed, visiting;
 
     TaskGroup(PlanningBudget budget, Object scope) {
@@ -133,6 +134,15 @@ final class TaskGroup implements AutoCloseable {
             return current.input;
         }
 
+        void retry() {
+            if (current == null) throw new IllegalStateException("No current input");
+            if (topic.latest && !pending.isEmpty()) drop();
+            else {
+                pending.addFirst(current);
+                current = null;
+            }
+        }
+
         void drop() {
             var old = current;
             current = null;
@@ -175,7 +185,8 @@ final class TaskGroup implements AutoCloseable {
         private Task task;
         private AnytimeQueue.Ticket ticket;
         private AnytimeQueue.Turn turn;
-        private boolean waiting;
+        private boolean waiting, localWork;
+        private long space;
 
         private Cursor(String id, Task task) {
             this.id = id;
@@ -259,6 +270,26 @@ final class TaskGroup implements AutoCloseable {
             topic.reader(this).drop();
         }
 
+        /** Retry an unconsumed input after a workspace refusal. The message
+         * stays in its existing queue and may be superseded on a latest topic.
+         * This is a wake condition, never a reservation or a promise. */
+        TaskState retry(Topic<?> topic, long bytes) {
+            return defer(Objects.requireNonNull(topic), bytes);
+        }
+
+        /** A live cursor may also resume its own local work without new input. */
+        TaskState awaitSpace(long bytes) { return defer(null, bytes); }
+
+        private TaskState defer(Topic<?> topic, long bytes) {
+            active();
+            if (bytes <= 0 || space != 0) throw new IllegalArgumentException("Invalid workspace wait");
+            if (topic != null) topic.reader(this).retry();
+            localWork = topic == null;
+            space = bytes;
+            deferred.add(this);
+            return TaskState.WAITING;
+        }
+
         private void active() {
             if (task == null || turn == null || !Thread.holdsLock(TaskGroup.this))
                 throw new IllegalStateException("Cursor outside visit");
@@ -289,12 +320,17 @@ final class TaskGroup implements AutoCloseable {
             });
         }
 
+        long envelope(Topic<?> topic) {
+            return requested(topic) ? 112L + 8L * topic.listeners : 0;
+        }
+
         // The factory may also acquire an independently accounted cursor.
         // Its disposer runs exactly once, including on consumer cancellation.
         <T> boolean offer(Topic<T> topic, long payloadBytes, Supplier<T> snapshot, Consumer<T> release) {
-            if (!requested(topic)) return false;
+            long overhead = envelope(topic);
+            if (overhead == 0) return false;
             if (payloadBytes < 0) throw new IllegalArgumentException("Negative payload");
-            long bytes = Math.addExact(payloadBytes, 112L + 8L * topic.listeners);
+            long bytes = Math.addExact(payloadBytes, overhead);
             if (!budget.tryReserveSpare(bytes)) return false;
             try {
                 T data = snapshot.get();
@@ -323,6 +359,13 @@ final class TaskGroup implements AutoCloseable {
 
         private void refresh() {
             if (!waiting || task == null) return;
+            if (localWork) {
+                if (space == 0) {
+                    localWork = false;
+                    waiting(false);
+                }
+                return;
+            }
             boolean pending = false, open = false, missing = false;
             boolean any = false, available = false, producing = false;
             for (var input : inputs) {
@@ -343,8 +386,9 @@ final class TaskGroup implements AutoCloseable {
                     missing = true;
                 }
             }
-            if (pending && !missing && (!any || available)) waiting(false);
-            else if (!open || any && !available && !producing) finish();
+            if (pending && !missing && (!any || available)) {
+                if (space == 0) waiting(false);
+            } else if (!open || any && !available && !producing) finish();
         }
 
         private void finish() {
@@ -378,10 +422,20 @@ final class TaskGroup implements AutoCloseable {
             // Drain iteratively, before issuing leases, so dead readers release
             // their inputs without consuming a worker or recursing on close.
             while (!notifications.isEmpty()) notifications.remove().refresh();
+            if (!deferred.isEmpty()) {
+                long available = budget.availableBytes();
+                for (int i = deferred.size() - 1; i >= 0; i--) {
+                    var cursor = deferred.get(i);
+                    if (cursor.task != null && available < cursor.space) continue;
+                    deferred.remove(i);
+                    cursor.space = 0;
+                    cursor.refresh();
+                }
+            }
             var ticket = queue.select();
             if (ticket == null) {
-                // Only the leased cursor can publish. With all writers parked
-                // there is no external wake-up possible (e.g. unseeded feedback).
+                // No local work can publish or make space. Decline blocked
+                // hints instead of spinning or claiming infeasibility.
                 close();
                 return TaskState.FINISHED;
             }
@@ -394,6 +448,8 @@ final class TaskGroup implements AutoCloseable {
                 do {
                     before = budget.turnTicks();
                     state = Objects.requireNonNull(cursor.task.step(cursor));
+                    if (cursor.space != 0 && state != TaskState.WAITING)
+                        throw new IllegalStateException("Deferred cursor must wait");
                 } while (state == TaskState.RUNNABLE && !turn.yielded() && budget.turnTicks() != before);
                 if (state == TaskState.FINISHED) cursor.finish();
                 if (state == TaskState.WAITING) cursor.park();
@@ -418,6 +474,7 @@ final class TaskGroup implements AutoCloseable {
         closed = true;
         queue.finish();
         notifications.clear();
+        deferred.clear();
         try { finishAll(tasks, Cursor::finish); }
         finally { tasks.clear(); }
     }

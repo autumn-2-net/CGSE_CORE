@@ -257,7 +257,48 @@ public final class CountPackingVolumeTest {
         }
     }
 
+    private static long dispatches(PlanningBudget budget, String consumer) {
+        var usage = budget.algorithmMetrics().algorithms().get("count_packing_" + consumer);
+        return usage == null ? 0 : usage.dispatches();
+    }
+
+    // The capacity admits two purchases. Every maximal parent has gain ten,
+    // so broader input must reach local search even without a score change.
+    private static void publicationPressure(int n, boolean afterFirstConsumer, long spare) {
+        var disabled = Set.of("count_packing_ordered", "count_packing_sample", "count_packing_metric",
+                "count_packing_walk", "count_packing_ranked", "count_packing_diagram",
+                "count_packing_section", "count_packing_consensus");
+        var b = new PlanningBudget(0, 1_000_000, 4L << 20, () -> false, System::nanoTime)
+                .disableAlgorithms(disabled);
+        b.enableAlgorithmMetrics();
+        try (var s = fixture(n, 11).open(b); var pool = CountPackingPopulation.create(s, price(s, b), order(n), b)) {
+            while (!pool.canOfferParent() || afterFirstConsumer && dispatches(b, "pairs") == 0)
+                check(!pool.step(), "no first parent");
+            // Either the seed's layout or the next population update has no
+            // workspace. Evolution must continue without a private snapshot.
+            long other = b.availableBytes() - spare;
+            b.reserve(other);
+            try {
+                while (b.searchWork() < 100_000) check(!pool.step(), "workspace loss ended producer");
+                check(pool.parentCount() > 1, "no distinct parents");
+            } finally { b.release(other); }
+            long initial = dispatches(b, "pairs");
+            while (b.searchWork() < 200_000) check(!pool.step(), "unexpected packing completion");
+            check(dispatches(b, "pairs") > initial, "equal-profit population lost after pressure");
+            long delivered = dispatches(b, "layout");
+            while (b.searchWork() < 300_000) check(!pool.step(), "unexpected packing completion");
+            check(delivered == dispatches(b, "layout"), "unchanged snapshot sent repeatedly");
+        }
+        check(b.reservedBytes() == 0, "deferred publication leaked");
+    }
+
     public static void main(String[] args) throws Exception {
+        publicationPressure(8, false, 0);
+        // A small parent message fits but preparing its layout does not.
+        publicationPressure(8, false, 640);
+        // Layout fits, but the independent exchange query needs more room.
+        publicationPressure(8, false, 2400);
+        publicationPressure(16, true, 0);
         ablate();
         lifetime();
         for (int n : new int[]{5, 8, 9, 16, 63, 65, 129})

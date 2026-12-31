@@ -44,10 +44,8 @@ final class CountPackingPairs implements AutoCloseable {
             double[] scale, int radius, int bits) {
         int inner = Math.min(INNER, radius), extent = Math.min(rank.length, radius + radius / 2);
         int window = Integer.SIZE - Integer.numberOfLeadingZeros(rank.length);
-        if (extent < 4) return null;
-        long bytes = 512L + 4L * extent + 8L * scale.length + 24L + window
-                + (80L + 8L * (bits + scale.length)) * (window + 1L);
-        if (!b.tryReserveSpare(bytes)) return null;
+        long bytes = storage(extent, scale.length, window, bits);
+        if (bytes == 0 || !b.tryReserveSpare(bytes)) return null;
         try {
             b.wordOperations(0, extent + scale.length);
             var result = new CountPackingPairs(b, load, value, target, rank, scale, extent, inner, window, bits, bytes);
@@ -56,6 +54,17 @@ final class CountPackingPairs implements AutoCloseable {
         } finally {
             b.release(bytes);
         }
+    }
+
+    private static long storage(int extent, int dimensions, int window, int bits) {
+        if (extent < 4) return 0;
+        return 512L + 4L * extent + 8L * dimensions + 24L + window
+                + (80L + 8L * (bits + dimensions)) * (window + 1L);
+    }
+
+    static long storage(CountPackingLayout layout, int words) {
+        return storage(Math.min(layout.n, layout.radius + layout.radius / 2), layout.d,
+                Integer.SIZE - Integer.numberOfLeadingZeros(layout.n), words);
     }
 
     private CountPackingPairs(PlanningBudget b, long[][] load, long[] value, long target, Integer[] rank,
@@ -95,10 +104,13 @@ final class CountPackingPairs implements AutoCloseable {
         for (int k = 0; k < count; k++) if (loss[k] > loss[worst]) worst = k;
     }
 
-    private boolean open() {
+    // Return the exact unmet request. A suspended query retains only the
+    // compact centers until these rows fit alongside competing work.
+    long prepareIndex() {
+        if (index != null || count == 0) return 0;
         int slots = Math.min(d, INDEX_ROWS) * BINS * words;
         long bytes = 512L + 8L * (slots + words * (inner * 2 + 1)) + 16L * d + 8L * rank.length;
-        if (count == 0 || !budget.tryReserveSpare(bytes)) return false;
+        if (!budget.tryReserveSpare(bytes)) return bytes;
         memory += bytes;
         index = new long[slots];
         before = new long[2 * inner * words];
@@ -108,7 +120,7 @@ final class CountPackingPairs implements AutoCloseable {
         rows = new int[d];
         removed = new int[rank.length];
         inserted = new int[rank.length];
-        return true;
+        return 0;
     }
 
     private long weight(int col, int r) {
@@ -252,7 +264,7 @@ final class CountPackingPairs implements AutoCloseable {
         budget.checkpoint();
         arithmetic = scans = 0;
         if (start) {
-            if (index == null && !open()) return true;
+            if (index == null && prepareIndex() != 0) return true;
             if (!prepare()) return true;
             start = stride == 0 || out < 2 || into < 2;
         } else if (cursor < Math.min(d, INDEX_ROWS)) {

@@ -43,7 +43,7 @@ final class CountPackingPopulation implements CountContinuation {
     private final double[] relaxed;
     private final CountPackingTasks tasks;
     private String origin;
-    private boolean seeded, mature;
+    private boolean mature, publicationDue = true;
     private long publishedBest, nextEpoch = EPOCH;
 
     @Override public String candidateOrigin() { return origin; }
@@ -497,11 +497,15 @@ final class CountPackingPopulation implements CountContinuation {
         // One mutation opportunity per active parent and column with no
         // improvement. This changes service weight, never eligibility.
         boolean stable = epoch || size > 1 && iterations - improvedAt >= (long) size * n;
-        boolean update = stable && (!mature || pool[0].gain > publishedBest);
+        // Maturity affects service immediately. A declined offer does not
+        // consume the first diverse electorate, even if its best parent ties
+        // the seed. Retain only the obligation and copy live rows after the
+        // topic has acquired space. Do not publish a weaker restart.
+        if (stable && (!mature || best > publishedBest)) publicationDue = true;
         mature |= stable;
-        if ((!seeded || update) &&
+        if (publicationDue && pool[0].gain == best &&
                 cursor.offer(tasks.parents, 32L + size * (112L + 8L * (m + words)), this::snapshot)) {
-            seeded = true;
+            publicationDue = false;
             publishedBest = pool[0].gain;
             return TaskState.YIELDED;
         }
