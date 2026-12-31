@@ -76,8 +76,13 @@ public final class CountRowTemplatesTest {
             if (variant == 4) changed.add(recipe("new_out_supplier", "fuel", 1, "out", 1));
             var budget = budget();
             try (var model = RecipeCountModel.forShell(changed, Map.of("out", BigInteger.valueOf(3)), Map.of("ore", 1L, "fuel", 5L), external, budget)) {
+                if (variant == 3) budget.charge(budget.remainingWork());
+                long before = budget.threadTicks(), service = budget.serviceTicks();
                 var cuts = cache.reuse(model, budget);
                 check(cuts.size() == (variant == 3 ? 0 : 1), "Changed supply boundary was ignored: " + variant);
+                check((variant == 3) == (budget.threadTicks() == before) && budget.cacheAccessWork() > 0 &&
+                        budget.serviceTicks() > service && budget.cachePreparationWork() == 0 && budget.failureDetail().isEmpty(),
+                        "Supply lookup must use cache service and current derivation must use order work");
                 String surviving = variant == 4 ? "ore" : "out";
                 if (variant != 3) check(cuts.get(0).row().equals(divide(model, surviving, 2).row()), "Wrong surviving template");
             }

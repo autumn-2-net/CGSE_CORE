@@ -37,6 +37,10 @@ final class CountRowTemplates {
             if (retaining) charge(1);
             else budget.check();
         }
+        void signatureTerm() {
+            if (retaining) charge(1);
+            else budget.cacheScan();
+        }
         void charge(long units) {
             if (retaining) {
                 if (!budget.tryCacheCharge(units)) throw new Stop();
@@ -162,7 +166,8 @@ final class CountRowTemplates {
 
     List<Consequence> reuse(RecipeCountModel<?> model, PlanningBudget budget) {
         var work = new Work(budget, false);
-        if (!budget.tryReserve(SNAPSHOT_BYTES)) return List.of();
+        budget.cacheScan();
+        if (!budget.tryReserveSpare(SNAPSHOT_BYTES)) return List.of();
         long scratch = SNAPSHOT_BYTES, localHits = 0, localMisses = 0;
         List<Consequence> result = new ArrayList<>();
         try {
@@ -170,6 +175,7 @@ final class CountRowTemplates {
             if (snapshot.templates.isEmpty()) return List.of();
             long terms = 0, resultTerms = 0;
             for (var template : snapshot.templates) {
+                budget.cacheScans(template.parents.size());
                 long next = 0;
                 for (var parent : template.parents) next += parent.supply.size();
                 terms = Math.max(terms, next);
@@ -181,35 +187,16 @@ final class CountRowTemplates {
             long workspace = 262144L + 96L * model.rowKeys.size() + snapshot.bytes + 1024L * terms + 512L * resultTerms;
             if (!budget.tryReserveSpare(workspace)) return List.of();
             scratch += workspace;
-            Map<Object, Integer> positions = new HashMap<>();
-            for (int i = 0; i < model.rowKeys.size(); i++) { work.check(); positions.put(model.rowKeys.get(i), i); }
-            Map<Integer, Map<String, BigInteger>> signatures = new HashMap<>();
-            long signatureBytes = 0;
+            var matching = new Matching(model, work);
             for (var template : snapshot.templates) {
-                work.check();
-                List<Binding> parents = new ArrayList<>();
-                boolean matched = true;
-                for (var parent : template.parents) {
-                    work.check();
-                    Integer id = positions.get(parent.key);
-                    if (id == null) { matched = false; break; }
-                    var supply = signatures.get(id);
-                    if (supply == null) {
-                        supply = signature(model, model.constraints.get(id), work);
-                        if (supply != null) {
-                            long bytes = 256L + 192L * supply.size();
-                            if (signatureBytes + bytes <= 65536) {
-                                signatures.put(id, supply);
-                                signatureBytes += bytes;
-                            }
-                        }
-                    }
-                    // Compare the ENTIRE material row by recipe identity, not just
-                    // the previously referenced columns. A new producer changes it.
-                    if (!parent.supply.equals(supply)) { matched = false; break; }
-                    parents.add(new Binding(id, parent.divisor, parent.weight));
+                List<Binding> parents;
+                try {
+                    parents = matching.bind(template);
+                } catch (RuntimeException failure) {
+                    budget.failedLookup("count_row_template", failure);
+                    parents = null;
                 }
-                if (!matched) { localMisses++; continue; }
+                if (parents == null) { localMisses++; continue; }
                 var cut = rebuild(model, parents, template.divisor, work, true);
                 if (cut == null) { localMisses++; continue; }
                 result.add(cut);
@@ -223,6 +210,62 @@ final class CountRowTemplates {
         }
         if (!result.isEmpty()) budget.note("count_row_template", "replayed=" + result.size() + "; current_rhs; complete_supply_match");
         return List.copyOf(result);
+    }
+
+    /** Only match immutable premises here. Rebuilding and checking the
+     * consequence is a separate operation on the current request. */
+    private static final class Matching {
+        private final RecipeCountModel<?> model;
+        private final Work work;
+        private final Map<Integer, Map<String, BigInteger>> signatures = new HashMap<>();
+        private Map<Object, Integer> positions;
+        private long signatureBytes;
+
+        Matching(RecipeCountModel<?> model, Work work) {
+            this.model = model;
+            this.work = work;
+        }
+
+        private Integer position(Object key) {
+            work.budget.cacheScan();
+            Integer id = model.ids.get(key);
+            if (id == null || model.external.contains(key)) return null;
+            if (id < model.rowKeys.size() && key.equals(model.rowKeys.get(id))) return id;
+            // Supplied materials can leave holes in the physical key table.
+            if (positions == null) {
+                var rows = new HashMap<Object, Integer>();
+                for (int i = 0; i < model.rowKeys.size(); i++) {
+                    work.budget.cacheScan();
+                    rows.put(model.rowKeys.get(i), i);
+                }
+                positions = rows;
+            }
+            return positions.get(key);
+        }
+
+        List<Binding> bind(Template template) {
+            List<Binding> parents = new ArrayList<>();
+            for (var parent : template.parents) {
+                Integer id = position(parent.key);
+                if (id == null) return null;
+                var supply = signatures.get(id);
+                if (supply == null) {
+                    supply = signature(model, model.constraints.get(id), work);
+                    if (supply == null) return null;
+                    long bytes = 256L + 192L * supply.size();
+                    if (signatureBytes + bytes <= 65536) {
+                        signatures.put(id, supply);
+                        signatureBytes += bytes;
+                    }
+                }
+                // A new producer changes the complete material signature.
+                if (parent.supply.size() != supply.size()) return null;
+                work.budget.cacheScans(supply.size());
+                if (!parent.supply.equals(supply)) return null;
+                parents.add(new Binding(id, parent.divisor, parent.weight));
+            }
+            return parents;
+        }
     }
 
     private static Binding match(RecipeCountModel<?> model, ExactLinearProgram.Constraint source, int hint,
@@ -260,7 +303,7 @@ final class CountRowTemplates {
         if (row.terms().size() > MAX_TERMS) return null;
         Map<String, BigInteger> result = new TreeMap<>();
         for (var term : row.terms().entrySet()) {
-            work.check();
+            work.signatureTerm();
             if (term.getValue().bitLength() > MAX_BITS || term.getKey() < 0 || term.getKey() >= model.recipes.size()) return null;
             String id = model.recipes.get(term.getKey()).id();
             if (result.put(id, term.getValue()) != null) return null;
