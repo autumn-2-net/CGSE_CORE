@@ -18,7 +18,12 @@ public final class RequestInventoryReuseTest {
 
     private record Source(GraphCompiler<String> fixed, CapturedCatalog<String> captured, Map<String, Long> stock) {
         RequestPlanningWork<String> order(Map<String, Long> current, PlanningBudget budget) {
-            return new RequestPlanningWork<>(fixed, captured, "out", 1, current, Set.of(), null,
+            return order(current, budget, false);
+        }
+
+        RequestPlanningWork<String> order(Map<String, Long> current, PlanningBudget budget, boolean replan) {
+            var checkpoint = replan ? new GraphJobRuntime.ReplanCheckpoint<>(1, "out", 1, Map.of(), Map.of()) : null;
+            return new RequestPlanningWork<>(fixed, captured, "out", 1, current, Set.of(), checkpoint,
                     false, false, "DEFAULT", CatalystPolicy.MINIMAL, false, false, budget, () -> false, ignored -> {});
         }
     }
@@ -67,6 +72,15 @@ public final class RequestInventoryReuseTest {
         return lane == null ? 0 : lane.searchTicks();
     }
 
+    private static void checkAlternate(GraphPlan<String> plain, PlanningBudget cold, GraphPlan<String> current,
+                                       PlanningBudget offered, boolean cheaper) {
+        check(plain.initialExact().equals(Map.of("backup", BigInteger.TWO)) &&
+                current.initialExact().equals(plain.initialExact()) && current.result() == plain.result() &&
+                offered.searchWork() == cold.searchWork() && offered.compilationWork() == cold.compilationWork() &&
+                offered.diagnostics().contains("reason=" + (cheaper ? "replay_budget" : "stock")) &&
+                replay(offered) == 0, offered.diagnostics());
+    }
+
     private static void alternative(boolean captured, int grant, int width, boolean cheaper) {
         var source = cheaper ? source(captured, width, "alternate", "wide") :
                 source(captured, width, "wide", "alternate");
@@ -90,11 +104,7 @@ public final class RequestInventoryReuseTest {
                 var offered = budget(measure);
                 var next = source.order(stock, offered).reuseCandidate(handle);
                 var current = run(scheduler, next, offered);
-                check(plain.initialExact().equals(Map.of("backup", BigInteger.TWO)) &&
-                        current.initialExact().equals(plain.initialExact()) && current.result() == plain.result() &&
-                        offered.searchWork() == cold.searchWork() && offered.compilationWork() == cold.compilationWork() &&
-                        offered.diagnostics().contains("reason=" + (cheaper ? "replay_budget" : "stock")) &&
-                        replay(offered) == 0, offered.diagnostics());
+                checkAlternate(plain, cold, current, offered, cheaper);
             }
             // When funding and verification can succeed, the current order
             // must actually pay them, just as for an explicit public word.
@@ -108,20 +118,11 @@ public final class RequestInventoryReuseTest {
         }
     }
 
-    private static void retry(boolean captured) {
-        var source = source(captured, 1025, "wide");
-        var shortStock = new LinkedHashMap<>(source.stock);
-        shortStock.remove("item1024");
-        var initial = budget(null);
-        var owner = source.order(shortStock, initial);
-        var preview = PlanRetention.solve(owner, initial);
-        var retry = owner.retryCandidate();
-        check(retry != null && owner.retryCandidate(source.stock) == null && owner.reuseCandidate() == null &&
-                preview.missingExact().equals(Map.of("item1024", BigInteger.TWO)), "preview");
+    private static void cancelPreflight(Source source, RequestPlanningWork.ReuseCandidate<String> handle, boolean replan) {
         var cancelled = budget(null);
-        var pending = source.order(source.stock, cancelled);
+        var pending = source.order(source.stock, cancelled, replan);
         long before = cancelled.serviceTicks();
-        pending.reuseCandidate(retry);
+        pending.reuseCandidate(handle);
         check(cancelled.serviceTicks() == before, "blocking setter");
         try {
             for (int i = 0; i < 32; i++) {
@@ -133,9 +134,59 @@ public final class RequestInventoryReuseTest {
                     cancelled.compilationWork() == 0, "paid before the key matched");
             cancelled.cancel();
             try { pending.resume(null); throw new AssertionError("lost cancellation"); }
-            catch (CancellationException expected) { check(pending.latest().plan() == null, "published after stop"); }
+            catch (CancellationException expected) {
+                check(pending.latest().plan() == null && pending.latest().receipt() == null &&
+                        pending.reuseCandidate() == null, "published after stop");
+            }
         } finally { pending.close(); }
         check(cancelled.reservedBytes() == 0, "preflight leaked");
+    }
+
+    // A rebuilt catalog invalidates direct transfer. Replans never carry a
+    // transfer receipt. Both still have to decline unaffordable replay.
+    private static void rebuilt(boolean captured, boolean replan, boolean cheaper) {
+        var ids = cheaper ? new String[]{"alternate", "wide"} : new String[]{"wide", "alternate"};
+        var original = source(captured, 64, ids);
+        var initial = budget(null);
+        var owner = original.order(original.stock, initial, replan);
+        var old = PlanRetention.solve(owner, initial);
+        var handle = owner.reuseCandidate();
+        check(old.feasible() && handle != null && old.initialExact().size() == 64, "original");
+        var stock = new LinkedHashMap<>(original.stock);
+        var keys = List.copyOf(old.initialExact().keySet());
+        stock.put(keys.get(keys.size() - 1), cheaper ? 3L : 1L);
+        stock.put("backup", 2L);
+        for (int grant : List.of(1, 32)) {
+            try (var scheduler = new PlanningScheduler(1, 4, grant, Long.MAX_VALUE)) {
+                var cold = budget(null);
+                var plain = run(scheduler, source(captured, 64, ids).order(stock, cold, replan), cold);
+                var offered = budget(cold);
+                var order = source(captured, 64, ids).order(stock, offered, replan).reuseCandidate(handle);
+                var current = run(scheduler, order, offered);
+                checkAlternate(plain, cold, current, offered, cheaper);
+            }
+        }
+        cancelPreflight(source(captured, 64, ids), handle, replan);
+        var paid = budget(null);
+        var clone = source(captured, 64, ids).order(original.stock, paid, replan).reuseCandidate(handle);
+        var replayed = PlanRetention.solve(clone, paid);
+        check(replayed.feasible() && replayed.steps() == old.steps() && replay(paid) > 0 &&
+                paid.reservedBytes() == 0 && !paid.diagnostics().contains("identical_request"), paid.diagnostics());
+        PlanVerifier.verifyRuntimeInventory(replayed);
+        java.lang.ref.Reference.reachabilityFence(original);
+    }
+
+    private static void retry(boolean captured) {
+        var source = source(captured, 1025, "wide");
+        var shortStock = new LinkedHashMap<>(source.stock);
+        shortStock.remove("item1024");
+        var initial = budget(null);
+        var owner = source.order(shortStock, initial);
+        var preview = PlanRetention.solve(owner, initial);
+        var retry = owner.retryCandidate();
+        check(retry != null && owner.retryCandidate(source.stock) == null && owner.reuseCandidate() == null &&
+                preview.missingExact().equals(Map.of("item1024", BigInteger.TWO)), "preview");
+        cancelPreflight(source, retry, false);
 
         for (int grant : List.of(1, 32)) {
             try (var scheduler = new PlanningScheduler(1, 4, grant, Long.MAX_VALUE)) {
@@ -165,6 +216,10 @@ public final class RequestInventoryReuseTest {
                 alternative(captured, grant, 32, true);
                 alternative(captured, grant, 64, true);
                 alternative(captured, grant, 256, true);
+            }
+            for (boolean replan : List.of(false, true)) {
+                rebuilt(captured, replan, false);
+                rebuilt(captured, replan, true);
             }
             retry(captured);
         }

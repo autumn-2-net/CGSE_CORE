@@ -73,7 +73,7 @@ record PlanReuseScope<K>(K target, long amount, boolean preserve, boolean craftL
         boolean accepted() { return accepted; }
         boolean exact() { return exact; }
         String rejection() { return rejection; }
-        CapturedDeclarations declarations() { return declarations; }
+        CapturedDeclarations declarations() { return accepted ? declarations : null; }
 
         boolean step(PlanReuseScope<K> current, Object source, Map<K, Long> stock, BigInteger targetStock,
                      boolean expandAllocations, GraphPlan<K> plan, PlanningBudget budget) {
@@ -92,28 +92,30 @@ record PlanReuseScope<K>(K target, long amount, boolean preserve, boolean craftL
                         K key = seeds.next();
                         if (!PlanningInventory.matchesEntry(prior.requiredSeeds, current.requiredSeeds, key)) return true;
                     } else if (!accepted) {
-                        // Different inventory or catalog still permits a paid
-                        // replay, never transfer of the old verification.
                         accepted = true;
-                        if (!budget.algorithmEnabled(PlanReuseVerification.ID) || verified == null && plan.feasible()) return true;
+                        if (!budget.algorithmEnabled(PlanReuseVerification.ID)) return true;
                         budget.cacheScan();
-                        if (!plan.feasible()) {
-                            initial = new Inputs<>(plan);
-                            continue;
-                        }
+                        // Every handle without transferable verification must
+                        // still pass the stock and replay cost checks. An owned
+                        // replan suffix is constructed separately, after matching.
+                        initial = new Inputs<>(plan);
+                        if (verified == null || !plan.feasible()) continue;
                         Object owner = verified.source.get();
                         if (owner != source) {
                             if (source instanceof CapturedCatalog<?>) {
                                 if (owner instanceof CapturedCatalog<?> old) declarations = old.declarations();
-                                else if (owner == null) accepted = false;
+                                else if (owner == null) {
+                                    accepted = false;
+                                    rejection = "expired_source";
+                                    return true;
+                                }
                             }
-                            return true;
+                            continue;
                         }
                         identical = verified.expandAllocations == expandAllocations &&
                                 verified.stock.size() == stock.size() && PlanningInventory.sameExact(verified.targetStock, targetStock);
                         if (identical && (verified.stock != stock || PlanningInventory.hasWideAmounts(stock)))
                             inventory = verified.stock.keySet().iterator();
-                        initial = new Inputs<>(plan);
                     } else if (inventory != null && inventory.hasNext()) {
                         if (!PlanningInventory.matchesBatch(verified.stock, stock, inventory, budget)) {
                             identical = false;
