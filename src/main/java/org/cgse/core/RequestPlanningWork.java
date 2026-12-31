@@ -13,7 +13,7 @@ import java.util.function.Consumer;
  * One order's solve, craft-less probes, retained feasible result and bounded
  * FULL/ACYCLIC primary solves. Catalog capture and host-specific plan assembly stay outside.
  */
-public final class RequestPlanningWork<K> implements PlanningScheduler.Work<GraphPlan<K>> {
+public final class RequestPlanningWork<K> implements PlanningScheduler.Cursor<GraphPlan<K>> {
 
     /** Caller-owned, immutable handoff for one completed request, not a global cache. */
     public static final class ReuseCandidate<K> {
@@ -121,7 +121,6 @@ public final class RequestPlanningWork<K> implements PlanningScheduler.Work<Grap
     private boolean partialSearch, tryEstimate, tryNeighbor;
     private boolean fallbackAttempted, fallbackMode;
     private PlanningScheduler.Work<GraphPlan<K>> fallbackWork;
-    private BooleanSupplier fallbackStep;
     private volatile PlanningBudget fallbackBudget;
     private GraphMode firstMode = GraphMode.FULL;
     private AttemptReport firstReport, secondReport;
@@ -375,8 +374,8 @@ public final class RequestPlanningWork<K> implements PlanningScheduler.Work<Grap
     }
 
     @Override
-    public boolean advance(PlanningScheduler.Slice slice) {
-        if (completed) return true;
+    public TaskTransition resume(PlanningScheduler.Slice slice) {
+        if (completed) return TaskTransition.FINISHED;
         enter();
         if (fallbackWork != null) return advanceFallback(slice);
         advancing = true;
@@ -384,43 +383,40 @@ public final class RequestPlanningWork<K> implements PlanningScheduler.Work<Grap
             return advancePrimary(slice);
         } catch (RuntimeException failure) {
             var limit = PlanRetention.exhaustion(failure);
-            if (limit == null) return interruptedProbe(failure, budget);
+            if (limit == null) return TaskTransition.boundary(interruptedProbe(failure, budget));
             limited(limit);
-            return completed;
+            return TaskTransition.boundary(completed);
         } finally {
             advancing = false;
         }
     }
 
-    private boolean advancePrimary(PlanningScheduler.Slice slice) {
+    private TaskTransition advancePrimary(PlanningScheduler.Slice slice) {
         if (!preparedSuffix) {
             if (checkpoint != null && checkpoint.previous() != null && reuseCandidate == null &&
                     firstMode == GraphMode.FULL && budget.algorithmEnabled(PlanReuseVerification.ID)) {
                 if (suffix == null) suffix = new ReplanProposal<>(checkpoint, capturedCatalog == null ? compiler : null,
                         available, emitable, catalysts, budget);
-                do {
-                    if (suffix.step()) {
-                        reuseCandidate = suffix.result();
-                        localRebind = reuseCandidate != null;
-                        suffix.close();
-                        suffix = null;
-                        break;
-                    }
-                } while (slice != null && slice.nextUncharged());
-                if (suffix != null) return false;
+                if (slice != null && !slice.nextUncharged()) return TaskTransition.YIELDED;
+                if (!suffix.step()) return TaskTransition.RUNNABLE;
+                reuseCandidate = suffix.result();
+                localRebind = reuseCandidate != null;
+                suffix.close();
+                suffix = null;
             }
             preparedSuffix = true;
         }
         if (current == null) current = calculation(amount);
-        if (!current.advance(slice)) return false;
+        var transition = current.resume(slice);
+        if (!transition.finished()) return transition;
         GraphPlan<K> candidate = scopedPreview(current.result(), currentIncomplete);
         recordOrdinaryProof();
-        if (consumeProbe(candidate, currentIncomplete, budget)) return finish();
+        if (consumeProbe(candidate, currentIncomplete, budget)) return TaskTransition.boundary(finish());
         var previous = current;
         current = null;
         previous.close();
         current = calculation(middle);
-        return false;
+        return TaskTransition.YIELDED;
     }
 
     private void recordOrdinaryProof() {
@@ -474,42 +470,54 @@ public final class RequestPlanningWork<K> implements PlanningScheduler.Work<Grap
         return true;
     }
 
+    /** A captured attempt always decodes physical results against its own
+     * original catalog. Only the full domain can discharge the stock question. */
+    private final class CapturedAttempt implements PlanningScheduler.Cursor<GraphPlan<K>> {
+        private final CapturedCatalog<K>.Work work;
+        private final PlanningBudget account;
+        private final boolean full, original;
+
+        CapturedAttempt(long count, PlanningBudget account, GraphMode mode, CatalystPolicy policy) {
+            this.account = account;
+            full = mode == GraphMode.FULL;
+            original = count == amount;
+            work = capturedCatalog.begin(target, count, available, emitable, recoverySeeds,
+                    preserve, checkpoint == null && !directEmission, account)
+                    .graphMode(mode).catalysts(policy).conditionalPreviews(true);
+            if (expandAllocations) work.exploreRefillAllocations();
+            if (full && !reuseAttempted) {
+                reuseAttempted = true;
+                work.reuseCandidate(reuseCandidate, localRebind);
+                reuseCandidate = null;
+            }
+            work.forward(outcomes, full ? PlanChannel.Scope.EXACT : PlanChannel.Scope.SUBSET);
+        }
+
+        @Override public TaskTransition resume(PlanningScheduler.Slice slice) { return work.resume(slice); }
+        @Override public CompletableFuture<?> waitingFor() { return work.waitingFor(); }
+        @Override public GraphPlan<K> result() { return consume(work.result()); }
+        @Override public GraphPlan<K> limited(PlanningBudget.Exhausted limit) { return consume(work.limited(limit)); }
+        @Override public void close() { work.close(); }
+
+        private GraphPlan<K> consume(CapturedCatalog.Result<K> result) {
+            if (full) {
+                currentIncomplete = !result.plan().feasible() && !result.coverage().complete()
+                        && !work.originalProofComplete();
+                if (original) {
+                    if (!currentIncomplete) originalInventoryProof |= work.originalProofComplete();
+                    if (firstLimit == null) firstLimit = work.requestStop();
+                }
+            } else if (original) recordAcyclicStop(account, work.requestStop());
+            return result.plan();
+        }
+    }
+
     private PlanningScheduler.Work<GraphPlan<K>> calculation(long count) {
         budget.note("request", "target=" + target + "; amount=" + count + "; strategy=" + strategy + "; preserve_seeds=" + preserve);
         currentIncomplete = boundedAlternatives || firstMode == GraphMode.ACYCLIC;
         if (firstMode == GraphMode.ACYCLIC) return acyclicCalculation(count, budget);
         CatalystPolicy policy = craftLess ? CatalystPolicy.MINIMAL : catalysts;
-        if (capturedCatalog != null) {
-            var captured = capturedCatalog.begin(target, count, available, emitable, recoverySeeds,
-                    preserve, checkpoint == null && !directEmission, budget).catalysts(policy).conditionalPreviews(true);
-            if (expandAllocations) captured.exploreRefillAllocations();
-            if (!reuseAttempted) {
-                reuseAttempted = true;
-                captured.reuseCandidate(reuseCandidate, localRebind);
-                reuseCandidate = null;
-            }
-            // This owner decides the completeness of the captured domain.
-            captured.forward(outcomes, PlanChannel.Scope.EXACT);
-            return new PlanningScheduler.Work<>() {
-                @Override public boolean advance(PlanningScheduler.Slice slice) { return captured.advance(slice); }
-                @Override public GraphPlan<K> result() { return consume(captured.result()); }
-                @Override public GraphPlan<K> limited(PlanningBudget.Exhausted limit) { return consume(captured.limited(limit)); }
-                @Override public CompletableFuture<?> waitingFor() { return captured.waitingFor(); }
-                @Override public void close() { captured.close(); }
-                private GraphPlan<K> consume(CapturedCatalog.Result<K> result) {
-                    // The capture owner already restricted any local positive claim.
-                    // Missing physical bindings do not invalidate independent
-                    // full-catalog evidence for the delivered quantity.
-                    currentIncomplete = !result.plan().feasible() && !result.coverage().complete()
-                            && !captured.originalProofComplete();
-                    if (count == amount) {
-                        if (!currentIncomplete) originalInventoryProof |= captured.originalProofComplete();
-                        if (firstLimit == null) firstLimit = captured.requestStop();
-                    }
-                    return result.plan();
-                }
-            };
-        }
+        if (capturedCatalog != null) return new CapturedAttempt(count, budget, GraphMode.FULL, policy);
         // Feasibility probes share the order budget and must not each repeat
         // the optional catalyst acceleration search.
         var trials = new CatalystPlanningWork<K>(policy, budget,
@@ -660,7 +668,7 @@ public final class RequestPlanningWork<K> implements PlanningScheduler.Work<Grap
         budget.note("fallback", "mode=ACYCLIC; same_primary_limits; trigger=" + reason);
         // Public limited() remains synchronous for callers outside the
         // scheduler. Scheduled requests resume the identical state in advance.
-        if (!advancing) while (!advanceFallback(null)) {}
+        if (!advancing) while (!advanceFallback(null).finished()) {}
         return true;
     }
 
@@ -671,44 +679,26 @@ public final class RequestPlanningWork<K> implements PlanningScheduler.Work<Grap
     }
 
     private PlanningScheduler.Work<GraphPlan<K>> acyclicCalculation(long count, PlanningBudget account) {
-        if (capturedCatalog != null) {
-            var work = capturedCatalog.begin(target, count, available, emitable, recoverySeeds,
-                    preserve, checkpoint == null && !directEmission, account)
-                    .graphMode(GraphMode.ACYCLIC).catalysts(CatalystPolicy.MINIMAL).conditionalPreviews(true);
-            if (expandAllocations) work.exploreRefillAllocations();
-            work.forward(outcomes, PlanChannel.Scope.SUBSET);
-            if (account == fallbackBudget) fallbackStep = work::step;
-            return new PlanningScheduler.Work<>() {
-                public boolean advance(PlanningScheduler.Slice slice) { return work.advance(slice); }
-                public GraphPlan<K> result() {
-                    var plan = work.result().plan();
-                    if (count == amount) recordAcyclicStop(account, work.requestStop());
-                    return plan;
-                }
-                public GraphPlan<K> limited(PlanningBudget.Exhausted limit) { return work.limited(limit).plan(); }
-                public CompletableFuture<?> waitingFor() { return work.waitingFor(); }
-                public void close() { work.close(); }
-            };
-        }
+        if (capturedCatalog != null)
+            return new CapturedAttempt(count, account, GraphMode.ACYCLIC, CatalystPolicy.MINIMAL);
         // The restricted domain has no cyclic catalysts to optimize. Keep
         // explicit final inventory requirements, without a seed-policy search.
         var work = new GraphPlanningWork<>(compiler, target, count, available, emitable, recoverySeeds,
                 preserve, checkpoint == null && !directEmission, account, GraphMode.ACYCLIC);
         if (expandAllocations) work.exploreRefillAllocations();
         work.forward(outcomes, PlanChannel.Scope.SUBSET);
-        if (account == fallbackBudget) fallbackStep = work::step;
         return work;
     }
 
-    private boolean advanceFallback(PlanningScheduler.Slice slice) {
+    private TaskTransition advanceFallback(PlanningScheduler.Slice slice) {
         try {
             GraphPlan<K> candidate;
             try (var timing = slice == null ? fallbackBudget.work(fallbackBudget.phase()) : null;
                  var costs = fallbackBudget.trace(PlanningCostTrace.Origin.FALLBACK, PlanningCostTrace.Stage.SEARCH)) {
                 // The queue/admission owner stays the same, but both local
                 // slicing and parallel children must charge the NEW account.
-                boolean done = slice == null ? fallbackStep.getAsBoolean() : fallbackWork.advance(slice.withBudget(fallbackBudget));
-                if (!done) return false;
+                var transition = fallbackWork.resume(slice == null ? null : slice.withBudget(fallbackBudget));
+                if (!transition.finished()) return transition;
                 candidate = fallbackWork.result();
                 if (!partialSearch && fallbackWork instanceof GraphPlanningWork<?> work)
                     recordAcyclicStop(fallbackBudget, work.domainStop());
@@ -718,19 +708,18 @@ public final class RequestPlanningWork<K> implements PlanningScheduler.Work<Grap
                 if (!consumeProbe(candidate, true, fallbackBudget)) {
                     var previous = fallbackWork;
                     fallbackWork = null;
-                    fallbackStep = null;
                     previous.close();
                     fallbackWork = acyclicCalculation(middle, fallbackBudget);
-                    return false;
+                    return TaskTransition.YIELDED;
                 }
                 candidate = selected;
             }
-            return acceptFallback(candidate);
+            return TaskTransition.boundary(acceptFallback(candidate));
         } catch (RuntimeException failure) {
             try {
                 var limit = PlanRetention.exhaustion(failure);
-                if (limit != null && fallbackWork != null) return fallbackLimited(limit);
-                return interruptedProbe(failure, fallbackBudget);
+                if (limit != null && fallbackWork != null) return TaskTransition.boundary(fallbackLimited(limit));
+                return TaskTransition.boundary(interruptedProbe(failure, fallbackBudget));
             } finally {
                 if (!completed && fallbackWork != null) closeFallback();
             }
@@ -800,7 +789,6 @@ public final class RequestPlanningWork<K> implements PlanningScheduler.Work<Grap
     private void releaseFallbackWork() {
         var retiring = fallbackWork;
         fallbackWork = null;
-        fallbackStep = null;
         if (retiring != null) closeAttempt(retiring);
         if (fallbackBudget != null && secondReport == null) {
             var refill = fallbackMode && !selected.feasible() ? selected.result() : null;

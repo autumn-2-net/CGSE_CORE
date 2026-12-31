@@ -8,7 +8,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.function.Function;
 
 /** Optional acceleration is bounded by stock and materials, never a requirement to fill the cap. */
-public final class CatalystPlanningWork<K> implements PlanningScheduler.Work<GraphPlan<K>> {
+public final class CatalystPlanningWork<K> implements PlanningScheduler.Cursor<GraphPlan<K>> {
 
     private final PlanChannel<K> outcomes;
 
@@ -63,16 +63,20 @@ public final class CatalystPlanningWork<K> implements PlanningScheduler.Work<Gra
     PlanningBudget ownerBudget() { return budget; }
 
     @Override
-    public boolean advance(PlanningScheduler.Slice slice) {
-        if (result != null && display == null) return true;
+    public TaskTransition resume(PlanningScheduler.Slice slice) {
+        if (result != null && display == null) return TaskTransition.FINISHED;
         if (closed) throw new IllegalStateException("Closed catalyst planning work");
         try {
             if (!configured) {
                 if (policy.parallelism() != 1) current.deferRefillView();
                 configured = true;
             }
-            if (display != null) return stepDisplay();
-            return (pending != null || (slice == null ? current.step() : current.advance(slice))) && consume();
+            if (display != null) return TaskTransition.boundary(stepDisplay());
+            if (pending == null) {
+                var progress = current.resume(slice);
+                if (!progress.finished()) return progress;
+            }
+            return TaskTransition.boundary(consume());
         } catch (RuntimeException failure) {
             // A failed refinement cannot revoke a completed policy. Preserve
             // cancellation, fatal errors and mandatory first-trial failures.
@@ -81,12 +85,12 @@ public final class CatalystPlanningWork<K> implements PlanningScheduler.Work<Gra
             var limit = PlanRetention.exhaustion(failure);
             if (limit != null) {
                 limited(limit);
-                return true;
+                return TaskTransition.FINISHED;
             }
             PlanRetention.secondaryFailure(budget, "catalyst_refinement", failure);
             if (result == null) publishInterrupted(pending);
             closeDisplay();
-            return true;
+            return TaskTransition.FINISHED;
         }
     }
 

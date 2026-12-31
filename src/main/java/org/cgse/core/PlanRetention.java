@@ -151,7 +151,6 @@ final class PlanRetention {
         return usable(plan) || plan != null && plan.result() == GraphPlan.Result.INFEASIBLE;
     }
 
-    /** Never use for deadlines. Only a report timestamp is optional. */
     /** Direct callers drive exactly the resumable operation used by the scheduler. */
     static <T> T solve(PlanningScheduler.Work<T> work, PlanningBudget budget) {
         T value = null;
@@ -214,6 +213,7 @@ final class PlanRetention {
         return root instanceof CancellationException ? 1 : 0;
     }
 
+    /** Never use for deadlines. Only a report timestamp is optional. */
     static long reportedElapsed(PlanningBudget account, PlanningBudget budget) {
         try {
             return account.elapsedNanos();

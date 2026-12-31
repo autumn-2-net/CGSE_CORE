@@ -18,7 +18,7 @@ import static org.cgse.core.CapturedProof.*;
  * The subsequent search has its own account, one driver and any number of
  * readers. A saved certificate preserves checked progress, not solver cursors.
  */
-public final class CapturedProofWork implements PlanningScheduler.Work<Certificate>, AutoCloseable {
+public final class CapturedProofWork implements PlanningScheduler.Cursor<Certificate>, AutoCloseable {
     private final PlanningBudget account;
     private final Evidence initial;
     private volatile Certificate latest;
@@ -46,9 +46,13 @@ public final class CapturedProofWork implements PlanningScheduler.Work<Certifica
 
     @Override public PlanningBudget activeBudget() { return account; }
 
-    @Override public boolean advance(PlanningScheduler.Slice slice) {
-        while (slice == null || slice.nextUncharged()) if (step()) return true;
-        return false;
+    @Override public TaskTransition resume(PlanningScheduler.Slice slice) {
+        if (slice == null) {
+            while (!step()) { /* Direct proof API drives its own continuation. */ }
+            return TaskTransition.FINISHED;
+        }
+        if (!slice.nextUncharged()) return TaskTransition.YIELDED;
+        return step() ? TaskTransition.FINISHED : TaskTransition.RUNNABLE;
     }
 
     public boolean step() {

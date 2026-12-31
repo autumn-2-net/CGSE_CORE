@@ -256,7 +256,7 @@ public final class CapturedCatalog<K> {
         }
     }
 
-    public final class Work implements PlanningScheduler.Work<Result<K>>, AutoCloseable {
+    public final class Work implements PlanningScheduler.Cursor<Result<K>>, AutoCloseable {
 
         private final K target;
         private final PlanChannel<K> outcomes;
@@ -460,16 +460,14 @@ public final class CapturedCatalog<K> {
         PlanningBudget ownerBudget() { return budget; }
 
         @Override
-        public boolean advance(PlanningScheduler.Slice slice) {
-            if (result != null) return true;
+        public TaskTransition resume(PlanningScheduler.Slice slice) {
+            if (result != null) return TaskTransition.FINISHED;
             if (closed) throw new IllegalStateException("Closed captured planning work");
             try {
-                if (slice == null) return step(null);
-                while (slice.nextUncharged()) {
-                    if (step(slice)) return true;
-                    if (waitingFor() != null) return false;
-                }
-                return false;
+                if (slice != null && !slice.nextUncharged()) return TaskTransition.YIELDED;
+                if (step(slice)) return TaskTransition.FINISHED;
+                var pending = waitingFor();
+                return pending == null ? TaskTransition.RUNNABLE : TaskTransition.waiting(pending);
             } catch (PlanningBudget.Exhausted limit) {
                 // Direct step users have the same guarantee as the scheduler:
                 // a cut in the optional verifier cannot erase a paid result.
@@ -480,7 +478,7 @@ public final class CapturedCatalog<K> {
                 if (!retained || PlanRetention.inFlight(waitingFor())) throw limit;
                 requestStop = limit.limit();
                 interrupted(limit, null);
-                return true;
+                return TaskTransition.FINISHED;
             } catch (RuntimeException failure) {
                 PlanRetention.checkSignal(failure);
                 if (PlanRetention.inFlight(waitingFor())) throw failure;
@@ -493,7 +491,7 @@ public final class CapturedCatalog<K> {
                     }
                     PlanRetention.secondaryFailure(budget, "capture_refinement", failure);
                 }
-                return true;
+                return TaskTransition.FINISHED;
             }
         }
 

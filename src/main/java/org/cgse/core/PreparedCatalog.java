@@ -25,7 +25,7 @@ public final class PreparedCatalog<K> {
         return new Build(budget);
     }
 
-    public final class Build implements PlanningScheduler.Work<GraphCompiler<K>> {
+    public final class Build implements PlanningScheduler.Cursor<GraphCompiler<K>> {
 
         private final PlanningBudget budget;
         private final NavigableMap<Integer, List<GraphRecipe<K>>> buckets = new TreeMap<>(Comparator.reverseOrder());
@@ -43,36 +43,35 @@ public final class PreparedCatalog<K> {
         PlanningBudget ownerBudget() { return budget; }
 
         @Override
-        public boolean advance(PlanningScheduler.Slice slice) {
+        public TaskTransition resume(PlanningScheduler.Slice slice) {
             var ready = compiled;
             if (ready != null) {
                 budget.checkpoint();
-                if (budget != slice.budget()) slice.budget().checkpoint();
+                if (slice != null && budget != slice.budget()) slice.budget().checkpoint();
                 result = ready;
-                return true;
+                return TaskTransition.FINISHED;
             }
             budget.phase(PlanningBudget.Phase.BUILD);
-            while (slice.nextUncharged()) {
-                for (int batch = 0; batch < 32; batch++) {
-                    if (indexing == null) budget.compilationCheck();
-                    if (cursor < recipes.size()) {
-                        var recipe = recipes.get(cursor++);
-                        buckets.computeIfAbsent(priorities.getOrDefault(recipe.binding(), Integer.MIN_VALUE), ignored -> new ArrayList<>()).add(recipe);
-                    } else if (indexing == null) {
-                        if (groups == null) groups = buckets.values().iterator();
-                        if (group != null && group.hasNext()) sorted.add(group.next());
-                        else if (groups.hasNext()) group = groups.next().iterator();
-                        else indexing = new CatalogIndex<>(sorted);
-                    } else if (indexing.step(budget)) {
-                        synchronized (PreparedCatalog.this) {
-                            if (compiled == null) compiled = indexing.result();
-                            result = compiled;
-                        }
-                        return true;
+            if (slice != null && !slice.nextUncharged()) return TaskTransition.YIELDED;
+            for (int batch = 0; batch < 32; batch++) {
+                if (indexing == null) budget.compilationCheck();
+                if (cursor < recipes.size()) {
+                    var recipe = recipes.get(cursor++);
+                    buckets.computeIfAbsent(priorities.getOrDefault(recipe.binding(), Integer.MIN_VALUE), ignored -> new ArrayList<>()).add(recipe);
+                } else if (indexing == null) {
+                    if (groups == null) groups = buckets.values().iterator();
+                    if (group != null && group.hasNext()) sorted.add(group.next());
+                    else if (groups.hasNext()) group = groups.next().iterator();
+                    else indexing = new CatalogIndex<>(sorted);
+                } else if (indexing.step(budget)) {
+                    synchronized (PreparedCatalog.this) {
+                        if (compiled == null) compiled = indexing.result();
+                        result = compiled;
                     }
+                    return TaskTransition.FINISHED;
                 }
             }
-            return false;
+            return TaskTransition.RUNNABLE;
         }
 
         @Override

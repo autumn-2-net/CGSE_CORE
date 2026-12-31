@@ -711,6 +711,7 @@ public final class PlanningBudget {
             // inside a ticket. Even the shortest visit gets a first dispatch.
             return steps >= limit || spent() || steps != startSteps && System.nanoTime() - deadline >= 0;
         }
+        int admissions() { return steps; }
         void admitted() { steps++; }
 
         @Override public void close() {

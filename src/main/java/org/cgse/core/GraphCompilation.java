@@ -19,7 +19,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.function.Supplier;
 
 /** Resumable selected-graph construction and iterative SCC analysis. */
-public final class GraphCompilation<K> implements PlanningScheduler.Work<GraphCompiler.Compiled<K>>, AutoCloseable {
+public final class GraphCompilation<K> implements PlanningScheduler.Cursor<GraphCompiler.Compiled<K>>, AutoCloseable {
 
     private static final int EDGE_BLOCK = 64;
     private static final long EDGE_BYTES = 24L;
@@ -119,12 +119,11 @@ public final class GraphCompilation<K> implements PlanningScheduler.Work<GraphCo
     PlanningBudget ownerBudget() { return budget; }
 
     @Override
-    public boolean advance(PlanningScheduler.Slice slice) {
-        while (slice.nextUncharged()) {
-            if (step(slice)) return true;
-            if (parallelEdges != null) return false;
-        }
-        return false;
+    public TaskTransition resume(PlanningScheduler.Slice slice) {
+        if (slice != null && !slice.nextUncharged()) return TaskTransition.YIELDED;
+        if (step(slice)) return TaskTransition.FINISHED;
+        if (parallelEdges != null) return TaskTransition.waiting(waitingFor());
+        return TaskTransition.RUNNABLE;
     }
 
     /** One operation inside the coordinator's already admitted slice. */

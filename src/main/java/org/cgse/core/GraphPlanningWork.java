@@ -15,7 +15,7 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 
 /** One order's retained search frontier, graph traversal, solve and final verification. */
-public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphPlan<K>> {
+public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<GraphPlan<K>> {
 
     private GraphCompiler<K> compiler;
     private final GraphCompiler<K> searchOwner;
@@ -317,31 +317,34 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
     PlanningBudget ownerBudget() { return budget; }
 
     @Override
-    public boolean advance(PlanningScheduler.Slice slice) {
-        return advance(slice, slice == null);
+    public TaskTransition resume(PlanningScheduler.Slice slice) {
+        return resume(slice, slice == null);
     }
 
     /** Synchronous callers drive the exact same retained state machine. */
     public boolean step() { return stepAdmitted(null); }
 
-    // A catalog has already consumed this slice's dispatch.
-    // Keep the slice for forks, but perform exactly one operation on that permit.
+    // A catalog lends exactly one permit. Keep the slice for forks, but
+    // never debit it twice for the same transition.
     boolean stepAdmitted(PlanningScheduler.Slice slice) {
-        return advance(slice, true);
+        return resume(slice, true).finished();
     }
 
-    private boolean advance(PlanningScheduler.Slice slice, boolean admitted) {
-        if (settled()) return true;
+    private TaskTransition resume(PlanningScheduler.Slice slice, boolean admitted) {
+        if (settled()) return TaskTransition.FINISHED;
         if (!registeredSearch.get()) throw new IllegalStateException("Closed graph planning work");
         try {
-            // Each step owns its charge. One timing scope spans this worker's slice.
-            if (!admitted && !slice.nextUncharged()) return false;
+            if (!admitted && !slice.nextUncharged()) return TaskTransition.YIELDED;
             var origin = PlanningCostTrace.Origin.COORDINATOR;
+            // Amortize one tracing scope over the permits of this visit.
             try (var costs = budget.trace(origin, PlanningCostTrace.Stage.OTHER)) {
                 for (;;) {
-                    var state = advanceTask(slice, admitted, costs);
-                    if (state != TaskState.RUNNABLE) return state == TaskState.FINISHED;
-                    if (!slice.nextUncharged()) return false;
+                    try (var shared = proofs == null ? null : budget.retained(proofs)) {
+                        if (step(slice, costs)) return TaskTransition.FINISHED;
+                    }
+                    var pending = waitingFor();
+                    if (pending != null) return TaskTransition.waiting(pending);
+                    if (admitted || !slice.nextUncharged()) return TaskTransition.YIELDED;
                     if (costs != null) costs.select(origin, PlanningCostTrace.Stage.OTHER);
                 }
             }
@@ -350,22 +353,11 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
             // is entered. Slice admission and child joins belong to the caller.
             if (!admitted || PlanRetention.inFlight(waitingFor())) throw limit;
             limited(limit);
-            return true;
+            return TaskTransition.FINISHED;
         } catch (RuntimeException failure) {
             afterFailure(failure);
-            return true;
+            return TaskTransition.FINISHED;
         }
-    }
-
-    // A shared proof cache is reclaimable while another service owns the turn.
-    // A catalog lends exactly one permit. A fork waits for its completion event
-    // even when the worker still owns additional permits.
-    private TaskState advanceTask(PlanningScheduler.Slice slice, boolean admitted, PlanningCostTrace.Scope costs) {
-        try (var shared = proofs == null ? null : budget.retained(proofs)) {
-            if (step(slice, costs)) return TaskState.FINISHED;
-        }
-        if (waitingFor() != null) return TaskState.WAITING;
-        return admitted ? TaskState.YIELDED : TaskState.RUNNABLE;
     }
 
     // Do not resume a failed optional operation. Only an independently
