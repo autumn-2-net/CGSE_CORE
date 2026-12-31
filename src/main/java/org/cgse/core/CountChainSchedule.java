@@ -17,18 +17,23 @@ final class CountChainSchedule<K> implements AutoCloseable {
     private final Set<K> produced = new HashSet<>(), entries = new HashSet<>();
     private final Map<K, BigInteger> held = new HashMap<>();
     private final Map<K, List<Integer>> consumers = new HashMap<>();
-    private final List<SequenceSummary<K>> primitive = new ArrayList<>();
+    private final List<SequenceSummary<K>> primitive;
     private final Deque<Call<K>> pending = new ArrayDeque<>();
     private final List<Call<K>> calls = new ArrayList<>();
     private final Set<K> returned = new HashSet<>();
     private final List<PlanStep> program = new ArrayList<>();
-    private long memory;
+    private long memory, programBytes;
     private int phase, cursor, unfinished, indexed;
     private boolean complete, progress;
     private PlanStep witness;
 
     CountChainSchedule(CountScheduleInput<K> model, BigInteger[] counts, PlanningBudget budget) {
-        this(model, counts, budget, false);
+        this(model, counts, null, budget);
+    }
+
+    CountChainSchedule(CountScheduleInput<K> model, BigInteger[] counts,
+                       List<SequenceSummary<K>> summaries, PlanningBudget budget) {
+        this(model, counts, summaries, budget, false);
     }
 
     /** A separate candidate may enter a route using its already stocked intermediates. */
@@ -40,25 +45,35 @@ final class CountChainSchedule<K> implements AutoCloseable {
         }
         BigInteger[] counts = new BigInteger[model.recipes.size()];
         Arrays.fill(counts, total);
-        return new CountChainSchedule<>(model, counts, budget, true);
+        return new CountChainSchedule<>(model, counts, null, budget, true);
     }
 
-    private CountChainSchedule(CountScheduleInput<K> model, BigInteger[] counts, PlanningBudget budget, boolean entriesOnly) {
+    private CountChainSchedule(CountScheduleInput<K> model, BigInteger[] counts, List<SequenceSummary<K>> summaries,
+                               PlanningBudget budget, boolean entriesOnly) {
         this.model = model;
         this.budget = budget;
         this.entriesOnly = entriesOnly;
+        primitive = summaries == null ? new ArrayList<>() : summaries;
         remaining = counts.clone();
-        if (model.batchSensitive(counts) || Arrays.stream(counts).anyMatch(n -> n.signum() < 0)) {
+        if (!CountSchedule.Strategy.CHAIN.enabled(budget) || model.batchSensitive(counts) ||
+                Arrays.stream(counts).anyMatch(n -> n.signum() < 0)) {
             complete = true;
             return;
         }
-        long ports = model.recipes.stream().mapToLong(r -> (long) r.inputs().size() + r.outputs().size()).sum();
-        if (!reserve(2048L + 192L * counts.length + 640L * ports)) return;
+        long ports = 0;
+        for (int i = 0; i < counts.length; i++) if (counts[i].signum() > 0) {
+            var recipe = model.recipes.get(i);
+            ports += recipe.inputs().size() + (long) recipe.outputs().size();
+        }
+        // The owner supplies the immutable per-port arithmetic for a
+        // fixed order. Only the local stock and route index are new.
+        if (!reserve(2048L + 192L * counts.length + (summaries == null ? 640L : 320L) * ports)) return;
         try {
             for (int i = 0; i < counts.length; i++) {
                 budget.check();
                 var r = model.recipes.get(i);
-                primitive.add(SequenceSummary.recipe(r));
+                if (summaries == null)
+                    primitive.add(counts[i].signum() > 0 ? SequenceSummary.recipe(r) : SequenceSummary.empty());
                 if (counts[i].signum() <= 0) continue;
                 unfinished++;
                 for (K key : r.inputs().keySet()) {
@@ -228,7 +243,9 @@ final class CountChainSchedule<K> implements AutoCloseable {
             BigInteger delta = call.summary.delta(key);
             if (delta.signum() < 0) copies = copies.min(available.subtract(need).divide(delta.negate()).add(BigInteger.ONE));
         }
-        if (!reserve(256L + 96L * call.word.size() + 16L * copies.bitLength())) return;
+        long bytes = 256L + 96L * call.word.size() + 16L * copies.bitLength();
+        if (!reserve(bytes)) return;
+        programBytes += bytes;
         var steps = new ArrayList<PlanStep>(call.word.size());
         for (int id : call.word) {
             budget.check();
@@ -259,6 +276,14 @@ final class CountChainSchedule<K> implements AutoCloseable {
 
     PlanStep witness() { return witness; }
 
+    long takeProgram() {
+        if (witness == null) throw new IllegalStateException("No chain program");
+        long bytes = programBytes;
+        memory -= bytes;
+        programBytes = 0;
+        return bytes;
+    }
+
     Map<K, Long> entryStock() {
         if (!entriesOnly || witness == null) return null;
         if (!reserve(256L + 96L * (model.stock.size() + held.size()))) return null;
@@ -271,5 +296,5 @@ final class CountChainSchedule<K> implements AutoCloseable {
         return PlanningInventory.exactSnapshot(result);
     }
 
-    @Override public void close() { budget.release(memory); memory = 0; }
+    @Override public void close() { budget.release(memory); memory = programBytes = 0; }
 }

@@ -34,6 +34,7 @@ final class RegionCounts<K> implements AutoCloseable {
     private CountProgram<K> countedProgram;
     private long foldBytes;
     private CountRecurrence<K> recurrence;
+    private boolean recurrenceExhausted;
     private SummaryComputation<K> computation;
     private RegionSelection.Choice<K> result;
     private boolean complete;
@@ -136,7 +137,8 @@ final class RegionCounts<K> implements AutoCloseable {
                     return false;
                 }
             }
-            recurrence = new CountRecurrence<>(model, counts, budget);
+            beginOrder();
+            if (budget.yieldRequested()) return false;
         }
         if (alternatives != null) {
             // Bound propagation can leave an unbounded region in which
@@ -162,13 +164,18 @@ final class RegionCounts<K> implements AutoCloseable {
             // This selected-region solution is only a proposal. Preserve all
             // upstream boundary ports in its program and check startup/seed
             // requirements before the enclosing graph can accept it.
-            recurrence = new CountRecurrence<>(model, counts, budget);
+            beginOrder();
+            if (budget.yieldRequested()) return false;
         }
         if (recurrence != null) {
-            if (!recurrence.step()) return false;
-            body = recurrence.witness();
-            recurrence.close();
-            recurrence = null;
+            try (var observation = budget.algorithm(CountSchedule.Strategy.RECURRENCE.id)) {
+                if (!recurrence.step()) return false;
+                body = recurrence.witness();
+                if (body != null) budget.produced(body, null);
+                recurrenceExhausted = recurrence.exhausted();
+                recurrence.close();
+                recurrence = null;
+            }
             if (body != null) computation = SummaryComputation.borrowed(body, byId, budget);
             else countedProgram = new CountProgram<>(recipes, counts, budget);
         }
@@ -263,8 +270,24 @@ final class RegionCounts<K> implements AutoCloseable {
         proposals = null;
     }
 
+    private void beginOrder() {
+        recurrenceExhausted = false;
+        if (!CountSchedule.Strategy.RECURRENCE.enabled(budget)) {
+            countedProgram = new CountProgram<>(recipes, counts, budget);
+            return;
+        }
+        try (var observation = budget.algorithm(CountSchedule.Strategy.RECURRENCE.id)) {
+            recurrence = new CountRecurrence<>(model, counts, budget);
+        }
+    }
+
     private boolean scheduleComplete() {
-        if (schedule == null) schedule = new CountSchedule<>(model, counts, budget, true);
+        if (schedule == null) {
+            schedule = new CountSchedule<>(model, counts, budget, true);
+            // The identical region/vector already exhausted this positive
+            // proposal. Refusal for lack of space leaves a later retry live.
+            if (recurrenceExhausted) schedule.afterRecurrence();
+        }
         return schedule.result() != null || schedule.step();
     }
 

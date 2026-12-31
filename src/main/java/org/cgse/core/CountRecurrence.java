@@ -21,7 +21,8 @@ final class CountRecurrence<K> implements AutoCloseable {
     private SequenceSummary<K> summary = SequenceSummary.empty();
     private PlanStep body, witness;
     private BigInteger period;
-    private long memory;
+    private long memory, programBytes;
+    private boolean refused;
     private boolean complete;
 
     // RegionCounts has no precomputed summaries. Do not materialize
@@ -35,7 +36,8 @@ final class CountRecurrence<K> implements AutoCloseable {
         this.counts = counts;
         this.recipes = recipes;
         this.budget = budget;
-        complete = model.graphMode != GraphMode.FULL || counts.length < 3 || !prepare();
+        complete = !CountSchedule.Strategy.RECURRENCE.enabled(budget) ||
+                model.graphMode != GraphMode.FULL || counts.length < 3 || !prepare();
     }
 
     private boolean prepare() {
@@ -43,7 +45,7 @@ final class CountRecurrence<K> implements AutoCloseable {
         // workspace. Keep registration order within each frequency.
         int capacity = Math.min(counts.length, MAX_DEPTH + 1);
         long index = 64L + 4L * capacity;
-        if (!budget.tryReserveSpare(index)) return false;
+        if (!budget.tryReserveSpare(index)) { refused = true; return false; }
         try {
             active = new int[capacity];
             int distinct = 0;
@@ -78,10 +80,11 @@ final class CountRecurrence<K> implements AutoCloseable {
             long bits = counts[active[0]].bitLength();
             long nodes = 1024 + 288L * size + 32 * bits;
             long perPort = 1536 + 3 * bits;
-            if (ports > (budget.availableBytes() - nodes) / perPort) return false;
+            if (ports > (budget.availableBytes() - nodes) / perPort) { refused = true; return false; }
             long bytes = nodes + ports * perPort;
-            if (!budget.tryReserveSpare(bytes)) return false;
+            if (!budget.tryReserveSpare(bytes)) { refused = true; return false; }
             memory = index + bytes;
+            programBytes = nodes;
             return true;
         } finally {
             if (memory == 0) {
@@ -227,9 +230,19 @@ final class CountRecurrence<K> implements AutoCloseable {
         return witness;
     }
 
+    boolean exhausted() { return complete && !refused && witness == null; }
+
+    long takeProgram() {
+        if (witness == null) throw new IllegalStateException("No recurrence program");
+        long bytes = programBytes;
+        memory -= bytes;
+        programBytes = 0;
+        return bytes;
+    }
+
     @Override
     public void close() {
         budget.release(memory);
-        memory = 0;
+        memory = programBytes = 0;
     }
 }

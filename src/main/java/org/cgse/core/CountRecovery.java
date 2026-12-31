@@ -29,6 +29,7 @@ final class CountRecovery<K> implements AutoCloseable {
     CountRecovery(IntegerCountBranch<K> branch) {
         owner = branch;
         budget = branch.budget;
+        entryTried = !CountSchedule.Strategy.CHAIN.enabled(budget);
         catalog = new CountMacroCompilation<>(branch.model, budget);
     }
 
@@ -50,7 +51,9 @@ final class CountRecovery<K> implements AutoCloseable {
 
     private boolean beginEntry() {
         entryTried = true;
-        entry = CountChainSchedule.entries(owner.model, budget);
+        try (var observation = budget.algorithm(CountSchedule.Strategy.CHAIN.id)) {
+            entry = CountChainSchedule.entries(owner.model, budget);
+        }
         return false;
     }
 
@@ -81,10 +84,15 @@ final class CountRecovery<K> implements AutoCloseable {
         }
         if (search == null) return true;
         if (entry != null && entryStock == null) {
-            if (!entry.step()) return false;
-            entryStock = entry.entryStock();
-            if (entryStock == null) { entry.close(); entry = null; }
-            else budget.note("count_recovery_entries", "original_prefix_verified; stocked_phase_returns");
+            try (var observation = budget.algorithm(CountSchedule.Strategy.CHAIN.id)) {
+                if (!entry.step()) return false;
+                entryStock = entry.entryStock();
+                if (entryStock == null) { entry.close(); entry = null; }
+                else {
+                    budget.attribute(entry.witness());
+                    budget.note("count_recovery_entries", "original_prefix_verified; stocked_phase_returns");
+                }
+            }
             return search.result() != null && search.result().feasible() ? afterFixed() : next();
         }
         if (allocation != null) {

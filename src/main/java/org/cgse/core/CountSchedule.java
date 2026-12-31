@@ -17,6 +17,24 @@ final class CountSchedule<K> implements AutoCloseable {
 
     private enum Order { STANDARD, FLOW, INDEXED }
 
+    enum Strategy {
+        ORDER("order"), RECURRENCE("recurrence"), PERIOD("period"), CHAIN("chain"),
+        POR("por"), REVERSE("reverse_por"), BOUNDED("bounded");
+
+        final String id;
+
+        Strategy(String suffix) { id = "count_schedule_" + suffix; }
+
+        boolean enabled(PlanningBudget budget) {
+            return budget.algorithmEnabled(id) && (this != BOUNDED || CountAlgorithm.DOMAINS.enabled(budget));
+        }
+    }
+
+    private AnytimeQueue services;
+    private AnytimeQueue.Ticket orders;
+    private Strategy proof = Strategy.POR;
+    private boolean alternatives, small, retryOrder, earlyOrder;
+    private final boolean orderEnabled;
     private final CountScheduleInput<K> model, owner;
     private final BigInteger[] fullCounts;
     private final int[] support;
@@ -41,22 +59,19 @@ final class CountSchedule<K> implements AutoCloseable {
     private boolean cannotRepeat, stalledOrder;
     private boolean hasActivationLoop;
     private int attempt, cursor, passes;
-    private boolean exact, startupChecked, batchSensitive;
-    private boolean limitedStart, recurrencePending;
+    private boolean labelRefused, startupChecked, batchSensitive;
+    private boolean limitedStart, recurrenceTried;
     private int[] components;
     private int independentComponents;
     private long orderedAway;
     private Result result;
     private CountRecurrence<K> recurrence;
     private CountPeriodSchedule<K> period;
-    private boolean periodTried;
     private boolean probedWindow, placedWindow, probing, pausedWindow;
     private enum SingleWord { EARLY, BLOCKED, AFTER_REPAIR }
     private SingleWord singleWord;
     private CountBoundedSchedule<K> bounded;
     private CountChainSchedule<K> chains;
-    private boolean chainsTried;
-    private boolean boundedTried;
     private int[] repairOrder;
     private int[] componentOrder;
     private CountScheduleReady<K> readyOrder;
@@ -66,13 +81,19 @@ final class CountSchedule<K> implements AutoCloseable {
         if (!quotas.isEmpty()) this.lotQuotas = quotas;
         return this;
     }
+
+    /** A caller has exhausted recurrence on this same model and vector. */
+    CountSchedule<K> afterRecurrence() {
+        recurrenceTried = true;
+        return this;
+    }
     private CountScheduleTopology<K> topology;
     private boolean repairTried, repairingOrder, componentOrderTried;
     private boolean preferEnabled, reordered;
     private State exactMarking;
     private Expansion expanding;
     private List<SequenceSummary<K>> exactActions;
-    private boolean reverseExact, reverseTried;
+    private boolean reverseExact;
     private long memory, exactMemory, labelMemory, programMemory;
     private PlanStep.Batch[] lastBatch;
     private CountScheduleOrder<K> guidedOrder;
@@ -184,12 +205,13 @@ final class CountSchedule<K> implements AutoCloseable {
     private CountSchedule(CountScheduleInput<K> model, BigInteger[] counts, PlanningBudget budget,
                           boolean balancedFirst, Order order) {
         try (var costs = budget.trace(PlanningCostTrace.Stage.SCHEDULE)) {
-            boolean ordered = order == Order.FLOW;
+            orderEnabled = Strategy.ORDER.enabled(budget);
+            boolean ordered = order == Order.FLOW && orderEnabled;
             this.owner = model;
             this.budget = budget;
             this.balancedFirst = balancedFirst;
             fired = model.graphMode == GraphMode.FULL ? new BitSet() : null;
-            foldForAssembly = ordered && fired != null;
+            foldForAssembly = order == Order.FLOW && fired != null;
             fullCounts = CountCursor.copy(counts, budget);
             long incidences = 0, inputs = 0, actions = 0, copies = 0;
             int least = Integer.MAX_VALUE;
@@ -294,7 +316,7 @@ final class CountSchedule<K> implements AutoCloseable {
     CountSchedule<K> preferComponents() { return preferComponents(false); }
 
     private CountSchedule<K> preferComponents(boolean tryWindow) {
-        if (result == null && model.graphMode == GraphMode.FULL && original.length > 1) {
+        if (result == null && orderEnabled && model.graphMode == GraphMode.FULL && original.length > 1) {
             try {
                 // One-key activation periods can be solved directly. A
                 // dependency order adds no information within such a loop.
@@ -341,9 +363,13 @@ final class CountSchedule<K> implements AutoCloseable {
 
     long takeProgram() {
         if (result != Result.WITNESS || !retainWitness) throw new IllegalStateException("No retained program");
-        long bytes = programMemory + witnessBytes;
+        long bytes = witnessBytes;
+        witnessBytes = 0;
+        if (witnessSource == WitnessSource.GREEDY || witnessSource == WitnessSource.REVERSE_REPAIR) {
+            bytes += programMemory;
+            programMemory = 0;
+        }
         memory -= bytes;
-        programMemory = witnessBytes = 0;
         return bytes;
     }
 
@@ -381,7 +407,7 @@ final class CountSchedule<K> implements AutoCloseable {
             work.preferredOnly = true;
             work.startupChecked = true;
             work.repairingOrder = true;
-            if (work.result == null) {
+            if (work.result == null && work.orderEnabled) {
                 work.componentOrder = components;
                 work.memory += bytes; bytes = 0;
                 try {
@@ -408,9 +434,39 @@ final class CountSchedule<K> implements AutoCloseable {
     }
 
     boolean step() {
+        if (result != null) return true;
         try (var costs = budget.trace(PlanningCostTrace.Stage.SCHEDULE);
              var cache = partialOrder == null ? null : budget.retained(partialOrder)) {
-            return stepMeasured();
+            // A window checks a suspended order. Widening can give the same
+            // scan back its turn without reconstructing either continuation.
+            if (probing && !pausedWindow) {
+                try (var observation = budget.algorithm(Strategy.PERIOD.id)) {
+                    return stepPeriod(null);
+                }
+            }
+            if (services == null) {
+                if (!orderEnabled) {
+                    if (preferredOnly) return finish(Result.UNKNOWN);
+                    return offerAlternatives();
+                }
+                // The productive first scan has no competing order yet.
+                try (var observation = budget.algorithm(Strategy.ORDER.id)) {
+                    return stepOrder();
+                }
+            }
+            var ticket = services.select();
+            if (ticket == null) return offerProof();
+            try (var turn = ticket.begin()) {
+                var strategy = (Strategy) ticket.key();
+                return switch (strategy) {
+                    case ORDER -> stepOrder();
+                    case PERIOD -> stepPeriod(ticket);
+                    case RECURRENCE -> stepRecurrence(ticket);
+                    case CHAIN -> stepChain(ticket);
+                    case POR, REVERSE -> stepProof(ticket, strategy);
+                    case BOUNDED -> stepBounded();
+                };
+            }
         }
     }
 
@@ -425,9 +481,109 @@ final class CountSchedule<K> implements AutoCloseable {
         return period != null && !pausedWindow && period.checkingOrder();
     }
 
-    private boolean stepMeasured() {
-        if (result != null) return true;
+    private boolean stepPeriod(AnytimeQueue.Ticket ticket) {
+        budget.checkpoint();
+        if (period == null) {
+            period = new CountPeriodSchedule<>(model, original, budget, placedWindow);
+            if (probedWindow && !placedWindow && singleWord != null) period.beforeComponents();
+            if (budget.yieldRequested()) return false;
+        }
+        if (word != null && period.checkingOrder()) {
+            word.close();
+            word = null;
+            wordDisabled = true;
+        }
+        if (!period.step()) {
+            // A forced prefix may need many copies just to start the
+            // next operation. Try the cheap batched scan before reserving
+            // and placing the larger word. Keep the existing allowance.
+            if (probing && passes == 0 && !declinedPause &&
+                    (readyOrder != null || deferred > 0) && period.widening()) {
+                pausedWindow = true;
+                budget.note("count_schedule_window", "deferred_expansion");
+            }
+            return false;
+        }
+        boolean blocked = period.blockedEndpoint();
+        witness = period.witness();
+        boolean fromWindow = period.windowWitness();
+        if (fromWindow && retainWitness) retainProgram(period.takeProgram());
+        var fold = retainWitness && foldForAssembly ? period.fold() : null;
+        if (!retainWitness || !period.keepAfterProposal()) {
+            period.close(); period = null;
+            if (ticket != null) ticket.finish();
+        }
+        if (blocked) return finish(Result.DEAD);
+        if (fold != null && budget.tryReserve(fold.bytes())) {
+            completed = fold;
+            memory += fold.bytes();
+        }
+        probing = false;
+        if (witness != null) {
+            witnessSource = fromWindow ? WitnessSource.WINDOW : WitnessSource.PERIOD;
+            return finish(Result.WITNESS);
+        }
+        return false;
+    }
+
+    private boolean stepRecurrence(AnytimeQueue.Ticket ticket) {
+        budget.checkpoint();
+        if (recurrence == null) {
+            recurrence = new CountRecurrence<>(model, original, summaries, budget);
+            if (budget.yieldRequested()) return false;
+        }
+        if (!recurrence.step()) return false;
+        witness = recurrence.witness();
+        if (witness != null && retainWitness) retainProgram(recurrence.takeProgram());
+        recurrence.close();
+        recurrence = null;
+        ticket.finish();
+        if (witness == null) return false;
+        witnessSource = WitnessSource.RECURRENCE;
+        return finish(Result.WITNESS);
+    }
+
+    private boolean stepChain(AnytimeQueue.Ticket ticket) {
+        budget.checkpoint();
+        if (chains == null) {
+            chains = new CountChainSchedule<>(model, original, summaries, budget);
+            if (budget.yieldRequested()) return false;
+        }
+        if (!chains.step()) return false;
+        witness = chains.witness();
+        if (witness != null && retainWitness) retainProgram(chains.takeProgram());
+        chains.close();
+        chains = null;
+        ticket.finish();
+        if (witness != null) {
+            witnessSource = WitnessSource.CHAINS;
+            return finish(Result.WITNESS);
+        }
+        return false;
+    }
+
+    private boolean stepBounded() {
+        budget.checkpoint();
+        if (bounded == null) {
+            bounded = new CountBoundedSchedule<>(model, original, budget);
+            if (budget.yieldRequested()) return false;
+        }
+        if (!bounded.step()) return false;
+        witness = bounded.witness();
+        if (witness != null && retainWitness) retainProgram(bounded.takeProgram());
+        witnessSource = WitnessSource.BOUNDED;
+        Result outcome = bounded.result();
+        bounded.close();
+        bounded = null;
+        return finish(outcome);
+    }
+
+    private boolean stepOrder() {
         budget.check();
+        if (retryOrder) {
+            retryOrder = false;
+            return nextAttempt();
+        }
         if (reverseRepair != null) {
             do {
                 if (reverseRepair.step()) return true;
@@ -435,65 +591,6 @@ final class CountSchedule<K> implements AutoCloseable {
                 budget.check();
             } while (budget.continueTurn());
             return false;
-        }
-        if (period != null && !pausedWindow) {
-            if (word != null && period.checkingOrder()) {
-                word.close();
-                word = null;
-                wordDisabled = true;
-            }
-            if (!period.step()) {
-                // A forced prefix may need many copies just to start the
-                // next operation. Try the cheap batched scan before reserving
-                // and placing the larger word. Keep the existing allowance.
-                if (probing && passes == 0 && !declinedPause &&
-                        (readyOrder != null || deferred > 0) && period.widening()) {
-                    pausedWindow = true;
-                    budget.note("count_schedule_window", "deferred_expansion");
-                }
-                return false;
-            }
-            boolean blocked = period.blockedEndpoint();
-            witness = period.witness();
-            boolean fromWindow = period.windowWitness();
-            if (fromWindow && retainWitness) {
-                witnessBytes = period.takeProgram();
-                memory += witnessBytes;
-            }
-            var fold = retainWitness && foldForAssembly ? period.fold() : null;
-            if (!retainWitness || !period.keepAfterProposal()) {
-                period.close(); period = null;
-            }
-            if (blocked) return finish(Result.DEAD);
-            if (fold != null && budget.tryReserve(fold.bytes())) {
-                completed = fold;
-                memory += fold.bytes();
-            }
-            if (probing) {
-                probing = false;
-                if (witness == null) return false;
-            }
-            if (witness != null) {
-                witnessSource = fromWindow ? WitnessSource.WINDOW : WitnessSource.PERIOD;
-                return finish(Result.WITNESS);
-            }
-            return nextAttempt();
-        }
-        if (chains != null) {
-            if (!chains.step()) return false;
-            witness = chains.witness();
-            if (witness != null) { witnessSource = WitnessSource.CHAINS; return finish(Result.WITNESS); }
-            chains.close();
-            chains = null;
-        }
-        if (bounded != null) {
-            if (!bounded.step()) return false;
-            witness = bounded.witness();
-            witnessSource = WitnessSource.BOUNDED;
-            Result outcome = bounded.result();
-            bounded.close();
-            bounded = null;
-            return finish(outcome);
         }
         if (deferred > 0 && topology == null) preferComponents();
         if (topology != null) {
@@ -548,25 +645,12 @@ final class CountSchedule<K> implements AutoCloseable {
                 // Any partially funded grant can force unit-by-unit
                 // interleaving, even with several independent starters.
                 // Leave full lots intact for the normal bulk scan.
-                if (limitedStart) recurrence = new CountRecurrence<>(model, original, summaries, budget);
-                else recurrencePending = true;
+                if (limitedStart && !recurrenceTried && Strategy.RECURRENCE.enabled(budget)) {
+                    registerRecurrence();
+                    return false;
+                }
             }
         }
-        if (recurrence != null) {
-            if (!recurrence.step()) return false;
-            witness = recurrence.witness();
-            recurrence.close();
-            recurrence = null;
-            if (recurrencePending) {
-                recurrencePending = false;
-                if (witness == null) return nextAttempt();
-            }
-            if (witness != null) {
-                witnessSource = WitnessSource.RECURRENCE;
-                return finish(Result.WITNESS);
-            }
-        }
-        if (exact) return exactStep();
         if (summarizing != null) {
             if (!summarizing.step()) return false;
             SequenceSummary<K> summary = summarizing.result();
@@ -583,7 +667,7 @@ final class CountSchedule<K> implements AutoCloseable {
                 for (int i = nextUsed(0); i < used.length; i = nextUsed(i + 1))
                     consumeRepeat(i, used[i].multiply(extra));
             }
-            if (!reserveProgram(extra)) return finish(Result.UNKNOWN);
+            if (!reserveProgram(extra)) return declineOrder();
             // The witnessed period can reference this pass again. Keep one
             // shared body so the codec stores its outgoing edges only once.
             if (extra.signum() == 0) program.add(passBody);
@@ -678,7 +762,7 @@ final class CountSchedule<K> implements AutoCloseable {
             else if (mode == 3) runs = runs.min(BigInteger.ONE);
             if (guiding && runs.signum() > 0) runs = guidedOrder.batch(recipe, runs, held, remaining);
             if (runs.signum() > 0) {
-                if (!reserveProgram(runs)) return finish(Result.UNKNOWN);
+                if (!reserveProgram(runs)) return declineOrder();
                 apply(summaries.get(recipe), runs, recipe);
                 remaining[recipe] = remaining[recipe].subtract(runs);
                 if (readyOrder != null) {
@@ -731,7 +815,7 @@ final class CountSchedule<K> implements AutoCloseable {
         if (cannotRepeat) {
             // The first copy has already been applied action by action.
             // This pass cannot occur in any repeated word either.
-            if (!reserveProgram(BigInteger.ZERO)) return finish(Result.UNKNOWN);
+            if (!reserveProgram(BigInteger.ZERO)) return declineOrder();
             // Keep the individual physical batches without another nested
             // repeat-of-one for the optimizer and verifier to walk.
             program.addAll(pass);
@@ -808,18 +892,21 @@ final class CountSchedule<K> implements AutoCloseable {
             pausedWindow = false;
             return true;
         }
-        if (placedWindow || periodTried || fired == null || preferredOnly || original.length < 3) return false;
+        if (placedWindow || alternatives || fired == null || preferredOnly || original.length < 3 ||
+                !Strategy.PERIOD.enabled(budget)) return false;
         // A pass that still paid a batch may be a long productive scan.
         // Only an empty ready pass promotes the BLOCKED class.
         boolean whole = singleWord == SingleWord.EARLY || singleWord == opportunity;
         if (probedWindow && !whole) return false;
         probedWindow = true;
         if (whole) singleWord = null;
-        period = new CountPeriodSchedule<>(model, original, budget, false);
-        if (!period.probeWindow(whole ? BigInteger.ONE : BigInteger.TWO)) {
-            period.close();
-            period = null;
-            return false;
+        try (var observation = budget.algorithm(Strategy.PERIOD.id)) {
+            period = new CountPeriodSchedule<>(model, original, budget, false);
+            if (!period.probeWindow(whole ? BigInteger.ONE : BigInteger.TWO)) {
+                period.close();
+                period = null;
+                return false;
+            }
         }
         probing = placedWindow = true;
         return true;
@@ -943,16 +1030,8 @@ final class CountSchedule<K> implements AutoCloseable {
         }
     }
 
-    private void reset() {
+    private void discardOrder() {
         clearObligations();
-        if (word != null) word.reset();
-        wordApplied = false;
-        if (fired != null) fired.clear();
-        remaining = original.clone();
-        used = new BigInteger[original.length];
-        Arrays.fill(used, BigInteger.ZERO);
-        held.clear();
-        held.putAll(initialHeld);
         program.clear();
         lastBatch = null;
         pass.clear();
@@ -961,6 +1040,18 @@ final class CountSchedule<K> implements AutoCloseable {
         budget.release(programMemory);
         memory -= programMemory;
         programMemory = 0;
+    }
+
+    private void reset() {
+        discardOrder();
+        if (word != null) word.reset();
+        wordApplied = false;
+        if (fired != null) fired.clear();
+        remaining = original.clone();
+        used = new BigInteger[original.length];
+        Arrays.fill(used, BigInteger.ZERO);
+        held.clear();
+        held.putAll(initialHeld);
         passes = cursor = 0;
         visited.clear();
         if (readyOrder != null) readyOrder.reset();
@@ -1070,6 +1161,48 @@ final class CountSchedule<K> implements AutoCloseable {
         return pending > 0;
     }
 
+    private void registerOrders() {
+        if (services == null) services = new AnytimeQueue(budget);
+        if (orders == null && orderEnabled) orders = services.add(Strategy.ORDER, Strategy.ORDER.id);
+    }
+
+    private boolean declineOrder() {
+        if (preferredOnly) return finish(Result.UNKNOWN);
+        if (word != null) { word.close(); word = null; }
+        if (readyOrder != null) { readyOrder.close(); readyOrder = null; }
+        if (guidedOrder != null) { guidedOrder.close(); guidedOrder = null; }
+        discardOrder();
+        registerOrders();
+        orders.finish();
+        if (pausedWindow) pausedWindow = false;
+        return false;
+    }
+
+    private void registerRecurrence() {
+        recurrenceTried = true;
+        if (services == null) services = new AnytimeQueue(budget);
+        services.optional(Strategy.RECURRENCE, Strategy.RECURRENCE.id);
+        registerOrders();
+    }
+
+    // After the initial scan stalls the independent proposals all have
+    // their inputs. No strategy runs a private retry loop before the next
+    // strategy can start. In particular a chain need not wait for every
+    // rotation of the same unsuccessful order.
+    private boolean offerAlternatives() {
+        budget.checkpoint();
+        if (orderEnabled && fired != null && !batchSensitive && blockedEndpoint(true)) return finish(Result.DEAD);
+        alternatives = true;
+        small = orderEnabled && smallMultiset();
+        if (!recurrenceTried && fired != null && !batchSensitive && original.length >= 3)
+            registerRecurrence();
+        registerOrders();
+        if (fired != null) services.optional(Strategy.PERIOD, Strategy.PERIOD.id);
+        if (!small && !batchSensitive) services.optional(Strategy.CHAIN, Strategy.CHAIN.id);
+        retryOrder = orderEnabled;
+        return false;
+    }
+
     private boolean nextAttempt() {
         if (pausedWindow) {
             pausedWindow = false;
@@ -1089,20 +1222,8 @@ final class CountSchedule<K> implements AutoCloseable {
             return false;
         }
         if (preferredOnly) return finish(Result.UNKNOWN);
-        if (recurrencePending) {
-            recurrence = new CountRecurrence<>(model, original, summaries, budget);
-            return false;
-        }
-        // A short-period candidate precedes general order retries only
-        // when the physical scan and recurrence have both failed.
-        if (!periodTried && model.graphMode == GraphMode.FULL) {
-            if (fired != null && blockedEndpoint(true)) return finish(Result.DEAD);
-            periodTried = true;
-            period = new CountPeriodSchedule<>(model, original, budget, placedWindow);
-            if (probedWindow && !placedWindow && singleWord != null) period.beforeComponents();
-            return false;
-        }
-        if (!guidedTried && !smallMultiset()) {
+        if (!alternatives) return offerAlternatives();
+        if (!guidedTried && !small) {
             guidedTried = true;
             guidedOrder = new CountScheduleOrder<>(model, summaries, budget);
             if (guidedOrder.available()) {
@@ -1122,42 +1243,72 @@ final class CountSchedule<K> implements AutoCloseable {
         // rotations, batching modes or exact scheduling continuations.
         repairingOrder = false;
         boolean early = ++attempt < orderVariants();
-        if (early && (rejectedWitness || attempt != 2 || !smallMultiset())) {
+        if (early && (rejectedWitness || attempt != 2 || !small || !Strategy.POR.enabled(budget))) {
             reset();
             return false;
         }
-        // Preserve established ordering/batching candidates before constructing
-        // another witness that downstream assembly may need to reject.
-        if (!chainsTried && !smallMultiset()) {
-            chainsTried = true;
-            chains = new CountChainSchedule<>(model, original, budget);
+        earlyOrder = early;
+        discardOrder();
+        if (word != null) { word.close(); word = null; }
+        if (early) orders.ready(false);
+        else orders.finish();
+        return false;
+    }
+
+    // These encodings exhaust the same multiset. A second encoding is
+    // eligible only after its predecessor declined or ran out of space.
+    private boolean offerProof() {
+        budget.checkpoint();
+        if (batchSensitive || preferredOnly) return finish(Result.UNKNOWN);
+        if (proof == Strategy.POR && !proof.enabled(budget)) proof = Strategy.REVERSE;
+        if (proof == Strategy.REVERSE && !proof.enabled(budget)) proof = Strategy.BOUNDED;
+        if (proof == Strategy.BOUNDED) {
+            releaseExact();
+            if (!proof.enabled(budget)) return finish(Result.UNKNOWN);
+        }
+        services.add(proof, proof.id);
+        return false;
+    }
+
+    private boolean stepProof(AnytimeQueue.Ticket ticket, Strategy strategy) {
+        budget.checkpoint();
+        if (partialOrder != null) return exactStep(ticket);
+        if (exactMemory == 0 && !prepareExact()) {
+            ticket.finish();
+            if (earlyOrder) {
+                earlyOrder = false;
+                orders.ready(true);
+                reset();
+                return false;
+            }
+            proof = Strategy.BOUNDED;
             return false;
         }
-        // Only exhaustive exploration may turn a scheduling failure into a
-        // counterexample. A greedy failure, depth cap, or memory cap never does.
-        if (batchSensitive) return finish(Result.UNKNOWN);
+        if (earlyOrder) orders.finish();
+        earlyOrder = false;
+        if (strategy == Strategy.REVERSE) {
+            if (!prepareReverse()) return declineProof(ticket);
+        } else {
+            partialOrder = new PartialOrder<>(summaries, budget);
+            exactActions = summaries;
+            preferEnabled = !smallMultiset();
+            if (!restartExact()) return declineProof(ticket);
+        }
+        return false;
+    }
+
+    private boolean prepareExact() {
+        long bytes = 4096 + 64L * original.length;
+        if (!budget.tryReserve(bytes)) return false;
+        memory += bytes;
+        exactMemory = bytes;
         components = independentComponents();
         BitSet activeComponents = new BitSet();
         for (int i = 0; i < original.length; i++) if (original[i].signum() > 0) {
             activeComponents.set(components[i]);
         }
         independentComponents = activeComponents.cardinality();
-        // Marking, bit sets and component/priority workspace. Pair rows are paid on demand.
-        long bytes = 4096 + 64L * original.length;
-        if (!budget.tryReserve(bytes)) {
-            if (!early) return finish(Result.UNKNOWN);
-            independentComponents = 0;
-            reset();
-            return false;
-        }
-        memory += bytes;
-        exactMemory = bytes;
-        partialOrder = new PartialOrder<>(summaries, budget);
-        exactActions = summaries;
-        preferEnabled = !smallMultiset();
-        if (!restartExact()) return finish(Result.UNKNOWN);
-        exact = true;
-        return false;
+        return true;
     }
 
     /**
@@ -1387,9 +1538,9 @@ final class CountSchedule<K> implements AutoCloseable {
         }
     }
 
-    private boolean exactStep() {
-        if (expanding != null) return expandState();
-        if (pending.isEmpty()) return finish(Result.DEAD);
+    private boolean exactStep(AnytimeQueue.Ticket ticket) {
+        if (expanding != null) return expandState(ticket);
+        if (pending.isEmpty()) return rejectedWitness ? declineProof(ticket) : finish(Result.DEAD);
         State state = pending.removeLast();
         if (state.counts.stream().allMatch(value -> value.signum() == 0)) {
             var path = new ArrayList<PlanStep>();
@@ -1425,13 +1576,13 @@ final class CountSchedule<K> implements AutoCloseable {
         }
         exactMarking = state;
         expanding = new Expansion(state);
-        return expandState();
+        return expandState(ticket);
     }
 
-    private boolean expandState() {
+    private boolean expandState(AnytimeQueue.Ticket ticket) {
         if (!expanding.step()) return false;
         expanding = null;
-        if (result != null) return finish(Result.UNKNOWN);
+        if (labelRefused || pending.isEmpty() && rejectedWitness) return declineProof(ticket);
         return pending.isEmpty() && finish(Result.DEAD);
     }
 
@@ -1499,7 +1650,7 @@ final class CountSchedule<K> implements AutoCloseable {
                 BitSet childSleep = partialOrder.after(sleeping, i);
                 sleeping.set(i);
                 if (remember(frozen, childSleep)) children.add(new State(frozen, childSleep, state, i));
-                if (result != null) return true;
+                if (labelRefused) return true;
                 if (budget.yieldRequested() && next < order.size()) return false;
             }
             for (int i = children.size() - 1; i >= 0; i--) pending.addLast(children.get(i));
@@ -1530,7 +1681,7 @@ final class CountSchedule<K> implements AutoCloseable {
         if (previous != null && previous.stream().anyMatch(old -> PartialOrder.subset(old, sleeping))) return false;
         long bytes = labelBytes();
         if (!budget.tryReserve(bytes)) {
-            result = Result.UNKNOWN;
+            labelRefused = true;
             return false;
         }
         memory += bytes;
@@ -1632,6 +1783,11 @@ final class CountSchedule<K> implements AutoCloseable {
         return this;
     }
 
+    private void retainProgram(long bytes) {
+        witnessBytes = bytes;
+        memory += bytes;
+    }
+
     /** Assembly can reject an executable ordering without rejecting its count vector. */
     boolean retryAfterRejectedWitness() {
         if (result != Result.WITNESS || memory == 0) return false;
@@ -1639,30 +1795,25 @@ final class CountSchedule<K> implements AutoCloseable {
         rejectedWitness = true;
         result = null;
         witness = null;
+        memory -= witnessBytes;
+        budget.release(witnessBytes);
+        witnessBytes = 0;
         budget.note("count_schedule_order", "assembly_rejected; same_counts_alternative_order");
         switch (witnessSource) {
-            case RECURRENCE -> {
-                // A deferred recurrence already consumed the first greedy attempt.
-                if (limitedStart) reset();
-                else nextAttempt();
+            case RECURRENCE, PERIOD, CHAINS -> {
+                // Other services retain their own pending prefixes. A period
+                // may itself have unstarted alternatives after a reverse word.
             }
-            case PERIOD, REVERSE_REPAIR -> reset();
+            case REVERSE_REPAIR -> reset();
             case WINDOW -> {
                 // The whole-period proposal preempted either a ready
                 // scan or a component search. Preserve its alternatives.
                 placedWindow = true;
-                memory -= witnessBytes;
-                budget.release(witnessBytes);
-                witnessBytes = 0;
-                if (periodTried) period = new CountPeriodSchedule<>(model, original, budget, true);
             }
-            case CHAINS -> {
-                chains.close();
-                chains = null;
-                reset();
-                nextAttempt();
+            case GREEDY -> {
+                if (preferredOnly) finish(Result.UNKNOWN);
+                else retryOrder = true;
             }
-            case GREEDY -> nextAttempt();
             case EXACT -> {
                 // Continue remaining prefixes. Marking/POR deduplication is
                 // exact for executability, not for inferred seed requirements.
@@ -1672,36 +1823,39 @@ final class CountSchedule<K> implements AutoCloseable {
         return result == null;
     }
 
-    private boolean finish(Result value) {
-        // Once any ordering was executable, exhausting other orderings must
-        // not create a count-wide impossibility certificate. Seed/force checks
-        // may distinguish prefixes collapsed by the scheduling state cache.
-        if (value == Result.DEAD && rejectedWitness) value = Result.UNKNOWN;
-        if (value == Result.UNKNOWN && exact && preferEnabled && reordered && !reverseExact) {
+    private boolean declineProof(AnytimeQueue.Ticket ticket) {
+        if (labelRefused && preferEnabled && reordered && proof == Strategy.POR) {
             // A refused label is a local memory failure. Retry with a fresh
             // sleep set under the unchanged request account.
             budget.note("count_schedule_order", "preferred_cutoff; labels=" + labels + "; original_order_retained");
             preferEnabled = false;
             if (restartExact()) return false;
         }
-        if (value == Result.UNKNOWN && exact && !reverseTried && prepareReverse()) return false;
-        if (exact) budget.note("count_schedule_por", "components=" + independentComponents +
+        reportProof(Result.UNKNOWN);
+        ticket.finish();
+        clearLabels();
+        if (partialOrder != null) partialOrder.close();
+        partialOrder = null;
+        orderedAway = 0;
+        proof = proof == Strategy.POR ? Strategy.REVERSE : Strategy.BOUNDED;
+        if (proof == Strategy.BOUNDED) releaseExact();
+        return false;
+    }
+
+    private void reportProof(Result value) {
+        budget.note("count_schedule_por", "components=" + independentComponents +
                 "; states=" + (seen == null ? 0 : seen.size()) + "; sleep_labels=" + labels +
                 "; independent_interleavings_skipped=" + orderedAway + "; reverse=" + reverseExact + "; result=" + value);
-        if (value == Result.UNKNOWN && !boundedTried && !preferredOnly) {
-            // No POR continuation survives this handoff. In particular, a
-            // denied label must not strand all earlier labels and reverse
-            // actions while the complete-horizon encoding asks for space.
-            releaseExact();
-            boundedTried = true;
-            bounded = new CountBoundedSchedule<>(model, original, budget);
-            if (bounded.result() == null) {
-                result = null;
-                return false;
-            }
-            bounded.close();
-            bounded = null;
-        }
+    }
+
+    private boolean finish(Result value) {
+        // Once any ordering was executable, exhausting other orderings must
+        // not create a count-wide impossibility certificate. Seed/force checks
+        // may distinguish prefixes collapsed by the scheduling state cache.
+        if (value == Result.DEAD && rejectedWitness) value = Result.UNKNOWN;
+        if (partialOrder != null) reportProof(value);
+        if (value == Result.WITNESS) budget.produced(witness, null);
+        if (value == Result.DEAD) budget.algorithmEvent(AlgorithmEvent.PROOF);
         result = value;
         // Assembly retains the schedule, but no completed candidate needs this
         // optional word workspace. A rejected acceleration retries without it.
@@ -1721,13 +1875,13 @@ final class CountSchedule<K> implements AutoCloseable {
         memory -= labelMemory;
         labelMemory = 0;
         labels = 0;
+        labelRefused = false;
     }
 
     private boolean restartExact() {
         clearLabels();
         pending = new ArrayDeque<>();
         seen = new HashMap<>();
-        result = null;
         List<BigInteger> counts = List.copyOf(Arrays.asList(original));
         if (!remember(counts, new BitSet())) return false;
         pending.add(new State(counts, new BitSet(), null, -1));
@@ -1735,11 +1889,6 @@ final class CountSchedule<K> implements AutoCloseable {
     }
 
     private boolean prepareReverse() {
-        reverseTried = true;
-        // Reverse activation needs the released labels to buy its new rows.
-        clearLabels();
-        partialOrder.close();
-        partialOrder = null;
         long incidences = summaries.stream().mapToLong(summary -> summary.required().size() + summary.delta().size()).sum();
         if (incidences > (Long.MAX_VALUE - 1024L) / 384L) return false;
         long bytes = 1024L + 384L * incidences;
@@ -1767,7 +1916,6 @@ final class CountSchedule<K> implements AutoCloseable {
     }
 
     private void releaseExact() {
-        exact = false;
         clearLabels();
         if (partialOrder != null) partialOrder.close();
         partialOrder = null;
@@ -1780,6 +1928,9 @@ final class CountSchedule<K> implements AutoCloseable {
 
     @Override
     public void close() {
+        if (services != null) services.finish();
+        services = null;
+        orders = null;
         releaseExact();
         completed = null;
         reverseRepair = null;
@@ -1807,5 +1958,6 @@ final class CountSchedule<K> implements AutoCloseable {
         budget.release(memory);
         memory = 0;
         programMemory = 0;
+        witnessBytes = 0;
     }
 }

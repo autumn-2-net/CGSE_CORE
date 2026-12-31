@@ -35,7 +35,9 @@ final class CountPeriodSchedule<K> implements AutoCloseable {
     private List<PlanStep> body;
     private PlanStep prefix, candidate, witness;
     private SequenceSummary<K> prefixSummary;
-    private boolean checkingPrefix, proposedByReverse;
+    private enum Remainder { COMPONENTS, BEAM }
+    private Remainder remainder;
+    private boolean checkingPrefix;
     private UniqueRegionPeriod<K> reverse;
     private CountPeriodWindow<K> window;
     private long incidences, pendingPorts, programBytes;
@@ -106,6 +108,9 @@ final class CountPeriodSchedule<K> implements AutoCloseable {
             }
             candidate = window.result();
             if (candidate != null) {
+                // The early probe has a suspended scan in the owner. A
+                // component window can instead resume this same search.
+                if (windowOnly == null) remainder = members == null ? Remainder.COMPONENTS : Remainder.BEAM;
                 programBytes = window.takeProgram();
                 memory += programBytes;
                 window.close();
@@ -150,7 +155,7 @@ final class CountPeriodSchedule<K> implements AutoCloseable {
             // Replay the complete Repeat plus its tail using the same verifier
             // as the beam. No proof is produced by a failed reverse attempt.
             if (choice != null) {
-                proposedByReverse = true;
+                remainder = Remainder.BEAM;
                 summarize(choice.body());
                 return false;
             }
@@ -294,13 +299,13 @@ final class CountPeriodSchedule<K> implements AutoCloseable {
         if (!complete && openWindow(BigInteger.ONE)) skipWindow = true;
     }
 
-    /** The reverse construction precedes the primitive period search.
-     * Hand its verified word to assembly but retain the unstarted SCC
-     * frontier until the owner accepts the order or asks for another.
-     * No candidate, fold or reverse state is kept by the continuation. */
+    /** Hand off a verified word, keeping its unstarted component search
+     * or beam on the original ticket. No second incidence scan is needed
+     * if the physical assembly later rejects that particular order. */
     boolean keepAfterProposal() {
-        if (!proposedByReverse || witness == null) return false;
-        proposedByReverse = false;
+        if (remainder == null || witness == null) return false;
+        phase = remainder == Remainder.COMPONENTS ? 0 : 1;
+        remainder = null;
         candidate = witness = null;
         requirements = null;
         summary.close();
@@ -311,7 +316,6 @@ final class CountPeriodSchedule<K> implements AutoCloseable {
             memory -= pendingPorts;
             budget.release(pendingPorts);
         }
-        phase = 1;
         complete = false;
         return true;
     }
