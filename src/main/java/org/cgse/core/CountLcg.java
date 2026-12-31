@@ -217,6 +217,7 @@ final class CountLcg implements CountCursor.Learning {
     // Borrowed only by CountSupportedSearch; its consequences never leave that
     // candidate owner as proof rows, root bounds or learned clauses.
     private CountEqualitySupport equalitySupport;
+    private SupportUpdate supportUpdate;
     private int supportRow = -1, supportTrail;
     private long supportStart;
     private int[] domainMasks, domainFull;
@@ -700,7 +701,7 @@ final class CountLcg implements CountCursor.Learning {
         // from charge() used to lose a dequeued row or half of an explanation.
         // A suspended search retains its queue, trail, activities and clauses.
         try {
-            if (supportRow >= 0) {
+            if (supporting()) {
                 propagateSupport();
                 return false;
             }
@@ -804,7 +805,7 @@ final class CountLcg implements CountCursor.Learning {
     }
 
     private boolean propagated() {
-        return supportRow < 0 && queue.isEmpty() && conflict == null && pendingClause == null &&
+        return !supporting() && queue.isEmpty() && conflict == null && pendingClause == null &&
                 (holePending == null || holePending.isEmpty());
     }
 
@@ -1347,7 +1348,7 @@ final class CountLcg implements CountCursor.Learning {
         return this;
     }
 
-    boolean supporting() { return supportRow >= 0; }
+    boolean supporting() { return supportRow >= 0 || supportUpdate != null; }
 
     boolean expandEqualityDomains() {
         if (domainMasks == null) throw new IllegalStateException("Expansion requires private equality domains");
@@ -1388,101 +1389,143 @@ final class CountLcg implements CountCursor.Learning {
     // Finish the dequeued row before any decision, trail change or domain
     // expansion. A worker handoff does not revisit arithmetic or the queue.
     private void propagateSupport() {
-        long mark = nestedMark();
-        try {
-            if (!equalitySupport.propagate(supportRow, low, high, domainMasks)) return;
+        if (supportUpdate == null) {
+            long mark = nestedMark();
+            try {
+                if (!equalitySupport.propagate(supportRow, low, high, domainMasks)) return;
+            } finally { finishNested(mark); }
+            var result = equalitySupport.result();
+            if (result != null) supportUpdate = new SupportUpdate(result);
         }
-        finally {
-            finishNested(mark);
+        if (supportUpdate != null) {
+            if (budget.yieldRequested() || !supportUpdate.step()) return;
+            supportUpdate = null;
         }
-        var result = equalitySupport.result();
-        if (result != null) applySupport(result);
-        if (rowPool != null) rowPool.observed(supportRow, trail.size() - supportTrail +
+        if (supportRow >= 0 && rowPool != null) rowPool.observed(supportRow, trail.size() - supportTrail +
                 (conflict == null ? 0 : low.length), work - supportStart, decisions);
         supportRow = -1;
     }
 
-    private void applySupport(CountEqualitySupport.Result result) {
-        List<Literal> why;
-        if (domainMasks != null) why = supportReason(result.variables());
-        else {
-            why = new ArrayList<>();
-            // A hull-only DP uses just this box. A masked DP must additionally
-            // explain every prior deletion it consumed, even with equal bounds.
-            for (int i : result.variables()) {
+    // Read every antecedent against one frozen box. Interior deletions may
+    // depend on other variables, even when both hull endpoints are unchanged.
+    // No domain change can start until the entire explanation is available.
+    private final class SupportUpdate {
+        private final CountEqualitySupport.Result result;
+        private final List<Literal> why = new ArrayList<>();
+        private final long bytes;
+        private Map<Integer, Literal> strongest;
+        private Iterator<Literal> prior, output;
+        private int variable, seen, slot = -1, endpoint, wake;
+        private Hole deletion;
+        private int remaining;
+
+        SupportUpdate(CountEqualitySupport.Result result) {
+            this.result = result;
+            bytes = domainMasks == null ? 0 : 256L + 512L * low.length;
+            if (bytes != 0) {
+                reserve(bytes);
+                strongest = new LinkedHashMap<>();
+            }
+        }
+
+        boolean step() {
+            do {
+                if (variable < result.variables().length) explain(result.variables()[variable]);
+                else if (strongest != null) {
+                    if (output == null) output = strongest.values().iterator();
+                    if (output.hasNext()) {
+                        charge();
+                        why.add(output.next());
+                    } else {
+                        output = null;
+                        strongest = null;
+                        memory -= bytes;
+                        budget.release(bytes);
+                    }
+                } else if (result.empty()) {
+                    conflict = why;
+                    return true;
+                } else {
+                    int k = endpoint / 2;
+                    int i = result.variables()[k];
+                    if (endpoint % 2 == 0 && result.supports() != null && !holes(i, k)) continue;
+                    boolean minimum = endpoint % 2 == 0;
+                    tighten(new Literal(i, minimum, minimum ? result.lower()[k] : result.upper()[k]), why);
+                    if (conflict != null || ++endpoint == 2 * result.variables().length) return true;
+                }
+            } while (budget.continueTurn());
+            return false;
+        }
+
+        private void explain(int i) {
+            if (strongest == null) {
                 charge();
                 why.add(new Literal(i, true, low[i]));
                 why.add(new Literal(i, false, high[i]));
+                variable++;
+            } else if (slot == -1) {
+                merge(new Literal(i, true, low[i]));
+                merge(new Literal(i, false, high[i]));
+                seen = slot = 0;
+            } else if (prior != null && prior.hasNext()) {
+                merge(prior.next());
+            } else if (slot < holeReasons[i].length) {
+                charge();
+                Hole hole = holeReasons[i][slot++];
+                if (hole == null || (seen & hole.removed) != 0) return;
+                seen |= hole.removed;
+                prior = hole.reason.iterator();
+            } else {
+                prior = null;
+                slot = -1;
+                variable++;
             }
         }
-        if (result.empty()) { conflict = why; return; }
-        for (int k = 0; k < result.variables().length && conflict == null; k++) {
-            int i = result.variables()[k];
-            if (domainMasks != null) {
-                // Endpoints already live on the ordinary bound trail. Store
-                // only the extra interior deletions, avoiding duplicate reasons
-                // and wakeups for values excluded by the supported hull.
+
+        private void merge(Literal literal) {
+            charge();
+            if (rootTrue(literal)) return;
+            int key = boundKey(literal.variable, literal.minimum);
+            Literal old = strongest.get(key);
+            if (old == null || (literal.minimum ? literal.value.compareTo(old.value) > 0 : literal.value.compareTo(old.value) < 0))
+                strongest.put(key, literal);
+        }
+
+        // A supported hull is already explained on the bound trail. Only
+        // interior holes need extra reasons and wakeups in both directions.
+        private boolean holes(int i, int k) {
+            if (deletion == null) {
                 int first = result.lower()[k].subtract(rootLow[i]).intValueExact();
                 int last = result.upper()[k].subtract(rootLow[i]).intValueExact();
                 int hull = ((1 << (last - first + 1)) - 1) << first;
-                removeHoles(i, result.supports()[k] | ~hull, why);
+                remaining = domainMasks[i] & hull & ~result.supports()[k];
+                if (remaining == 0) return true;
+                long size = 192L + 256L * why.size();
+                reserve(size);
+                deletion = new Hole(i, remaining, level, List.copyOf(why), size);
+                holeTrail.add(deletion);
+                wake = 0;
             }
-            tighten(new Literal(i, true, result.lower()[k]), why);
-            tighten(new Literal(i, false, result.upper()[k]), why);
-        }
-    }
-
-    private List<Literal> supportReason(int[] variables) {
-        long bytes = 256L + 512L * low.length;
-        reserve(bytes);
-        try {
-            var strongest = new LinkedHashMap<Integer, Literal>();
-            for (int variable : variables) {
-                mergeSupportReason(strongest, new Literal(variable, true, low[variable]));
-                mergeSupportReason(strongest, new Literal(variable, false, high[variable]));
-                int seen = 0;
-                for (Hole hole : holeReasons[variable]) {
-                    charge();
-                    if (hole == null || (seen & hole.removed) != 0) continue;
-                    seen |= hole.removed;
-                    for (Literal literal : hole.reason) mergeSupportReason(strongest, literal);
-                }
-            }
-            var result = new ArrayList<Literal>();
-            for (Literal literal : strongest.values()) {
+            if (remaining != 0) {
                 charge();
-                result.add(literal);
+                holeReasons[i][Integer.numberOfTrailingZeros(remaining)] = deletion;
+                remaining &= remaining - 1;
+                if (remaining == 0) {
+                    domainMasks[i] &= ~deletion.removed;
+                    holesRemoved += Integer.bitCount(deletion.removed);
+                    holePending.set(i);
+                }
+                return false;
             }
-            return result;
-        } finally {
-            memory -= bytes;
-            budget.release(bytes);
+            int row = incident.row(i, wake++);
+            if (row >= 0) {
+                charge();
+                enqueue(row);
+                return false;
+            }
+            deletion = null;
+            return true;
         }
-    }
-
-    private void mergeSupportReason(Map<Integer, Literal> strongest, Literal literal) {
-        charge();
-        if (rootTrue(literal)) return;
-        int key = boundKey(literal.variable, literal.minimum);
-        Literal old = strongest.get(key);
-        if (old == null || (literal.minimum ? literal.value.compareTo(old.value) > 0 : literal.value.compareTo(old.value) < 0))
-            strongest.put(key, literal);
-    }
-
-    private void removeHoles(int variable, int allowed, List<Literal> reason) {
-        int removed = domainMasks[variable] & ~allowed;
-        if (removed == 0) return;
-        long bytes = 192L + 256L * reason.size();
-        reserve(bytes);
-        var hole = new Hole(variable, removed, level, List.copyOf(reason), bytes);
-        holeTrail.add(hole);
-        for (int bits = removed; bits != 0; bits &= bits - 1) {
-            charge();
-            holeReasons[variable][Integer.numberOfTrailingZeros(bits)] = hole;
-        }
-        domainMasks[variable] &= allowed;
-        holesRemoved += Integer.bitCount(removed);
-        wakeHoles(variable);
     }
 
     private void wakeHoles(int variable) {
@@ -1507,10 +1550,9 @@ final class CountLcg implements CountCursor.Learning {
         BigInteger minimum = rootLow[variable].add(BigInteger.valueOf(first));
         BigInteger maximum = rootLow[variable].add(BigInteger.valueOf(last));
         if (remaining != 0 && minimum.equals(low[variable]) && maximum.equals(high[variable])) return;
-        var why = supportReason(new int[] {variable});
-        if (remaining == 0) { conflict = why; return; }
-        tighten(new Literal(variable, true, minimum), why);
-        tighten(new Literal(variable, false, maximum), why);
+        supportUpdate = new SupportUpdate(new CountEqualitySupport.Result(new int[] {variable},
+                new BigInteger[] {minimum}, new BigInteger[] {maximum}, remaining == 0, null));
+        if (!budget.yieldRequested()) propagateSupport();
     }
 
     private static boolean covers(BigInteger room, BigInteger coefficient, BigInteger lo, BigInteger hi) {
@@ -2492,6 +2534,7 @@ final class CountLcg implements CountCursor.Learning {
         dropCycle();
         resetPeers();
         equalitySupport = null;
+        supportUpdate = null;
         if (domainMasks != null) budget.note("count_equality_domains", "removed=" + holesRemoved + "; restored=" + holesRestored + "; private_candidate_scope");
         domainMasks = null; domainFull = null; holeReasons = null; holeTrail = null; holePending = null;
         resolution = null;
