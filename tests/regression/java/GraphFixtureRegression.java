@@ -146,7 +146,7 @@ public final class GraphFixtureRegression {
         var deficit = new HashMap<String, BigInteger>();
         for (var e : reservation.entrySet()) {
             if (external.contains(e.getKey())) continue;
-            var shortfall = e.getValue().subtract(BigInteger.valueOf(stock.getOrDefault(e.getKey(), 0L)));
+            var shortfall = e.getValue().subtract(PlanningInventory.exactAmount(stock, e.getKey()));
             if (shortfall.signum() > 0) deficit.put(e.getKey(), shortfall);
         }
         if (!deficit.equals(plan.missingExact())) throw new AssertionError("Wrong bill, expected " + deficit);

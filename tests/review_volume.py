@@ -2,6 +2,7 @@
 import argparse
 import collections
 import copy
+import contextlib
 import functools
 import gzip
 import hashlib
@@ -9,6 +10,7 @@ import itertools
 import json
 import math
 from pathlib import Path
+import re
 import zipfile
 
 from cgpack import Cursor, Pack, uint, write
@@ -89,19 +91,32 @@ def members(source):
     index = {}
     seen = {}
     series = {'answers': [], 'proofs': []}
-    with zipfile.ZipFile(source) as archive:
-        paths = sorted((p for p in archive.namelist()
-                        if (p.startswith('reference/') and p.endswith('.jsonl.gz'))
-                        or p == 'results/proofs.jsonl.gz'),
-                       key=lambda p: (-archive.getinfo(p).file_size, p))
+    source = Path(source)
+    with contextlib.ExitStack() as stack:
+        if source.is_dir():
+            paths = [p.relative_to(source).as_posix() for p in source.glob('reference/*.jsonl.gz')]
+            if (source / 'results/proofs.jsonl.gz').is_file():
+                paths.append('results/proofs.jsonl.gz')
+            def reader(path):
+                return (source / path).open('rb')
+        else:
+            archive = stack.enter_context(zipfile.ZipFile(source))
+            paths = [p for p in archive.namelist()
+                     if (p.startswith('reference/') and p.endswith('.jsonl.gz'))
+                     or p == 'results/proofs.jsonl.gz']
+            reader = archive.open
+        # Logical order must not depend on gzip level or the ZIP directory.
+        paths.sort()
         if not paths or len(set(paths)) != len(paths):
             raise ValueError('Missing or duplicate reference files')
         for path in paths:
+            if not re.fullmatch(r'(reference/[a-zA-Z0-9_.-]+|results/proofs)\.jsonl\.gz', path):
+                raise ValueError('Invalid reference file name ' + path)
             role = 'answers' if path.startswith('reference/') else 'proofs'
             line_ids = []
             unique = set()
             digest = hashlib.sha256()
-            with archive.open(path) as compressed, gzip.GzipFile(fileobj=compressed) as stream:
+            with reader(path) as compressed, gzip.GzipFile(fileobj=compressed) as stream:
                 for lines in groups(stream):
                     fresh = []
                     for line in lines:
@@ -160,7 +175,7 @@ class Review:
         if not self.ids() or not self.ids('proofs') <= self.ids():
             raise ValueError('Missing references or orphan certificates')
         pack = self.pack
-        self._read = functools.lru_cache(maxsize=1)(lambda name: decode(pack.read(name)))
+        self._read = functools.lru_cache(maxsize=2)(lambda name: decode(pack.read(name)))
 
     def ids(self, role='answers'):
         return self._where[role].keys()
@@ -199,7 +214,7 @@ class Review:
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('volume', type=Path)
-    parser.add_argument('--build', type=Path, help='Read reference JSONL files from this review ZIP')
+    parser.add_argument('--build', type=Path, help='Read reference JSONL files from a review ZIP or tree')
     parser.add_argument('--get', help='Read a single answer by original ID')
     args = parser.parse_args()
     if args.build:

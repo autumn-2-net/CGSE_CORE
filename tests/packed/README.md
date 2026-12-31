@@ -62,6 +62,91 @@ includes labels, recipe order, formatting and evidence references. For the
 other two volumes the original per-file hashes remain in their manifests.
 Changing compression settings need not alter any of those identities.
 
+## V2 order bank
+
+`v2/` is self-contained. It holds the original questions and the judge's
+references in separate CGPK files. The compact transfer program, its ZIP
+wrappers, previous solver runs and scratch files are unnecessary. Use Python
+3.10+ with the standard library. No generator, answers or sidecar graphs are
+required by the question reader.
+
+| Input volume | Prefix | Questions | SAT | UNSAT |
+| --- | --- | ---: | ---: | ---: |
+| 100k-me | M | 50,000 | 41,696 | 8,304 |
+| 100k-other | S | 50,000 | 33,721 | 16,279 |
+| hard-me | H | 12,500 | 8,160 | 4,340 |
+| hard-other | K | 37,500 | 22,773 | 14,727 |
+| expert | E | 50,000 | 50,000 | 0 |
+| Total | | 200,000 | 156,350 | 43,650 |
+
+`catalogs.cgpk` preserves 20 network JSON documents with their metadata.
+An order with a null recipe list selects the full graph. A list selects
+the original ordered subset. A null inventory in a subset uses the source
+stock restricted to its keys. An empty inventory overrides it. Arbitrarily
+large decimal balances remain exact. The 1,000 Stargate orders are flagged
+in the expert table. They reappear under their original IDs in the judge
+index with no second copy of their witnesses.
+
+Each question table stores a checked permutation and a schema dictionary.
+An ID is the original prefix and zero-padded ordinal. Rows are grouped by
+catalog and family on disk for locality. Groups of at most 256 orders have
+seven length-prefixed byte streams for headers, stock keys, stock units,
+exponents, row shape, recipe or material ordinals, and coefficients. Network
+stock units carry common factors as two four-bit exponents of 2 and 5.
+The quotient is exact even when an exponent saturates. Network recipe
+ordinals are delta coded. Synthetic pairs keep the original variable order
+and the boundaries of both sides. `QuestionVolume.select(ids)` groups reads
+by location and returns the requested order. `lines()` restores source
+order using a temporary file, bounded by the largest decoded input shard.
+
+`references.cgpk` stores the original labels, executable witnesses,
+conditional bills and 50,000 split certificates. UNSAT refers to the original
+stock. The attached word for a shortage uses the specified extra material.
+The judge index also carries each source stream's ordered IDs and digest.
+All five input streams, 20 catalogs, six reference streams including the
+subset and one certificate stream occupy 644,846,899 decoded bytes. The
+seven volumes total 101,425,972 bytes (96.73 MiB). Original gzip headers and
+compression levels are outside the logical format.
+
+### Read, verify and rebuild
+
+```text
+python tests/question_volume.py --get E000075
+python tests/review_volume.py tests/packed/v2/references.cgpk --get E000075
+python tests/test_question_volume.py
+python tests/check_questions.py
+python tests/check_questions.py --export build/orders
+python tests/question_volume.py --build build/orders --base build/rebuilt
+python tests/review_volume.py build/rebuilt/references.cgpk --build build/orders
+python tests/check_questions.py --base build/rebuilt
+```
+
+The checker reads the original inventory and replays every run in order,
+including its startup cost. The first and last funding checks cover every
+prefix of the affine repeated transition. It verifies separating inequalities,
+closure and forced-producer lower bounds for the negative labels. For the
+expert split annotations it checks record association and cardinality. The
+original independent reviewer was also used during migration to recompute
+the mandatory-route bounds and forced splits. Neither check runs a solver.
+The export destination must be new. A rebuilt tree needs no transport ZIP.
+
+### Blind planner sample
+
+Select explicit IDs. The test adapter takes expanded inputs over stdin.
+The `--judge` switch reads references in Python only after Java exits.
+The Java driver independently checks the returned physical word and its
+alternatives against the original bindings. An incomplete decision stays
+unknown. A contradictory decision fails the command. Workers share the
+specified search cap. Zero workers runs synchronously.
+
+```powershell
+$classes = "build/v2-driver"
+New-Item -ItemType Directory -Path $classes -Force | Out-Null
+python -c "from pathlib import Path; Path('build/v2-sources.txt').write_text('\n'.join(p.as_posix() for p in Path('src/main/java').rglob('*.java')))"
+javac --release 17 -encoding UTF-8 -d $classes '@build/v2-sources.txt' tests/shared/java/org/cgse/core/PrimitivePlanOracle.java tests/regression/java/GraphFixtureRegression.java tests/benchmarks/java/PackedOrders.java
+python tests/benchmarks/packed_orders.py --cp $classes --work 100000 --workers 2 --judge M000001 K000220 E000075
+```
+
 ## Judge references
 
 Keep a separate judge volume. Neither a case reader nor a production

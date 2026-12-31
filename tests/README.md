@@ -1,5 +1,9 @@
 # CGSE regression suites
 
+See [packed datasets and v2 orders](packed/README.md) for direct access,
+lossless export, integrity checks and explicit blind planner samples.
+The 200,000-order judge is separate from the normal regression command.
+
 Production sources live in `src/main/java`. Everything in this directory is test code,
 test data, or test provenance. The stable suite needs only Python 3 and JDK 17:
 
