@@ -660,6 +660,13 @@ final class CountModelViews implements AutoCloseable {
     // their offset and the version they are currently acknowledging.
     static final class BoundCursor extends CountFactCursor {
         private long seen, reading;
+
+        // A root implication already holds on its own producer's trail.
+        // Skip the echo only when no earlier publication is still owed.
+        void published(long previous, long version) {
+            if (seen == previous && reading == previous && next == 0 && !waiting())
+                seen = reading = version;
+        }
     }
 
     /** Independently justify original and destination coordinates before importing a root bound. */

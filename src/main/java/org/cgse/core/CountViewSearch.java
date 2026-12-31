@@ -452,8 +452,11 @@ final class CountViewSearch implements AutoCloseable, PlanningBudget.Reclaimable
         }
         var hint = search.integerJump ? jumpStart : null;
         var initial = hint != null && hint.view() == search.view ? hint.point() : null;
-        search.resume(models, budget, initial);
+        var state = search.resume(models, budget, initial);
         if (hint != null) dropJumpStart();
+        // A paid initialization or import may have consumed the inherited
+        // grant. Leave the ready cursor attached for its next visit.
+        if (state == TaskState.YIELDED) return;
         boolean finished;
         do {
             finished = search.probe != null ? stepLp(search) : search.step();

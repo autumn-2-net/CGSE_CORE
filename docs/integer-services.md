@@ -291,6 +291,24 @@ imports rose from 400 to 576. Independently replayed affine certificates
 fell from 400 to 192 and work fell from 311,180 to 280,840. The index held
 at most 288 bytes in these cases. Small journals can still truncate.
 
+The view cursor checks its inherited grant after setup and each paid
+import. If a reader is short of memory, the solver may keep advancing
+with the facts already accepted. A producer can acknowledge its own
+root publication only if it owes no previous delivery. On retirement
+the view drops both bound readers, including the recorded proof reader
+that holds a reference to the solver.
+
+`CountViewGrantTest` exercises these handoffs with unit grants, memory
+pressure and an older unread bound. In 160 single-engine comparisons,
+148 first visits previously proceeded to solving after setup had spent
+the grant. The revised visits all respected that boundary and retained
+160 checked points. Total work fell from 189,272 to 173,536 while turns
+rose from 608 to 719. In separate weak-reference checks, nine of 36
+solvers remained reachable through retired views before the change.
+All 36 cleared after it. The 48 small branch outcomes at each allowance
+remained unchanged from the compiled-admission comparison above. Their
+work rose to 303,279 at 131,072 and 284,693 at 16,384.
+
 `lattice_face` gates the lattice variants and their common preparation.
 The independent diving task remains eligible. Turning off `vector_repair`
 skips the projected affine searches while keeping both interior roundings

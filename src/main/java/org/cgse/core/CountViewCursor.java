@@ -82,8 +82,11 @@ class CountViewCursor {
         cursor = continuation;
     }
 
-    void resume(CountModelViews models, PlanningBudget budget, BigInteger[] initial) {
-        if (proposal != null || probe != null || cursor instanceof CountContinuation) return;
+    /** Yield only after a productive setup or delivery used the grant.
+     * A parked reader must leave the solver free to run on its current facts. */
+    TaskState resume(CountModelViews models, PlanningBudget budget, BigInteger[] initial) {
+        if (proposal != null || probe != null || cursor instanceof CountContinuation) return TaskState.RUNNABLE;
+        long start = budget.threadTicks();
         var domains = cursor == null ? models.domains(view) : null;
         if (domains != null && domains.version() > 0)
             budget.note("count_view_facts", "destination=" + view.name() + "; engine=" + engine + "; imported_version=" + domains.version());
@@ -106,6 +109,7 @@ class CountViewCursor {
                         CountCdcl.Branching.ACTIVITY, models.source(view));
                 cursor = cdcl;
                 scope = domains.version() == 0 ? domains : cdcl.conflictScope(domains.version());
+                if (spent(budget, start)) return TaskState.YIELDED;
             }
             int imported = models.importConflicts(view, importedConflicts, this, cdcl);
             if (imported > 0) budget.note("count_view_conflicts", "destination=" + view.name() + "; engine=" + engine + "; imported=" + imported);
@@ -123,21 +127,33 @@ class CountViewCursor {
                 if (models.sharesCuts(view)) solver.shareRows();
                 if (engine == Engine.LOCKS) solver.lockBranching();
                 if (engine == Engine.INTEGER_LP) solver.integerRelaxation(lpFocus);
+                if (spent(budget, start)) return TaskState.YIELDED;
             }
-            if (budget.proofJournal() != null && models.boundVersion() > 0) {
-                if (importedBounds == null) importedBounds = new CountModelViews.BoundCursor();
+            if (budget.proofJournal() != null) {
+                if (importedBounds == null) {
+                    importedBounds = new CountModelViews.BoundCursor();
+                    importedBounds.bind(models, view, solver, false);
+                }
                 int bounds = models.importProofBounds(view, importedBounds, solver);
                 if (bounds > 0) budget.note("count_view_facts", "destination=" + view.name() + "; engine=" + engine + "; certified_bounds=" + bounds);
+                if (spent(budget, start)) return TaskState.YIELDED;
             }
             int imported = models.importConflicts(view, importedConflicts, this, solver);
             if (imported > 0) budget.note("count_view_conflicts", "destination=" + view.name() + "; engine=" + engine + "; imported=" + imported);
+            if (spent(budget, start)) return TaskState.YIELDED;
             int linear = models.importCuts(view, importedCuts, this, solver);
             if (linear > 0) budget.note("count_view_cuts", "destination=" + view.name() + "; engine=" + engine + "; imported=" + linear);
             if (deliveredRoots < models.boundVersion() && solver.acceptsLiveBounds()) {
+                if (spent(budget, start)) return TaskState.YIELDED;
                 int bounds = transferRootBounds(budget, models, solver);
                 if (bounds > 0) budget.note("count_view_facts", "destination=" + view.name() + "; engine=" + engine + "; live_bounds=" + bounds);
             }
         }
+        return spent(budget, start) ? TaskState.YIELDED : TaskState.RUNNABLE;
+    }
+
+    private static boolean spent(PlanningBudget budget, long start) {
+        return budget.yieldRequested() && budget.threadTicks() != start;
     }
 
     void publish(CountModelViews models) {
@@ -147,6 +163,7 @@ class CountViewCursor {
                 solver.publishRoots(models, view, publishedRoots)) {
             publishedRoots = solver.rootVersion();
             if (deliveredRoots == priorRoots) deliveredRoots = models.boundVersion();
+            if (importedBounds != null) importedBounds.published(priorRoots, models.boundVersion());
         }
         if (cursor instanceof CountNetwork flow) flow.publishBounds(models, view);
         if (scope != null && cursor instanceof CountCursor.Learning source) {
@@ -243,6 +260,7 @@ class CountViewCursor {
         if (proposal != null) budget.release(proposal.bytes());
         proposal = null;
         liveBounds = null;
+        importedBounds = null;
         scope = null;
         covering = false;
     }
