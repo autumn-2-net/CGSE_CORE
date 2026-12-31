@@ -15,7 +15,10 @@ final class CountRecovery<K> implements AutoCloseable {
     private IntegerCountSearch<K> search;
     private final IntegerCountBranch<K> owner;
     private final Deque<Collection<GraphRecipe<K>>> candidates = new ArrayDeque<>();
+    private CountFuelCompilation<K> compiling;
     private CountRecoveryFuel<K> fuel;
+    private CountRecoveryFuel<K>.Pricing pricing;
+    private int attemptedFuel;
     private CountRecoveryFuel<K>.Allocation allocation;
     private boolean expanded;
     private CountChainSchedule<K> entry;
@@ -34,11 +37,37 @@ final class CountRecovery<K> implements AutoCloseable {
         catalog = new CountMacroCompilation<>(branch.model, budget);
     }
 
-    private void activate(List<GraphRecipe<K>> complete, Collection<GraphRecipe<K>> retained) {
-        if (retained.size() < complete.size()) candidates.addLast(retained);
-        candidates.addLast(complete);
-        fuel = CountRecoveryFuel.compile(owner.model, complete, budget);
-        begin(fuel == null ? candidates.removeFirst() : fuel.recipes());
+    private boolean activate() {
+        var complete = catalog.recipes();
+        if (catalog.view() == CountMacroCompilation.View.CONTRACTED) {
+            if (catalog.preferred().size() < complete.size()) candidates.addLast(catalog.preferred());
+            candidates.addLast(complete);
+        }
+        // A contracted program with no returned input has no fuel pair.
+        // The owning immutable view already established this during assembly.
+        if (catalog.mayReturnInputs() && CountRecoveryFuel.enabled(budget)) {
+            compiling = new CountFuelCompilation<>(owner.model, complete, budget);
+            return false;
+        }
+        return ordinaryView();
+    }
+
+    private boolean ordinaryView() {
+        if (candidates.isEmpty()) return true;
+        begin(candidates.removeFirst());
+        return false;
+    }
+
+    private boolean startFuel(boolean priced) {
+        // Entry construction can revisit the original opening after an
+        // unsuccessful lift. Issue each view at most once per opening.
+        int bit = 1 << ((entryActive ? 2 : 0) + (priced ? 1 : 0));
+        if ((attemptedFuel & bit) != 0) return false;
+        attemptedFuel |= bit;
+        pricedFuel = priced;
+        if (priced) pricing = fuel.pricing();
+        else begin(fuel.recipes());
+        return true;
     }
 
     private void begin(Collection<GraphRecipe<K>> recipes) {
@@ -50,7 +79,7 @@ final class CountRecovery<K> implements AutoCloseable {
         if (!child.step() || budget.yieldRequested()) return false;
         if (child.result() == null) return next();
         search = new IntegerCountSearch<>(child.result(), owner.target, owner.amount,
-                pricedFuel && fuel != null ? fuel.pricedStock() : entryActive ? entryStock : owner.stock,
+                pricing != null ? pricing.stock() : entryActive ? entryStock : owner.stock,
                 owner.seeds, owner.external, Set.of(), owner.preserve, owner.force, budget, owner.started, null, false);
         importing = fuel == null;
         return false;
@@ -77,17 +106,27 @@ final class CountRecovery<K> implements AutoCloseable {
         if (catalog.view() == CountMacroCompilation.View.BUILDING) {
             if (!catalog.step()) return false;
             switch (catalog.view()) {
-                case CONTRACTED -> activate(catalog.recipes(), catalog.preferred());
+                case CONTRACTED, UNCHANGED -> { return activate(); }
                 case EXTENDED -> begin(catalog.recipes());
-                case UNCHANGED -> {
-                    // A raw-fed return/burn pair needs no private intermediate.
-                    fuel = CountRecoveryFuel.compile(owner.model, catalog.recipes(), budget);
-                    if (fuel != null) begin(fuel.recipes());
-                }
                 case UNAVAILABLE -> { return true; }
                 case BUILDING -> throw new IllegalStateException("Incomplete view");
             }
             return child == null;
+        }
+        if (compiling != null) {
+            if (!compiling.step()) return false;
+            fuel = compiling.take();
+            compiling.close();
+            compiling = null;
+            if (fuel == null) return ordinaryView();
+            startFuel(false);
+            return false;
+        }
+        if (pricing != null && child == null) {
+            if (!pricing.step()) return false;
+            if (pricing.recipes() == null) return next();
+            begin(pricing.recipes());
+            return false;
         }
         if (search == null) return child == null || advanceCompiler();
         if (importing) {
@@ -201,23 +240,20 @@ final class CountRecovery<K> implements AutoCloseable {
         search = null;
         if (child != null) child.close();
         child = null;
+        if (pricing != null) pricing.close();
+        pricing = null;
     }
 
     private boolean next() {
         if (search != null && pricedFuel && fuel != null && !entryTried) return beginEntry();
         closeSearch();
         if (pricedFuel && fuel != null && !entryActive) expanded = activateEntry();
-        if (expanded) {
-            pricedFuel = false;
-            begin(fuel.recipes());
-            return false;
+        if (fuel != null) {
+            if (expanded && startFuel(false) || !pricedFuel && startFuel(true)) return false;
+            if (entryStock != null && (entryActive || activateEntry()) && startFuel(true)) return false;
+            fuel.close();
+            fuel = null;
         }
-        if (fuel != null && !pricedFuel) {
-            pricedFuel = true;
-            begin(fuel.pricedRecipes());
-            return false;
-        }
-        fuel = null;
         if (entry != null) { entry.close(); entry = null; entryStock = null; entryActive = false; }
         if (!candidates.isEmpty()) begin(candidates.removeFirst());
         else return !catalog.openInterfaces();
@@ -236,6 +272,8 @@ final class CountRecovery<K> implements AutoCloseable {
         if (allocation != null) { allocation.close(); allocation = null; }
         if (entry != null) { entry.close(); entry = null; }
         closeSearch();
+        if (compiling != null) { compiling.close(); compiling = null; }
+        if (fuel != null) fuel.close();
         fuel = null;
         entryStock = null;
         catalog.close();

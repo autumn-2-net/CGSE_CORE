@@ -17,6 +17,14 @@ public final class CountRecoveryAllocationTest {
         System.out.println("Recovery allocation: joint source/burn repair, exact prefix verification, permutations and stock changes passed");
     }
 
+    static CountRecoveryFuel<String> compile(RecipeCountModel<String> model, List<GraphRecipe<String>> programs,
+                                             PlanningBudget budget) {
+        try (var build = new CountFuelCompilation<>(model, programs, budget)) {
+            CountFrontierChecks.finish(budget, 1, build::step);
+            return build.take();
+        }
+    }
+
     /** The two cheap returns have the same material delta. Only one can start. */
     private static void isolatedSeeds(int... order) {
         var recipes = new ArrayList<GraphRecipe<String>>();
@@ -33,8 +41,8 @@ public final class CountRecoveryAllocationTest {
         var goals = Map.of("g", BigInteger.ONE, "c1", BigInteger.ONE, "c2", BigInteger.ONE);
         var budget = CountChainScheduleTest.budget(() -> false);
         var retained = new AtomicLong();
-        try (var model = RecipeCountModel.forShell(recipes, goals, stock, Set.of(), budget)) {
-            var fuel = CountRecoveryFuel.compile(model, recipes, budget);
+        try (var model = RecipeCountModel.forShell(recipes, goals, stock, Set.of(), budget);
+             var fuel = compile(model, recipes, budget)) {
             var free = new LinkedHashMap<String, GraphRecipe<String>>();
             fuel.recipes().forEach(row -> free.put(row.id(), row));
             var expensive = free.values().stream().filter(row -> row.inputs().containsKey("c2")).findFirst().orElseThrow();
@@ -65,8 +73,9 @@ public final class CountRecoveryAllocationTest {
         } finally { budget.release(retained.get()); }
         for (String supplied : List.of("fuel", "c" + order[0])) {
             var pair = recipes.subList(0, 2);
-            try (var model = RecipeCountModel.forShell(pair, goals, stock, Set.of(supplied), budget)) {
-                CountChainScheduleTest.check(CountRecoveryFuel.compile(model, pair, budget) == null,
+            try (var model = RecipeCountModel.forShell(pair, goals, stock, Set.of(supplied), budget);
+                 var fuel = compile(model, pair, budget)) {
+                CountChainScheduleTest.check(fuel == null,
                         "External supply treated as a private account");
             }
         }
@@ -89,8 +98,8 @@ public final class CountRecoveryAllocationTest {
         recipes.add(CountChainScheduleTest.recipe("deliver", consume, Map.of("G", 1L)));
         var budget = CountChainScheduleTest.budget(() -> false);
         var retained = new AtomicLong();
-        try (var model = RecipeCountModel.forShell(recipes, Map.of("G", BigInteger.ONE), stock, Set.of(), budget)) {
-            var allocation = CountRecoveryFuel.compile(model, recipes, budget);
+        try (var model = RecipeCountModel.forShell(recipes, Map.of("G", BigInteger.ONE), stock, Set.of(), budget);
+             var allocation = compile(model, recipes, budget)) {
             CountChainScheduleTest.check(allocation != null, "missing disjoint fuel accounts");
             var free = new LinkedHashMap<String, GraphRecipe<String>>();
             allocation.recipes().forEach(r -> free.put(r.id(), r));
@@ -130,8 +139,8 @@ public final class CountRecoveryAllocationTest {
         var stock = Map.of("C", 2L, "U", 10L, "V", 10L, "F0", fuel, "F1", fuel);
         var budget = CountChainScheduleTest.budget(() -> false);
         var retained = new AtomicLong();
-        try (var model = RecipeCountModel.forShell(recipes, Map.of("G", BigInteger.ONE), stock, Set.of(), budget)) {
-            var allocation = CountRecoveryFuel.compile(model, recipes, budget);
+        try (var model = RecipeCountModel.forShell(recipes, Map.of("G", BigInteger.ONE), stock, Set.of(), budget);
+             var allocation = compile(model, recipes, budget)) {
             CountChainScheduleTest.check(allocation != null, "isolated account view missed");
             Map<String, GraphRecipe<String>> free = new LinkedHashMap<>();
             allocation.recipes().forEach(r -> free.put(r.id(), r));

@@ -18,6 +18,8 @@ public final class CountRecoveryFuelTransferTest {
     private static final String COUNTS = "count_burn_counts", ROUNDING = "count_burn_rounding";
 
     public static void main(String[] args) {
+        widePricing();
+        hotActivation();
         for (boolean reverse : List.of(false, true)) {
             for (boolean joint : List.of(false, true)) {
                 run(reverse, joint, 11, Set.of(), Outcome.NO_SEED);
@@ -37,6 +39,106 @@ public final class CountRecoveryFuelTransferTest {
         System.out.println("Fixed and joint fuel allocation, retirement, disabled services and interrupted lifts passed");
     }
 
+    private static void hotActivation() {
+        var rows = new ArrayList<GraphRecipe<String>>();
+        rows.add(recipe("start", Map.of("raw", 1L), Map.of("joint", 1L)));
+        for (int i = 0; i < 128; i++) rows.add(recipe("exit" + i, Map.of("joint", 1L),
+                Map.of("g", 1L, "waste" + i, 1L)));
+        var compiler = new GraphCompiler<>(rows);
+        var b = CountChainScheduleTest.budget(() -> false);
+        var stock = Map.of("raw", 1L);
+        try (var model = RecipeCountModel.create(compiler, "g", 1, stock, Map.of(), Set.of(), Set.of(), false, b);
+             var execution = CountExecution.deferred(model, b);
+             var branch = new IntegerCountBranch<>(model, execution, "g", 1, stock, Map.of(), Set.of(),
+                     false, false, b, 0, List.of())) {
+            for (int i = 0; i < 2; i++) try (var warm = new CountMacroCompilation<>(model, b)) {
+                while (!warm.step()) {}
+                check(warm.view() == CountMacroCompilation.View.CONTRACTED && !warm.mayReturnInputs(),
+                        "No-return eligibility missing");
+            }
+            try (var recovery = new CountRecovery<>(branch)) {
+                long order = b.threadTicks(), start = b.serviceTicks();
+                boolean hit = CountFrontierChecks.visit(b, 1, () -> {
+                    check(!recovery.step(), "No derived candidate");
+                    return compiler.recoveryTemplates.cacheMetrics().entry().hits() == 1;
+                });
+                check(hit && b.threadTicks() == order && b.serviceTicks() > start,
+                        "A no-return template was searched for fuel pairs again");
+            }
+        }
+        check(b.reservedBytes() == 0, "Hot recovery leaked");
+    }
+
+    private static void widePricing() {
+        var sources = new LinkedHashMap<String, Long>();
+        var stock = new LinkedHashMap<String, BigInteger>();
+        for (int i = 0; i < 512; i++) {
+            sources.put("raw" + i, 1L);
+            stock.put("raw" + i, BigInteger.ONE);
+        }
+        stock.put("Aa", BigInteger.ONE.shiftLeft(70));
+        stock.put("fuel", BigInteger.ONE.shiftLeft(80));
+        var initial = PlanningInventory.exactSnapshot(stock);
+        var returns = new LinkedHashMap<>(sources);
+        returns.put("Aa", 1L); returns.put("fuel", 2L);
+        var collision = new LinkedHashMap<>(sources);
+        collision.put("BB", 1L);
+        var burns = new LinkedHashMap<String, Long>();
+        burns.put("Aa", 1L); burns.putAll(sources);
+        var outputs = Map.of("g", 1L);
+        var rows = List.of(recipe("return", returns, Map.of("g", 1L, "Aa", 1L)),
+                recipe("@recovery_fuel/0", collision, outputs), recipe("burn", burns, outputs));
+        check(collision.hashCode() == burns.hashCode() && !collision.equals(burns), "Expected colliding rows");
+        var b = CountChainScheduleTest.budget(() -> false);
+        try (var model = RecipeCountModel.forShell(rows, Map.of("g", BigInteger.ONE), initial, Set.of(), b)) {
+            long before = b.reservedBytes();
+            try (var suspended = new CountFuelCompilation<>(model, rows, b)) {
+                check(!CountFrontierChecks.visit(b, 1, suspended::step), "Synchronous wide input discovery");
+            }
+            check(before == b.reservedBytes(), "Interrupted fuel compilation leaked");
+            long pressure = b.availableBytes();
+            b.reserve(pressure);
+            try (var denied = CountRecoveryAllocationTest.compile(model, rows, b)) {
+                check(denied == null, "Unfunded fuel compilation");
+            } finally { b.release(pressure); }
+            try (var build = new CountFuelCompilation<>(model, rows, b)) {
+                sliced(b, build::step, PlanningBudget.WORK_SCALE);
+                try (var fuel = build.take()) {
+                    check(fuel != null && fuel.recipes().size() == 2 && fuel.recipes().get(0) == rows.get(1) &&
+                            fuel.recipes().get(1).id().equals("@recovery_fuel/0/") &&
+                            fuel.recipes().get(1).slots().equals(rows.get(2).slots()), "Digest treated as equality");
+                    long held = b.reservedBytes();
+                    try (var price = fuel.pricing()) {
+                        check(!CountFrontierChecks.visit(b, 1, price::step) && price.recipes() == null && price.stock() == null,
+                                "Unfinished pricing was published");
+                    }
+                    check(b.reservedBytes() == held, "Abandoned pricing leaked");
+                    try (var price = fuel.pricing()) {
+                        sliced(b, price::step, 2L * PlanningBudget.WORK_SCALE);
+                        check(price.recipes().get(1).slots().equals(rows.get(0).slots()) &&
+                                PlanningInventory.exactAmount(price.stock(), "fuel").equals(
+                                        stock.get("fuel").add(stock.get("Aa").shiftLeft(1))) &&
+                                PlanningInventory.exactAmount(initial, "fuel").equals(stock.get("fuel")),
+                                "Pricing changed a slot or truncated exact stock");
+                    }
+                }
+            }
+            check(before == b.reservedBytes(), "Fuel snapshot leaked");
+        }
+        check(b.reservedBytes() == 0, "Wide pricing model leaked");
+    }
+
+    private static void sliced(PlanningBudget b, java.util.function.BooleanSupplier step, long max) {
+        int turns = 0;
+        boolean complete;
+        do {
+            long start = b.serviceTicks();
+            complete = CountFrontierChecks.visit(b, 1, step);
+            check(b.serviceTicks() - start <= max && ++turns < 20_000, "Wide port pass restarted or overran");
+        } while (!complete);
+        check(turns > 100, "Wide port pass did not yield");
+    }
+
     private static void run(boolean reverse, boolean joint, long fuel, Set<String> disabled, Outcome expected) {
         var recipes = new ArrayList<>(List.of(
                 recipe("r0", Map.of("C", 3L, "U", 1L, "F", 5L), Map.of("C", 3L, "X", 1L)),
@@ -49,8 +151,8 @@ public final class CountRecoveryFuelTransferTest {
         var budget = new PlanningBudget(0, 200_000, 1L << 20, () -> false, System::nanoTime).disableAlgorithms(disabled);
         budget.enableAlgorithmMetrics();
         var retained = new AtomicLong();
-        try (var model = RecipeCountModel.forShell(recipes, Map.of("G", BigInteger.ONE), stock, Set.of(), budget)) {
-            var allocation = CountRecoveryFuel.compile(model, recipes, budget);
+        try (var model = RecipeCountModel.forShell(recipes, Map.of("G", BigInteger.ONE), stock, Set.of(), budget);
+             var allocation = CountRecoveryAllocationTest.compile(model, recipes, budget)) {
             var free = new LinkedHashMap<String, GraphRecipe<String>>();
             var steps = new ArrayList<PlanStep>();
             allocation.recipes().forEach(r -> free.put(r.id(), r));

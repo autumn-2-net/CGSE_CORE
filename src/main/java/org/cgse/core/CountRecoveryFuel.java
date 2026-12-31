@@ -8,143 +8,197 @@ import java.util.*;
 import java.util.function.LongConsumer;
 
 /** Optional recovery/burn allocation over verified, raw-fed programs. Witness only. */
-final class CountRecoveryFuel<K> {
+final class CountRecoveryFuel<K> implements AutoCloseable {
     private static final String GREEDY = "count_burn_greedy", FIXED = "count_burn_fixed";
     private static final String COUNTS = "count_burn_counts", ROUNDING = "count_burn_rounding";
 
-    private record Route<K>(String id, GraphRecipe<K> returned, GraphRecipe<K> burned,
-                            K catalyst, long catalystUnits, K fuel, long fuelUnits) {}
+    record Route<K>(String id, GraphRecipe<K> returned, GraphRecipe<K> burned,
+                    K catalyst, long catalystUnits, K fuel, long fuelUnits) {}
 
     private final RecipeCountModel<K> original;
     private final PlanningBudget budget;
     private Map<K, Long> stock;
-    private final List<Route<K>> routes = new ArrayList<>();
-    private final Map<String, GraphRecipe<K>> recipes = new LinkedHashMap<>();
+    private final List<Route<K>> routes;
+    private final List<GraphRecipe<K>> recipes;
+    private long retained;
 
-    private CountRecoveryFuel(RecipeCountModel<K> original, PlanningBudget budget) {
+    CountRecoveryFuel(RecipeCountModel<K> original, PlanningBudget budget, List<Route<K>> routes,
+                      List<GraphRecipe<K>> recipes, long retained) {
         this.original = original;
         this.budget = budget;
-        stock = original.stock;
+        this.stock = original.stock;
+        this.routes = routes;
+        this.recipes = recipes;
+        this.retained = retained;
     }
 
-    static <K> CountRecoveryFuel<K> compile(RecipeCountModel<K> model, Collection<GraphRecipe<K>> programs, PlanningBudget budget) {
-        var view = new CountRecoveryFuel<>(model, budget);
-        return view.prepare(programs) ? view : null;
+    static boolean enabled(PlanningBudget budget) {
+        return budget.algorithmEnabled(GREEDY) || budget.algorithmEnabled(FIXED) ||
+                budget.algorithmEnabled(COUNTS) || budget.algorithmEnabled(ROUNDING);
     }
 
-    private boolean prepare(Collection<GraphRecipe<K>> programs) {
-        Set<K> produced = new HashSet<>();
-        Map<Map<K, Long>, List<GraphRecipe<K>>> byInputs = new HashMap<>();
-        for (var recipe : programs) {
-            budget.check();
-            recipes.put(recipe.id(), recipe);
-            produced.addAll(recipe.outputs().keySet());
-            if (ordinary(recipe)) byInputs.computeIfAbsent(recipe.inputs(), unused -> new ArrayList<>()).add(recipe);
+    /** A projected row retains the exact slot order and binding of the chosen side. */
+    static final class Program<K> {
+        private final String id;
+        private final GraphRecipe.Assembly<K> row;
+        private final Iterator<GraphRecipe.Slot<K>> inputs;
+        private final Iterator<Map.Entry<K, Long>> outputs;
+
+        Program(Route<K> route, boolean priced) {
+            id = route.id;
+            var slots = (priced ? route.returned : route.burned).slots();
+            row = new GraphRecipe.Assembly<>(slots.size());
+            inputs = slots.iterator();
+            outputs = route.returned.outputs().entrySet().iterator();
         }
-        Set<String> taken = new HashSet<>();
-        Set<K> catalysts = new HashSet<>(), fuels = new HashSet<>();
-        for (var returned : programs) {
-            budget.check();
-            if (!ordinary(returned) || taken.contains(returned.id()) ||
-                    Collections.disjoint(returned.inputs().keySet(), returned.outputs().keySet())) continue;
-            for (K cost : returned.inputs().keySet()) {
-                budget.check();
-                if (produced.contains(cost) || original.external.contains(cost)) continue;
-                Map<K, Long> inputs = new LinkedHashMap<>(returned.inputs());
-                long costUnits = inputs.remove(cost);
-                for (var burned : byInputs.getOrDefault(inputs, List.of())) {
-                    budget.check();
-                    if (taken.contains(burned.id())) continue;
-                    Map<K, Long> difference = new LinkedHashMap<>(returned.outputs());
-                    if (burned.outputs().entrySet().stream().anyMatch(e -> !e.getValue().equals(difference.remove(e.getKey()))) || difference.size() != 1) continue;
-                    K cat = difference.keySet().iterator().next();
-                    long catUnits = difference.get(cat);
-                    if (cat.equals(cost) || inputs.getOrDefault(cat, 0L) != catUnits || original.external.contains(cat) ||
-                            inputs.keySet().stream().anyMatch(key -> !key.equals(cat) && produced.contains(key)))
-                        continue;
-                    String id = "@recovery_fuel/" + routes.size();
-                    while (recipes.containsKey(id)) id += "/";
-                    recipes.put(id, new GraphRecipe<>(id, id, burned.slots(), returned.outputs()));
-                    taken.add(returned.id());
-                    taken.add(burned.id());
-                    recipes.remove(returned.id());
-                    recipes.remove(burned.id());
-                    catalysts.add(cat);
-                    fuels.add(cost);
-                    routes.add(new Route<>(id, returned, burned, cat, catUnits, cost, costUnits));
-                    break;
+
+        static long bytes(Route<?> route, boolean priced) {
+            var input = priced ? route.returned : route.burned;
+            return 384L + 8L * input.slots().size() + 96L * (input.inputs().size() + (long) route.returned.outputs().size());
+        }
+
+        GraphRecipe<K> advance(PlanningBudget budget) {
+            do {
+                budget.operation(PlanningBudget.Operation.SCAN, 0);
+                if (inputs.hasNext()) row.input(inputs.next());
+                else {
+                    var term = outputs.next();
+                    row.output(term.getKey(), term.getValue());
+                    if (!outputs.hasNext()) return row.finish(id, id);
                 }
-                if (taken.contains(returned.id())) break;
-            }
+            } while (budget.continueTurn());
+            return null;
         }
-        if (routes.isEmpty() || !Collections.disjoint(catalysts, fuels)) return false;
-        // Account resources are isolated from all remaining programs. No future
-        // catalyst/fuel production is used to fund the recovered schedule.
-        Set<K> accounts = new HashSet<>(catalysts);
-        accounts.addAll(fuels);
-        for (var route : routes) {
-            budget.check();
-            if (sharesAccount(route.burned, accounts, route.catalyst)) return false;
-        }
-        for (var recipe : programs) if (!taken.contains(recipe.id())) {
-            budget.check();
-            if (sharesAccount(recipe, accounts, null)) return false;
-        }
-        budget.note("count_recovery_fuel", "routes=" + routes.size() + "; accounts=" + accounts.size() +
-                "; recipes=" + programs.size() + "->" + recipes.size());
-        return true;
     }
 
-    private boolean sharesAccount(GraphRecipe<K> recipe, Set<K> accounts, K allowed) {
-        for (var ports : List.of(recipe.inputs(), recipe.outputs())) for (var key : ports.keySet()) {
-            budget.check();
-            if (!key.equals(allowed) && accounts.contains(key)) return true;
-        }
-        return false;
-    }
-
-    private static boolean ordinary(GraphRecipe<?> recipe) {
-        return recipe.configurationInputs().isEmpty() && recipe.reusableInputs().isEmpty();
-    }
-
-    Collection<GraphRecipe<K>> recipes() {
-        return recipes.values();
-    }
+    List<GraphRecipe<K>> recipes() { return recipes; }
 
     // Owned and reserved by the retained entry program; never cached across requests.
     void initialStock(Map<K, Long> stock) { this.stock = stock; }
 
-    Collection<GraphRecipe<K>> pricedRecipes() {
-        Map<String, GraphRecipe<K>> priced = new LinkedHashMap<>(recipes);
-        for (var route : routes) {
-            budget.check();
-            priced.put(route.id, new GraphRecipe<>(route.id, route.id, route.returned.slots(), route.returned.outputs()));
-        }
-        budget.note("count_recovery_fuel", "priced_candidate; bounded_burn_credit; original_accounts_verified_on_lift");
-        return priced.values();
+    @Override public void close() {
+        budget.release(retained);
+        retained = 0;
     }
 
-    /** Optimistic fuel credit preserves the small source model while guiding it away from expensive choices. */
-    Map<K, Long> pricedStock() {
-        Map<K, Map<K, Route<K>>> rates = new LinkedHashMap<>();
-        for (var route : routes) {
-            budget.check();
-            rates.computeIfAbsent(route.fuel, unused -> new LinkedHashMap<>()).merge(route.catalyst, route, (a, b) -> BigInteger.valueOf(a.fuelUnits).multiply(BigInteger.valueOf(b.catalystUnits)).compareTo(
-                    BigInteger.valueOf(b.fuelUnits).multiply(BigInteger.valueOf(a.catalystUnits))) >= 0 ? a : b);
-        }
-        Map<K, BigInteger> stock = new LinkedHashMap<>(PlanningInventory.exactAmounts(this.stock));
-        rates.forEach((fuel, sources) -> {
-            BigInteger credit = BigInteger.ZERO;
-            for (var route : sources.values()) {
-                budget.check();
-                credit = credit.add(available(route.catalyst).max(BigInteger.ZERO).multiply(BigInteger.valueOf(route.fuelUnits))
-                        .divide(BigInteger.valueOf(route.catalystUnits)));
+    Pricing pricing() { return new Pricing(); }
+
+    /** Optimistic credits guide a separate positive-only attempt. Its columns and
+     * exact stock are owned until that child ends, including across suspension. */
+    final class Pricing implements AutoCloseable {
+        private final Map<K, Long> opening = stock;
+        private final List<GraphRecipe<K>> rows = new ArrayList<>();
+        private final Map<K, Map<K, Route<K>>> rates = new LinkedHashMap<>();
+        private final Map<K, BigInteger> credits = new LinkedHashMap<>();
+        private final PlanningInventory.ExactBuilder<K> priced = new PlanningInventory.ExactBuilder<>();
+        private Iterator<Map.Entry<K, Map<K, Route<K>>>> groups;
+        private Iterator<Route<K>> sources;
+        private Iterator<Map.Entry<K, Long>> inventory;
+        private Iterator<Map.Entry<K, BigInteger>> extra;
+        private Program<K> program;
+        private K fuel;
+        private BigInteger credit;
+        private int index;
+        private long bytes;
+        private List<GraphRecipe<K>> result;
+        private Map<K, Long> amounts;
+        private boolean done;
+
+        boolean step() {
+            if (done) return true;
+            try {
+                if (bytes == 0 && !reserve(1024L + 16L * recipes.size() + 512L * routes.size() + 176L * opening.size()))
+                    return done = true;
+                int fixed = recipes.size() - routes.size();
+                do {
+                    if (index < fixed) {
+                        budget.operation(PlanningBudget.Operation.SCAN, 0);
+                        rows.add(recipes.get(index++));
+                    } else if (index < recipes.size()) {
+                        if (program == null) {
+                            var route = routes.get(index - fixed);
+                            if (!reserve(Program.bytes(route, true))) return done = true;
+                            budget.check();
+                            rates.computeIfAbsent(route.fuel, unused -> new LinkedHashMap<>())
+                                    .merge(route.catalyst, route, (a, b) -> compareRates(a, b) >= 0 ? a : b);
+                            program = new Program<>(route, true);
+                        } else {
+                            var value = program.advance(budget);
+                            if (value == null) return false;
+                            rows.add(value);
+                            program = null;
+                            index++;
+                        }
+                    } else if (groups == null) {
+                        groups = rates.entrySet().iterator();
+                        inventory = opening.entrySet().iterator();
+                    } else if (sources != null || groups.hasNext()) {
+                        if (sources == null) {
+                            var group = groups.next();
+                            fuel = group.getKey();
+                            sources = group.getValue().values().iterator();
+                            credit = BigInteger.ZERO;
+                        }
+                        budget.check();
+                        var route = sources.next();
+                        credit = credit.add(available(opening, route.catalyst).max(BigInteger.ZERO)
+                                .multiply(BigInteger.valueOf(route.fuelUnits)).divide(BigInteger.valueOf(route.catalystUnits)));
+                        if (!sources.hasNext()) {
+                            credits.put(fuel, credit);
+                            sources = null;
+                        }
+                    } else if (inventory.hasNext()) {
+                        budget.operation(PlanningBudget.Operation.SCAN, 0);
+                        var entry = inventory.next();
+                        CheckedAmounts.nonNegative(entry.getValue());
+                        K key = entry.getKey();
+                        var amount = PlanningInventory.exactAmount(opening, key);
+                        var bonus = credits.remove(key);
+                        priced.add(key, bonus == null ? amount : amount.add(bonus));
+                    } else if (extra == null) {
+                        extra = credits.entrySet().iterator();
+                    } else if (extra.hasNext()) {
+                        budget.operation(PlanningBudget.Operation.SCAN, 0);
+                        var term = extra.next();
+                        priced.add(term.getKey(), term.getValue());
+                    } else {
+                        budget.checkpoint();
+                        amounts = priced.freeze();
+                        result = FrozenRecipes.owned(rows);
+                        budget.note("count_recovery_fuel", "priced_candidate; bounded_burn_credit; original_accounts_verified_on_lift");
+                        return done = true;
+                    }
+                } while (budget.continueTurn());
+                return false;
+            } catch (RuntimeException | Error failure) {
+                close();
+                throw failure;
             }
-            // The stock API is long. A capped candidate is still witness-only,
-            // and cannot disprove the full model or the unpriced candidate.
-            stock.put(fuel, stock.getOrDefault(fuel, BigInteger.ZERO).add(credit));
-        });
-        return PlanningInventory.exactSnapshot(stock);
+        }
+
+        List<GraphRecipe<K>> recipes() { return result; }
+        Map<K, Long> stock() { return amounts; }
+
+        private boolean reserve(long amount) {
+            if (!budget.tryReserveSpare(amount)) return false;
+            bytes += amount;
+            return true;
+        }
+
+        @Override public void close() {
+            budget.release(bytes);
+            bytes = 0;
+            done = true;
+        }
+    }
+
+    private static int compareRates(Route<?> a, Route<?> b) {
+        return BigInteger.valueOf(a.fuelUnits).multiply(BigInteger.valueOf(b.catalystUnits))
+                .compareTo(BigInteger.valueOf(b.fuelUnits).multiply(BigInteger.valueOf(a.catalystUnits)));
+    }
+
+    private BigInteger available(Map<K, Long> opening, K key) {
+        return PlanningInventory.exactAmount(opening, key).subtract(original.goal(key));
     }
 
     Allocation fixed(GraphPlan<K> plan, LongConsumer retain) {
@@ -156,7 +210,7 @@ final class CountRecoveryFuel<K> {
     }
 
     private BigInteger available(K key) {
-        return PlanningInventory.exactAmount(stock, key).subtract(original.goal(key));
+        return available(stock, key);
     }
 
     private boolean seeded(Route<K> route) {
@@ -436,7 +490,7 @@ final class CountRecoveryFuel<K> {
         private void prepareRepair() {
             int n = routes.size();
             if (n > (Integer.MAX_VALUE - 8) / 2) return;
-            long bytes = 4096L + 2048L * n + 128L * original.keys.size() + 512L * recipes.values().stream()
+            long bytes = 4096L + 2048L * n + 128L * original.keys.size() + 512L * recipes.stream()
                     .mapToLong(r -> (long) r.inputs().size() + r.outputs().size()).sum();
             if (!reserveModel(bytes)) return;
             Set<String> variable = new HashSet<>();
@@ -450,7 +504,7 @@ final class CountRecoveryFuel<K> {
             lower = new BigInteger[2 * n];
             upper = new BigInteger[2 * n];
             Arrays.fill(lower, BigInteger.ZERO);
-            for (var recipe : recipes.values()) if (!variable.contains(recipe.id())) {
+            for (var recipe : recipes) if (!variable.contains(recipe.id())) {
                 var times = counts.getOrDefault(recipe.id(), BigInteger.ZERO);
                 var summary = SequenceSummary.recipe(recipe);
                 for (var term : summary.delta().entrySet()) {
@@ -525,8 +579,7 @@ final class CountRecoveryFuel<K> {
         var ordered = new ArrayList<>(routes);
         ordered.sort((a, b) -> {
             budget.check();
-            return BigInteger.valueOf(b.fuelUnits).multiply(BigInteger.valueOf(a.catalystUnits))
-                    .compareTo(BigInteger.valueOf(a.fuelUnits).multiply(BigInteger.valueOf(b.catalystUnits)));
+            return compareRates(b, a);
         });
         var remaining = new HashMap<>(available);
         var gaps = new HashMap<>(need);

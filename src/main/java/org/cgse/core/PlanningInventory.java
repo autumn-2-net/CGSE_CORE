@@ -35,16 +35,32 @@ public final class PlanningInventory {
     @SuppressWarnings("unchecked")
     public static <K> Map<K, Long> exactSnapshot(Map<K, ? extends Number> source) {
         if (source instanceof FrozenAmounts<?> frozen) return (Map<K, Long>) frozen;
-        Map<K, Long> values = new LinkedHashMap<>();
-        Map<K, BigInteger> wide = new LinkedHashMap<>();
-        source.forEach((key, number) -> {
+        var result = new ExactBuilder<K>();
+        source.forEach(result::add);
+        return result.freeze();
+    }
+
+    /** Build an ordered exact snapshot from distinct keys, including across worker turns. */
+    static final class ExactBuilder<K> {
+        private Map<K, Long> values = new LinkedHashMap<>();
+        private Map<K, BigInteger> wide = new LinkedHashMap<>();
+
+        void add(K key, Number number) {
+            if (values == null) throw new IllegalStateException("Closed inventory");
             Objects.requireNonNull(key);
             BigInteger count = ExactAmounts.of(number);
             if (count.signum() == 0) return;
             values.put(key, ExactAmounts.capped(count));
             if (count.compareTo(ExactAmounts.LONG_MAX) > 0) wide.put(key, count);
-        });
-        return new FrozenAmounts<>(Collections.unmodifiableMap(values), Collections.unmodifiableMap(wide));
+        }
+
+        Map<K, Long> freeze() {
+            if (values == null) throw new IllegalStateException("Closed inventory");
+            var result = new FrozenAmounts<>(Collections.unmodifiableMap(values), Collections.unmodifiableMap(wide));
+            values = null;
+            wide = null;
+            return result;
+        }
     }
 
     public static BigInteger exactAmount(Map<?, Long> stock, Object key) {
