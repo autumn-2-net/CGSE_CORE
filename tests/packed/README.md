@@ -172,6 +172,13 @@ python tests/benchmarks/packed_orders.py --cp $classes --work 100000 --workers 2
   The totals include refused debits, as does the compact summary. Each
   ledger also reports exact admitted and refused ticks. A rejected batch
   can put the attempted count above the limit without granting more work.
+  `cache_access_work` measures probes and transfers of existing data.
+  `cache_preparation_work` counts admitted optional writes. Neither debits
+  the compiler or search ledger. `cache_management_work` rounds their sum
+  once and can be one unit smaller than the sum of the rounded columns.
+  The service clock already includes these operations. Every order in this
+  driver constructs a fresh catalog, so these values measure intra-order
+  reuse. See `VerifiedRequestReuseTest` for cross-order transfers.
 * `services.tsv` gives per-instance exclusive work, queue service, waiting
   and CPU time, memory observations, event counts, first verification and
   the same admitted and refused split for each service.

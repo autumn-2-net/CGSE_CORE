@@ -33,7 +33,8 @@ public final class PackedOrders {
             row(orders, "ordinal", "id", "search_ticks", "compile_ticks", "other_search_ticks",
                     "other_compile_ticks", "ticks_per_work", "selections", "selection_ns", "peak_workers",
                     "peak_bytes", "elapsed_ns", "admitted_search_ticks", "admitted_compile_ticks",
-                    "refused_search_ticks", "refused_compile_ticks", "channel");
+                    "refused_search_ticks", "refused_compile_ticks", "channel",
+                    "cache_access_work", "cache_preparation_work", "cache_management_work");
             row(services, "ordinal", "id", "algorithm", "instance", "search_ticks", "compile_ticks",
                     "aux_ticks", "relay_ticks", "service_ticks", "cpu_ns", "active_ns", "queued_ns",
                     "waiting_ns", "dispatches", "peak_visit_bytes", "peak_request_bytes", "first_verified_search",
@@ -47,11 +48,13 @@ public final class PackedOrders {
 
         void write(int ordinal, String name, PlanningBudget budget, long elapsed, long channel) throws IOException {
             var trace = budget.algorithmMetrics();
+            var cache = budget.cacheWork();
             row(orders, ordinal, name, trace.searchTicks(), trace.compilationTicks(),
                     trace.unassignedSearchTicks(), trace.unassignedCompilationTicks(), AlgorithmMetrics.TICKS_PER_WORK,
                     trace.selections(), trace.selectionNanos(), budget.metrics().peakActiveWorkers(),
                     budget.peakBytes(), elapsed, trace.admittedSearchTicks(), trace.admittedCompilationTicks(),
-                    trace.refusedSearchTicks(), trace.refusedCompilationTicks(), channel);
+                    trace.refusedSearchTicks(), trace.refusedCompilationTicks(), channel,
+                    cache.accessWork(), cache.preparationWork(), cache.managementWork());
             for (var instance : trace.instances()) {
                 var use = instance.usage();
                 var events = use.events();

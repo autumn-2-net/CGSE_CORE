@@ -60,9 +60,24 @@ retained frontier's progress. A check made for a child by its caller can
 be included in the child's meter without a second debit to the request.
 See request-work-clocks.txt for the wide-model counterexample.
 
-Cache preparation is optional and has its own finite account. A disabled
-or exhausted writer skips storage. Deduction and physical checking for the
-current order still consume their own accounts. Refill annotation has a
+Read PlanningBudget.cacheWork() for cache accesses, admitted preparation
+and their combined cost rounded once. RequestPlanningWork.cacheCosts()
+keeps independent accounts for FULL and any later ACYCLIC attempt. Cache
+lookup, exact key matching, ownership transfer and eviction of prior
+data contribute to scheduling service and cannot spend compilation or
+search work. Setting preparation work to zero declines optional writes,
+including partial snapshots. A reader can still use a complete entry.
+Lookup cursors yield and honor cancellation and the memory limit.
+
+A hit on an immutable, verified order handle can transfer the same word
+at zero additional compilation and search work. An arbitrary GraphPlan
+is only a proposal. A newly generated constraint, changed-scope replay,
+physical validation, fresh schedule or repricing uses order work, even
+when its inputs were cached. A stale binding must fail its key comparison
+before revalidation. Failed writes cannot withdraw an accepted result.
+See CompilerCacheServiceTest and VerifiedRequestReuseTest.
+
+Refill annotation has a
 bounded visitor for the chosen bill and cumulative statistics for the
 request. Optional proof recording also has a finite allowance. These
 activities affect fairness through the service clock while the solver's
