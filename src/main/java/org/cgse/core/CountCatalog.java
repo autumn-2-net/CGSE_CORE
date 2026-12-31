@@ -18,7 +18,7 @@ final class CountCatalog<K> {
     final List<GraphRecipe<K>> recipes;
     final List<K> keys;
     final Map<K, Integer> ids;
-    final List<Map<Integer, BigInteger>> terms;
+    private final List<Map<Integer, BigInteger>> terms;
     record Source<K>(K material, Source<K> next) {}
     final Map<Integer, Source<K>> external;
     private final int suppliedCount;
@@ -75,15 +75,16 @@ final class CountCatalog<K> {
                     int hash = key.hashCode();
                     external.put(hash, new Source<>(key, external.get(hash)));
                 } else if (rows.size() < model.keys.size()) {
-                    if (!budget.tryCacheScan(3)) return done = true;
-                    rows.add(Map.of());
-                } else if (row < model.rowKeys.size()) {
-                    if (!budget.tryCacheScan(1)) return done = true;
-                    // Only borrow immutable terms. Never retain the order's
-                    // RHS, production obligation or mutable constraint list.
-                    var terms = model.constraints.get(row).terms();
-                    rows.set(model.ids.get(model.rowKeys.get(row)), terms);
-                    row++;
+                    // Material rows keep the exact key objects and relative
+                    // order of the closure. A supplied key omits its balance.
+                    // Merge the two sequences without a second id lookup.
+                    boolean present = row < model.rowKeys.size() &&
+                            model.rowKeys.get(row) == model.keys.get(rows.size());
+                    if (!budget.tryCacheScan(present ? 4 : 3)) return done = true;
+                    rows.add(present ? model.constraints.get(row++).terms() : null);
+                } else if (row != model.rowKeys.size()) {
+                    // A reordered or foreign row cannot be a cache donor.
+                    return done = true;
                 } else if (column < model.recipes.size()) {
                     if (!budget.tryCacheScan(2)) return done = true;
                     positions.put(model.recipes.get(column), column);
@@ -123,12 +124,9 @@ final class CountCatalog<K> {
         return incidences + recipes.size() + keys.size() + suppliedCount;
     }
 
-    boolean supplied(K key) {
-        if (external.isEmpty()) return false;
-        for (var item = external.get(key.hashCode()); item != null; item = item.next())
-            if (Objects.equals(item.material(), key)) return true;
-        return false;
-    }
+    /** Null denotes a supplied key. An empty coefficient map still has a
+     * real balance and must receive the current order's RHS. */
+    Map<Integer, BigInteger> terms(int key) { return terms.get(key); }
 
     GraphCompiler.CountClosure<K> closure() {
         return closure;

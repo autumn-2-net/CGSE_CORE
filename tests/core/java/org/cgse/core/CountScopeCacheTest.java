@@ -28,6 +28,8 @@ public final class CountScopeCacheTest {
     public static void main(String[] args) {
         warmed();
         collisions();
+        balances();
+        repeatedLookups();
         interrupted();
         interleaved();
         System.out.println("Count scope lookup peak host callbacks per visit=" + max);
@@ -132,6 +134,88 @@ public final class CountScopeCacheTest {
         }
         var after = owner.cacheMetrics().caches().get("count_catalog");
         check(after.entries() == 8 && after.hits() == 7, "Mixed distinct orders or failed to warm");
+    }
+
+    private static void balances() {
+        var target = new Key(1000);
+        var tool = new Key(1001);
+        var ore = new Key(2);
+        var recipe = new GraphRecipe<>("make", "make",
+                List.of(new GraphRecipe.Slot<>(ore, 1), new GraphRecipe.Slot<>(tool, 1)),
+                Map.of(target, 1L, tool, 1L));
+        owner = new GraphCompiler<>(List.of(recipe));
+        var seeds = new LinkedHashMap<Key, Long>();
+        seeds.put(target, 3L);
+        seeds.put(tool, 1L);
+        for (int i = 0; i < 2; i++) {
+            try (var prior = RecipeCountModel.forBounds(owner, target, 1, Map.of(), seeds, Set.of(target),
+                    Set.of(), budget())) {
+                check(prior != null, "No target warmup");
+            }
+        }
+        // Emitting a goal removes just its material balance. Force production
+        // still needs fresh gross and gain rows. The tool's zero net change
+        // still has an unpaid seed. Swapping the two supplies collides.
+        for (var supplied : List.of(target, tool)) {
+            var cold = budget(0, 1L << 20);
+            var stock = Map.of(ore, 4L);
+            try (var expected = RecipeCountModel.create(new GraphCompiler<>(List.of(recipe)), target, 2,
+                    stock, seeds, Set.of(supplied), Set.of(), true, cold)) {
+                var b = new PlanningBudget(0, cold.searchWork(), cold.compilationWork(), 0, 1L << 20,
+                        () -> false, System::nanoTime);
+                try (var actual = RecipeCountModel.create(owner, target, 2, stock, seeds, Set.of(supplied),
+                        Set.of(), true, b)) {
+                    check(actual.rowKeys.equals(expected.rowKeys) && !actual.rowKeys.contains(supplied) &&
+                            actual.constraints.equals(expected.constraints), "Wrong supplied row");
+                    check(actual.goals.get(target).longValueExact() == 5 &&
+                            actual.productionGoals.get(target).longValueExact() == 2, "Lost production obligation");
+                    if (supplied == target) {
+                        var balance = actual.constraints.get(actual.rowKeys.indexOf(tool));
+                        check(balance.terms().isEmpty() && balance.upper().longValueExact() == -1 &&
+                                actual.constraints.size() == actual.rowKeys.size() + 2, "Lost empty balance or gain");
+                    }
+                    check(b.searchTicks() <= cold.searchTicks() && b.compilationWork() == 0 &&
+                            b.cachePreparationWork() == 0, "Changed projection exceeded cold budget");
+                }
+                check(b.reservedBytes() == 0, "Retained projection");
+            }
+        }
+    }
+
+    private static void repeatedLookups() {
+        var rows = new ArrayList<GraphRecipe<Key>>();
+        for (int i = 0; i < 64; i++) rows.add(source("r" + i, 1000 + i));
+        owner = new GraphCompiler<>(rows);
+        var b = budget();
+        try (var model = RecipeCountModel.forBounds(owner, new Key(1), 1, Map.of(), Map.of(),
+                Set.of(), Set.of(), b);
+             var copy = new CountCatalog.Publication<>(model, model.incidences, b)) {
+            callbacks = 0;
+            CountFrontierChecks.finish(b, 1, copy::step);
+            check(callbacks == 0 && copy.result() != null, "Writer rehashed the material index");
+        }
+        for (int i = 0; i < 2; i++) {
+            try (var prior = RecipeCountModel.forBounds(owner, new Key(1), 1, Map.of(), Map.of(),
+                    supplies(false), Set.of(), b)) {
+                check(prior.rowKeys.size() == 1, "Warmup retained a supplied row");
+            }
+        }
+        var hits = owner.cacheMetrics().caches().get("count_catalog").hits();
+        try (var current = new CountModelCompilation<>(owner, new Key(1), 1, Map.of(), Map.of(),
+                supplies(true), Set.of(), false, false, b)) {
+            boolean done;
+            do {
+                callbacks = 0;
+                done = CountFrontierChecks.visit(b, 1, current::step);
+                if (owner.cacheMetrics().caches().get("count_catalog").hits() > hits)
+                    check(callbacks <= 8, "Exact hit looked up supplied material again");
+            } while (!done);
+            try (var result = current.take()) {
+                check(result.rowKeys.size() == 1 && owner.cacheMetrics().caches().get("count_catalog").hits() == hits + 1,
+                        "Lost exact projection");
+            }
+        }
+        check(b.reservedBytes() == 0, "Leaked row state");
     }
 
     private static void interrupted() {

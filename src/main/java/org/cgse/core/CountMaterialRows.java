@@ -128,10 +128,11 @@ final class CountMaterialRows<K> {
         K key = model.keys.get(row);
         if (cached != null && borrowed == null) {
             budget.cacheScan();
-            if (model.external.contains(key)) row++;
-            else borrowed = cached.terms.get(row);
+            // Exact scope matching already established the supplied keys.
+            borrowed = cached.terms(row);
+            if (borrowed == null) row++;
         } else if (missing == null) {
-            if (model.external.contains(key)) { budget.checkpoint(); row++; return; }
+            if (cached == null && model.external.contains(key)) { budget.checkpoint(); row++; return; }
             balanceCharge(key, false);
             var terms = cached == null ? shared.get(key) : borrowed;
             borrowed = null;
