@@ -7,7 +7,7 @@ import unittest
 from cgpack import write
 from check_questions import replay
 from corpus_store import compact
-from question_volume import Catalogs, QuestionVolume, catalog_members, shard_members
+from question_volume import LONG_MAX, Catalogs, QuestionVolume, catalog_members, shard_members
 
 
 class QuestionCodecTest(unittest.TestCase):
@@ -19,7 +19,7 @@ class QuestionCodecTest(unittest.TestCase):
             fixtures = [
                 [dict(t=f'k{i % 17}', q=str((2**63 - 1) >> (i % 4)), m='F',
                       s=[None, {}, {'k0': str(2**100 * 5**28), 'k1': '123000'}][i % 3],
-                      r=[None, [], [0, 7, 40000]][i % 3], id=f'ZZ{i:04d}', f='network')
+                      r=[[], None, [0, 7, 40000]][i % 3], id=f'ZZ{i:04d}', f='network')
                  for i in range(1, 542)],
                 [dict(f='mix', t='x2', q='64', s={'x1': '3'}, r=[[{'x1': 3}, {'x2': 5, 'x3': 4}]],
                       e=['x9', 'x5'], id='A01')]]
@@ -63,6 +63,32 @@ class QuestionCodecTest(unittest.TestCase):
             self.assertEqual((2, {}, {'k2'}), (len(rows), stock, external))
             self.assertRaises(ValueError, replay, c, refill, cat.expand(c))
             replay(c, dict(y, w=[[1, 1], [0, 1]]), cat.expand(c))
+            with self.assertRaisesRegex(ValueError, 'omit stock'):
+                cat.expand(dict(c, s=None))
+            for bad in (dict(s={'k2': '1'}), dict(t='k2'), dict(r=[-1]),
+                        dict(r=[1, 1]), dict(r=[2]), dict(r=[True])):
+                with self.subTest(bad=bad):
+                    self.assertRaises(ValueError, cat.expand, {**c, **bad})
+
+    def test_java_quantity_boundary(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'catalogs.cgpk'
+            write(path, catalog_members(path.parent, []))
+            cat = Catalogs(path)
+            c = dict(id='T1', t='x1', q=str(LONG_MAX), s={'x0': str(1 << 120)},
+                     r=[[{'x0': LONG_MAX}, {'x1': LONG_MAX}]])
+            y = dict(id='T1', w=[[0, '1']], truth='SAT')
+            model = cat.expand(c)
+            self.assertEqual({'x0': 1 << 120}, model[1])
+            replay(c, y, model)
+            for n in (0, -1, 1.5, True, LONG_MAX + 1):
+                self.assertRaises(ValueError, cat.expand, dict(c, q=n))
+                self.assertRaises(ValueError, cat.expand, dict(c, r=[[{'x0': 1}, {'x1': n}]]))
+            for bad in (dict(r=[[{}, {'x1': 1}]]), dict(r=[[{'x0': 1}, {}]]),
+                        dict(s={'x0': 1.5}), dict(s=None), dict(r=None)):
+                self.assertRaises(ValueError, cat.expand, {**c, **bad})
+            for step in ([0, 1.5], [False, 1], [0, True]):
+                self.assertRaises(ValueError, replay, c, dict(y, w=[step]), model)
 
     def test_running_deficit_and_negative_proofs(self):
         c = dict(id='order', t='t', q='1000')

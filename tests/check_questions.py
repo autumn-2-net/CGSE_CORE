@@ -8,7 +8,7 @@ import json
 from pathlib import Path
 import re
 
-from question_volume import BASE, Catalogs, volumes
+from question_volume import BASE, LONG_MAX, Catalogs, positive, volumes
 from review_volume import Review
 
 
@@ -22,14 +22,15 @@ def contradiction(question, answer, recipes, stock, external):
     target, amount = question['t'], int(question['q'])
     require(len(answer['add']) == 1, 'Expected a single input deficit')
     raw, gap = next(iter(answer['add'].items()))
-    require(raw != target and raw not in external and gap > 0, 'Invalid deficit')
+    require(raw != target and raw not in external and type(gap) is int and gap > 0, 'Invalid deficit')
     if 'cut' in answer:
         weights = answer['cut']
 
         def value(side):
             return sum(weights.get(k, 0) * v for k, v in side.items())
 
-        require(all(w > 0 for w in weights.values()) and not external.intersection(weights)
+        require(target in weights and all(type(w) is int and w > 0 for w in weights.values())
+                and not external.intersection(weights)
                 and value(stock) < weights[target] * amount
                 and all(value(a) >= value(b) for a, b in recipes), 'Invalid separating inequality')
     elif answer.get('closure'):
@@ -49,8 +50,8 @@ def contradiction(question, answer, recipes, stock, external):
                 producers[k].append(index)
         demand = collections.Counter({target: amount})
         visited = set()
-        for index, key in answer['chain']:
-            require(index not in visited and key not in external and producers[key] == [index],
+        for index, key in answer.get('chain', []):
+            require(type(index) is int and index not in visited and key not in external and producers[key] == [index],
                     'Producer was not forced')
             visited.add(index)
             a, b = recipes[index]
@@ -62,9 +63,10 @@ def contradiction(question, answer, recipes, stock, external):
 
 
 def replay(question, answer, model):
+    """Check a submitted word against a model expanded and validated by Catalogs."""
     recipes, stock, external = model
-    target, amount = question['t'], int(question['q'])
-    require(question['id'] == answer['id'] and amount > 0 and target not in external, 'Scope mismatch')
+    target, amount = question['t'], positive(question['q'])
+    require(question['id'] == answer['id'] and amount <= LONG_MAX and target not in external, 'Scope mismatch')
     require(all(n > 0 for n in stock.values()), 'Nonpositive stock')
     if answer['truth'] == 'UNKNOWN':
         require(not answer.get('w') and not answer.get('add'), 'Unexpected witness for unknown case')
@@ -77,8 +79,8 @@ def replay(question, answer, model):
     balance.update(extra)
     produced = 0
     for index, count in answer['w']:
-        n = int(count)
-        require(n > 0 and 0 <= index < len(recipes), 'Bad recipe ordinal or multiplicity')
+        n = positive(count)
+        require(type(index) is int and 0 <= index < len(recipes), 'Bad recipe ordinal')
         a, b = recipes[index]
         for key, cost in a.items():
             if key in external:

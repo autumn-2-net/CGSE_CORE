@@ -17,6 +17,23 @@ BASE = Path(__file__).resolve().parent / 'packed/v2'
 SCHEMA = 'cgse-questions-1'
 CATALOG = 'cgse-networks-1'
 GROUP = 256
+LONG_MAX = (1 << 63) - 1
+
+
+def positive(value):
+    """Inventory and witness repetitions may be wider than Java long."""
+    if isinstance(value, str) and value.isascii() and value.isdecimal():
+        value = int(value)
+    if type(value) is not int or value < 1:
+        raise ValueError('Expected a positive integer')
+    return value
+
+
+def check_rows(rows):
+    for a, b in rows:
+        for side in (a, b):
+            if not side or any(type(n) is not int or not 0 < n <= LONG_MAX for n in side.values()):
+                raise ValueError('Expected nonempty recipe sides with positive long coefficients')
 
 
 def key_id(key, namespace):
@@ -295,7 +312,14 @@ class Catalogs:
         """Expand the supplied model in its original coordinates. Treat rows as read-only."""
         stock = order['s']
         rows = order['r']
+        if positive(order['q']) > LONG_MAX:
+            raise ValueError('Order amount exceeds Java long')
+        if stock is None and (rows is None or 'm' not in order):
+            raise ValueError('Only snapshot subsets can omit stock')
         if 'm' not in order:
+            if rows is None:
+                raise ValueError('Missing synthetic recipes')
+            check_rows(rows)
             external = set(order.get('e', ()))
         else:
             name = order['m']
@@ -308,19 +332,26 @@ class Catalogs:
                         counts[key] = counts.get(key, 0) + amount
                     return counts
 
-                self.models[name] = (
-                    [(aggregate(a), aggregate(b)) for _, a, b in graph['recipes']],
-                    {k: int(n) for k, n in graph['stock']}, set(graph['external']))
+                # Validate each full network once, including aggregated slot
+                # amounts. The judge and the Java adapter use this same view.
+                recipes = [(aggregate(a), aggregate(b)) for _, a, b in graph['recipes']]
+                check_rows(recipes)
+                self.models[name] = recipes, {k: int(n) for k, n in graph['stock']}, set(graph['external'])
             recipes, snapshot, external = self.models[name]
             if rows is None:
                 rows = recipes
             else:
+                if (len(set(rows)) != len(rows) or
+                        any(type(i) is not int or not 0 <= i < len(recipes) for i in rows)):
+                    raise ValueError('Duplicate or invalid network recipe ordinal')
                 rows = [recipes[i] for i in rows]
                 keys = {key for pair in rows for side in pair for key in side}
                 external = external & keys
                 if stock is None:
                     stock = {k: snapshot[k] for k in sorted(keys) if snapshot.get(k, 0) > 0}
-        return rows, {k: int(v) for k, v in stock.items()}, external
+        if order['t'] in external or (order['s'] is not None and not external.isdisjoint(stock)):
+            raise ValueError('External resource used as target or explicit stock')
+        return rows, {k: positive(v) for k, v in stock.items()}, external
 
 
 def build(source, output):

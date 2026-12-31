@@ -80,12 +80,14 @@ required by the question reader.
 | Total | | 200,000 | 156,350 | 43,650 |
 
 `catalogs.cgpk` preserves 20 network JSON documents with their metadata.
-An order with a null recipe list selects the full graph. A list selects
-the original ordered subset. A null inventory in a subset uses the source
-stock restricted to its keys. An empty inventory overrides it. Arbitrarily
-large decimal balances remain exact. The 1,000 Stargate orders are flagged
-in the expert table. They reappear under their original IDs in the judge
-index with no second copy of their witnesses.
+An order with a null recipe list selects the full graph and requires an
+explicit inventory. A list selects the original ordered subset. Only such
+a subset can use null inventory to inherit source stock restricted to its
+keys. An empty inventory means zero stock. Explicit stock cannot contain
+external resources. Target quantities and coefficients must be positive
+and fit signed 64-bit integers. Inventory can exceed that bound. The 1,000
+Stargate orders are flagged in the expert table. They reappear under their
+original IDs in the judge index with no second copy of their witnesses.
 
 Each question table stores a checked permutation and a schema dictionary.
 An ID is the original prefix and zero-padded ordinal. Rows are grouped by
@@ -114,6 +116,7 @@ compression levels are outside the logical format.
 python tests/question_volume.py --get E000075
 python tests/review_volume.py tests/packed/v2/references.cgpk --get E000075
 python tests/test_question_volume.py
+python tests/test_packed_orders.py
 python tests/check_questions.py
 python tests/check_questions.py --export build/orders
 python tests/question_volume.py --build build/orders --base build/rebuilt
@@ -132,7 +135,11 @@ The export destination must be new. A rebuilt tree needs no transport ZIP.
 
 ### Blind planner sample
 
-Select explicit IDs. The test adapter takes expanded inputs over stdin.
+Select explicit IDs or provide a UTF-8 file with `--ids`. The file accepts
+whitespace-separated IDs in any order, including repeats. One JVM receives
+the expanded models over stdin. The reader keeps the indexes, shared networks
+and one batch of selected questions in memory. `--batch-size` defaults to 256
+and controls input decoding only. Only the TSV output uses temporary storage.
 The `--judge` switch reads references in Python only after Java exits.
 The Java driver independently checks the returned physical word and its
 alternatives against the original bindings. An incomplete decision stays
@@ -145,6 +152,8 @@ New-Item -ItemType Directory -Path $classes -Force | Out-Null
 python -c "from pathlib import Path; Path('build/v2-sources.txt').write_text('\n'.join(p.as_posix() for p in Path('src/main/java').rglob('*.java')))"
 javac --release 17 -encoding UTF-8 -d $classes '@build/v2-sources.txt' tests/shared/java/org/cgse/core/PrimitivePlanOracle.java tests/regression/java/GraphFixtureRegression.java tests/benchmarks/java/PackedOrders.java
 python tests/benchmarks/packed_orders.py --cp $classes --work 100000 --workers 2 --judge M000001 K000220 E000075
+Set-Content -Encoding utf8 build/orders.txt 'M000001 K000220 E000075 M000001'
+python tests/benchmarks/packed_orders.py --cp $classes --work 100000 --workers 2 --judge --ids build/orders.txt --batch-size 2
 ```
 
 ## Judge references

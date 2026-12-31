@@ -190,6 +190,10 @@ class Review:
     def get(self, identifier, role='answers'):
         return copy.deepcopy(self._row(identifier, role))
 
+    def truth(self, identifier):
+        """Compare a decision without copying its potentially long witness."""
+        return self._row(identifier, 'answers')['truth']
+
     def lines(self, path):
         role, order, _ = self.files[path]
         for identifier in order:

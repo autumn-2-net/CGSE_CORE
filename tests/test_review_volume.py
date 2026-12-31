@@ -42,6 +42,7 @@ class ReviewVolumeTest(unittest.TestCase):
             write(packed, members(path), 23)
             review = Review(packed)
             self.assertEqual({'SAT': 1}, review.verify())
+            self.assertEqual('SAT', review.truth('X2'))
             self.assertEqual(cert, review.get('X2', 'proofs'))
             self.assertEqual(list(review.lines(a)), list(review.lines(b)))
             review.get('X2')['w'].clear()

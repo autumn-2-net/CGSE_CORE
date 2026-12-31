@@ -2,9 +2,10 @@
 # SPDX-License-Identifier: MPL-2.0
 """Run explicitly selected v2 IDs, passing only original ordered models to Java."""
 import argparse
-import csv
+import collections
 import io
 from pathlib import Path
+import shutil
 import struct
 import subprocess
 import sys
@@ -12,53 +13,127 @@ import tempfile
 
 TESTS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TESTS))
-from question_volume import BASE, Catalogs, volumes
+from corpus_store import LABELS
+from question_volume import BASE, GROUP, Catalogs, volumes
 
 
-def feed(stream, base, ids):
-    def put(fmt, n):
-        stream.write(struct.pack('>' + fmt, n))
-
-    def text(value):
-        data = str(value).encode()
-        put('i', len(data))
-        stream.write(data)
-
+def locate(base, ids):
+    """Resolve the whole selection before starting Java, without loading the models."""
     requested = set(ids)
-    by_id = {}
+    tables = {}
     for _, table in volumes(base):
         keys = requested.intersection(table.ids())
-        if keys:
-            by_id.update(zip(keys, table.select(keys), strict=True))
-    if requested != by_id.keys():
-        raise ValueError('Unknown IDs ' + str(requested.difference(by_id)))
+        if not keys.isdisjoint(tables):
+            raise ValueError('Ambiguous question IDs across volumes')
+        tables.update(dict.fromkeys(keys, table))
+    if requested != tables.keys():
+        raise ValueError('Unknown IDs ' + str(sorted(requested.difference(tables))))
+    return tables
+
+
+def select(tables, ids, batch_size):
+    for start in range(0, len(ids), batch_size):
+        batch = ids[start:start + batch_size]
+        requests = collections.defaultdict(dict)
+        for key in batch:
+            requests[tables[key]][key] = None
+        selected = {}
+        for table, keys in requests.items():
+            selected.update(zip(keys, table.select(keys), strict=True))
+        for key in batch:
+            yield selected[key]
+
+
+def text(stream, value):
+    data = str(value).encode()
+    stream.write(struct.pack('>i', len(data)))
+    stream.write(data)
+
+
+def encoded_rows(rows):
+    stream = io.BytesIO()
+    stream.write(struct.pack('>i', len(rows)))
+    for pair in rows:
+        for side in pair:
+            stream.write(struct.pack('>i', len(side)))
+            for material, n in side.items():
+                text(stream, material)
+                stream.write(struct.pack('>q', n))
+    return stream.getvalue()
+
+
+def feed(stream, base, ids, batch_size=GROUP, *, tables=None):
+    if tables is None:
+        tables = locate(base, ids)
     catalogs = Catalogs(base / 'catalogs.cgpk')
-    put('i', len(ids))
-    for key in ids:
-        order = by_id[key]
+    full = {}
+    stream.write(struct.pack('>i', len(ids)))
+    for order in select(tables, ids, batch_size):
         rows, stock, external = catalogs.expand(order)
-        text(key)
-        text(order['t'])
-        put('q', int(order['q']))
-        put('i', len(stock))
+        text(stream, order['id'])
+        text(stream, order['t'])
+        stream.write(struct.pack('>qi', int(order['q']), len(stock)))
         for material, n in stock.items():
-            text(material)
-            text(n)
-        put('i', len(external))
+            text(stream, material)
+            text(stream, n)
+        stream.write(struct.pack('>i', len(external)))
         for material in sorted(external):
-            text(material)
-        put('i', len(rows))
-        for pair in rows:
-            for side in pair:
-                put('i', len(side))
-                for material, n in side.items():
-                    text(material)
-                    put('q', n)
+            text(stream, material)
+        # Preserve the existing independent-order wire protocol. Cache only
+        # the immutable recipe bytes of shared full catalogs, never inventory.
+        if order['r'] is None:
+            name = order['m']
+            if name not in full:
+                full[name] = encoded_rows(rows)
+            stream.write(full[name])
+        else:
+            stream.write(encoded_rows(rows))
+
+
+def check_results(results, ids, judge):
+    columns = results.readline().rstrip('\r\n').split('\t')
+    if columns[:2] != ['id', 'decision']:
+        raise ValueError('Invalid result header')
+    for key, line in zip(ids, results, strict=True):
+        row = line.rstrip('\r\n').split('\t')
+        if len(row) != len(columns) or row[0] != key or row[1] not in LABELS:
+            raise ValueError('Incomplete or reordered result for ' + key)
+        if judge is not None:
+            truth = judge.truth(key)
+            decision = row[1]
+            if 'UNKNOWN' not in (decision, truth) and decision != truth:
+                raise ValueError(f'{key}: {decision} contradicts {truth}')
+
+
+def run(command, base, ids, batch_size, judge, output):
+    tables = locate(base, ids)
+    # Stream to one JVM under pipe backpressure. Its independent TSV sink
+    # avoids a two-pipe deadlock and keeps large bills out of Python's heap.
+    with tempfile.TemporaryFile(mode='w+', encoding='utf-8') as results:
+        with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=results) as process:
+            try:
+                with process.stdin as stream:
+                    feed(stream, base, ids, batch_size, tables=tables)
+            except BaseException:
+                process.kill()
+                raise
+        if process.returncode:
+            raise subprocess.CalledProcessError(process.returncode, command)
+        references = None
+        if judge:
+            from review_volume import Review
+            references = Review(base / 'references.cgpk')
+        results.seek(0)
+        check_results(results, ids, references)
+        results.seek(0)
+        shutil.copyfileobj(results, output)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('ids', nargs='+')
+    parser.add_argument('ids', nargs='*')
+    parser.add_argument('--ids', type=Path, dest='id_file', help='UTF-8 file of whitespace-separated IDs')
+    parser.add_argument('--batch-size', type=int, default=GROUP, help='Questions decoded per batch')
     parser.add_argument('--base', type=Path, default=BASE)
     parser.add_argument('--cp', help='Compiled planner and PackedOrders classes')
     parser.add_argument('--java', default='java')
@@ -67,28 +142,19 @@ def main():
     parser.add_argument('--workers', type=int, default=0, help='0 steps synchronously, positive uses the scheduler')
     parser.add_argument('--judge', action='store_true', help='After Java exits, reject contradictory decisions')
     args = parser.parse_args()
-    if args.work <= 0 or args.mib <= 0 or args.workers < 0:
-        parser.error('Positive work/memory and a nonnegative worker count are required')
+    if args.work <= 0 or args.mib <= 0 or args.workers < 0 or args.batch_size <= 0:
+        parser.error('Positive work/memory/batch size and a nonnegative worker count are required')
+    if args.id_file is not None:
+        if args.ids:
+            parser.error('Choose either positional IDs or --ids')
+        args.ids = args.id_file.read_text(encoding='utf-8-sig').split()
+    if not args.ids:
+        parser.error('Select at least one question ID')
     if not args.cp:
         parser.error('Provide --cp containing the Java test driver and planner')
     command = [args.java, '-ea', f'-XX:ActiveProcessorCount={max(1, args.workers)}',
                '-cp', args.cp, 'org.cgse.core.PackedOrders', str(args.work), str(args.mib << 20), str(args.workers)]
-    with tempfile.TemporaryFile() as stream:
-        feed(stream, args.base, args.ids)
-        stream.seek(0)
-        result = subprocess.run(command, stdin=stream, stdout=subprocess.PIPE, check=True, text=True)
-    rows = list(csv.DictReader(io.StringIO(result.stdout), delimiter='\t'))
-    if [r['id'] for r in rows] != args.ids:
-        raise ValueError('Incomplete or reordered results')
-    sys.stdout.write(result.stdout)
-    if args.judge:
-        from review_volume import Review
-        judge = Review(args.base / 'references.cgpk')
-        for row in rows:
-            truth = judge.get(row['id'])['truth']
-            decision = row['decision']
-            if 'UNKNOWN' not in (decision, truth) and decision != truth:
-                raise ValueError(f"{row['id']}: {decision} contradicts {truth}")
+    run(command, args.base, args.ids, args.batch_size, args.judge, sys.stdout)
 
 
 if __name__ == '__main__':
