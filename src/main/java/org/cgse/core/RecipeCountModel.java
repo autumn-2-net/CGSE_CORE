@@ -82,7 +82,7 @@ final class RecipeCountModel<K> extends CountScheduleInput<K> {
                 try {
                     cached = compiler.countCatalog(target, seeds.keySet(), excluded, external);
                 } catch (RuntimeException failure) {
-                    PlanRetention.secondaryFailure(budget, "count_lookup", failure);
+                    budget.failedLookup("count_lookup", failure);
                 }
             }
             var closure = cached != null ? cached.closure() :
@@ -113,24 +113,24 @@ final class RecipeCountModel<K> extends CountScheduleInput<K> {
             }
             workspace += sparseBytes;
             var goals = goals(target, amount, seeds);
-            if (cached == null) budget.cacheScan();
-            var model = cached != null ? new RecipeCountModel<>(cached, stock, external, budget, goals) :
+            boolean borrowRows = cached != null && cached.borrowRows;
+            if (!borrowRows) budget.cacheScan();
+            var model = borrowRows ? new RecipeCountModel<>(cached, stock, external, budget, goals) :
                     new RecipeCountModel<>(recipes, keys, stock, external, budget, goals, closure.incidences(),
-                            compiler.catalogIndex(), !terminal && compiler.reuseCountCatalogs() ? compiler : null);
+                            compiler.catalogIndex(), cached == null && !terminal && compiler.reuseCountCatalogs() ? compiler : null);
             model.closure = closure;
             model.attach(compiler, excluded);
             if (!terminal) model.sourceCatalog = compiler.catalog();
             if (force) model.requireProduction(target, amount);
             if (cached != null) {
-                budget.note("count_catalog", "reused; recipes=" + recipes.size() + "; materials=" + keys.size());
+                budget.note("count_catalog", "reused; recipes=" + recipes.size() + "; materials=" + keys.size() +
+                        (borrowRows ? "" : "; closure_only"));
             } else if (cacheable && compiler.reuseCountCatalogs() && GraphCompiler.cacheableCountCatalog(
                     closure.weight() + external.size(), seeds.size(), excluded.size(), external.size())) {
-                try {
+                budget.prepareCache("count_publish", () -> {
                     var snapshot = budget.tryCacheScan(keyScans) ? CountCatalog.snapshot(model, closure.incidences(), budget) : null;
                     if (snapshot != null) compiler.rememberCountCatalog(target, seeds.keySet(), excluded, external, snapshot);
-                } catch (RuntimeException failure) {
-                    PlanRetention.secondaryFailure(budget, "count_publish", failure);
-                }
+                });
             }
             model.memory = workspace;
             workspace = 0;
@@ -402,7 +402,7 @@ final class RecipeCountModel<K> extends CountScheduleInput<K> {
         if (rowOwner != null) budget.cacheScan();
         var donor = rowOwner == null ? null : rowOwner.countRowDonor();
         if (donor != null) {
-            var shared = donor.unchangedRows(recipes, keys, external, budget);
+            var shared = donor.unchangedRows(recipes, keys, external, budget, index);
             rowOwner.countOverlap(!shared.isEmpty());
             if (!shared.isEmpty()) {
                 for (K key : keys) {

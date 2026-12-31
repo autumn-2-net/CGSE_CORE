@@ -23,6 +23,8 @@ public final class CountCatalogRemapTest {
         }
         check(donorBudget.reservedBytes() == 0, "Donor retained request memory");
         overlayAndMiss(original);
+        replacedSources(original);
+        sparseGoals();
         var tight = new PlanningBudget(0, 256, 2048, 0, 64L << 20, () -> false, System::nanoTime);
         long before = tight.serviceTicks();
         var mapped = donor.unchangedRows(donor.recipes, donor.keys, Set.of(), tight);
@@ -121,6 +123,49 @@ public final class CountCatalogRemapTest {
         }
         check(hit.reservedBytes() == 0, "Overlay leaked memory");
         System.out.println("Catalog miss cold bound=" + cold.searchWork() + ", hit RHS=" + rows + ", access=" + hit.cacheAccessWork());
+    }
+
+    private static void replacedSources(List<GraphRecipe<String>> recipes) {
+        var earlier = new LinkedHashSet<String>();
+        var current = new LinkedHashSet<String>();
+        for (int i = 0; i < 24; i++) {
+            earlier.add("source" + i);
+            current.add("source" + (i + 24));
+        }
+        var compiler = new GraphCompiler<>(recipes);
+        for (int i = 0; i < 2; i++)
+            try (var ignored = RecipeCountModel.forBounds(compiler, "target0", 1, Map.of(), Map.of(), Set.of(), earlier, budget())) {}
+        var cold = budget();
+        try (var expected = RecipeCountModel.forBounds(new GraphCompiler<>(recipes), "target0", 1, Map.of(), Map.of(), Set.of(), current, cold)) {
+            var warm = new PlanningBudget(0, cold.searchWork(), cold.compilationWork(), 0, 64L << 20, () -> false, System::nanoTime);
+            try (var actual = RecipeCountModel.forBounds(compiler, "target0", 1, Map.of(), Map.of(), Set.of(), current, warm)) {
+                check(actual.constraints.equals(expected.constraints) && actual.recipes.equals(expected.recipes) &&
+                        warm.searchWork() <= cold.searchWork() && warm.cacheAccessWork() > 0,
+                        "A shared finish step forced a costlier reconstruction of unrelated sources");
+            }
+            check(warm.reservedBytes() == 0, "Partial donor leaked memory");
+            System.out.println("Replaced sources cold=" + cold.searchWork() + " warm=" + warm.searchWork());
+        }
+    }
+
+    private static void sparseGoals() {
+        var compiler = new GraphCompiler<>(List.of(new GraphRecipe<>("make", "make",
+                List.of(new GraphRecipe.Slot<>("ore", 1)), Map.of("out", 1L))));
+        var seeds = new LinkedHashMap<String, Long>();
+        for (int i = 0; i < 24; i++) seeds.put("missing" + i, 1L);
+        var stock = Map.of("missing3", 17L);
+        var cold = budget();
+        try (var expected = RecipeCountModel.forBounds(compiler, "out", 3, stock, seeds, Set.of(), Set.of(), cold);
+             var retained = RecipeCountModel.forBounds(compiler, "out", 1, Map.of(), seeds, Set.of(), Set.of(), budget())) {
+            var warm = new PlanningBudget(0, cold.searchWork(), cold.compilationWork(), 0, 64L << 20, () -> false, System::nanoTime);
+            try (var actual = RecipeCountModel.forBounds(compiler, "out", 3, stock, seeds, Set.of(), Set.of(), warm)) {
+                check(actual.constraints.equals(expected.constraints) && !actual.constraints.equals(retained.constraints) &&
+                        warm.searchWork() <= cold.searchWork() && warm.cacheAccessWork() > 0,
+                        "Goals without sources made a repeated closure costlier than the cold pass");
+            }
+            check(warm.reservedBytes() == 0, "Sparse closure leaked");
+            System.out.println("Sparse goals cold=" + cold.searchWork() + " warm=" + warm.searchWork());
+        }
     }
 
     private static RecipeCountModel<String> model(List<GraphRecipe<String>> recipes, Set<String> external, Set<String> excluded,

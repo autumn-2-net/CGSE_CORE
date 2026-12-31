@@ -21,6 +21,7 @@ final class CountCatalog<K> {
     final List<Map<Integer, BigInteger>> terms;
     final Set<K> external;
     final long incidences;
+    final boolean borrowRows;
     private final Map<GraphRecipe<K>, Integer> columns;
     private final GraphCompiler.CountClosure<K> closure;
 
@@ -43,10 +44,16 @@ final class CountCatalog<K> {
         // Borrow only the immutable material coefficients already built by
         // the first request. Never retain its RHS, production obligation or
         // mutable constraint list, and do not rebuild a second cold matrix.
+        long coefficients = 0;
         for (int i = 0; i < model.rowKeys.size(); i++) {
             budget.checkpoint();
-            rows.set(ids.get(model.rowKeys.get(i)), model.constraints.get(i).terms());
+            var row = model.constraints.get(i).terms();
+            rows.set(ids.get(model.rowKeys.get(i)), row);
+            coefficients += row.size();
         }
+        // A cold pass visits at least each nonzero term. Independent goals
+        // can outnumber them, in which case only lend the closure on a hit.
+        borrowRows = coefficients >= model.rowKeys.size();
         terms = List.copyOf(rows);
         incidences = entries;
         var positions = new IdentityHashMap<GraphRecipe<K>, Integer>();
@@ -74,6 +81,11 @@ final class CountCatalog<K> {
      */
     Map<K, Map<Integer, BigInteger>> unchangedRows(List<GraphRecipe<K>> current, List<K> currentKeys,
                                                 Set<K> supplied, PlanningBudget budget) {
+        return unchangedRows(current, currentKeys, supplied, budget, null);
+    }
+
+    Map<K, Map<Integer, BigInteger>> unchangedRows(List<GraphRecipe<K>> current, List<K> currentKeys,
+                                                 Set<K> supplied, PlanningBudget budget, GraphCatalogIndex<K> index) {
         budget.cacheScan();
         if (current.isEmpty() || recipes.isEmpty() || columns.size() != recipes.size() ||
                 incidences <= currentKeys.size()) return Map.of();
@@ -82,14 +94,23 @@ final class CountCatalog<K> {
         long scratch = 256L + 4L * recipes.size() + 24L * current.size() + 80L * keys.size();
         if (!budget.tryReserveSpare(scratch)) return Map.of();
         try {
-            return translateRows(current, currentKeys, supplied, budget);
+            Overlap<K> overlap;
+            try {
+                overlap = match(current, currentKeys, supplied, budget, index);
+            } catch (RuntimeException failure) {
+                budget.failedLookup("count_overlap", failure);
+                return Map.of();
+            }
+            return overlap == null ? Map.of() : translateRows(current, currentKeys, supplied, budget, overlap);
         } finally {
             budget.release(scratch);
         }
     }
 
-    private Map<K, Map<Integer, BigInteger>> translateRows(List<GraphRecipe<K>> current, List<K> currentKeys,
-                                                           Set<K> supplied, PlanningBudget budget) {
+    private record Overlap<K>(int[] mapped, List<Integer> added, Set<K> changed, boolean moved) {}
+
+    private Overlap<K> match(List<GraphRecipe<K>> current, List<K> currentKeys, Set<K> supplied,
+                             PlanningBudget budget, GraphCatalogIndex<K> index) {
         // Matching immutable identities is a sparse scan. A repeated identity
         // has no one-to-one translation and must use cold construction.
         // Encode a matched column as its index plus one. The zeroed
@@ -98,50 +119,72 @@ final class CountCatalog<K> {
         var added = new ArrayList<Integer>();
         int unchanged = 0;
         boolean moved = false;
+        long cold = 0, addedPorts = 0;
         for (int i = 0; i < current.size(); i++) {
             budget.cacheScan();
-            Integer old = this.columns.get(current.get(i));
-            if (old == null) added.add(i);
-            else {
-                if (mapped[old] != 0) return Map.of();
+            var recipe = current.get(i);
+            var ports = index == null ? null : index.ports(recipe);
+            cold += ports == null ? Math.max(recipe.inputs().size(), recipe.outputs().size()) : ports.changed().length;
+            Integer old = columns.get(recipe);
+            if (old == null) {
+                added.add(i);
+                addedPorts += recipe.inputs().size() + (long) recipe.outputs().size();
+            } else {
+                if (mapped[old] != 0) return null;
                 mapped[old] = i + 1;
                 unchanged++;
                 moved |= old != i;
             }
         }
-        if (unchanged == 0) return Map.of();
+        if (unchanged == 0 || addedPorts + currentKeys.size() >= cold) return null;
         Set<K> changed = new HashSet<>();
         for (int i = 0; i < recipes.size(); i++) {
             budget.cacheScan();
-            if (mapped[i] == 0) {
-                var recipe = recipes.get(i);
-                for (K key : recipe.inputs().keySet()) { budget.cacheScan(); changed.add(key); }
-                for (K key : recipe.outputs().keySet()) { budget.cacheScan(); changed.add(key); }
-            }
+            if (mapped[i] == 0) changedKeys(recipes.get(i), changed, budget);
         }
-        long saved = 0;
-        int rebuilt = 0;
+        for (int column : added) changedKeys(current.get(column), changed, budget);
+        long copied = 0, translated = 0, rebuilt = 0;
         for (K key : currentKeys) {
             budget.cacheScan();
             if (supplied.contains(key)) continue;
             Integer id = ids.get(key);
             if (id == null || external.contains(key)) { rebuilt++; continue; }
-            saved += terms.get(id).size();
+            if (moved || changed.contains(key)) {
+                translated++;
+                copied += terms.get(id).size();
+            }
         }
-        // Reconstructing affected rows uses direct recipe lookups. If that
-        // rectangular scan costs more than the sparse pass, keep the cold path.
-        if (saved <= (long) rebuilt * current.size() + currentKeys.size()) return Map.of();
+        // Compare actual operation prices before computing any coefficient.
+        // A cold visit pays once per distinct port (or indexed change). Bound
+        // patches from above, including removed terms, mandatory RHS overlays
+        // and both port probes for every row missing from the donor.
+        long rectangle = rebuilt * current.size();
+        long checks = addedPorts + currentKeys.size() + translated + rectangle;
+        long scans = copied + addedPorts + 2 * rectangle;
+        if (checks >= cold || scans * PlanningBudget.Operation.SCAN.ticks >=
+                (cold - checks) * PlanningBudget.WORK_SCALE) return null;
+        return new Overlap<>(mapped, added, changed, moved);
+    }
+
+    private void changedKeys(GraphRecipe<K> recipe, Set<K> changed, PlanningBudget budget) {
+        for (var ports : List.of(recipe.inputs(), recipe.outputs())) for (K key : ports.keySet()) {
+            budget.cacheScan();
+            if (ids.containsKey(key)) changed.add(key);
+        }
+    }
+
+    private Map<K, Map<Integer, BigInteger>> translateRows(List<GraphRecipe<K>> current, List<K> currentKeys,
+                                                         Set<K> supplied, PlanningBudget budget, Overlap<K> overlap) {
         // Analyze only newly participating recipes. A new producer's exact
         // contribution joins the same material row; it cannot hide behind an
         // old row signature or a stale source-completeness claim.
         var additions = new HashMap<K, Map<Integer, BigInteger>>();
-        for (int column : added) {
+        for (int column : overlap.added) {
             var recipe = current.get(column);
             Set<K> used = new LinkedHashSet<>(recipe.inputs().keySet());
             used.addAll(recipe.outputs().keySet());
             for (K key : used) {
                 budget.check();
-                changed.add(key);
                 if (supplied.contains(key) || external.contains(key) || !ids.containsKey(key)) continue;
                 var value = RecipeCountModel.coefficient(recipe, key);
                 if (value.signum() != 0) additions.computeIfAbsent(key, ignored -> new LinkedHashMap<>()).put(column, value);
@@ -154,7 +197,7 @@ final class CountCatalog<K> {
             Integer id = ids.get(key);
             if (id == null) continue;
             var original = terms.get(id);
-            if (!moved && !changed.contains(key)) shared.put(key, original);
+            if (!overlap.moved && !overlap.changed.contains(key)) shared.put(key, original);
             else {
                 // Changing coordinates or coefficients constructs a current
                 // material row. Only the lookup above is cache service.
@@ -164,7 +207,7 @@ final class CountCatalog<K> {
                     // Coordinate lookup/reference copy, not another exact
                     // material-delta calculation. Use the existing scan cost.
                     budget.operation(PlanningBudget.Operation.SCAN, 0);
-                    int next = mapped[term.getKey()] - 1;
+                    int next = overlap.mapped[term.getKey()] - 1;
                     if (next >= 0) row.add(next, term.getValue());
                 }
                 var extra = additions.get(key);
