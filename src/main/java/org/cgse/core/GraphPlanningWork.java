@@ -72,7 +72,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
     private CountOrderModel<K> orderModel;
     private boolean proofAttempted;
     private SourceExplanation<K> explaining;
-    private OrderProofs<K>.SourceLookup sourceLookup;
+    private OrderProofs<K>.SourceLookup sourceLookup, checkedChoices;
     private Map<K, Integer> sourceCore;
     private SeedPortfolio<K> seedOptimization;
     private boolean seedEntryApproved;
@@ -756,6 +756,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
     }
 
     private boolean beginSourceCompilation() {
+        var checked = sourceLookup;
         if (!readSourceCore()) return false;
         if (sourceCore != null) {
             prepareAlternatives();
@@ -765,6 +766,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
         budget.release(graphMemory);
         graphMemory = 0;
         graph = null;
+        checkedChoices = checked;
         compiling = new GraphCompilation<>(compiler, target, requiredSeeds.keySet(), choices, Set.of(), external, forceCraft, budget);
         sourceStep = SourceStep.COMPILE;
         return result != null && finishResult();
@@ -781,7 +783,8 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
             long bytes = graph.estimatedBytes();
             budget.reserve(bytes);
             graphMemory = bytes;
-            if (proofs != null) sourceLookup = proofs.sourceLookup(choices, graph.selected().keySet());
+            if (proofs != null) sourceLookup = proofs.sourceLookup(choices, graph.selected().keySet(), checkedChoices);
+            checkedChoices = null;
         }
         if (!readSourceCore()) return false;
         if (sourceCore != null && best != null) {
@@ -3417,7 +3420,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
         budget.release(graphMemory);
         graphMemory = 0;
         graph = null;
-        sourceLookup = null;
+        sourceLookup = checkedChoices = null;
         sources.close();
         if (compiling != null) compiling.close();
         compiling = null;

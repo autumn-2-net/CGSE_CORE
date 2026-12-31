@@ -405,7 +405,16 @@ final class OrderProofs<K> implements AutoCloseable, PlanningBudget.Reclaimable 
     }
 
     SourceLookup sourceLookup(Map<K, Integer> assignment, Set<K> selected) {
-        return sourceOrder.isEmpty() ? null : new SourceLookup(assignment, selected);
+        return sourceLookup(assignment, selected, null);
+    }
+
+    SourceLookup sourceLookup(Map<K, Integer> assignment, Set<K> selected, SourceLookup before) {
+        // Adding a selected-key requirement can only reject more cores.
+        // Reuse a completed negative prefix only for this order and the
+        // exact immutable decisions just compiled. Appends remain visible.
+        int start = before != null && selected != null && assignment instanceof GraphSourceChoices<?> &&
+                before.covers(this, assignment) ? before.cursor : 0;
+        return start == sourceOrder.size() ? null : new SourceLookup(assignment, selected, start);
     }
 
     /** Before compilation all omitted choices mean source zero. After
@@ -419,14 +428,20 @@ final class OrderProofs<K> implements AutoCloseable, PlanningBudget.Reclaimable 
         private Iterator<Map.Entry<K, Integer>> entries;
         private boolean finished;
 
-        private SourceLookup(Map<K, Integer> assignment, Set<K> selected) {
+        private SourceLookup(Map<K, Integer> assignment, Set<K> selected, int start) {
             this.assignment = assignment;
             this.selected = selected;
+            cursor = start;
+        }
+
+        private boolean covers(OrderProofs<K> owner, Map<K, Integer> choices) {
+            return OrderProofs.this == owner && assignment == choices && selected == null && finished && core == null;
         }
 
         boolean step() {
             if (finished) return true;
             try {
+                int left = budget.scanBatch(Integer.MAX_VALUE);
                 do {
                     budget.cacheScan();
                     if (entries == null) {
@@ -446,10 +461,11 @@ final class OrderProofs<K> implements AutoCloseable, PlanningBudget.Reclaimable 
                     budget.checkpoint();
                     if (core != null) jumps++;
                     return finished = true;
-                } while (budget.continueTurn());
+                } while (--left != 0 && !budget.yieldRequested());
                 return false;
             } catch (RuntimeException failure) {
                 core = null;
+                cursor = 0;
                 finished = true;
                 budget.failedLookup("source_conflict", failure);
                 return true;
