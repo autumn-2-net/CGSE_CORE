@@ -200,7 +200,7 @@ allowance still permits reading an existing snapshot.
 | Owner | Matching or transfer | Work still charged to the order |
 | --- | --- | --- |
 | `CountCatalog`, `RecipeCountModel`, `IntegerCountSearch` | Source identity, key order, immutable rows and full closure boundaries | Current stock and demand, new rows and changed coefficients |
-| `CountSessions`, `CountRowTemplates` | Complete premises, column correspondence and matching parent support | Reconstructing a translated conflict, deriving a new bound or replaying a proof |
+| `CountSessions`, `CountRowTemplates` | Complete premises, column correspondence and exact transfer of a previously checked material row and proof | Reconstructing a translated conflict or deriving and verifying a row for changed coordinates or RHS values |
 | `CountLpMatch` and LP owners | Saved dimensions, objective, coefficient and source checks, transfer to a private workspace | Changed RHS, numerical projection, factorization, pivots, exact verification and separation |
 | `CountBounds`, equality and branching services | Pinned parent image, exact endpoint and mask comparisons, source order | New subscriptions, changed support, propagation, scoring and branch selection |
 | `CountPackingLpProjection` | Membership of remaining basic columns, capacity order and equality of integer price vectors | Scale changes, exterior substitutions, price conversion, products and deductions for each box |

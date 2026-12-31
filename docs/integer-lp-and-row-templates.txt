@@ -50,36 +50,38 @@ That direct boundary and all three main-portfolio orderings are maintained in
 tests/regression/count-boundaries.json. This is no claim about JVM throughput
 or a general improvement in the main planner's coverage.
 
-CountRowTemplates belongs to the immutable GraphCompiler catalog. It retains
-how to combine original material rows: material identity, each parent's
-complete recipe-ID/coefficient map, nonnegative weights and a divisor. It does
-not retain an old RHS or an old missing-material verdict. At the next request,
-stock and goal changes are substituted into the current parents, the exact
-combination is rebuilt, and CountProof independently verifies the derivation.
-Recipe reordering is harmless; changed/added/removed producers or an omitted
-external-material row fail the full-row match. There is no hash-only match.
-Completed replayed rows enter the existing request-owned count cut pool.
+CountViewCuts checks each proposed combination against its source rows on
+the search account. Only an accepted fact can enter CountRowTemplates.
+The catalog retains each material key, its complete recipe-ID/coefficient
+map, the cited rows and columns, the RHS values, the weights and divisors,
+the checked consequence and its proof. Optional preparation copies that
+evidence and measures storage. A rejected proposal produces no cache entry.
 
-Identity-coordinate normalized views can now retain derivations too. Each
-premise must independently match the ENTIRE original material row divided by
-a positive integer, including exact coefficient division and a floored RHS.
-The template saves that divisor separately from the final combination/divisor.
-Replay reconstructs all intermediate floors on current RHS values and emits
-a multi-step CountProof derivation. Combining denominators and flooring only
-at the end would weaken some consequences, so replay does not flatten them.
+A request compares the complete material signatures, graph mode, variable
+count, material row positions, recipe IDs at the cited columns and every
+cited RHS. Exact matches transfer the original proof and normalized row
+using cache service. CountCutPool still reserves the measured bytes for
+its own copy of the entry. This transfers one inequality. It establishes
+no execution result or missing-material verdict.
 
-Fixed-variable substitution, coefficient capping, branch bounds, objective
-cutoffs and production-only rows are not accepted merely because they belong
-to an equivalent view. They need a matching unconditional material proof;
-otherwise template admission fails. Unmapped affine derivations remain out
-of scope. Reduced/affine cut sharing continues inside the existing request-owned
-CountViewCuts scope. Conditional/transformed cross-request templates still
-require explicit premise/mapping reconstruction.
-Residency is bounded to 32 templates / 2 MiB and exposed in cache metrics.
-Replay also reserves simultaneous result rows and proof workspace. Its
-request-local signature cache is capped at 64 KiB; a changed supply row cannot
-silently grow an unbounded validation cache. Small-budget refusal preserves
-the catalog templates and never becomes a negative search conclusion.
+New, removed or changed producers invalidate the affected supply signature.
+If the signatures still match but the RHS or coordinates change, a fresh
+derivation uses the search account. CountProof verifies the current proof
+before import. Light compilation records the actual GCD used to divide an
+unconditional material row. Each such division keeps its own floor before
+the final weighted sum and division. Flattening these floors could weaken
+the conclusion. Fixed-variable substitution, coefficient capping, branch
+guards and unmapped affine rows have no such material origin. Their local
+sharing remains subject to CountViewCuts checks.
+
+Residency is bounded to 32 templates and 2 MiB. A request reserves pinned
+snapshot bytes and matching storage. It allocates the material position
+index only when supplied materials leave holes in the key table. The local
+signature cache is capped at 64 KiB. Reconstruction also requires room for
+the proof and result rows. Admission estimates arithmetic and verification
+work from the proof structure and integer widths. It reserves no search
+work. If that estimate exceeds the remaining grant, other exact matches
+remain available. Refusal never establishes a negative conclusion.
 
 Validation
 ----------
@@ -94,6 +96,11 @@ CountRowTemplatesTest covers 120 stock/demand/recipe-order changes, new and
 changed suppliers, external rows, invalid/branch-local certificates, sparse
 reuse inside 1502 variables, 32 concurrent requests, actual count-stage import,
 workspace refusal and 240 independently replayed current-RHS certificates.
+
+CountTemplateTransferTest checks matching with exhausted search work,
+rejection of forged cuts, changed coordinates and RHS values, production
+admission, storage at the exact byte limit, and partial matches in both
+visitation orders across the reconstruction cost boundary.
 
 CountNormalizedTemplatesTest adds 180 inventory/demand/order permutations and
 360 independent serialized multi-step proofs, including negative RHS values,
