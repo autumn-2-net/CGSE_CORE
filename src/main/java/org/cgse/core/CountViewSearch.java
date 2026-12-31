@@ -427,8 +427,7 @@ final class CountViewSearch implements AutoCloseable, PlanningBudget.Reclaimable
             }
         }
         if (counts == null && !infeasible) search.publish(models);
-        if (counts == null && !infeasible && Engine.POPULATION.enabled(budget) &&
-                search.cursor() instanceof CountPackingCore packing &&
+        if (counts == null && !infeasible && search.cursor() instanceof CountPackingCore packing &&
                 mode != CountPortfolioPolicy.Mode.PROOF) {
             var frontier = packing.continuedPopulation();
             if (frontier != null) {

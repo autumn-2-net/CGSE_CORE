@@ -120,7 +120,7 @@ final class IntegerCountSearch<K> implements AutoCloseable {
             this.compiler = compiler;
             this.target = target;
             this.amount = amount;
-            this.outcomes = new PlanChannel<>(amount);
+            this.outcomes = new PlanChannel<>(amount, budget);
             this.stock = PlanningInventory.snapshot(stock);
             this.seeds = shared == null ? Map.copyOf(seeds) : seeds;
             this.external = Set.copyOf(external);
