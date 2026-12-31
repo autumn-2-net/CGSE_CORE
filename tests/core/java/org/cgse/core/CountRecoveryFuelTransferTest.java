@@ -20,6 +20,7 @@ public final class CountRecoveryFuelTransferTest {
     public static void main(String[] args) {
         widePricing();
         hotActivation();
+        rankedBurns();
         for (boolean reverse : List.of(false, true)) {
             for (boolean joint : List.of(false, true)) {
                 run(reverse, joint, 11, Set.of(), Outcome.NO_SEED);
@@ -37,6 +38,52 @@ public final class CountRecoveryFuelTransferTest {
             run(reverse, false, 11, Set.of(FIXED), Outcome.WORD);
         }
         System.out.println("Fixed and joint fuel allocation, retirement, disabled services and interrupted lifts passed");
+    }
+
+    /** One catalyst can burn only once. Ties keep the first maximum in source order. */
+    private static void rankedBurns() {
+        var rows = new ArrayList<GraphRecipe<String>>();
+        var stock = new LinkedHashMap<String, Long>();
+        var deliver = new LinkedHashMap<String, Long>();
+        long total = 0, best = 0;
+        int first = -1;
+        for (int i = 0; i < 129; i++) {
+            long cost = 2 + i * 59 % 17;
+            if (cost > best) { best = cost; first = i; }
+            total += cost;
+            stock.put("raw" + i, 1L);
+            deliver.put("part" + i, 1L);
+            rows.add(recipe("r" + i, Map.of("c", 1L, "raw" + i, 1L, "f", cost), Map.of("c", 1L, "part" + i, 1L)));
+            rows.add(recipe("b" + i, Map.of("c", 1L, "raw" + i, 1L), Map.of("part" + i, 1L)));
+        }
+        rows.add(recipe("deliver", deliver, Map.of("g", 1L)));
+        stock.put("c", 1L);
+        stock.put("f", total - best);
+        var b = CountChainScheduleTest.budget(() -> false).disableAlgorithms(Set.of(FIXED));
+        var retained = new AtomicLong();
+        try (var model = RecipeCountModel.forShell(rows, Map.of("g", BigInteger.ONE), stock, Set.of(), b);
+             var fuel = CountRecoveryAllocationTest.compile(model, rows, b)) {
+            var free = new LinkedHashMap<String, GraphRecipe<String>>();
+            var steps = new ArrayList<PlanStep>();
+            for (var row : fuel.recipes()) {
+                free.put(row.id(), row);
+                if (!row.id().equals("deliver")) steps.add(new PlanStep.Batch(row.id(), 1));
+            }
+            steps.add(new PlanStep.Batch("deliver", 1));
+            var candidate = new GraphPlan<>("g", 1, false, new PlanStep.Sequence(steps), free, stock, Map.of(), Map.of(),
+                    GraphPlan.Result.FEASIBLE, 0, 0);
+            try (var fixed = fuel.fixed(candidate, retained::addAndGet)) {
+                sliced(b, fixed::step, 2L * PlanningBudget.WORK_SCALE);
+                var real = new LinkedHashMap<String, GraphRecipe<String>>();
+                rows.forEach(row -> real.put(row.id(), row));
+                var result = new GraphPlan<>("g", 1, false, fixed.result(), real, stock, Map.of(), Map.of(),
+                        GraphPlan.Result.FEASIBLE, 0, 0);
+                PlanVerifier.verify(result);
+                PlanVerifier.verifyRuntimeInventory(result);
+                check(result.patternTimes().getOrDefault("b" + first, 0L) == 1L, "Lost stable burn ranking");
+            }
+        } finally { b.release(retained.get()); }
+        check(b.reservedBytes() == 0, "Ranked fuel trial leaked");
     }
 
     private static void hotActivation() {

@@ -28,7 +28,7 @@ final class CountFuelCompilation<K> implements AutoCloseable {
     private String id;
     private CountRecoveryFuel.Program<K> projecting;
     private int position, sum;
-    private long temporary, retained;
+    private long temporary, retained, ports;
     private enum Phase { START, INDEX, MATCH, CHECK, PROJECT, DONE }
     private Phase phase = Phase.START;
     private CountRecoveryFuel<K> result;
@@ -185,7 +185,7 @@ final class CountFuelCompilation<K> implements AutoCloseable {
             scan();
             var next = programs.get(position++);
             catalyst = burned.get(next.id());
-            if (!consumed.contains(next.id())) rows.add(next);
+            if (!consumed.contains(next.id())) add(next);
             else if (catalyst == null) return;
             row = next;
             inputs = row.inputs().entrySet().iterator();
@@ -197,12 +197,17 @@ final class CountFuelCompilation<K> implements AutoCloseable {
         } else row = null;
     }
 
+    private void add(GraphRecipe<K> recipe) {
+        rows.add(recipe);
+        ports += recipe.inputs().size() + (long) recipe.outputs().size();
+    }
+
     private void project() {
         if (projecting == null) {
             if (position == routes.size()) {
                 budget.note("count_recovery_fuel", "routes=" + routes.size() + "; accounts=" + accounts.size() +
                         "; recipes=" + programs.size() + "->" + rows.size());
-                result = new CountRecoveryFuel<>(model, budget, routes, FrozenRecipes.owned(rows), retained);
+                result = new CountRecoveryFuel<>(model, budget, routes, FrozenRecipes.owned(rows), retained, ports);
                 retained = 0;
                 phase = Phase.DONE;
                 return;
@@ -215,7 +220,7 @@ final class CountFuelCompilation<K> implements AutoCloseable {
         }
         var recipe = projecting.advance(budget);
         if (recipe != null) {
-            rows.add(recipe);
+            add(recipe);
             projecting = null;
             position++;
         }
