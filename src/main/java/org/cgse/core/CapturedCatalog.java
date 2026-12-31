@@ -202,60 +202,6 @@ public final class CapturedCatalog<K> {
         return PlanRetention.solve(work, budget);
     }
 
-    /** A rejection belongs to one physical word. Keep walking its siblings,
-     * including after the original primary fails. Only the immutable checked
-     * prefix may escape to a reader or survive an interruption. */
-    static final class CheckedChoices<K> {
-        private final GraphPlan<K> source;
-        private final PlanChannel<K> channel;
-        private int index;
-        private GraphPlan<K> current, checked;
-        private GraphPlan<K> prior;
-        private PlanningBudget budget;
-        private ReceiptOptions<K> alternatives = ReceiptOptions.empty();
-
-        CheckedChoices(GraphPlan<K> source, PlanChannel<K> channel) {
-            this.source = current = source;
-            this.channel = channel;
-        }
-
-        CheckedChoices<K> retain(GraphPlan<K> prior, PlanningBudget budget) {
-            this.prior = prior;
-            this.budget = budget;
-            return this;
-        }
-
-        private void publish(boolean primary) {
-            if (channel == null) return;
-            if (prior != null && !checked.feasible())
-                channel.selectArchive(RefillPublication.interrupted(prior, checked, budget), false);
-            else if (primary) channel.witness(checked, false);
-            else channel.selectArchive(checked, false);
-        }
-
-        GraphPlan<K> current() { return current; }
-        GraphPlan<K> result() { return checked; }
-
-        boolean advance(GraphPlan<K> verified) {
-            if (PlanRetention.usable(verified)) {
-                var word = verified.alternatives().isEmpty() ? verified : verified.withAlternatives(List.of());
-                if (checked == null || word.feasible() && !checked.feasible()) {
-                    checked = source.alternativesLimited() ? word.withLimitedAlternatives() : word;
-                    alternatives = ReceiptOptions.empty();
-                    publish(true);
-                } else if (word.feasible() == checked.feasible()) {
-                    alternatives = alternatives.append(word);
-                    checked = source.alternativesCompared() ? checked.comparedAlternatives(alternatives) :
-                            checked.withAlternatives(alternatives);
-                    publish(false);
-                }
-            }
-            if (index >= source.alternatives().size()) return true;
-            current = source.alternatives().get(index++);
-            return false;
-        }
-    }
-
     public final class Work implements PlanningScheduler.Cursor<Result<K>>, AutoCloseable {
 
         private final K target;
@@ -300,7 +246,7 @@ public final class CapturedCatalog<K> {
         private RefillPublication<K> recoveryChoices;
         private GraphPlan<K> refillCandidate;
         private CapturedStartupVerification<K> startupVerification;
-        private CheckedChoices<K> startupChoices;
+        private VerifiedChoices<K> startupChoices;
         private GraphPlan<K> accountedStartup;
         private GraphPlan.Result startupReason;
         private boolean limitedHandoff;
@@ -1858,18 +1804,18 @@ public final class CapturedCatalog<K> {
                 return plan.withMissingSources(GraphPlan.MissingSource.UNASSESSED, sources);
             }
 
-            private CheckedChoices<K> supportChecks;
+            private VerifiedChoices<K> supportChecks;
 
             private boolean checkSupport(GraphPlan<K> plan) {
                 if (!from(Source.SUPPORT)) return false;
-                supportChecks = new CheckedChoices<>(plan, preserve ? null : outcomes).retain(savedPreview, budget);
+                supportChecks = new VerifiedChoices<>(plan, budget, preserve ? null : outcomes, savedPreview);
                 checkSupport();
                 return true;
             }
 
             private void checkSupport() {
                 var word = supportChecks.current();
-                if (supportChecks.index > 0) budget.compilationCheck();
+                if (!supportChecks.primary()) budget.compilationCheck();
                 boolean done = supportChecks.advance(word.feasible() ? word : checkedBill(word));
                 var checked = supportChecks.result();
                 // Original stock has been reconciled for this prefix.
@@ -2213,8 +2159,8 @@ public final class CapturedCatalog<K> {
                 if (limitedHandoff) {
                     finishUnchecked(empty(GraphPlan.Result.UNKNOWN), GraphPlan.Result.UNKNOWN);
                 } else {
-                    startupChoices = new CheckedChoices<>(plan, outcomes)
-                            .retain(symbolic == null ? null : symbolic.savedPreview, budget);
+                    startupChoices = new VerifiedChoices<>(plan, budget, outcomes,
+                            symbolic == null ? null : symbolic.savedPreview);
                     startupReason = reason;
                     accountedStartup = null;
                     startupVerification = new CapturedStartupVerification<>(entries, producers, plan, stock, external, budget, stateFamilies, this::fixedSource);

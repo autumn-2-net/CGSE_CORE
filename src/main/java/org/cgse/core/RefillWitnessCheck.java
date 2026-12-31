@@ -4,6 +4,7 @@ package org.cgse.core;
 
 import java.math.BigInteger;
 import java.util.*;
+import java.util.function.Function;
 
 /** Rechecks one proposed physical program against the current immutable request. */
 final class RefillWitnessCheck<K> {
@@ -13,6 +14,7 @@ final class RefillWitnessCheck<K> {
     private final Set<String> excluded;
     private final boolean force;
     private final PlanningBudget budget;
+    private final Function<GraphPlan<K>, PlanVerification<K>> replayFactory;
     private Iterator<Map.Entry<K, Long>> seeds, reserveCheck;
     private Iterator<Map.Entry<K, BigInteger>> initial;
     private Iterator<Map.Entry<String, GraphRecipe<K>>> recipes;
@@ -33,9 +35,16 @@ final class RefillWitnessCheck<K> {
     private long pricingBytes;
     private boolean increasedOpening, increasedReserve, costlier;
     private boolean terminal, repriced, done, retired, accepted;
+    private String refusal;
 
     RefillWitnessCheck(GraphCompiler<K> compiler, Map<K, Long> stock, Set<K> external,
                        Map<K, Long> mandatory, Set<String> excluded, boolean force, PlanningBudget budget) {
+        this(compiler, stock, external, mandatory, excluded, force, budget, null);
+    }
+
+    RefillWitnessCheck(GraphCompiler<K> compiler, Map<K, Long> stock, Set<K> external,
+                       Map<K, Long> mandatory, Set<String> excluded, boolean force, PlanningBudget budget,
+                       Function<GraphPlan<K>, PlanVerification<K>> replayFactory) {
         this.compiler = compiler;
         this.stock = stock;
         this.external = external;
@@ -43,6 +52,7 @@ final class RefillWitnessCheck<K> {
         this.excluded = excluded;
         this.force = force;
         this.budget = budget;
+        this.replayFactory = replayFactory;
     }
 
     // Both hints are positive evidence for one exact compiler and recipe
@@ -182,9 +192,13 @@ final class RefillWitnessCheck<K> {
             budget.check();
             if (seeds.hasNext()) {
                 var entry = seeds.next();
-                if (plan.seeds().getOrDefault(entry.getKey(), 0L) < entry.getValue()) return true;
+                if (plan.seeds().getOrDefault(entry.getKey(), 0L) < entry.getValue()) {
+                    refusal = "mandatory_seed";
+                    return true;
+                }
             } else if (initial.hasNext()) {
                 var entry = initial.next();
+                if (entry.getValue().signum() < 0) return true;
                 K key = entry.getKey();
                 if (reference != null) {
                     var prior = reference.initialExact().get(key);
@@ -226,7 +240,7 @@ final class RefillWitnessCheck<K> {
             } else if (recipes.hasNext()) {
                 var entry = recipes.next();
                 recipe = entry.getValue();
-                if (excluded.contains(entry.getKey()) || !recipe.id().equals(entry.getKey())) return true;
+                if (recipe == null || !recipe.id().equals(entry.getKey()) || excluded.contains(entry.getKey())) return true;
                 if (recipe != indexed && (bindings == null || !bindings.contains(compiler, recipe)))
                     sources = compiler.producers(recipe.executionOutputs().keySet().iterator().next()).iterator();
             } else {
@@ -238,7 +252,8 @@ final class RefillWitnessCheck<K> {
                 }
                 var funded = GraphPlan.ownedRefill(plan, plan.steps(), plan.recipes(), plan.initialExact(), Map.of(),
                         GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL, plan.searchNodes());
-                if (assembled != plan) replay = PlanVerification.delivery(funded, budget, force);
+                if (assembled != plan) replay = replayFactory == null
+                        ? PlanVerification.delivery(funded, budget, force) : replayFactory.apply(funded);
                 else if (!force ||
                         fold.delta(plan.target()).compareTo(BigInteger.valueOf(plan.amount())) >= 0)
                     replay = PlanVerification.refillFolded(funded, budget, plan.steps(), fold);
@@ -250,6 +265,7 @@ final class RefillWitnessCheck<K> {
         try {
             if (proof == null) {
                 if (!replay.step()) return false;
+                if (replayFactory != null && !replay.sameFunding(plan)) return true;
                 if (!force ||
                         replay.verifiedDelta(plan.target()).compareTo(BigInteger.valueOf(plan.amount())) >= 0) {
                     plan.retainNetPrefix(replay);
@@ -258,7 +274,9 @@ final class RefillWitnessCheck<K> {
                 proof = new ForceCraftProof<>(plan, replay, mandatory, budget);
             }
             if (!proof.step()) return false;
-            return !proof.proved() || confirm(plan);
+            if (proof.proved()) return confirm(plan);
+            refusal = proof.outcome().toString();
+            return true;
         } catch (IllegalArgumentException invalid) {
             return true;
         }
@@ -287,6 +305,12 @@ final class RefillWitnessCheck<K> {
     }
 
     boolean accepted() { return done && accepted; }
+
+    String rejection() {
+        if (!done || accepted) throw new IllegalStateException("No rejection");
+        if (refusal != null) return refusal;
+        return startup != null ? "startup" : "physical_verification";
+    }
 
     boolean netProduction(GraphPlan<K> plan) {
         return plan == subject && accepted() && plan.netPrefixVerified();
@@ -323,6 +347,7 @@ final class RefillWitnessCheck<K> {
         deficits = coveredOpening = coveredMissing = coveredReserve = 0;
         reference = subject = null;
         increasedOpening = increasedReserve = costlier = false;
+        refusal = null;
         done = retired = accepted = false;
     }
 }

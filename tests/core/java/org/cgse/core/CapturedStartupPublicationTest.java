@@ -112,9 +112,9 @@ public final class CapturedStartupPublicationTest {
         var updates = new PlanChannel<String>(1);
         var order = new CapturedBounds.Order<>("G", 1, stock, Set.of(), Map.of(), true);
         updates.capture(new CapturedProof.Subject<>(List.copyOf(entries), true, order, true, GraphMode.FULL));
-        var choices = new CapturedCatalog.CheckedChoices<>(request, updates);
         var index = producers(entries);
         var budget = budget();
+        var choices = new VerifiedChoices<>(request, budget, updates, null);
         var snapshots = new ArrayList<PlanningSnapshot<String>>();
         int approved = 0;
         boolean done;

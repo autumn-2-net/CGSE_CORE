@@ -2443,14 +2443,17 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
             boolean primaryApproved = productionApproved(result);
             if (primaryApproved && (result.alternatives().isEmpty() || alternativesApproved(result))) return true;
             deliveryReview = new GraphDeliveryReview<>(result, primaryApproved, target, amount, preserve,
-                    requiredSeeds, budget, this::verifyWithAssembly);
+                    budget, new RefillWitnessCheck<>(compiler, stock, external, requiredSeeds, Set.of(),
+                            true, budget, this::verifyWithAssembly));
             if (primaryApproved) approve(deliveryReview.prefix());
         }
         var previous = deliveryReview.prefix();
         var state = deliveryReview.advance();
         var reviewed = deliveryReview.prefix();
         if (reviewed != previous) {
-            if (previous == null) admitBill(approve(reviewed));
+            // A later sibling can be the first actual delivery. Preserve its
+            // own receipt immediately, even if the next option is interrupted.
+            if (!PlanRetention.sameWitness(previous, reviewed)) admitBill(approve(reviewed));
             else if ((reviewed.feasible() || missingPreview) && refillBoundaryReady(verified))
                 outcomes.selectArchive(reviewed, false);
         }

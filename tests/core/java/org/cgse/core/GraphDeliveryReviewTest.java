@@ -3,8 +3,11 @@
 
 package org.cgse.core;
 
+import java.math.BigInteger;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /** Each visible prefix must be safe even if no subsequent operation can run. */
 public final class GraphDeliveryReviewTest {
@@ -24,9 +27,17 @@ public final class GraphDeliveryReviewTest {
     }
 
     private static GraphPlan<String> review(GraphPlan<String> plan, long limit, boolean alreadyChecked) {
+        var recipes = new ArrayList<>(plan.recipes().values());
+        for (var sibling : plan.alternatives()) recipes.addAll(sibling.recipes().values());
+        return review(plan, limit, alreadyChecked, new GraphCompiler<>(recipes), Map.of());
+    }
+
+    private static GraphPlan<String> review(GraphPlan<String> plan, long limit, boolean alreadyChecked,
+                                            GraphCompiler<String> catalog, Map<String, Long> stock) {
         var budget = new PlanningBudget(0, limit, 16L << 20, () -> false, () -> 0);
-        try (var cursor = new GraphDeliveryReview<>(plan, alreadyChecked, "T", 1, true, RESERVE, budget,
-                funded -> PlanVerification.delivery(funded, budget, true))) {
+        var check = new RefillWitnessCheck<>(catalog, stock, Set.of(), RESERVE, Set.of(), true, budget,
+                funded -> PlanVerification.delivery(funded, budget, true));
+        try (var cursor = new GraphDeliveryReview<>(plan, alreadyChecked, "T", 1, true, budget, check)) {
             try {
                 while (cursor.advance() != TaskState.FINISHED) budget.checkCancellation();
             } catch (PlanningBudget.Exhausted stopped) {
@@ -38,8 +49,53 @@ public final class GraphDeliveryReviewTest {
         }
     }
 
+    private static void deliveryUpgrade() {
+        var supply = make("raw", true, true);
+        var preview = GraphPlan.ownedRefill(supply, supply.steps(), supply.recipes(), supply.initialExact(),
+                Map.of("raw", BigInteger.ONE), GraphPlan.Result.INCOMPLETE_MODEL, 0);
+        var first = make("first", true, true).fundedForVerification();
+        var second = make("second", true, true).fundedForVerification();
+        var unknown = make("unknown", true, true).fundedForVerification();
+        var alias = make("first", true, true).fundedForVerification();
+        var negative = GraphPlan.ownedRefill(first, first.steps(), first.recipes(),
+                Map.of("keep", BigInteger.ONE, "first", BigInteger.ONE, "X", BigInteger.ONE.negate()),
+                Map.of(), GraphPlan.Result.FEASIBLE, 0);
+        var missingBinding = GraphPlan.ownedRefill(first, first.steps(), Map.of(), first.initialExact(),
+                Map.of(), GraphPlan.Result.FEASIBLE, 0);
+        var plan = preview.withAlternatives(List.of(unknown, alias, negative, missingBinding,
+                preview.fundedForVerification(), preview.reportedInDomain(GraphPlan.Result.FEASIBLE, 0, 0), first, second));
+        var compiler = new GraphCompiler<>(List.of(supply.recipes().get("raw"), first.recipes().get("first"),
+                second.recipes().get("second")));
+        var stock = Map.of("keep", 1L, "first", 1L, "second", 1L, "unknown", 1L);
+        boolean delivered = false, complete = false;
+        for (int limit = 1; limit <= 256; limit++) {
+            var accepted = review(plan, limit, true, compiler, stock);
+            if (accepted == null || delivered && !accepted.feasible()) throw new AssertionError("Lost paid prefix");
+            if (!accepted.feasible()) {
+                if (!accepted.alternatives().isEmpty()) throw new AssertionError("Invalid or hidden delivery");
+                continue;
+            }
+            delivered = true;
+            if (!PlanRetention.sameWitness(first, accepted) || accepted.alternatives().size() > 1)
+                throw new AssertionError("Wrong stock, binding or primary");
+            PlanVerifier.verifyRuntimeInventory(accepted);
+            if (!accepted.alternatives().isEmpty()) {
+                if (!PlanRetention.sameWitness(second, accepted.alternatives().get(0)))
+                    throw new AssertionError("Wrong alternate delivery");
+                complete = true;
+            } else if (complete) throw new AssertionError("Lost alternate delivery");
+        }
+        if (!complete) throw new AssertionError("Never reached the funded siblings");
+    }
+
     public static void main(String[] args) {
+        deliveryUpgrade();
         var primary = make("A", true, true);
+        var invalidLeader = borrowed().withAlternatives(List.of(make("Z", false, true), primary, make("B", true, true)));
+        var recovered = review(invalidLeader, 1000, false);
+        if (recovered == null || !recovered.recipes().containsKey("A") || recovered.alternatives().size() != 1 ||
+                !recovered.alternatives().get(0).recipes().containsKey("B"))
+            throw new AssertionError("Rejecting one word lost its verified siblings");
         var plan = primary.withAlternatives(List.of(
                 make("B", true, true), borrowed(), make("C", false, true), make("D", true, false), make("E", true, true)));
         if (review(borrowed(), 1000, false) != null || review(make("Z", false, true), 1000, false) != null)
