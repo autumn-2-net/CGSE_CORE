@@ -66,42 +66,47 @@ final class CountRecoveryTemplates<K> {
     final class Match {
         private final RecipeCountModel<K> model;
         private final List<Template<K>> snapshot;
-        private final Iterator<Map.Entry<K, BigInteger>> goals;
-        private final Set<K> boundaries = new HashSet<>();
-        private int slot, position;
+        private Iterator<Map.Entry<K, BigInteger>> goals;
+        private Iterator<K> external;
+        private int slot, position, missingGoals;
         private Template<K> candidate;
         private boolean done;
 
         private Match(RecipeCountModel<K> model, List<Template<K>> snapshot) {
             this.model = model;
             this.snapshot = snapshot;
-            goals = model.goals.entrySet().iterator();
         }
 
         boolean step() {
             if (done) return true;
             do {
-                if (candidate != null) {
-                    if (position == candidate.sources.size()) return complete();
-                    model.budget.check();
+                model.budget.cacheScan();
+                if (candidate == null) {
+                    if (slot == snapshot.size()) return complete();
+                    var value = snapshot.get(slot++);
+                    if (value.sources.size() != model.recipes.size() || value.goals.size() > model.goals.size() ||
+                            value.external.size() != model.external.size()) continue;
+                    candidate = value;
+                    // Compare the positive goal set and supply set one key at
+                    // a time, without constructing an unbounded lookup set.
+                    goals = model.goals.entrySet().iterator();
+                    missingGoals = value.goals.size();
+                    external = model.external.iterator();
+                    position = value.sources == model.recipes ? value.sources.size() : 0;
+                } else if (goals.hasNext()) {
+                    var goal = goals.next();
+                    if (goal.getValue().signum() == 0) continue;
+                    if (!candidate.goals.contains(goal.getKey())) candidate = null;
+                    else missingGoals--;
+                } else if (missingGoals != 0) {
+                    candidate = null;
+                } else if (external.hasNext()) {
+                    if (!candidate.external.contains(external.next())) candidate = null;
+                } else if (position < candidate.sources.size()) {
                     // Same ids or net columns do not establish equal binding and configuration semantics.
                     if (candidate.sources.get(position) != model.recipes.get(position)) candidate = null;
                     position++;
-                } else if (slot == snapshot.size()) {
-                    return complete();
-                } else if (goals.hasNext()) {
-                    model.budget.check();
-                    var goal = goals.next();
-                    if (goal.getValue().signum() != 0) boundaries.add(goal.getKey());
-                } else {
-                    var value = snapshot.get(slot++);
-                    if (value.sources.size() != model.recipes.size() || !value.goals.equals(boundaries) ||
-                            !value.external.equals(model.external)) continue;
-                    candidate = value;
-                    // A frozen closure can share the exact list. Equal lists
-                    // from another compilation are checked recipe by recipe.
-                    position = value.sources == model.recipes ? value.sources.size() : 0;
-                }
+                } else return complete();
             } while (model.budget.continueTurn());
             return false;
         }
@@ -155,8 +160,8 @@ final class CountRecoveryTemplates<K> {
 
     private Template<K> prepare(RecipeCountModel<K> model, Collection<GraphRecipe<K>> recipes,
                                 Collection<GraphRecipe<K>> retained, Map<String, PlanStep> bodies) {
-        // One bounded independent workspace per catalog. Discovery and current
-        // source matching still use solver work; these copies only benefit reuse.
+        // One bounded independent workspace per catalog. Discovery is
+        // current-order work, matching is a read and these copies are writes.
         long size = (long) model.recipes.size() + recipes.size() + retained.size() + 4L * bodies.size()
                 + model.goals.size() + model.external.size();
         if (size > MAX_WEIGHT || !model.budget.tryCacheScan((int) size)) return null;

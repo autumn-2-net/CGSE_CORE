@@ -40,6 +40,7 @@ final class CountMacroCompilation<K> implements AutoCloseable {
     View view() { return view; }
 
     GraphCompiler<K> compiler(Collection<GraphRecipe<K>> view) {
+        if (template != null) budget.cacheScan();
         var compiler = template == null ? null : template.compiler(view);
         return compiler == null ? model.derivedCompiler(List.copyOf(view)) : compiler;
     }
@@ -66,13 +67,15 @@ final class CountMacroCompilation<K> implements AutoCloseable {
                 if (matching == null) matching = model.recoveryTemplates.match(model);
                 if (!matching.step()) return false;
                 template = matching.result();
-                matching = null;
             }
             if (template != null) {
                 budget.note("count_recovery_cache", "reused; recipes=" + template.recipes.size() +
                         "; macros=" + template.bodies.size() + "; structural_only");
                 return finish(View.CONTRACTED);
             }
+            // Preserve the completed miss if its lookup used up this turn.
+            if (budget.yieldRequested()) return false;
+            matching = null;
             if (!allocatePass()) return finish(View.UNAVAILABLE);
             pass = new Pass(false);
         }

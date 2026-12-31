@@ -15,6 +15,8 @@ public final class RecoveryCacheBudgetTest {
 
     public static void main(String[] args) throws Exception {
         accounts();
+        matchingTurns();
+        missAtTurnBoundary();
         scopes();
         boundaries();
         for (boolean remembering : new boolean[]{true, false}) concurrency(remembering);
@@ -50,9 +52,54 @@ public final class RecoveryCacheBudgetTest {
             check(b.reservedBytes() == 0, "Preparation fixture leaked");
             try (var fresh = model(RECIPES, 7, 7, Set.of(), budget())) {
                 if (mode == 2) check(cache.remember(fresh, MACROS, MACROS, BODIES) != null, "Quota refusal prevented retry");
-                long before = fresh.budget.searchWork();
-                check(lookup(cache, fresh) != null && fresh.budget.searchWork() > before, "Current source matching was skipped or uncharged");
+                long before = fresh.budget.threadTicks(), access = fresh.budget.serviceTicks();
+                check(lookup(cache, fresh) != null && fresh.budget.threadTicks() == before &&
+                        fresh.budget.serviceTicks() > access && fresh.budget.cacheAccessWork() > 0,
+                        "Source matching must use service time without using order work");
             }
+        }
+    }
+
+    private static void matchingTurns() {
+        var cache = new CountRecoveryTemplates<String>();
+        var goals = new LinkedHashMap<String, BigInteger>();
+        var external = new LinkedHashSet<String>();
+        for (int i = 0; i < 96; i++) {
+            goals.put("g" + i, BigInteger.ONE);
+            external.add("s" + i);
+        }
+        goals.put("unused", BigInteger.ZERO);
+        try (var model = RecipeCountModel.forShell(RECIPES, goals, Map.of(), external, budget())) {
+            lookup(cache, model); lookup(cache, model);
+            check(cache.remember(model, MACROS, MACROS, BODIES) != null, "Missing wide template");
+        }
+        for (int change = 0; change < 4; change++) {
+            var targets = new LinkedHashMap<>(goals);
+            var supplied = new LinkedHashSet<>(external);
+            var recipes = new ArrayList<>(RECIPES);
+            if (change == 1) targets.put("g95", BigInteger.ZERO);
+            if (change == 2) { supplied.remove("s95"); supplied.add("other"); }
+            if (change == 3) recipes.set(1, recipe("b", "other", "out"));
+            var b = new PlanningBudget(0, 64, 64, 0, 1L << 20, () -> false, System::nanoTime);
+            try (var model = RecipeCountModel.forShell(recipes, targets, Map.of(), supplied, b)) {
+                b.charge(b.remainingWork());
+                long before = b.threadTicks(), service = b.serviceTicks();
+                var cursor = cache.match(model);
+                int turns = 0;
+                while (true) {
+                    long visit = b.serviceTicks();
+                    boolean done = CountFrontierChecks.visit(b, 1, cursor::step);
+                    check(b.serviceTicks() - visit <= PlanningBudget.WORK_SCALE, "Template key ignored its turn");
+                    if (done) break;
+                    check(++turns < 100, "Template key restarted");
+                }
+                check((cursor.result() != null) == (change == 0) && turns > 20, "Lost source or boundary identity");
+                check(before == b.threadTicks() && service < b.serviceTicks() && b.cacheAccessWork() > 0 &&
+                        b.cachePreparationWork() == 0 && b.failureDetail().isEmpty(), "Matching borrowed order or write work");
+                long completed = b.serviceTicks();
+                check(cursor.step() && b.serviceTicks() == completed, "Completed match was charged again");
+            }
+            check(b.reservedBytes() == 0, "Template matching leaked");
         }
     }
 
@@ -77,6 +124,30 @@ public final class RecoveryCacheBudgetTest {
             check(template != null && template.completeCompiler != template.retainedCompiler,
                     "Equal-sized but distinct macro views shared an incorrect index");
         }
+    }
+
+    private static void missAtTurnBoundary() {
+        var cache = new CountRecoveryTemplates<String>();
+        try (var source = model(RECIPES, 1, 1, Set.of(), budget())) {
+            lookup(cache, source); lookup(cache, source);
+            check(cache.remember(source, MACROS, MACROS, BODIES) != null, "Missing boundary template");
+        }
+        var goals = new LinkedHashMap<String, BigInteger>();
+        goals.put("ignored", BigInteger.ZERO);
+        goals.put("mid", BigInteger.ONE);
+        var b = new PlanningBudget(0, 4096, 4096, 0, 1L << 20, () -> false, System::nanoTime);
+        try (var model = RecipeCountModel.forShell(RECIPES, goals, Map.of(), Set.of(), b);
+             var compile = new CountMacroCompilation<>(model, b)) {
+            model.recoveryTemplates = cache;
+            long before = b.threadTicks(), service = b.serviceTicks(), misses = cache.cacheMetrics().entry().misses();
+            check(!CountFrontierChecks.visit(b, 1, compile::step) && b.threadTicks() == before &&
+                    b.serviceTicks() - service == PlanningBudget.WORK_SCALE && cache.cacheMetrics().entry().misses() == misses + 1,
+                    "A completed miss started compilation on an exhausted turn");
+            CountFrontierChecks.finish(b, 1, compile::step);
+            check(b.threadTicks() > before && cache.cacheMetrics().entry().misses() == misses + 1 &&
+                    compile.view() == CountMacroCompilation.View.UNCHANGED, "Miss restarted or discovery escaped order work");
+        }
+        check(b.reservedBytes() == 0, "Miss handoff leaked");
     }
 
     private static void boundaries() {
