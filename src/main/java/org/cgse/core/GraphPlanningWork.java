@@ -69,6 +69,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
     private IntegerCountSearch<K> countSearch;
     private boolean terminalLots;
     private OrderProofs<K> proofs;
+    private CountOrderModel<K> orderModel;
     private boolean proofAttempted;
     private SourceExplanation<K> explaining;
     private Map<K, Integer> sourceCore;
@@ -1135,12 +1136,8 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
         }
         if (sources.visited() >= 2 && budget.algorithmEnabled(SourceStep.CONFLICT.id) && !candidate.feasible() &&
                 graph.selected().keySet().stream().anyMatch(key -> compiler.producers(key).size() > 1)) {
-            ensureProofs();
-            if (proofs != null && proofs.model != null) {
-                explaining = new SourceExplanation<>(proofs, compiler, target, requiredSeeds.keySet(), Set.of(), graph, choices, budget);
-                sourceStep = SourceStep.CONFLICT;
-                return false;
-            }
+            sourceStep = SourceStep.CONFLICT;
+            return false;
         }
         afterSolve();
         return result != null && finishResult();
@@ -1508,6 +1505,15 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
     }
 
     private boolean stepConflict() {
+        if (explaining == null) {
+            if (!ensureProofs()) return false;
+            if (proofs == null || proofs.model == null) {
+                afterSolve();
+                return result != null && finishResult();
+            }
+            explaining = new SourceExplanation<>(proofs, compiler, target, requiredSeeds.keySet(), Set.of(), graph, choices, budget);
+            if (budget.yieldRequested()) return false;
+        }
         if (!explaining.step()) return false;
         sourceCore = explaining.result();
         if (proofs.rootBlocked()) blockInventory();
@@ -2577,8 +2583,12 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
             countSearch = stockView == null ? null : stockView.takeFullSearch(compiler, target, amount, stock, requiredSeeds,
                     external, Set.of(), preserve, forceCraft, budget, started, proofs);
             if (countSearch == null) {
-                countSearch = new IntegerCountSearch<>(compiler, target, amount, stock, requiredSeeds,
-                        external, Set.of(), preserve, forceCraft, budget, started, proofs);
+                countSearch = IntegerCountSearch.forOrder(orderModel(), preserve, started);
+            } else if (orderModel != null && orderModel.model() == null) {
+                // The transferred full search already supplied its model.
+                // No consumer still needs a partially built source model.
+                orderModel.close();
+                orderModel = null;
             }
             countSearch.forward(outcomes, publicationScope());
         }
@@ -2698,14 +2708,22 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
         }
     }
 
-    private void ensureProofs() {
-        if (proofAttempted || proofs != null && proofs.model != null) return;
-        proofAttempted = true;
-        var model = RecipeCountModel.forProofs(compiler, target, amount, stock, requiredSeeds, external, Set.of(), forceCraft, budget);
-        if (model != null) {
-            if (proofs == null) proofs = new OrderProofs<>(model, budget);
-            else proofs.adopt(model);
+    private CountOrderModel<K> orderModel() {
+        if (proofs == null) proofs = new OrderProofs<>(null, budget);
+        if (orderModel == null || countSearch == null && orderModel.canRetry()) {
+            if (orderModel != null) orderModel.close();
+            orderModel = new CountOrderModel<>(compiler, order, budget, proofs);
         }
+        return orderModel;
+    }
+
+    private boolean ensureProofs() {
+        if (proofAttempted || proofs != null && proofs.model != null) return true;
+        try (var costs = budget.trace(PlanningCostTrace.Stage.PREPARE)) {
+            if (!orderModel().step()) return false;
+        }
+        proofAttempted = true;
+        return true;
     }
 
     private boolean optimizeSeeds(GraphPlan<K> plan) {
@@ -3355,6 +3373,8 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
         discardQuantityAnalysis();
         if (explaining != null) explaining.close();
         explaining = null;
+        if (orderModel != null) orderModel.close();
+        orderModel = null;
         if (proofs != null) proofs.close();
         proofs = null;
         if (seedOptimization != null) seedOptimization.close();

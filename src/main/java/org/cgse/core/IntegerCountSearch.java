@@ -15,6 +15,7 @@ import java.util.function.Supplier;
 final class IntegerCountSearch<K> implements AutoCloseable {
 
     private CountModelCompilation<K> building;
+    private CountOrderModel<K> orderModel;
     private RecipeCountModel<K> model;
     private final boolean borrowed;
     private GraphCompiler<K> compiler;
@@ -91,11 +92,11 @@ final class IntegerCountSearch<K> implements AutoCloseable {
                        Map<K, Long> seeds, Set<K> external, Set<String> excluded, boolean preserve, boolean force,
                        PlanningBudget budget, long started, OrderProofs<K> proofs, boolean compileRecovery) {
         this(compiler, target, amount, stock, seeds, external, excluded, preserve, force, budget, started,
-                proofs, compileRecovery, null);
+                proofs, compileRecovery, null, null);
     }
 
     /** Bind a tree to a single fixed stock + purchase scope. Only this
-     * factory can borrow the immutable rows. The closure captures all the
+     * factory borrows proposal rows. The closure captures all the
      * same boundary conditions and never registers original-order proofs.
      * This tree runs via step() on the owning worker, with no child wave. */
     static <K> CountProposals<K> bounded(GraphCompiler<K> compiler, K target, long amount, Map<K, Long> stock,
@@ -108,14 +109,22 @@ final class IntegerCountSearch<K> implements AutoCloseable {
         var proposals = new CountProposals<>(compiler, target, amount, paid, supplied, null,
                 required, omitted, preserve, force, true, budget, started);
         proposals.addTree(rows -> new IntegerCountSearch<>(compiler, target, amount, paid, required, supplied,
-                omitted, preserve, force, budget, started, null, true, rows));
+                omitted, preserve, force, budget, started, null, true, rows, null));
         return proposals;
+    }
+
+    /** Bind to the graph coordinator's exact order and its model lifetime. */
+    static <K> IntegerCountSearch<K> forOrder(CountOrderModel<K> model, boolean preserve, long started) {
+        var order = model.order;
+        return new IntegerCountSearch<>(model.compiler, order.target(), order.amount(), order.stock(),
+                order.required(), order.external(), Set.of(), preserve, order.force(), model.budget, started,
+                model.proofs, true, null, model);
     }
 
     private IntegerCountSearch(GraphCompiler<K> compiler, K target, long amount, Map<K, Long> stock,
                                Map<K, Long> seeds, Set<K> external, Set<String> excluded, boolean preserve, boolean force,
                                PlanningBudget budget, long started, OrderProofs<K> proofs, boolean compileRecovery,
-                               RecipeCountModel<K> shared) {
+                               RecipeCountModel<K> shared, CountOrderModel<K> orderModel) {
         // Keep cancellation and the order's original wall-clock origin at
         // registration, even when the first service visit comes much later.
         budget.checkpoint();
@@ -138,7 +147,8 @@ final class IntegerCountSearch<K> implements AutoCloseable {
         choiceConflicts = new CountConflictPool(budget);
         materialConflicts = new CountCutPool(budget);
         this.started = started;
-        borrowed = shared != null;
+        borrowed = shared != null || orderModel != null;
+        this.orderModel = orderModel;
         model = shared;
         if (!borrowed) building = new CountModelCompilation<>(compiler, target, amount, this.stock, this.seeds,
                 this.external, Set.copyOf(excluded), force, false, budget);
@@ -152,7 +162,13 @@ final class IntegerCountSearch<K> implements AutoCloseable {
         if (tree != null || complete || stopped.get()) return true;
         try (var costs = budget.trace(budget.traceContext() == null ? PlanningCostTrace.Origin.INTEGER_COUNTS : null,
                 PlanningCostTrace.Stage.PREPARE)) {
-            if (building != null) {
+            boolean compiling = orderModel != null || building != null;
+            if (orderModel != null) {
+                if (!orderModel.step()) return false;
+                model = orderModel.model();
+                compilationWork = orderModel.work();
+                orderModel = null;
+            } else if (building != null) {
                 long start = budget.threadTicks();
                 try {
                     if (!building.step()) return false;
@@ -162,13 +178,13 @@ final class IntegerCountSearch<K> implements AutoCloseable {
                 } finally {
                     compilationWork += preparation.add(budget, start);
                 }
-                if (model == null) {
-                    complete = true;
-                    close();
-                    return true;
-                }
-                if (budget.yieldRequested()) return false;
             }
+            if (model == null) {
+                complete = true;
+                close();
+                return true;
+            }
+            if (compiling && budget.yieldRequested()) return false;
             // Start with one pass over the coordinates. Subsequent service
             // follows measured visits, including every donated partition.
             tree = lanes.add("tree", "count_tree",
@@ -1260,6 +1276,7 @@ final class IntegerCountSearch<K> implements AutoCloseable {
     private void release() {
         if (!released.compareAndSet(false, true)) return;
         lanes.finish();
+        orderModel = null;
         if (building != null) {
             building.close();
             building = null;
