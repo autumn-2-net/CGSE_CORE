@@ -144,6 +144,7 @@ public final class PlanningBudget {
     // consume search/compilation slices or abort an order when this cap is full.
     static final long CACHE_PREPARATION_WORK = 8192;
     private long cachePreparationTicks;
+    private final AtomicLong cacheAccessTicks = new AtomicLong();
     private final AtomicLong refillVisits = new AtomicLong();
     private final WorkerWork.Registry workers = new WorkerWork.Registry();
     private volatile boolean countThreadWork;
@@ -352,6 +353,33 @@ public final class PlanningBudget {
             if (countThreadWork) workerWork().auxiliaryTicks += ticks;
             return true;
         }
+    }
+
+    /**
+     * Lookup, exact key comparison, transfer and eviction of existing data.
+     * Account on the request for diagnostics and on the current worker for
+     * fairness, including when cache preparation is disabled. This is not a
+     * grant to solve, transform the model or verify a proposed execution.
+     */
+    int cacheScan() {
+        return (int) cacheScans(1);
+    }
+
+    long cacheScans(int count) {
+        if (count < 0) throw new IllegalArgumentException("Negative cache scan count");
+        checkpoint();
+        long ticks = (long) count * Operation.SCAN.ticks;
+        cacheAccessTicks.getAndAccumulate(ticks, (old, n) -> old > Long.MAX_VALUE - n ? Long.MAX_VALUE : old + n);
+        if (countThreadWork) workerWork().auxiliaryTicks += ticks;
+        return ticks;
+    }
+
+    /** Reads and maintenance of existing entries, independent of preparation. */
+    public long cacheAccessWork() { return units(cacheAccessTicks.get()); }
+
+    /** Total cache service, including accepted optional preparation. Rounded once. */
+    public synchronized long cacheManagementWork() {
+        return combinedUnits(cacheAccessTicks.get(), cachePreparationTicks);
     }
 
     /** Independent retention work; excluded from search, compilation and continuation quotas. */

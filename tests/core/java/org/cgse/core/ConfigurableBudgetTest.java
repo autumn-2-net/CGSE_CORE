@@ -16,6 +16,7 @@ public final class ConfigurableBudgetTest {
     public static void main(String[] args) throws Exception {
         independentLimits();
         largeLimits();
+        cacheService();
         sharedRetention();
         fallbackLimits();
         System.out.println("Configurable budgets: independent caps, zero retention, parallel/overflow boundaries and independent primary-configured recovery passed");
@@ -72,6 +73,52 @@ public final class ConfigurableBudgetTest {
         check(largest.tryCacheCharge(Long.MAX_VALUE / PlanningBudget.WORK_SCALE), "Largest representable charge refused");
         check(!largest.tryCacheScan(1) && !largest.tryCacheCharge(Long.MAX_VALUE), "Full retention cap reopened");
         check(largest.nodes() == 0 && largest.cachePreparationWork() > 0, "Large retention contaminated work");
+    }
+
+    private static void cacheService() throws Exception {
+        var b = budget(1, 1, 1);
+        // Mixed fractional charges round once in the management total.
+        long at = b.serviceTicks();
+        check(b.cacheScan() == PlanningBudget.Operation.SCAN.ticks && b.tryCacheScan(1), "Scan refused");
+        check(b.cacheAccessWork() == 1 && b.cachePreparationWork() == 1 && b.cacheManagementWork() == 1 &&
+                b.serviceTicks() - at == 2L * PlanningBudget.Operation.SCAN.ticks, "Double counting");
+        check(!b.tryCacheCharge(1), "Exceeded preparation cap");
+        b.compilationCheck();
+        b.check();
+        var pool = Executors.newFixedThreadPool(4);
+        var gate = new CountDownLatch(1);
+        try {
+            var jobs = new ArrayList<Future<Long>>();
+            for (int i = 0; i < 4; i++) jobs.add(pool.submit(() -> {
+                gate.await();
+                long begin = b.turnTicks();
+                long paid = 0;
+                for (int j = 0; j < 257; j++) paid += b.cacheScans(3);
+                check(b.turnTicks() - begin == paid && b.threadTicks() == 0, "Cross-worker charge");
+                return paid;
+            }));
+            gate.countDown();
+            long total = 2L * PlanningBudget.Operation.SCAN.ticks;
+            for (var job : jobs) total += job.get(10, TimeUnit.SECONDS);
+            check(b.cacheManagementWork() == PlanningBudget.units(total) && b.searchWork() == 1 &&
+                    b.compilationWork() == 1 && b.cachePreparationWork() == 1, "Global ledger mismatch");
+        } finally { pool.shutdownNow(); }
+
+        var stop = new java.util.concurrent.atomic.AtomicBoolean();
+        var disabled = new PlanningBudget(0, 1, 1, 0, 4096, stop::get, System::nanoTime);
+        var q = new AnytimeQueue(disabled);
+        q.add(new Object());
+        q.add(new Object());
+        try (var turn = q.select().begin()) {
+            do {
+                disabled.cacheScan();
+                check(disabled.cacheManagementWork() < 1_000_000, "Cache-only service never yielded");
+            } while (!turn.yielded());
+        } finally { q.finish(); }
+        check(disabled.cachePreparationWork() == 0 && disabled.nodes() == 0, "Read became writer or solver");
+        stop.set(true);
+        try { disabled.cacheScan(); throw new AssertionError("Cancelled read"); }
+        catch (java.util.concurrent.CancellationException expected) {}
     }
 
     private static void sharedRetention() throws Exception {
