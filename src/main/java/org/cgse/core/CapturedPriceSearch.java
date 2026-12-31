@@ -63,7 +63,9 @@ final class CapturedPriceSearch<K> implements AutoCloseable {
         // weight dominates gross-output credit at every firing.
         gross = order.force() && (order.external().contains(order.target()) ||
                 order.demand(order.target()).compareTo(BigInteger.valueOf(order.amount())) < 0) ? columns++ : -1;
-        tight = !bill.isEmpty();
+        // At one purchased unit the invoice and stock separators have
+        // the same right hand side. Do not solve that LP twice on refusal.
+        tight = !bill.isEmpty() && !(needStock && CapturedBounds.unitBill(bill));
         for (K key : activation.deficits().keySet()) {
             budget.check();
             startup.put(key, columns++);
@@ -78,6 +80,11 @@ final class CapturedPriceSearch<K> implements AutoCloseable {
     }
 
     boolean step() {
+        return step(needStock);
+    }
+
+    boolean step(boolean stockOutstanding) {
+        if (!tight && !stockOutstanding) return true;
         if (slots != null) {
             if (slots.hasNext()) return !add(slots.next());
             constrain(rows, balance, ZERO);
@@ -99,7 +106,7 @@ final class CapturedPriceSearch<K> implements AutoCloseable {
         if (!lp.step()) return false;
         if (lp.result() == ExactLinearProgram.Result.OPTIMAL) {
             price = scale(lp.point());
-        } else if (tight && needStock && lp.result() == ExactLinearProgram.Result.INFEASIBLE) {
+        } else if (tight && needStock && stockOutstanding && lp.result() == ExactLinearProgram.Result.INFEASIBLE) {
             // A nonoptimal bill can still have an unfundable original order.
             lp.close();
             lp = null;

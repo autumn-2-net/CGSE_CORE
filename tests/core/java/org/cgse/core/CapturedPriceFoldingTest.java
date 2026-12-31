@@ -88,7 +88,40 @@ public final class CapturedPriceFoldingTest {
         return price;
     }
 
+    // The LP supplies an exact proposal. The next step still owes the
+    // original inequalities before it can pay for any stock claim.
+    private static void separate(boolean interrupt) {
+        var target = returned(1, false, false);
+        var b = new PlanningBudget(0, WORK, WORK, 0, SPACE, () -> false, () -> 0L)
+                .disableAlgorithms(Set.of("capture.projection", "capture.envelope"));
+        b.enableAlgorithmMetrics();
+        var proof = new CapturedProofWork(target, b, WORK, SPACE);
+        boolean proposed = false;
+        try (proof) {
+            while (!proof.step()) {
+                var cost = b.algorithmMetrics().algorithms().get("capture.price_lp");
+                if (proposed || cost == null || !cost.events().containsKey(AlgorithmEvent.CANDIDATE)) continue;
+                proposed = true;
+                check(proof.latest().evidence().claims().isEmpty() &&
+                        cost.events().keySet().equals(Set.of(AlgorithmEvent.CANDIDATE)), cost);
+                if (interrupt) {
+                    proof.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.MEMORY_LIMIT));
+                    break;
+                }
+            }
+        }
+        check(proposed && b.reservedBytes() == 0, b.reservedBytes());
+        var events = b.algorithmMetrics().algorithms().get("capture.price_lp").events();
+        check(events.containsKey(AlgorithmEvent.CONSTRAINT) != interrupt &&
+                events.containsKey(AlgorithmEvent.PROOF) != interrupt, events);
+        var replay = verifyAgainst(proof.latest(), target, WORK, SPACE);
+        check(replay.anchored() && replay.evidence() == VERIFIED &&
+                replay.checked().equals(interrupt ? Set.of() : Set.of(ORIGINAL_INFEASIBLE)), replay);
+    }
+
     public static void main(String[] args) {
+        separate(true);
+        separate(false);
         // All alternatives are stocked, so they cannot share a free
         // raw-material column. A unit of each B displaces exactly two A.
         var scaled = request(48, 64, false, false);

@@ -80,10 +80,19 @@ public final class CapturedProjectionProofTest {
     }
 
     private static void live(Target model, boolean shortfall) {
+        live(model, shortfall, Set.of());
+        if (shortfall) {
+            live(model, true, Set.of("capture.price_lp", "capture.word_price"));
+            live(model, true, Set.of("capture.price_lp", "capture.word_price", "capture.projection"));
+        }
+    }
+
+    private static void live(Target model, boolean shortfall, Set<String> disabled) {
         var r = model.snapshot().patterns().get(0);
         var recipe = new CapturedRecipe<>(r.inputs(), r.outputs(), r.external(), false);
         var catalog = new CapturedCatalog<>(List.of(new CapturedCatalog.Entry<>("r", "r", recipe)));
-        var b = new PlanningBudget(0, WORK, WORK, 8192, BYTES, () -> false, System::nanoTime);
+        var b = new PlanningBudget(0, WORK, WORK, 8192, BYTES, () -> false, System::nanoTime).disableAlgorithms(disabled);
+        b.enableAlgorithmMetrics();
         var job = catalog.begin(T, 1, model.request().stock(), false, true, b).conditionalPreviews(true);
         var anchor = job.proofTarget(WORK, BYTES);
         try (job) {
@@ -92,7 +101,14 @@ public final class CapturedProjectionProofTest {
         var snap = job.latest();
         var receipt = snap.receipt().certificate(WORK, BYTES);
         checked(anchor, receipt);
+        check(Collections.disjoint(disabled, b.algorithmMetrics().algorithms().keySet()), disabled);
+        check(b.reservedBytes() == 0, "live workspace retained");
         if (shortfall) {
+            if (disabled.contains("capture.projection")) {
+                check(!snap.plan().feasible() && !snap.plan().missingExact().isEmpty(), snap);
+                check(receipt.evidence().projections().isEmpty() && !snap.originalInfeasible(), receipt);
+                return;
+            }
             check(!snap.plan().feasible() && snap.originalInfeasible() && snap.originalReceipt() != null, snap);
             var shortage = snap.originalReceipt().certificate(WORK, BYTES);
             checked(anchor, shortage);
@@ -100,6 +116,40 @@ public final class CapturedProjectionProofTest {
                     shortage.evidence().claims().equals(Set.of(ORIGINAL_INFEASIBLE)), shortage);
             check(receipt.evidence().claims().equals(ALL), receipt);
         } else check(snap.plan().feasible() && !snap.originalInfeasible(), snap);
+    }
+
+    private static void handoff(Target input, Certificate credit) {
+        var other = Set.of("capture.price_lp", "capture.word_price", "capture.envelope");
+        var account = new PlanningBudget(0, WORK, WORK, 0, BYTES, () -> false, () -> 0L).disableAlgorithms(other);
+        account.enableAlgorithmMetrics();
+        Certificate first;
+        try (var proof = new CapturedProofWork(input, credit, account, WORK, BYTES)) {
+            while (!proof.latest().evidence().claims().contains(ORIGINAL_INFEASIBLE))
+                check(!proof.step(), "missed the first stock discharge");
+            first = proof.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.MEMORY_LIMIT));
+        }
+        checked(input, first);
+        check(first.evidence().claims().equals(Set.of(ORIGINAL_INFEASIBLE, REFILL_TYPES)), first);
+        check(account.reservedBytes() == 0 && account.algorithmMetrics().algorithms()
+                .get("capture.projection").events().containsKey(AlgorithmEvent.PROOF), account.algorithmMetrics());
+        var disabled = new HashSet<>(other);
+        disabled.add("capture.projection");
+        // Removing the only unit yields exactly the checked stock box.
+        // Resume can reuse these rows with every search strategy disabled.
+        for (var prior : List.of(credit, first)) {
+            var b = new PlanningBudget(0, WORK, WORK, 0, BYTES, () -> false, () -> 0L).disableAlgorithms(disabled);
+            b.enableAlgorithmMetrics();
+            try (var resumed = new CapturedProofWork(input, prior, b, WORK, BYTES)) {
+                while (!resumed.step()) {}
+                checked(input, resumed.latest());
+                var evidence = resumed.latest().evidence();
+                check(evidence.claims().equals(prior == first ? ALL : Set.of()), evidence);
+                if (prior == first) check(evidence.projections().size() == 2 &&
+                        evidence.projections().get(0).rows().equals(evidence.projections().get(1).rows()), evidence);
+            }
+            check(Collections.disjoint(disabled, b.algorithmMetrics().algorithms().keySet()), disabled);
+            check(b.reservedBytes() == 0, "resumed workspace retained");
+        }
     }
 
     // A missing self-returning tool has no net debit. The integer
@@ -224,6 +274,7 @@ public final class CapturedProjectionProofTest {
         complementary(A, C);
         complementary(C, A);
         var credit = grant(input);
+        handoff(input, credit);
         var start = merge(input, credit, original, WORK, BYTES);
         check(start.evidence().claims().equals(Set.of(ORIGINAL_INFEASIBLE, REFILL_TYPES)), start);
         var complete = resume(input, start, WORK);

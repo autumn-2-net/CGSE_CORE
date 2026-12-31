@@ -98,6 +98,20 @@ claim.
 | `CapturedFlowAllocation` via `stock_frontier` | Actual supported physical payments can proceed alongside count search. | Park a paid walk when counts arrive. Rejection may resume that walk. A payment projection can close stock only with complete coverage. |
 | `startup_probe`, `support`, `terminal`, `exchange`, `provisional_price`, `recovery` | Missing startup ingredients, terminal supplies, a provisional verified bill or a recovered physical state. | Keep the verified word during refinement. A saved price check resumes at its own cursor. Proof-producing work checks the original coverage separately. |
 | `CapturedStateExpansion` via `state.forward`, `state.finite` | A state family can release a registered physical remainder. Probe reachable prefixes or freeze one finite candidate catalog. | Restore the original binding and replay physical state transitions. Only a verified positive result escapes this restricted view. |
+| `CapturedCertification` via `word_price`, `projection`, `price_lp` | A complete order index and an open proof obligation. The word price also needs a paid word with alternative slots. The projection uses integer count rows. The LP separates stock or a reduced invoice. | Each strategy has its own ticket and can be disabled. Recheck prices against every original rule. Publish a projection only after all keys required by its claim are covered. |
+| `CapturedProofWork` via `envelope` | A frozen order, verified admission and a remaining obligation after the first proof group retires. Startup claims require the protected keys from the original order. | The inductive cover runs on the remaining account. A failed or disabled cover leaves all prior claims available. |
+
+The initial stock gate and the arithmetic for a proposed inequality
+remain with the order. The optional searches share its budget and yield
+independently. A quote or LP solution earns a candidate event first.
+Only a checked price earns a constraint event, and only a new discharge
+earns a proof event. Reopening saved evidence preserves the earlier
+claims without counting them again.
+
+For a single purchased unit the one-unit decrement is the original
+stock box. The LP asks this question once. An admitted integer row
+trace for that box can serve both claims with distinct scope labels.
+Replay checks each label against its own obligation.
 
 ## Fixed proposals and publication
 
@@ -128,6 +142,9 @@ For a symbolic capture, a live support trial can deliver a checked bill
 before another allocation produces a different one. Both enter the same
 archive after stock and startup verification. The capture keeps the
 support's binding ordinals available while the child continues searching.
+An early estimate can rank two provisional prefixes. Once a priced
+leader exists, a newly checked bill is visible beside it until the
+ordinary comparison can select a replacement.
 An interrupted review can return the published union without repeating
 comparisons after the deadline. A restricted update to the same primary
 keeps any stock proof already established by the receiving order. Its
@@ -180,6 +197,12 @@ work even if the executor wraps them in a rejection.
   memory pressure, replay and algorithm attribution.
 - `GraphServiceIsolationTest` and `CapturedServiceIsolationTest` compare
   one-at-a-time and combined ablations, replay deliveries and check proof scopes.
+- `CapturedProofServicesTest` and `CapturedProjectionProofTest` cover
+  independent service, interruption, cancellation, explicit proof
+  continuation and reuse of a checked row trace.
+- `CapturedCutPriceTest` and `CapturedPriceFoldingTest` check the producer
+  of an accepted price and a cut before verification. `CapturedTerminalPricingTest`
+  interrupts a cross-source comparison in both recipe domains.
 - `GraphDeliveryReviewTest`, `FixedProgramAssemblyTest` and
   `GraphBootstrapInventoryTest` cover interruption, sparse funding,
   beyond-long amounts, startup loans and forced production.

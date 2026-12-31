@@ -14,7 +14,7 @@ import static org.cgse.core.CapturedProof.Claim.*;
  * can be committed independently of more expensive or interrupted rounds.
  */
 final class CapturedCertification<K> implements AutoCloseable {
-    private enum Phase { READ, STOCK, TYPES, UNITS, SEEDS, SEED_UNITS, PRICE, CHECK, INVOICE, DONE }
+    private enum Phase { READ, STOCK, TYPES, UNITS, SEEDS, SEED_UNITS, PRICE, SEARCH, CHECK, INVOICE, DONE }
 
     // Only facts observable on a checked physical word can shape a proof.
     // Archived words have the same data and need no compiler or continuation.
@@ -39,7 +39,8 @@ final class CapturedCertification<K> implements AutoCloseable {
     private final EnumSet<CapturedProof.Claim> claims = EnumSet.noneOf(CapturedProof.Claim.class);
     private CapturedBounds.Facts<K> paid = CapturedBounds.Facts.empty();
     private CapturedBounds.Price<K> price = CapturedBounds.Price.empty();
-    private CapturedPriceSearch<K> separation;
+    private AlgorithmTrace.Probe priceSource;
+    private int inheritedClaims;
     private Set<K> protectedKeys;
     private Iterator<K> keys;
     private Iterator<CapturedBounds.Price<K>> priorPrices;
@@ -60,8 +61,7 @@ final class CapturedCertification<K> implements AutoCloseable {
     private CapturedBounds.Floor<K> floor;
     private CapturedBounds<K>.Units.Lots lots;
     private CapturedBounds<K>.Units units;
-    private boolean direct, triedDirect, triedSupport, residual, propagated, pricedStacks, quoted;
-    private CapturedWordPrice<K> quote;
+    private boolean direct, triedDirect, triedSupport, residual, propagated, pricedStacks;
     private final Set<K> materials = new HashSet<>();
     private long memory, pendingPriceBytes;
     private int at;
@@ -99,6 +99,7 @@ final class CapturedCertification<K> implements AutoCloseable {
         var prior = base.evidence();
         continuation.bill = CapturedProof.refillBill(prior.bill(), req.target());
         continuation.claims.addAll(prior.claims());
+        continuation.inheritedClaims = prior.claims().size();
         // A target loan admits only a stock query. Do not treat this
         // conditional execution as a funded word when its bill is hidden.
         if (prior.conditional() != null && continuation.bill.isEmpty()) return continuation;
@@ -111,6 +112,10 @@ final class CapturedCertification<K> implements AutoCloseable {
         // Defer this optional inference to the continuation's own budget.
         if (prior.bill().size() > 1 && !prior.valuations().isEmpty() && !prior.claims().contains(REFILL_TYPES))
             continuation.priorPrices = prior.valuations().stream().map(CapturedProof.Valuation::price).iterator();
+        if (prior.claims().contains(ORIGINAL_INFEASIBLE) && CapturedBounds.unitBill(continuation.bill) &&
+                !prior.projections().isEmpty() &&
+                prior.projections().get(0).claim() == ORIGINAL_INFEASIBLE && !prior.claims().contains(REFILL_PARETO))
+            continuation.stockRows = prior.projections().get(0);
         continuation.needed.addAll(input.needed());
         continuation.tight.addAll(input.tight());
         return continuation;
@@ -204,133 +209,332 @@ final class CapturedCertification<K> implements AutoCloseable {
         return Phase.SEEDS;
     }
 
-    private CapturedCountProjection<K> counts;
-    private CapturedCountProjection<K>.Check question;
-    private CapturedProof.Claim checking;
-    private K subject;
-    private final ArrayList<Integer> derivation = new ArrayList<>();
-    private final List<CapturedProof.Projection<K>> proved = new ArrayList<>();
-    private boolean projecting, rowReserved, invoiceProbe;
-    private long projectionStorage;
+    static final String WORD_PRICE = "capture.word_price";
+    static final String PROJECTION = "capture.projection";
+    static final String PRICE_LP = "capture.price_lp";
 
-    private boolean keepProjection(long bytes) {
-        if (!reserve(bytes)) return false;
-        projectionStorage += bytes;
-        return true;
+    private final List<CapturedProof.Projection<K>> proved = new ArrayList<>();
+    private CapturedProof.Projection<K> stockRows;
+    private TaskGroup searches;
+
+    private boolean settled() {
+        return claims.contains(ORIGINAL_INFEASIBLE) &&
+                (bill.isEmpty() || claims.contains(REFILL_TYPES) && claims.contains(REFILL_PARETO));
+    }
+
+    // The two boxes coincide. Export both scope labels over one immutable
+    // row trace so independent replay still checks each claim separately.
+    private void priceUnit() {
+        var stock = stockRows;
+        stockRows = null;
+        if (!reserve(64)) return;
+        var key = bill.keySet().iterator().next();
+        proved.add(new CapturedProof.Projection<>(REFILL_PARETO, key, stock.rows(), stock.pooled()));
+        tight.add(key);
+        claims.add(REFILL_PARETO);
     }
 
     boolean step() {
-        if (projecting) {
-            if (!countStep()) return false;
-            if (!invoiceProbe || claims.contains(REFILL_PARETO)) return true;
-            // The interval check is incomplete. Preserve published cuts and
-            // give the untouched remaining account to the price search.
-            discardPartial();
-            counts = null;
-            question = null;
-            derivation.trimToSize();
-            budget.release(projectionStorage);
-            memory -= projectionStorage;
-            projecting = false;
-            at = 0;
-            return false;
+        if (phase == Phase.SEARCH) {
+            boolean finished = searches.step() == TaskState.FINISHED;
+            // A price is a proposal. The order checks it against every rule
+            // before any solver can use its margins or publish a claim.
+            if (phase == Phase.CHECK) return false;
+            if (!finished && !settled()) return false;
+            searches.close();
+            return true;
         }
         if (!ordinaryStep()) return false;
-        if (invoiceProbe) return true;
-        // Spend no search quota on this relaxation while the stock frontier
-        // still needs it. A funded word closes the stock question directly.
+        // Never spend search work on the early stock gate or a partial index.
         if (early || phase == Phase.READ || rules.size() != sourceSize ||
-                word != null && bill.isEmpty() || claims.contains(ORIGINAL_INFEASIBLE) &&
-                (bill.isEmpty() || claims.containsAll(List.of(REFILL_TYPES, REFILL_PARETO)))) return true;
-        // Return the current receipt before the next optional workspace
-        // reservation. That reservation can observe a deadline or a cancellation.
-        projecting = true;
+                word != null && bill.isEmpty() || settled()) return true;
+        // A direct bound can leave a support question for the integer model.
+        // If a solver submitted the price, resume its unfinished peers.
+        schedule(false);
         return false;
     }
 
-    private boolean countStep() {
-        if (counts == null) {
-            if (!keepProjection(1024)) return true;
-            counts = new CapturedCountProjection<>(order, budget::charge, this::keepProjection, true);
-            at = 0;
+    private void schedule(boolean prices) {
+        if (searches == null) {
+            searches = new TaskGroup(budget, this);
+            if (prices && word != null && !bill.isEmpty() && units.alternatives() &&
+                    !claims.contains(ORIGINAL_INFEASIBLE))
+                searches.add(WORD_PRICE, new WordQuote());
+            searches.add(PROJECTION, new Projection());
+            if (prices) searches.add(PRICE_LP, new Separation());
         }
-        if (at < rules.size()) return !counts.add(rules.get(at++));
-        if (checking == null) {
-            counts.seal();
-            counts.index();
-            if (claims.contains(ORIGINAL_INFEASIBLE)) return nextChallenge();
-            checking = ORIGINAL_INFEASIBLE;
-            question = counts.new Check(Map.of(), null, null);
-            return false;
+        phase = Phase.SEARCH;
+    }
+
+    // Only complete obligations enter the shared evidence. A price may be
+    // checked between two projection steps, including partway through a
+    // multi-key cut. Its publication must not expose that unfinished trace.
+    private final class Projection implements TaskGroup.Task {
+        private CapturedCountProjection<K> counts;
+        private CapturedCountProjection<K>.Check question;
+        private CapturedProof.Claim checking;
+        private K subject;
+        private Iterator<K> remaining;
+        private final ArrayList<Integer> derivation = new ArrayList<>();
+        private final List<CapturedProof.Projection<K>> pending = new ArrayList<>();
+        private int rule;
+        private boolean rowReserved;
+        private long storage, rows;
+
+        private boolean keep(long bytes) {
+            if (!reserve(bytes)) return false;
+            storage += bytes;
+            return true;
         }
-        if (question == null) {
-            if (checking == REFILL_PARETO && invoiceProbe && !checkedBindings && live != null && word != null) {
-                if (!inspectDebits()) return false;
-                checkedBindings = true;
-                releaseDebits();
+
+        @Override public TaskState step(TaskGroup.Cursor cursor) {
+            return advance() ? TaskState.FINISHED : TaskState.YIELDED;
+        }
+
+        private boolean advance() {
+            if (counts == null) {
+                if (!keep(1024)) return true;
+                counts = new CapturedCountProjection<>(order, budget::charge, this::keep, true);
             }
-            subject = keys.next();
-            boolean support = checking == REFILL_TYPES;
-            if (!covers(subject, support)) {
-                question = support ? counts.new Check(Map.of(), null, subject) : counts.new Check(bill, subject, null);
-            } else if ((support ? needed : tight).size() == bill.size()) {
-                claims.add(checking);
-                publish();
+            if (rule < rules.size()) return !counts.add(rules.get(rule++));
+            if (checking == null) {
+                counts.seal();
+                counts.index();
+                if (claims.contains(ORIGINAL_INFEASIBLE)) return nextChallenge();
+                checking = ORIGINAL_INFEASIBLE;
+                question = counts.new Check(Map.of(), null, null);
+                return false;
+            }
+            if (claims.contains(checking)) {
+                discard();
                 return nextChallenge();
             }
-            return false;
-        }
-        // Do not discover a contradiction and then ask for space to keep it.
-        if (!rowReserved && !reserve(64)) return true;
-        rowReserved = true;
-        boolean finished = question.step();
-        if (question.blocked || question.tightening) {
-            rowReserved = false;
-            derivation.add(question.rowIndex);
-        }
-        if (!finished) return false;
-        boolean blocked = question.blocked;
-        question = null;
-        if (blocked) {
-            proved.add(new CapturedProof.Projection<>(checking, subject, derivation, counts.pooled()));
-            derivation.clear();
-            if (checking != ORIGINAL_INFEASIBLE) {
-                var covered = checking == REFILL_TYPES ? needed : tight;
-                covered.add(subject);
-                if (covered.size() < bill.size()) return false;
+            if (checking == REFILL_PARETO && stockRows != null) priceUnit();
+            if (question == null) {
+                subject = remaining.next();
+                boolean support = checking == REFILL_TYPES;
+                if (!covers(subject, support))
+                    question = support ? counts.new Check(Map.of(), null, subject) : counts.new Check(bill, subject, null);
+                else if (!remaining.hasNext()) return commit();
+                return false;
             }
+            // Reserve the trace row before discovering a contradiction.
+            if (!rowReserved && !reserve(64)) return true;
+            rowReserved = true;
+            boolean finished = question.step();
+            if (question.blocked || question.tightening) {
+                rowReserved = false;
+                rows += 64;
+                derivation.add(question.rowIndex);
+            }
+            if (!finished) return false;
+            boolean blocked = question.blocked;
+            question = null;
+            if (blocked) {
+                pending.add(new CapturedProof.Projection<>(checking, subject, derivation, counts.pooled()));
+                derivation.clear();
+                if (checking == ORIGINAL_INFEASIBLE || !remaining.hasNext()) return commit();
+                return false;
+            }
+            if (checking != REFILL_TYPES) return true;
+            discard();
+            return nextChallenge();
+        }
+
+        private boolean commit() {
+            proved.addAll(pending);
+            if (checking == ORIGINAL_INFEASIBLE && CapturedBounds.unitBill(bill))
+                stockRows = pending.get(0);
+            pending.clear();
+            rows = 0; // The receipt now owns the paid rows.
             claims.add(checking);
             publish();
-        } else {
-            if (checking != REFILL_TYPES) return true;
-            // No global support claim. Keep all previously published cuts,
-            // but never attach a partial support derivation to a unit claim.
-            discardPartial();
+            return nextChallenge();
         }
-        return nextChallenge();
+
+        private boolean nextChallenge() {
+            if (bill.isEmpty() || checking == REFILL_PARETO) return true;
+            if (checking != REFILL_TYPES && !claims.contains(REFILL_TYPES)) checking = REFILL_TYPES;
+            else if (!claims.contains(REFILL_PARETO)) checking = REFILL_PARETO;
+            else return true;
+            remaining = bill.keySet().iterator();
+            return false;
+        }
+
+        private void discard() {
+            budget.release(rows);
+            memory -= rows;
+            rows = 0;
+            pending.clear();
+            derivation.clear();
+            question = null;
+        }
+
+        @Override public void close() {
+            discard();
+            if (rowReserved) storage += 64;
+            rowReserved = false;
+            budget.release(storage);
+            memory -= storage;
+            storage = 0;
+        }
     }
 
-    private void discardPartial() {
-        // The two membership sets also feed price checks. An incomplete
-        // projection must not grant credit after its row trace is gone.
-        int keep = paid.projections().size();
-        while (proved.size() > keep) {
+    private final class WordQuote implements TaskGroup.Task {
+        private CapturedWordPrice<K> quote;
+        private long reserved;
+
+        @Override public TaskState step(TaskGroup.Cursor cursor) {
+            if (quote == null) {
+                long bytes = 512L + 512L * materials.size();
+                if (!reserve(bytes)) return TaskState.FINISHED;
+                reserved = bytes;
+                quote = new CapturedWordPrice<>(rules, word.recipes().values(), units, budget);
+            }
+            if (!quote.step()) return TaskState.YIELDED;
+            var candidate = quote.result();
+            if (!candidate.present() || checked.contains(candidate)) return TaskState.FINISHED;
+            linear = bounds.deficit(candidate);
+            var gap = units.gap(candidate, linear);
+            if (gap.signum() <= 0) {
+                long bytes = 1024L + 1024L * units.rawKeys().size();
+                if (!budget.tryReserveSpare(bytes)) return TaskState.FINISHED;
+                memory += bytes;
+                reserved += bytes;
+                lots = units.new Lots();
+            }
+            cut = new CapturedBounds.LotCut<>(candidate, gap, Map.of());
+            pendingPriceBytes = reserved;
+            reserved = 0;
+            offer(candidate, true);
+            return TaskState.FINISHED;
+        }
+
+        @Override public void close() {
+            if (quote != null) quote.close();
+            budget.release(reserved);
+            memory -= reserved;
+            reserved = 0;
+        }
+    }
+
+    private final class Separation implements TaskGroup.Task {
+        private CapturedPriceSearch<K> model;
+
+        // Tight prices must exclude EVERY one-unit decrement. The checked
+        // word leaves at least its seeds at delivery. On a billed key above
+        // the mandatory reserve we can remove one purchased unit
+        // without changing any counts. The startup row for that key must
+        // still be covered, even ignoring credits from ungated recipes.
+        // This only rules out a separator, never a physical startup need.
+        private boolean canSeparateBill(CapturedActivation<K> activation) {
+            if (bill.isEmpty()) return false;
+            var deficits = activation.deficits();
+            if (fractionalSaving && deficits.isEmpty()) return false;
+            if (word != null) for (var seed : word.seeds().entrySet()) {
+                budget.check();
+                K key = seed.getKey();
+                if (seed.getValue() > order.required().getOrDefault(key, 0L) &&
+                        bill.getOrDefault(key, BigInteger.ZERO).compareTo(deficits.getOrDefault(key, BigInteger.ZERO)) > 0)
+                    return false;
+            }
+            return true;
+        }
+
+        private Iterator<String> bindings;
+        private Map<K, Long> firstDebit;
+        private boolean fractionalSaving;
+        private long bindingBytes;
+
+        private void releaseDebits() {
+            firstDebit = null;
+            bindings = null;
+            budget.release(bindingBytes);
+            memory -= bindingBytes;
+            bindingBytes = 0;
+        }
+
+        // This pass can skip optional separations, never establish a cut.
+        // Only the live, checked word can supply this optional index.
+        private boolean inspectDebits() {
+            if (firstDebit == null) {
+                var support = live.activeBindings();
+                long bytes = 512L + 192L * bill.size();
+                if (support == null || !budget.tryReserveSpare(bytes)) return true;
+                memory += bytes;
+                bindingBytes = bytes;
+                firstDebit = new HashMap<>();
+                bindings = support.iterator();
+            }
+            if (!bindings.hasNext() || fractionalSaving && triedUnit.size() == bill.size()) return true;
             budget.check();
-            var cut = proved.remove(proved.size() - 1);
-            (cut.claim() == REFILL_TYPES ? needed : tight).remove(cut.key());
-            projectionStorage += 64L * cut.rows().size();
+            var recipe = word.recipes().get(bindings.next());
+            long q = 0;
+            for (var input : recipe.inputs().entrySet()) {
+                budget.check();
+                K key = input.getKey();
+                if (!bill.containsKey(key)) continue;
+                long debit = input.getValue() - recipe.configurationInputs().getOrDefault(key, 0L);
+                if (debit <= 0) continue;
+                q = Math.max(q, debit);
+                // Closure caps each rule separately. Different fixed raw
+                // debits prove that neither rule spends the entire supply.
+                // Skip only that gate test, retaining the integer challenge.
+                if (!units.alternatives() && units.rawKeys().contains(key)) {
+                    var prior = firstDebit.putIfAbsent(key, debit);
+                    if (prior != null && prior != debit) triedUnit.add(key);
+                }
+            }
+            // Without startup prices the final LP must exclude EVERY one-unit
+            // cut. Reducing this firing by 1/q saves a unit, with untouched
+            // stock covering all lost outputs. This settles no integer claim.
+            if (fractionalSaving || q == 0 || recipe.outputs().containsKey(order.target())) return false;
+            for (var output : recipe.executionOutputs().entrySet()) {
+                budget.check();
+                K key = output.getKey();
+                if (order.external().contains(key)) continue;
+                long lost = 1 + (output.getValue() - 1) / q;
+                var initial = word.initial().getOrDefault(key, BigInteger.ZERO);
+                if (PlanningInventory.exactAmount(order.stock(), key).compareTo(initial.add(BigInteger.valueOf(lost))) < 0)
+                    return false;
+            }
+            fractionalSaving = true;
+            return false;
         }
-        projectionStorage += 64L * derivation.size();
-        derivation.clear();
+
+        @Override public TaskState step(TaskGroup.Cursor cursor) {
+            boolean stock = !claims.contains(ORIGINAL_INFEASIBLE);
+            if (!stock && (bill.isEmpty() || claims.contains(REFILL_PARETO))) return TaskState.FINISHED;
+            if (model == null) {
+                if (!bill.isEmpty() && live != null && word != null) {
+                    if (!inspectDebits()) return TaskState.YIELDED;
+                    releaseDebits();
+                }
+                var activation = bounds.activation();
+                boolean tight = canSeparateBill(activation);
+                if (!stock && !tight) return TaskState.FINISHED;
+                model = new CapturedPriceSearch<>(rules, order, bill, stock, budget, activation, units);
+                if (!tight) model.stockOnly();
+            }
+            if (!model.step(stock)) return TaskState.YIELDED;
+            var candidate = model.price();
+            if (candidate.present() && !checked.contains(candidate)) offer(candidate, false);
+            return TaskState.FINISHED;
+        }
+
+        @Override public void close() {
+            if (bindingBytes != 0) releaseDebits();
+            if (model != null) model.close();
+        }
     }
 
-    private boolean nextChallenge() {
-        if (bill.isEmpty() || checking == REFILL_PARETO) return true;
-        if (checking != REFILL_TYPES && !claims.contains(REFILL_TYPES)) checking = REFILL_TYPES;
-        else if (!claims.contains(REFILL_PARETO)) checking = REFILL_PARETO;
-        else return true;
-        keys = bill.keySet().iterator();
-        return false;
+    private void offer(CapturedBounds.Price<K> candidate, boolean simple) {
+        price = candidate;
+        direct = simple;
+        at = 0;
+        phase = Phase.CHECK;
+        if (budget.tracingAlgorithms()) priceSource = budget.traceAlgorithms().currentProbe();
+        budget.algorithmEvent(AlgorithmEvent.CANDIDATE);
     }
 
     // A price, a first-use bound and an integer projection may justify
@@ -471,6 +675,7 @@ final class CapturedCertification<K> implements AutoCloseable {
                 phase = Phase.UNITS;
             }
             case UNITS -> {
+                if (stockRows != null) priceUnit();
                 if (keys.hasNext()) {
                     if (!covers(keys.next(), false)) {
                         phase = seedsThen(price.present() && !direct ? Phase.DONE : Phase.PRICE);
@@ -557,61 +762,8 @@ final class CapturedCertification<K> implements AutoCloseable {
                         releasePendingPrice();
                     }
                 }
-                if (!quoted && word != null && !bill.isEmpty() && units.alternatives() &&
-                        !claims.contains(ORIGINAL_INFEASIBLE)) {
-                    quoted = true;
-                    long extra = 512L + 512L * materials.size();
-                    if (reserve(extra)) {
-                        pendingPriceBytes = extra;
-                        quote = new CapturedWordPrice<>(rules, word.recipes().values(), units, budget);
-                    }
-                }
-                if (quote != null) {
-                    if (!quote.step()) break;
-                    price = quote.result();
-                    quote.close();
-                    quote = null;
-                    if (price.present() && !checked.contains(price)) {
-                        direct = true;
-                        linear = bounds.deficit(price);
-                        var gap = units.gap(price, linear);
-                        if (gap.signum() <= 0) {
-                            long bytes = 1024L + 1024L * units.rawKeys().size();
-                            if (!budget.tryReserveSpare(bytes)) return declinePrice();
-                            memory += bytes;
-                            pendingPriceBytes += bytes;
-                            lots = units.new Lots();
-                        }
-                        cut = new CapturedBounds.LotCut<>(price, gap, Map.of());
-                        phase = Phase.CHECK;
-                        break;
-                    }
-                    releasePendingPrice();
-                }
-                // Before any physical receipt run only the incidence passes.
-                // An LP must not take over the stock frontier's opportunity.
                 if (early) return true;
-                // Challenge a checked invoice with sparse integer bounds
-                // before building a price LP. These checks include stock
-                // and support. A tight price only targets the unpaid units.
-                if (!invoiceProbe && !bill.isEmpty() && !claims.contains(REFILL_PARETO)) {
-                    invoiceProbe = projecting = true;
-                    break;
-                }
-                if (separation == null) {
-                    var activation = bounds.activation();
-                    boolean stock = !claims.contains(ORIGINAL_INFEASIBLE);
-                    boolean tight = canSeparateBill(activation);
-                    if (!stock && !tight) return true;
-                    separation = new CapturedPriceSearch<>(rules, order, bill, stock, budget, activation, units);
-                    if (!tight) separation.stockOnly();
-                }
-                if (!separation.step()) break;
-                price = separation.price();
-                separation.close();
-                separation = null;
-                if (!price.present()) return true;
-                phase = Phase.CHECK;
+                schedule(true);
             }
             case CHECK -> {
                 if (at < rules.size()) {
@@ -652,90 +804,18 @@ final class CapturedCertification<K> implements AutoCloseable {
         return phase == Phase.DONE;
     }
 
-    // Tight prices must exclude EVERY one-unit decrement. The checked
-    // word leaves at least its seeds at delivery. On a billed key above
-    // the mandatory reserve we can remove one purchased unit
-    // without changing any counts. The startup row for that key must
-    // still be covered, even ignoring credits from ungated recipes.
-    // This only rules out a separator, never a physical startup need.
-    private boolean canSeparateBill(CapturedActivation<K> activation) {
-        if (bill.isEmpty()) return false;
-        var deficits = activation.deficits();
-        if (fractionalSaving && deficits.isEmpty()) return false;
-        if (word != null) for (var seed : word.seeds().entrySet()) {
-            budget.check();
-            K key = seed.getKey();
-            if (seed.getValue() > order.required().getOrDefault(key, 0L) &&
-                    bill.getOrDefault(key, BigInteger.ZERO).compareTo(deficits.getOrDefault(key, BigInteger.ZERO)) > 0)
-                return false;
-        }
-        return true;
-    }
-
-    private Iterator<String> bindings;
-    private Map<K, Long> firstDebit;
-    private boolean checkedBindings, fractionalSaving;
-    private long bindingBytes;
-
-    private void releaseDebits() {
-        firstDebit = null;
-        bindings = null;
-        budget.release(bindingBytes);
-        memory -= bindingBytes;
-        bindingBytes = 0;
-    }
-
-    // This pass can skip optional separations, never establish a cut.
-    // Only the live, checked word can supply this optional index.
-    private boolean inspectDebits() {
-        if (firstDebit == null) {
-            var support = live.activeBindings();
-            long bytes = 512L + 192L * bill.size();
-            if (support == null || !budget.tryReserveSpare(bytes)) return true;
-            memory += bytes;
-            bindingBytes = bytes;
-            firstDebit = new HashMap<>();
-            bindings = support.iterator();
-        }
-        if (!bindings.hasNext() || fractionalSaving && triedUnit.size() == bill.size()) return true;
-        budget.check();
-        var recipe = word.recipes().get(bindings.next());
-        long q = 0;
-        for (var input : recipe.inputs().entrySet()) {
-            budget.check();
-            K key = input.getKey();
-            if (!bill.containsKey(key)) continue;
-            long debit = input.getValue() - recipe.configurationInputs().getOrDefault(key, 0L);
-            if (debit <= 0) continue;
-            q = Math.max(q, debit);
-            // Closure caps each rule separately. Different fixed raw
-            // debits prove that neither rule spends the entire supply.
-            // Skip only that gate test, retaining the integer challenge.
-            if (!units.alternatives() && units.rawKeys().contains(key)) {
-                var prior = firstDebit.putIfAbsent(key, debit);
-                if (prior != null && prior != debit) triedUnit.add(key);
-            }
-        }
-        // Without startup prices the final LP must exclude EVERY one-unit
-        // cut. Reducing this firing by 1/q saves a unit, with untouched
-        // stock covering all lost outputs. This settles no integer claim.
-        if (fractionalSaving || q == 0 || recipe.outputs().containsKey(order.target())) return false;
-        for (var output : recipe.executionOutputs().entrySet()) {
-            budget.check();
-            K key = output.getKey();
-            if (order.external().contains(key)) continue;
-            long lost = 1 + (output.getValue() - 1) / q;
-            var initial = word.initial().getOrDefault(key, BigInteger.ZERO);
-            if (PlanningInventory.exactAmount(order.stock(), key).compareTo(initial.add(BigInteger.valueOf(lost))) < 0)
-                return false;
-        }
-        fractionalSaving = true;
-        return false;
-    }
-
     private void publish() {
         if (claims.size() != paid.claims().size() || checked.size() != paid.prices().size()) {
+            int known = Math.max(inheritedClaims, paid.claims().size());
             paid = new CapturedBounds.Facts<>(claims, checked, proved, floor).funded(bill);
+            // The producer has already yielded. Its proposal earns credit
+            // only after the owner checks all original inequalities. A
+            // resumed certificate's imported claims were earned elsewhere.
+            if (priceSource != null) {
+                priceSource.event(AlgorithmEvent.CONSTRAINT);
+                if (paid.claims().size() > known) priceSource.event(AlgorithmEvent.PROOF);
+                priceSource = null;
+            } else if (paid.claims().size() > known) budget.algorithmEvent(AlgorithmEvent.PROOF);
             claims.addAll(paid.claims());
         }
     }
@@ -748,6 +828,7 @@ final class CapturedCertification<K> implements AutoCloseable {
     }
 
     private boolean declinePrice() {
+        priceSource = null;
         cut = null;
         lots = null;
         if (!direct) return true;
@@ -773,10 +854,7 @@ final class CapturedCertification<K> implements AutoCloseable {
 
     @Override
     public void close() {
-        if (bindingBytes != 0) releaseDebits();
-        if (quote != null) quote.close();
-        if (separation != null) separation.close();
-        separation = null;
+        if (searches != null) searches.close();
         budget.release(memory);
         memory = 0;
     }

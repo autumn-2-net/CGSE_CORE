@@ -55,6 +55,12 @@ final class CapturedBounds<K> {
 
     record LotCut<K>(Price<K> price, BigInteger gap, Map<K, BigInteger> loss) {}
 
+    // Only this invoice has a one-unit decrement equal to the original
+    // stock question in every material coordinate.
+    static boolean unitBill(Map<?, BigInteger> bill) {
+        return bill.size() == 1 && ONE.equals(bill.values().iterator().next());
+    }
+
     /** A verified linear obligation on all purchases in the order, before
      * lot rounding. Reusable on another physical word without retaining
      * the mutable proof model. Only positive weights imply necessity. */

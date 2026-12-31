@@ -19,12 +19,13 @@ import static org.cgse.core.CapturedProof.*;
  * readers. A saved certificate preserves checked progress, not solver cursors.
  */
 public final class CapturedProofWork implements PlanningScheduler.Cursor<Certificate>, AutoCloseable {
+    static final String ENVELOPE = "capture.envelope";
     private final PlanningBudget account;
     private final Evidence initial;
     private volatile Certificate latest;
     private CapturedCertification<Integer> search;
     private CapturedBounds.Facts<Integer> published;
-    private CapturedEnvelope.Search envelope;
+    private TaskGroup envelope;
 
     /** Start from the independently captured order, without an incumbent. */
     public CapturedProofWork(Target target, PlanningBudget account, long replayWork, long replayBytes) {
@@ -60,15 +61,14 @@ public final class CapturedProofWork implements PlanningScheduler.Cursor<Certifi
             account.checkCancellation();
             return true;
         }
-        try {
-            // Even a zero-charge transition can publish a completed claim.
-            account.checkpoint();
+        try (var ignored = envelope == null ? account.algorithm("capture.certify") : null) {
             if (envelope != null) {
-                if (!envelope.step()) return false;
-                if (envelope.result() != null) latest = envelope.result();
+                if (envelope.step() != TaskState.FINISHED) return false;
                 close();
                 return true;
             }
+            // Even a zero-charge transition can publish a completed claim.
+            account.checkpoint();
             boolean complete = search.step();
             var facts = search.paid();
             var before = latest;
@@ -92,8 +92,26 @@ public final class CapturedProofWork implements PlanningScheduler.Cursor<Certifi
             Set<Integer> protectedKeys = search.startupKeys();
             search.close();
             search = null;
-            if (!CapturedEnvelope.outstanding(latest, protectedKeys != null)) return true;
-            envelope = new CapturedEnvelope.Search(latest, account, protectedKeys);
+            if (!account.algorithmEnabled(ENVELOPE) ||
+                    !CapturedEnvelope.outstanding(latest, protectedKeys != null)) return true;
+            envelope = new TaskGroup(account, this);
+            envelope.add(ENVELOPE, new TaskGroup.Task() {
+                private CapturedEnvelope.Search closure;
+
+                @Override public TaskState step(TaskGroup.Cursor cursor) {
+                    if (closure == null) closure = new CapturedEnvelope.Search(latest, account, protectedKeys);
+                    if (!closure.step()) return TaskState.YIELDED;
+                    if (closure.result() != null) {
+                        latest = closure.result();
+                        account.algorithmEvent(AlgorithmEvent.PROOF);
+                    }
+                    return TaskState.FINISHED;
+                }
+
+                @Override public void close() {
+                    if (closure != null) closure.close();
+                }
+            });
             return false;
         } catch (RuntimeException | Error stop) {
             close();

@@ -74,6 +74,7 @@ public final class CapturedCutPriceTest {
         for (int i = 0; i < stock.length; i++) initial.put(i, stock[i]);
         var b = new PlanningBudget(0, 250_000, 250_000, 8192, 128L << 20, () -> false, System::nanoTime)
                 .unitCompatibility((a, z) -> items || Objects.equals(a, z));
+        b.enableAlgorithmMetrics();
         try (var work = catalog.begin(6, 400, initial, false, true, b)
                 .graphMode(GraphMode.FULL).conditionalPreviews(true)) {
             while (!work.step()) {}
@@ -94,6 +95,10 @@ public final class CapturedCutPriceTest {
                     !replay.checked().containsAll(Set.of(ORIGINAL_INFEASIBLE, REFILL_PARETO))) {
                 throw new AssertionError(replay);
             } else {
+                var prices = b.algorithmMetrics().algorithms().get("capture.word_price");
+                if (prices == null || !prices.events().keySet().containsAll(Set.of(
+                        AlgorithmEvent.CANDIDATE, AlgorithmEvent.CONSTRAINT, AlgorithmEvent.PROOF)))
+                    throw new AssertionError("missing verified word price " + prices);
                 var e = proof.evidence();
                 // A positive delivery price unsupported by any input must
                 // not inherit the checked claim from the original receipt.
