@@ -82,6 +82,17 @@ final class AlgorithmTrace {
         if (value != null && owner != null) sources.put(new Identity(value, retired), owner);
     }
 
+    // Only the first publication creates an event. Hand-offs retain the
+    // producer by identity (including mapped vectors through inherit).
+    // This is atomic across workers; equal independent vectors still count.
+    synchronized void produced(Object value, Probe probe) {
+        if (find(value) != null) return;
+        var owner = probe != null ? probe : currentProbe();
+        if (owner == null) return;
+        remember(value, owner);
+        owner.event(AlgorithmEvent.CANDIDATE);
+    }
+
     synchronized void attribute(Object value, Probe probe) {
         remember(value, probe != null ? probe : producer(null));
     }

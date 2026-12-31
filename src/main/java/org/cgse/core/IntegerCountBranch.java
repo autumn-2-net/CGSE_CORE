@@ -357,10 +357,14 @@ final class IntegerCountBranch<K> implements AutoCloseable {
     }
 
     private void closeContradiction(boolean independent) {
+        if (source == Source.SEARCH && independent) budget.algorithmEvent(AlgorithmEvent.PROOF);
+        publishClosure(independent);
+    }
+
+    private void publishClosure(boolean independent) {
         assumptionsClosed = true;
         proofContradiction = independent;
         state = State.DEAD;
-        if (source == Source.SEARCH && independent) budget.algorithmEvent(AlgorithmEvent.PROOF);
         if (publisher != null && source == Source.SEARCH) publisher.publishContradiction(this);
     }
 
@@ -373,6 +377,17 @@ final class IntegerCountBranch<K> implements AutoCloseable {
 
     private void learnContradiction() {
         closeContradiction();
+        learnConflict();
+    }
+
+    // The service already reported its proof. Pulling that evidence back
+    // through an equivalent view can learn a conflict, not another proof.
+    private void acceptProof() {
+        publishClosure(current.isEmpty());
+        learnConflict();
+    }
+
+    private void learnConflict() {
         budget.algorithmEvent(AlgorithmEvent.CONFLICT);
         learnedChoices.add(new CountConflict(current));
     }
@@ -572,7 +587,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             candidateOrigin = viewSearch.candidateOrigin();
             candidateStarted = measuredWork();
             offer(continuation);
-        } else if (outcome == TaskState.FINISHED && viewSearch.infeasible()) learnContradiction();
+        } else if (outcome == TaskState.FINISHED && viewSearch.infeasible()) acceptProof();
         else afterViewSearch(continuation);
     }
 
@@ -599,7 +614,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
         auxiliary.close();
         auxiliary = null;
         if (counts != null) offer(AfterView.YIELD);
-        else if (impossible) learnContradiction();
+        else if (impossible) acceptProof();
         else state = State.UNRESOLVED;
     }
 
@@ -1787,7 +1802,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
                                 refineSupport();
                             else offer(next);
                         }
-                        case CONTRADICTION -> learnContradiction();
+                        case CONTRADICTION -> acceptProof();
                         case CONTINUE -> {}
                     }
                 }

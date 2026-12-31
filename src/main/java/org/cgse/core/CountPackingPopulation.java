@@ -572,7 +572,6 @@ final class CountPackingPopulation implements CountContinuation {
         counts = x;
         origin = cursor.id();
         CountCursor.produced(x, budget, null);
-        budget.algorithmEvent(AlgorithmEvent.CANDIDATE);
     }
 
     @Override public long work() { return work; }

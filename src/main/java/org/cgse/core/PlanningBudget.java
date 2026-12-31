@@ -87,6 +87,10 @@ public final class PlanningBudget {
         if (algorithmTrace != null) algorithmTrace.attribute(candidate, (AlgorithmTrace.Probe) null);
     }
 
+    void produced(Object vector, AnytimeQueue.Ticket service) {
+        if (algorithmTrace != null) algorithmTrace.produced(vector, service == null ? null : service.probe());
+    }
+
     void attribute(Object candidate, AnytimeQueue.Ticket service) {
         if (algorithmTrace != null && service != null && service.probe() != null)
             algorithmTrace.attribute(candidate, service.probe());

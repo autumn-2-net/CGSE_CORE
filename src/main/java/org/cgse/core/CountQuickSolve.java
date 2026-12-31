@@ -431,7 +431,7 @@ final class CountQuickSolve implements AutoCloseable {
         counts = value == null ? null : reduction.expand(value);
         infeasible = impossible && !trial;
         complete = true;
-        budget.algorithmEvent(impossible ? AlgorithmEvent.PROOF : AlgorithmEvent.CANDIDATE);
+        if (impossible) budget.algorithmEvent(AlgorithmEvent.PROOF);
     }
 
     BigInteger[] counts() {

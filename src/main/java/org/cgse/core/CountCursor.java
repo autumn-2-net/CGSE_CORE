@@ -18,9 +18,7 @@ interface CountCursor extends AutoCloseable {
     /** The first producing ticket owns the vector. Equivalent copies keep
      * its probe even after that turn closes or another worker takes over. */
     static void produced(BigInteger[] point, PlanningBudget budget, AnytimeQueue.Ticket service) {
-        if (point == null || !budget.tracingAlgorithms() || budget.hasSource(point)) return;
-        if (service != null) budget.attribute(point, service);
-        else if (budget.currentAlgorithmName() != null) budget.attribute(point);
+        if (point != null) budget.produced(point, service);
     }
 
     static BigInteger[] copy(BigInteger[] point, PlanningBudget budget) {
@@ -94,7 +92,6 @@ interface CountCursor extends AutoCloseable {
             if (vector != null) {
                 produced(vector, budget, null);
                 point = original() ? vector : inverse.expand(vector);
-                budget.algorithmEvent(AlgorithmEvent.CANDIDATE);
             } else if (cursor instanceof Proving proof && proof.infeasible()) {
                 // Local evidence. The owner alone may export this conclusion.
                 contradiction = true;

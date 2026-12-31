@@ -476,7 +476,6 @@ final class CountViewSearch implements AutoCloseable, PlanningBudget.Reclaimable
                     if (origin == null && search.cursor() != null) origin = search.cursor().candidateOrigin();
                     candidateOrigin = new CandidateOrigin(++candidateSequence, search.view.name(),
                             search.engine.name().toLowerCase(Locale.ROOT), origin == null ? search.service : origin);
-                    budget.algorithmEvent(AlgorithmEvent.CANDIDATE);
                     search.candidates++;
                 }
             }
