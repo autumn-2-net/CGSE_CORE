@@ -21,6 +21,8 @@ final class CountBranchPortfolio {
     private final AnytimeQueue.Ticket[] tickets = new AnytimeQueue.Ticket[KINDS.length];
     private final CountCursor.Binding[] tasks = new CountCursor.Binding[KINDS.length];
     private int openCursors;
+    private CountParameterSearch parameters;
+    private AnytimeQueue.Ticket parameterTicket;
     private CountCongruence capacityProof;
     private boolean compiled, jumpStarted, domainPending;
     boolean equationPending;
@@ -89,6 +91,32 @@ final class CountBranchPortfolio {
 
     void originalBoolean(CountBoolean search) {
         register(CountAlgorithm.BOOLEAN, CountCursor.Binding.original(search));
+    }
+
+    // Original coordinates are available before a reduction, even when
+    // propagation cannot establish an upper bound on every recipe. Keep
+    // the same ticket when the other views join this branch later.
+    void parameters(CountParameterSearch next) {
+        var engine = CountViewCursor.Engine.RATIO_PARAMETERS;
+        if (parameters != null) throw new IllegalStateException("Duplicate ratio projection");
+        if (!CountAlgorithm.VIEWS.enabled(budget) || !engine.enabled(budget)) {
+            next.close();
+            return;
+        }
+        parameterTicket = queue.add(engine, engine.id);
+        if (!branch.seeksWitness()) parameterTicket.ready(false);
+        parameters = next;
+    }
+
+    CountRatioForest.Proposal advanceParameters() {
+        if (!parameters.checkedStep(branch.linearConstraints)) return null;
+        var result = parameters.result();
+        if (result != null) CountCursor.produced(result.counts(), budget, parameterTicket);
+        parameters.close();
+        parameters = null;
+        parameterTicket.finish();
+        parameterTicket = null;
+        return result;
     }
 
     boolean hasOriginalBoolean() {
@@ -223,10 +251,12 @@ final class CountBranchPortfolio {
     }
 
     boolean active() {
-        return domainPending || capacityProof != null || openCursors != 0;
+        return domainPending || capacityProof != null || openCursors != 0 ||
+                parameters != null && branch.seeksWitness();
     }
 
     AnytimeQueue.Ticket select(boolean recovering) {
+        if (parameterTicket != null) parameterTicket.ready(branch.seeksWitness());
         if (domainPending) offerDomain();
         boolean views = branch.viewSearch != null && branch.viewSearch.resumable();
         // Expanding faces during symbolic projection duplicates the same
@@ -279,6 +309,7 @@ final class CountBranchPortfolio {
 
     void retire(CountMapping.Archive transfers) {
         queue.finish();
+        if (parameters != null) parameters.close();
         for (var task : tasks) if (task != null) {
             if (transfers != null && task.reducedConflicts() != null) transfers.abandon(task.cursor());
             task.close();

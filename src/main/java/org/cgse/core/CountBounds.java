@@ -25,17 +25,19 @@ final class CountBounds implements AutoCloseable {
     private boolean tryRatios;
     private long ratioMemory;
     private CountRatioForest ratios;
-    private CountRatioForest.Proposal proposal, candidate;
+    private CountRatioForest.Proposal proposal;
     private CountParameterSearch parameters;
     private boolean offerCounts;
-    private java.util.function.Consumer<CountParameterSearch> finiteSearch;
+    private java.util.function.Consumer<CountParameterSearch> parameterSearch;
 
-    void deferFiniteSearch(java.util.function.Consumer<CountParameterSearch> sink) {
-        finiteSearch = sink;
+    /** An integer branch owns the search on both finite and open domains.
+     * Explicit standalone callers can instead ask for a checked proposal. */
+    void enableCandidates(java.util.function.Consumer<CountParameterSearch> sink) {
+        offerCounts = CountAlgorithm.VIEWS.enabled(budget) && CountViewCursor.Engine.RATIO_PARAMETERS.enabled(budget);
+        parameterSearch = sink;
     }
-    private int checkedRows;
 
-    void enableCandidates() { offerCounts = true; }
+    void enableCandidates() { enableCandidates(null); }
     private final boolean explain;
     private final List<BitSet> rowReasons = new ArrayList<>();
     private final BitSet[] lowerReasons, upperReasons;
@@ -869,20 +871,16 @@ final class CountBounds implements AutoCloseable {
     }
 
     private boolean advanceRatios() {
-        if (candidate != null) {
-            // A complete count witness can skip slow fixed-point waves.
-            // Retain the queue in the snapshot. An invalid candidate
-            // leaves the entire queue for ordinary propagation.
-            if (checkedRows == rows.size() || holds(rows.get(checkedRows), candidate.counts(), budget)) {
-                if (checkedRows < rows.size() && ++checkedRows < rows.size()) return false;
-                proposal = candidate;
-                budget.note("count_parameter_witness", "rows=" + checkedRows);
-                return finish(false);
+        if (parameters != null) {
+            // Standalone callers can request a checked proposal without
+            // owning an integer branch. The branch always adopts its task.
+            try (var scope = budget.algorithm(CountViewCursor.Engine.RATIO_PARAMETERS.id)) {
+                if (!parameters.checkedStep(rows)) return false;
+                if (parameters.result() != null) {
+                    proposal = parameters.result();
+                    return finish(false);
+                }
             }
-        } else if (parameters != null) {
-            if (!parameters.step()) return false;
-            candidate = parameters.result();
-            if (candidate != null) return false;
         } else {
             if (!ratios.advance()) return false;
             if (ratios.blocked()) {
@@ -895,15 +893,9 @@ final class CountBounds implements AutoCloseable {
                 if (ratios.hasEqualities()) proposal = endpoint;
                 if (offerCounts) {
                     parameters = ratios.candidate(endpoint);
-                    // A finite box can reach the ordinary propagation fixed
-                    // point without a parameter witness. Its view owner can
-                    // interleave this proposal with the other count searches.
-                    if (parameters != null && finiteSearch != null) {
-                        budget.operations(PlanningBudget.Operation.SCAN, 0, upper.length);
-                        if (!Arrays.asList(upper).contains(null)) {
-                            finiteSearch.accept(parameters);
-                            parameters = null;
-                        }
+                    if (parameters != null && parameterSearch != null) {
+                        parameterSearch.accept(parameters);
+                        parameters = null;
                     }
                     if (parameters != null) return false;
                 }
@@ -911,7 +903,6 @@ final class CountBounds implements AutoCloseable {
         }
         if (parameters != null) parameters.close();
         parameters = null;
-        candidate = null;
         ratios = null;
         budget.release(ratioMemory);
         memory -= ratioMemory;
@@ -1217,7 +1208,6 @@ final class CountBounds implements AutoCloseable {
         inheritedRows = null;
         if (parameters != null) parameters.close();
         parameters = null;
-        candidate = null;
         ratios = null;
         budget.release(memory);
         memory = 0;

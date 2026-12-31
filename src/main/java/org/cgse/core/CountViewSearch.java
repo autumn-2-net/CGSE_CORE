@@ -163,10 +163,6 @@ final class CountViewSearch implements AutoCloseable, PlanningBudget.Reclaimable
         discovery = new CountViewDiscovery(models, budget, this);
     }
 
-    private CountParameterSearch parameters;
-
-    void parameters(CountParameterSearch cursor) { parameters = cursor; }
-
     // A grouped face often disappears under substitution. Offer the
     // original coordinates once while the reduction is still resumable.
     boolean startAllocation() {
@@ -235,11 +231,6 @@ final class CountViewSearch implements AutoCloseable, PlanningBudget.Reclaimable
 
     private void prepareViews() {
         models.resumeInitialBounds();
-        if (parameters != null) {
-            if (Engine.RATIO_PARAMETERS.enabled(budget)) register(models.original(), Engine.RATIO_PARAMETERS).attach(parameters);
-            else parameters.close();
-            parameters = null;
-        }
         // An adopted specialist must not suppress the proving engines' first
         // visit. Once those exist, do not rescan domains at every handoff.
         for (var view : models.available()) if (unprepared(view)) {
@@ -572,8 +563,6 @@ final class CountViewSearch implements AutoCloseable, PlanningBudget.Reclaimable
 
     @Override
     public void close() {
-        if (parameters != null) parameters.close();
-        parameters = null;
         for (var search : searches) search.close();
         searches.clear();
         prepared.clear();

@@ -31,6 +31,11 @@ final class CountRatioForest {
     /** Coordinates outside a tree and one root per tree determine all counts. */
     record Proposal(BigInteger[] counts, int[] independent) {}
 
+    /** The immutable part of the forest needed by a parameter search.
+     * The search constructs its own columns on its first service turns. */
+    record Coordinates(int[] group, int[] order, int nodes, int free,
+                       BigInteger[] first, BigInteger[] last, BigInteger[] stride) {}
+
     private enum Phase { INDEX, SPAN, JOIN, EXPAND, INTERSECT, RESTORE, COMPLETE }
 
     private final List<ExactLinearProgram.Constraint> rows;
@@ -47,6 +52,8 @@ final class CountRatioForest {
     private int sourceRows;
     private BitSet singletons;
     private final List<ExactLinearProgram.Constraint> coupled = new ArrayList<>();
+    private long coupledTerms;
+    private int free;
 
     /** Only a witness owner may request the extra coordinates. Pick up
      * stand-alone producers in the same sweep, including those coupled
@@ -349,7 +356,10 @@ final class CountRatioForest {
                 if (root >= 0 && root != group[v]) {
                     // Aggregated propagation cuts can be redundant equalities.
                     // Use the source faces for numerical margin estimation.
-                    if (cursor <= sourceRows) coupled.add(row);
+                    if (cursor <= sourceRows) {
+                        coupled.add(row);
+                        coupledTerms += row.terms().size();
+                    }
                     return true;
                 }
                 root = group[v];
@@ -368,6 +378,7 @@ final class CountRatioForest {
 
     private boolean restore(int v) {
         int r = group[v];
+        if (r == v && !first[r].equals(last[r])) free++;
         var base = lo[v];
         var from = base.add(step[v].multiply(first[r]));
         var to = step[v].signum() == 0 ? from : last[r] == null ? null : base.add(step[v].multiply(last[r]));
@@ -379,21 +390,9 @@ final class CountRatioForest {
     }
 
     CountParameterSearch candidate(Proposal proposal) {
-        if (coupled.isEmpty()) return null;
-        budget.operations(SCAN, 0, group.length);
-        int[] parameter = new int[group.length];
-        Arrays.fill(parameter, -1);
-        List<BigInteger> limits = new ArrayList<>();
-        for (int i = 0; i < nodes; i++) {
-            int v = order[i];
-            if (parent[v] != null) parameter[v] = parameter[group[v]];
-            else if (!first[v].equals(last[v])) {
-                parameter[v] = limits.size();
-                limits.add(last[v] == null ? null : last[v].subtract(first[v]));
-            }
-        }
-        if (limits.isEmpty()) return null;
-        return CountParameterSearch.create(coupled, proposal, parameter, step, limits.toArray(BigInteger[]::new), budget);
+        if (coupled.isEmpty() || free == 0) return null;
+        var coordinates = new Coordinates(group, order, nodes, free, first, last, step);
+        return CountParameterSearch.create(coupled, coupledTerms, proposal, coordinates, budget);
     }
 
     private static boolean supported(BigInteger value) {

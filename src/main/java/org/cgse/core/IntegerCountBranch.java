@@ -56,7 +56,6 @@ final class IntegerCountBranch<K> implements AutoCloseable {
     CountBounds.Seed inheritedBounds, sharedBounds;
     CountReduction reduction;
     private CountRatioForest.Proposal ratioProposal;
-    private CountParameterSearch finiteParameters;
     private int ratioRow;
     boolean compiled, reducedLinear;
     private boolean preparingPortfolio;
@@ -85,7 +84,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
     private sealed interface OnReject {}
     private enum Return implements OnReject { ORDINARY, RECOVERY, FAILURE }
     private record Probe(ExactRational[] point, int chosen) implements OnReject {}
-    private record Ratio(int[] free) implements OnReject {}
+    private record Ratio(int[] free, boolean resumeAfterBounds) implements OnReject {}
     private record Fractional(ExactRational[] point, List<ExactLinearProgram.Constraint> cuts) implements OnReject {}
     enum AfterView implements OnReject {
         NONE, PREPARE, REDUCE, CONGRUENCE, YIELD, PORTFOLIO
@@ -295,10 +294,8 @@ final class IntegerCountBranch<K> implements AutoCloseable {
                     return;
                 }
                 propagating.learnGlobal(materials);
-                if (role.primary() && current.isEmpty()) {
-                    propagating.enableCandidates();
-                    propagating.deferFiniteSearch(cursor -> finiteParameters = cursor);
-                }
+                if (role.primary() && current.isEmpty())
+                    propagating.enableCandidates(cursor -> peers().parameters(cursor));
                 if (inheritedBounds != null) {
                     inheritedBounds.close();
                     inheritedBounds = null;
@@ -1070,12 +1067,20 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             }
             if (++ratioRow < linearConstraints.size()) return;
         }
-        counts = point;
-        int[] roots = ratioProposal.independent();
-        int[] free = Arrays.stream(roots).filter(i -> !lower[i].equals(upper[i])).toArray();
+        var endpoint = ratioProposal;
         ratioProposal = null;
+        offerRatio(endpoint, true);
+    }
+
+    private void offerRatio(CountRatioForest.Proposal proposal, boolean resumeAfterBounds) {
+        if (propagating != null) {
+            lower = propagating.lowerBounds();
+            upper = propagating.upperBounds();
+        }
+        counts = proposal.counts();
+        int[] free = Arrays.stream(proposal.independent()).filter(i -> !lower[i].equals(upper[i])).toArray();
         budget.note("count_ratio_point", "checked; free_coordinates=" + free.length);
-        offer(new Ratio(free));
+        offer(new Ratio(free, resumeAfterBounds));
     }
 
     // The offer is independent of any local cuts or propagated domains.
@@ -1146,10 +1151,6 @@ final class IntegerCountBranch<K> implements AutoCloseable {
                 viewSearch = new CountViewSearch(modelViews, budget);
                 viewSearch.mode(portfolioMode);
                 viewSearch.commonWork(commonCompilationWork);
-                if (finiteParameters != null) {
-                    viewSearch.parameters(finiteParameters);
-                    finiteParameters = null;
-                }
                 if (viewSearch.startAllocation() || viewSearch.startResourceFlow()) viewStage = AfterView.REDUCE;
                 else if (!role.proofOnly() && source == Source.SEARCH && viewSearch.startTransport()) viewStage = AfterView.PREPARE;
                 else prepareDirect();
@@ -1449,7 +1450,11 @@ final class IntegerCountBranch<K> implements AutoCloseable {
         onReject = Return.ORDINARY;
         if (resume instanceof AfterView next) afterViewSearch(next);
         else if (resume instanceof Probe split) splitPoint(split.point, split.chosen);
-        else if (resume instanceof Ratio) afterBounds();
+        else if (resume instanceof Ratio ratio) {
+            // An independent projection never took over the branch.
+            // Only a direct equality endpoint owes the next setup phase.
+            if (ratio.resumeAfterBounds()) afterBounds();
+        }
         else if (resume instanceof Fractional root) afterFractional(root.point, root.cuts);
         else switch ((Return) resume) {
             case RECOVERY -> { } // A second producer already owns continuation.
@@ -1755,6 +1760,8 @@ final class IntegerCountBranch<K> implements AutoCloseable {
         return peers != null && peers.finiteProbing();
     }
 
+    boolean seeksWitness() { return portfolioMode != CountPortfolioPolicy.Mode.PROOF; }
+
     private boolean hasCompanions() {
         return recovery != null || failureNeighborhood != null || viewSearch != null && viewSearch.resumable() ||
                 peers != null && peers.active();
@@ -1796,8 +1803,14 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             state = State.UNRESOLVED;
             return;
         }
-        var kind = (CountAlgorithm) ticket.key();
         try (var turn = ticket.begin()) {
+            if (ticket.key() == CountViewCursor.Engine.RATIO_PARAMETERS) {
+                if (budget.metricsEnabled()) measuredStrategy = CountViewCursor.Engine.RATIO_PARAMETERS.id;
+                var proposal = peers.advanceParameters();
+                if (proposal != null) offerRatio(proposal, false);
+                return;
+            }
+            var kind = (CountAlgorithm) ticket.key();
             if (kind == CountAlgorithm.PRIMARY) {
                 if (budget.metricsEnabled() || budget.tracingAlgorithms()) {
                     measuredStrategy = primaryStrategy();
@@ -1909,8 +1922,6 @@ final class IntegerCountBranch<K> implements AutoCloseable {
         if (obbt != null) obbt.close();
         obbt = null;
         if (propagating != null) propagating.close();
-        if (finiteParameters != null) finiteParameters.close();
-        finiteParameters = null;
         if (startup != null) startup.close();
         startup = null;
         if (recovery != null) recovery.close();
