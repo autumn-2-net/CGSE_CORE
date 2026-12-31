@@ -61,6 +61,25 @@ public final class CountReorderingIsolationTest {
         if (parts <= 4096) verify(plan, STOCK);
     }
 
+    private static void verifyProducer(String route, GraphPlan<String> answer, PlanningBudget budget) {
+        var metrics = budget.algorithmMetrics().algorithms();
+        var owner = metrics.get(route);
+        check(owner != null && owner.searchTicks() > 0 && owner.serviceTicks() > 0, "inactive route " + route);
+        String source = budget.sourceOf(answer);
+        // The fixed-count route supplies a vector. The selected ordering
+        // service produces the physical word. Handoff must not emit it twice.
+        if (route.equals(FIXED)) {
+            check(Arrays.stream(CountSchedule.Strategy.values()).anyMatch(strategy -> strategy.id.equals(source)),
+                    "lost ordering service " + source);
+            check(owner.events().getOrDefault(AlgorithmEvent.CANDIDATE, 0L) == 0, "duplicate fixed-route proposal");
+        } else {
+            check(route.equals(source), "lost demand producer " + source);
+        }
+        var producer = metrics.get(source);
+        check(producer != null && producer.searchTicks() > 0 && producer.serviceTicks() > 0 &&
+                producer.events().getOrDefault(AlgorithmEvent.CANDIDATE, 0L) > 0, "unaccounted producer " + source);
+    }
+
     private static long run(long parts, boolean reverse, Set<String> disabled, boolean trace, String producer,
                             long work, long bytes, String cancel) {
         var input = fixture(parts, reverse);
@@ -92,15 +111,12 @@ public final class CountReorderingIsolationTest {
                 check(answer.missing().equals(Map.of("V", 1L)), "lost reorder " + answer.missing());
                 if (producer.equals(FIXED))
                     check(answer.patternTimesExact().equals(input.patternTimesExact()), "fixed count vector changed");
-                if (trace) check(producer.equals(b.sourceOf(answer)), "lost producer " + b.sourceOf(answer));
             }
             if (trace) {
                 var metrics = b.algorithmMetrics().algorithms();
                 for (String id : disabled) check(!metrics.containsKey(id), "disabled " + id);
                 if (producer != null) {
-                    var usage = metrics.get(producer);
-                    check(usage.searchTicks() > 0 && usage.serviceTicks() > 0 &&
-                            usage.events().getOrDefault(AlgorithmEvent.CANDIDATE, 0L) > 0, usage);
+                    verifyProducer(producer, answer, b);
                     if (!disabled.contains(DEMAND)) check(metrics.get(DEMAND).searchTicks() > 0, "demand starved");
                 }
             }
@@ -136,7 +152,9 @@ public final class CountReorderingIsolationTest {
             replay(answer, 128);
             check(b.lastObservedLimit() == PlanningBudget.Limit.MEMORY_LIMIT, "memory refusal missed");
             check("retained".equals(b.failureDetail()), "lost request diagnostic");
-            check(answer.missing().equals(Map.of("V", 1L)) && FIXED.equals(b.sourceOf(answer)), "lost sibling");
+            check(answer.missing().equals(Map.of("V", 1L)) &&
+                    answer.patternTimesExact().equals(input.patternTimesExact()), "lost sibling");
+            verifyProducer(FIXED, answer, b);
         }
         check(pool.used() == 0 && b.reservedBytes() == 0, "unbalanced shared memory");
     }
