@@ -77,6 +77,7 @@ final class JitRouting<K> {
                 }
             } else {
                 while (used < limit) {
+                    if (ports != null && budget != null) budget.checkpoint();
                     used++;
                     if (assemble()) return true;
                 }

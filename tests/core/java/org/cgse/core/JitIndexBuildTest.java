@@ -27,6 +27,8 @@ public final class JitIndexBuildTest {
         verifyTurns(false);
         verifyTurns(true);
         withdraw();
+        stopOnKey(false);
+        stopOnKey(true);
         settledRequest();
         System.out.println("Sliced JIT reads, optional admission and settled request lifetime passed");
     }
@@ -151,6 +153,50 @@ public final class JitIndexBuildTest {
             PlanVerifier.verifyRuntimeInventory(retained);
         } finally { second.close(); }
         check(b.searchWork() == 0 && b.compilationWork() == 0 && b.reservedBytes() == 0, "replayed exact hit");
+    }
+
+    private static final class Key {
+        PlanningBudget stop;
+        int probes;
+        @Override public int hashCode() {
+            if (stop != null && ++probes == 1) stop.cancel();
+            return System.identityHashCode(this);
+        }
+    }
+
+    private static void stopOnKey(boolean terminal) {
+        var stock = new LinkedHashMap<Key, Long>();
+        var inputs = new ArrayList<GraphRecipe.Slot<Key>>();
+        for (int i = 0; i < 256; i++) {
+            var key = new Key();
+            stock.put(key, 1L);
+            inputs.add(new GraphRecipe.Slot<>(key, 1));
+        }
+        var goal = new Key();
+        var recipe = new GraphRecipe<>("r", "r", inputs, Map.of(goal, 1L));
+        var word = new PlanStep.Sequence(List.of(new PlanStep.Batch("r", 1)));
+        var plan = new GraphPlan<>(goal, 1, false, word, Map.of("r", recipe), stock, Map.of(), Map.of(),
+                GraphPlan.Result.FEASIBLE, 0, 0);
+        if (terminal) {
+            var paid = new PlanningBudget(0, 100000, () -> false);
+            try (var fold = new SummaryComputation<>(word, plan.recipes(), paid, true)) {
+                while (!fold.step()) {}
+                plan.retainBatches(fold);
+            }
+            check(plan.executionShape().path(), "missing path certificate");
+        } else plan.patternTimesExact();
+        var b = budget(1 << 20, new AtomicBoolean());
+        if (terminal) goal.stop = b;
+        else stock.keySet().forEach(key -> key.stop = b);
+        try (var reader = new JitIndexBuild<>(plan, b)) {
+            expectCancel(() -> CountFrontierChecks.visit(b, 8192, reader::step));
+        }
+        check(b.cachePreparationWork() == 1 && b.reservedBytes() == 0, "unvisited keys prepaid");
+        var retry = budget(1 << 20, new AtomicBoolean());
+        prepare(plan, retry);
+        check(retry.cachePreparationWork() > 0 && plan.executionGraph().singleSource(goal),
+                "cancelled publication replaced the next complete index");
+        PlanVerifier.verify(plan);
     }
 
     private static void expectCancel(Runnable call) {

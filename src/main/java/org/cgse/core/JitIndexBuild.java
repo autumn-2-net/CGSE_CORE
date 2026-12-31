@@ -126,10 +126,9 @@ final class JitIndexBuild<K> implements AutoCloseable {
                 var recipe = plan.recipes().get(id);
                 int size = Math.addExact(recipe.inputs().size(), recipe.executionOutputs().size());
                 if (!bindings.flat && !reserve(336L * size)) return true;
-                boolean bulk = budget == null || !budget.yieldRequested() &&
-                        (size == 0 || budget.scanBatch(size) == size);
-                if (bulk && budget != null && !budget.tryCacheScan(size)) return true;
-                bindings.begin(at++, recipe, runs, size, bulk);
+                // K.hashCode/equals can stop the request. Do not prepay a
+                // row of user keys or continue past the key which stopped it.
+                bindings.begin(at++, recipe, runs, size, budget == null);
             } else {
                 routes = new JitRouting<>(plan, ids, bindings, repeated);
                 return finishRoutes();
@@ -140,7 +139,7 @@ final class JitIndexBuild<K> implements AutoCloseable {
 
     private boolean finishRoutes() {
         while (!routes.step(budget)) if (budget != null && !budget.continueTurn()) return false;
-        if (routes.result != null) slot.publish(routes.result);
+        if (routes.result != null) publish(routes.result);
         return true;
     }
 
@@ -170,13 +169,13 @@ final class JitIndexBuild<K> implements AutoCloseable {
     // In a certified chain the first-use order is the unique topological
     // order. Use the same region labels as rebuilding a save without a shape.
     private boolean pathBatch() {
-        boolean forward = rows.hasNext();
-        int count = forward ? ids.length - at : at;
-        if (budget != null) {
-            count = budget.scanBatch(count);
-            if (!budget.tryCacheScan(count)) return true;
-        }
-        if (forward) {
+        if (rows.hasNext()) {
+            int count = ids.length - at;
+            if (budget != null) {
+                // Only immutable internal string ids are read in this pass.
+                count = budget.scanBatch(count);
+                if (!budget.tryCacheScan(count)) return true;
+            }
             while (count-- > 0) {
                 var entry = rows.next();
                 ids[at] = entry.getKey();
@@ -186,9 +185,10 @@ final class JitIndexBuild<K> implements AutoCloseable {
             }
             return false;
         }
-        while (count-- > 0) path(--at);
+        if (!write()) return true;
+        path(--at);
         if (at != 0) return false;
-        slot.publish(new JitExecutionGraph<>(Arrays.asList(chain), materials, false, List.of(), ids.length, null));
+        publish(new JitExecutionGraph<>(Arrays.asList(chain), materials, false, List.of(), ids.length, null));
         return true;
     }
 
@@ -210,6 +210,11 @@ final class JitIndexBuild<K> implements AutoCloseable {
 
     static long headroom(BigInteger produced) {
         return produced.bitLength() > 63 ? -1 : Long.MAX_VALUE - produced.longValue();
+    }
+
+    private void publish(JitExecutionGraph<K> graph) {
+        if (budget != null) budget.checkpoint();
+        slot.publish(graph);
     }
 
     private boolean write() {

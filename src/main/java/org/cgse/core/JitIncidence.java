@@ -91,8 +91,8 @@ final class JitIncidence<K> implements java.util.function.BiConsumer<K, Long> {
         repetitions[i] = ExactAmounts.capped(runs);
         links[i] = new Port[size];
         input = true;
-        // A whole row fitting in the current grant can use the immutable
-        // maps' allocation-free visitor. Both readers use the same binder.
+        // Restore can traverse a whole immutable row without allocating
+        // iterators. A planner must be able to stop at any user key.
         if (bulk) {
             rule.inputs().forEach(this);
             split[i] = end[i];
