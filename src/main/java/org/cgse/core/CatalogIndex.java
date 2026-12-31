@@ -10,7 +10,8 @@ public final class CatalogIndex<K> {
 
     private final List<GraphRecipe<K>> catalog;
     private final Map<K, List<GraphRecipe<K>>> producers = new LinkedHashMap<>();
-    private final Set<String> ids = new HashSet<>();
+    private Set<String> ids = new HashSet<>();
+    private Map<K, List<GraphRecipeCatalog.Read<K>>> reads;
     private int cursor;
     private final GraphMode mode;
     private final List<GraphRecipe<K>> verification;
@@ -37,20 +38,46 @@ public final class CatalogIndex<K> {
      * new recipe. Continuations and freezing reuse that recipe's allowance. */
     long nextBytes() {
         return outputs != null || cursor == catalog.size() ? 0 :
-                128L + 160L * catalog.get(cursor).executionOutputs().size();
+                128L + 160L * catalog.get(cursor).outputs().size();
     }
 
     public boolean step(PlanningBudget budget) {
         if (result != null) { budget.checkCancellation(); return true; }
         budget.compilationCheck();
+        var frozen = advance();
+        if (frozen == null) return false;
+        result = new GraphCompiler<>(frozen, frozen.producerIndex(), mode, verification);
+        return true;
+    }
+
+    /** Explicitly building an immutable compiler without an order uses the
+     * same membership, duplicate and ordering rules as the sliced path. */
+    static <K> GraphRecipeCatalog<K> direct(List<GraphRecipe<K>> catalog) {
+        var builder = new CatalogIndex<>(catalog);
+        GraphRecipeCatalog<K> result;
+        while ((result = builder.advance()) == null) {}
+        return result;
+    }
+
+    private GraphRecipeCatalog<K> advance() {
         if (cursor < catalog.size()) {
             GraphRecipe<K> recipe = catalog.get(cursor);
             if (outputs == null) {
                 if (!ids.add(recipe.id())) throw new IllegalArgumentException("Duplicate recipe ID: " + recipe.id());
-                outputs = recipe.executionOutputs().keySet().iterator();
+                outputs = recipe.outputs().keySet().iterator();
             }
-            for (int i = 0; i < 32 && outputs.hasNext(); i++)
-                producers.computeIfAbsent(outputs.next(), ignored -> new ArrayList<>()).add(recipe);
+            for (int i = 0; i < 32 && outputs.hasNext(); i++) {
+                K key = outputs.next();
+                if (!recipe.reusableInputs().isEmpty() && !recipe.executionOutputs().containsKey(key)) {
+                    // A sealed read belongs to logical returns in the
+                    // original order. It can never supply a physical item.
+                    if (reads == null) reads = new HashMap<>();
+                    reads.computeIfAbsent(key, ignored -> new ArrayList<>(1)).add(
+                            new GraphRecipeCatalog.Read<>(producers.getOrDefault(key, List.of()).size(), recipe));
+                } else {
+                    producers.computeIfAbsent(key, ignored -> new ArrayList<>(1)).add(recipe);
+                }
+            }
             if (!outputs.hasNext()) {
                 cursor++;
                 outputs = null;
@@ -59,16 +86,15 @@ public final class CatalogIndex<K> {
             if (freezing == null) freezing = producers.entrySet().iterator();
             if (freezing.hasNext()) {
                 var entry = freezing.next();
-                entry.setValue(List.copyOf(entry.getValue()));
+                var row = entry.getValue();
+                entry.setValue(row.size() == 1 ? List.of(row.get(0)) : Collections.unmodifiableList(row));
             } else {
-                var index = Collections.unmodifiableMap(producers);
-                var frozen = new GraphRecipeCatalog<>(catalog, index);
-                result = new GraphCompiler<>(frozen, index, mode, verification);
-                ids.clear();
-                return true;
+                ids = null;
+                freezing = null;
+                return new GraphRecipeCatalog<>(catalog, producers, reads);
             }
         }
-        return false;
+        return null;
     }
 
     public GraphCompiler<K> result() {

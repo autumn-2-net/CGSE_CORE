@@ -289,25 +289,12 @@ public final class GraphCompiler<K> {
 
     /** Derived search catalogs keep their parent's scope and physical verification model. */
     GraphCompiler(List<GraphRecipe<K>> catalog, GraphMode mode, List<GraphRecipe<K>> verificationCatalog) {
-        this(indexed(catalog), null, mode, verificationCatalog);
-    }
-
-    private static <K> GraphRecipeCatalog<K> indexed(List<GraphRecipe<K>> input) {
-        var recipes = List.copyOf(input);
-        Map<K, List<GraphRecipe<K>>> physical = new LinkedHashMap<>();
-        Set<String> ids = new HashSet<>();
-        for (var recipe : recipes) {
-            if (!ids.add(recipe.id())) throw new IllegalArgumentException("Duplicate recipe ID: " + recipe.id());
-            for (K output : recipe.executionOutputs().keySet())
-                physical.computeIfAbsent(output, key -> new ArrayList<>()).add(recipe);
-        }
-        physical.replaceAll((key, values) -> List.copyOf(values));
-        return new GraphRecipeCatalog<>(recipes, physical);
+        this(CatalogIndex.direct(catalog), null, mode, verificationCatalog);
     }
 
     /** Source preferences need not cover all of the physical catalog. */
     GraphCompiler(List<GraphRecipe<K>> catalog, Map<K, List<GraphRecipe<K>>> producers) {
-        this(indexed(catalog), producers, GraphMode.FULL, null);
+        this(CatalogIndex.direct(catalog), producers, GraphMode.FULL, null);
     }
 
     GraphCompiler(List<GraphRecipe<K>> catalog, Map<K, List<GraphRecipe<K>>> producers,

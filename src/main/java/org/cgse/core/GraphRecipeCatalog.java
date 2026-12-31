@@ -12,12 +12,20 @@ final class GraphRecipeCatalog<K> extends AbstractList<GraphRecipe<K>> implement
     // Borrow the owning compiler's immutable physical-output index. No second
     // per-key hash table or unbudgeted recipe scan is needed for boundaries.
     private final Map<K, List<GraphRecipe<K>>> producers;
+    record Read<K>(int preceding, GraphRecipe<K> recipe) {}
+    private final Map<K, List<Read<K>>> reads;
     record Startup<K>(Map<K, List<GraphRecipe<K>>> growing, Map<K, List<GraphRecipe<K>>> returned,
                       Set<K> transfers, Set<K> lotGains) {}
     private volatile Startup<K> startup;
     private long startupBytes, startupHits, startupMisses;
 
     GraphRecipeCatalog(List<GraphRecipe<K>> recipes, Map<K, List<GraphRecipe<K>>> index) {
+        this(recipes, index, null);
+    }
+
+    GraphRecipeCatalog(List<GraphRecipe<K>> recipes, Map<K, List<GraphRecipe<K>>> index,
+                       Map<K, List<Read<K>>> reads) {
+        this.reads = reads == null ? Map.of() : reads;
         this.recipes = List.copyOf(recipes);
         producers = index == null ? null : Collections.unmodifiableMap(index);
     }
@@ -43,6 +51,24 @@ final class GraphRecipeCatalog<K> extends AbstractList<GraphRecipe<K>> implement
         // Explicit orderings may include keys with zero physical producers.
         var recipes = producers == null ? null : producers.get(key);
         return recipes != null && !recipes.isEmpty();
+    }
+
+    /** Merge only the sealed reads of this key. All physical producers
+     * (including surplus above a reusable input) keep their catalog order. */
+    Iterator<GraphRecipe<K>> logicalSuppliers(K key) {
+        var physical = producers.getOrDefault(key, List.of());
+        var virtual = reads.get(key);
+        if (virtual == null) return physical.iterator();
+        return new Iterator<>() {
+            int next, read;
+            public boolean hasNext() { return next < physical.size() || read < virtual.size(); }
+            public GraphRecipe<K> next() {
+                if (read < virtual.size() && virtual.get(read).preceding() == next)
+                    return virtual.get(read++).recipe();
+                if (next >= physical.size()) throw new NoSuchElementException();
+                return physical.get(next++);
+            }
+        };
     }
 
     Startup<K> startup(PlanningBudget budget) {
