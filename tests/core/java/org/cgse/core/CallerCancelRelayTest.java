@@ -10,7 +10,7 @@ import java.util.function.BooleanSupplier;
 
 /** Request and budget can be cancelled using distinct public suppliers. */
 public final class CallerCancelRelayTest {
-    enum Signal { REQUEST, ACCOUNT, SHARED, EXPLICIT }
+    enum Signal { REQUEST, ACCOUNT, SHARED, EXPLICIT, WRAPPED }
     static void check(boolean ok, String text) { if (!ok) throw new AssertionError(text); }
     static GraphRecipe<String> make(String id, String input, long n, String output) {
         return new GraphRecipe<>(id, id, List.of(new GraphRecipe.Slot<>(input, n)), Map.of(output, 1L));
@@ -24,7 +24,11 @@ public final class CallerCancelRelayTest {
 
     private static void attempt(Signal signal, boolean afterReceipt) {
         var stop = new AtomicBoolean();
-        BooleanSupplier active = stop::get;
+        BooleanSupplier active = () -> {
+            if (signal == Signal.WRAPPED && stop.getAndSet(false))
+                throw new IllegalStateException(new CancellationException("one-shot"));
+            return stop.get();
+        };
         BooleanSupplier other = () -> false;
         var budget = new PlanningBudget(0, 2_000_000, 2_000_000, 8192, 64L << 20,
                 signal == Signal.ACCOUNT || signal == Signal.SHARED ? active : other, System::nanoTime);
@@ -32,7 +36,7 @@ public final class CallerCancelRelayTest {
                 make("useY", "Y", 1, "A"), make("Y", "raw", 1, "Y"), make("finish", "A", 1, "G"));
         var request = new RequestPlanningWork<>(new GraphCompiler<>(rows), "G", 2, Map.of(), Set.of(), null,
                 false, true, "DEFAULT", CatalystPolicy.MINIMAL, false, false, budget,
-                signal == Signal.REQUEST || signal == Signal.SHARED ? active : other,
+                signal == Signal.REQUEST || signal == Signal.SHARED || signal == Signal.WRAPPED ? active : other,
                 ignored -> { throw new AssertionError("unexpected fallback"); });
         String key = signal + " afterReceipt=" + afterReceipt;
         try {
@@ -53,6 +57,11 @@ public final class CallerCancelRelayTest {
             } catch (CancellationException expected) {
                 cancelled = true;
             }
+            stop.set(false);
+            try {
+                request.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.MEMORY_LIMIT));
+                throw new AssertionError("retry after cancellation delivered a partial result");
+            } catch (CancellationException expected) {}
             var now = request.latest();
             System.out.println(key + " initialCalls=" + before + " additionalCalls=" + advanced +
                     " extraWork=" + (budget.nodes() - nodes) + " revision=" + saved.revision() + "/" + now.revision()

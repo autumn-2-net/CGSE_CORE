@@ -418,17 +418,20 @@ public final class RequestPlanningWork<K> implements PlanningScheduler.Cursor<Gr
             // A settled word does not need another queue wait just to check
             // whether its fixed execution index is already present.
             return index == null ? transition : TaskTransition.RUNNABLE;
-        } catch (CancellationException | PlanChannel.Conflict | Error stop) {
-            abort(stop);
-            throw stop;
+        } catch (RuntimeException | Error failure) {
+            abortIfTerminal(failure);
+            throw failure;
         }
     }
 
-    private void abort(Throwable stop) {
+    private void abortIfTerminal(Throwable failure) {
+        var stop = PlanRetention.cause(failure);
+        if (PlanRetention.severity(stop) == 0) return;
         // Direct callers can retry either public entry after a one-shot
         // signal. Never resume a cursor in the middle of a failed mutation.
         terminalSignal = stop;
         releaseIndex();
+        PlanRetention.checkSignal(stop);
     }
 
     private TaskTransition resumePrimary(PlanningScheduler.Slice slice) {
@@ -994,9 +997,9 @@ public final class RequestPlanningWork<K> implements PlanningScheduler.Cursor<Gr
         try {
             enter();
             return retainAtLimit(limit);
-        } catch (CancellationException | PlanChannel.Conflict | Error stop) {
-            abort(stop);
-            throw stop;
+        } catch (RuntimeException | Error failure) {
+            abortIfTerminal(failure);
+            throw failure;
         }
     }
 
