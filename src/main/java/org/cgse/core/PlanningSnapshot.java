@@ -36,5 +36,9 @@ public record PlanningSnapshot<K>(long revision, long requestedAmount, GraphPlan
      */
     public sealed interface Source<K> permits PlanChannel {
         PlanningSnapshot<K> latest();
+
+        /** Identifies this publication stream in AlgorithmMetrics. Zero when tracing is off.
+         *  This is a process-local diagnostic key, never a proof or a persistent order ID. */
+        long channelId();
     }
 }

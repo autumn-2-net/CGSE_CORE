@@ -179,7 +179,11 @@ python tests/benchmarks/packed_orders.py --cp $classes --work 100000 --workers 2
   Check compiler ticks the same way. Relay ticks and queue credits are
   separate from work. Peak bytes are observations and cannot be summed.
 * `changes.tsv` links accepted revisions to the producing service and
-  records their budget position and delivery and proof status.
+  records their budget position and delivery and proof status. Match
+  `ordinal` and `channel` against `orders.tsv` to select the outer stream.
+  A local search may emit its own revision 1. `improved` records a change
+  of witness. `new_original_proof` records a new negative conclusion for
+  that stream. Both flags may be set for a preview.
 
 The default prints the compact order summary. Use `--no-metrics` for the
 unprofiled path. It reports -1 for the unavailable verification timestamp.

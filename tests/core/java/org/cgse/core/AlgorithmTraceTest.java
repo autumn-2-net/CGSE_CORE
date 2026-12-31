@@ -59,6 +59,10 @@ public final class AlgorithmTraceTest {
                 .findFirst().orElseThrow().id();
         if (owner == 0 || stats.changes().size() != 2 || stats.changes().stream().anyMatch(a -> a.instance() != owner))
             throw new AssertionError("Attribution changed during handoff " + stats.changes());
+        if (stats.changes().stream().map(AlgorithmMetrics.Adoption::channelId).distinct().count() != 2 ||
+                stats.changes().stream().anyMatch(a -> a.channelId() == 0 || a.revision() != 1 ||
+                        !a.improved() || a.newOriginalProof()))
+            throw new AssertionError("Confused two first revisions from one producer " + stats.changes());
     }
 
     private static double terminalService(boolean retireSelf, boolean closeInside) {
@@ -248,9 +252,20 @@ public final class AlgorithmTraceTest {
     private static void publication() {
         var budget = AnytimeCaptureChecks.budget(100_000);
         budget.enableAlgorithmMetrics();
+        if (new PlanChannel<>(1).channelId() != 0) throw new AssertionError("trace on by default");
+        var local = new PlanChannel<String>(1, budget);
+        local.proveOriginal();
+        local.proveOriginal();
+        var first = budget.algorithmMetrics().changes();
+        if (first.size() != 1 || first.get(0).channelId() != local.channelId() ||
+                !first.get(0).newOriginalProof() || first.get(0).improved() || first.get(0).deliverable())
+            throw new AssertionError("A local contradiction became a plan " + first);
+        long owner;
         var catalog = new CapturedCatalog<>(AnytimeCaptureChecks.chain(false));
         try (var outer = budget.algorithm("case");
              var work = catalog.begin("G", 1, Map.of("raw", 1L, "spare", 1L), false, true, budget)) {
+            owner = work.updates().channelId();
+            if (owner == 0 || owner == local.channelId()) throw new AssertionError("ambiguous channel");
             while (!work.step()) {}
             if (!work.result().plan().feasible()) throw new AssertionError();
         }
@@ -258,7 +273,8 @@ public final class AlgorithmTraceTest {
         if (stats.changes().isEmpty() || stats.unassignedSearchTicks() != 0 || stats.unassignedCompilationTicks() != 0)
             throw new AssertionError(stats);
         var delivery = stats.changes().get(stats.changes().size() - 1);
-        if (!delivery.deliverable() || stats.instances().stream().noneMatch(row ->
+        if (!delivery.deliverable() || !delivery.improved() || delivery.channelId() != owner ||
+                delivery.originalInfeasible() || stats.instances().stream().noneMatch(row ->
                 row.id() == delivery.instance() && delivery.algorithm().equals(row.algorithm()) &&
                         row.usage().firstVerifiedNanos() >= 0)) throw new AssertionError(stats.changes());
     }

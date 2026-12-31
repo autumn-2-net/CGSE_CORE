@@ -101,16 +101,16 @@ final class AlgorithmTrace {
         return owner == null ? null : owner.name;
     }
 
-    synchronized void publication(PlanningSnapshot<?> report, GraphPlan<?> before, boolean newProof) {
-        var plan = report.plan();
-        boolean improved = plan != null && !PlanRetention.sameWitness(before, plan);
+    synchronized void publication(long channel, PlanningSnapshot<?> report, boolean improved, boolean newProof) {
         if (!improved && !newProof) return;
+        var plan = report.plan();
         var origin = improved ? find(plan) : null;
         if (origin == null) origin = producer(null);
         long elapsed = System.nanoTime() - start;
         long search = budget.searchWork(), compile = budget.compilationWork();
         if (improved) origin.verified(search, compile, elapsed);
-        history.add(new AlgorithmMetrics.Adoption(report.revision(), origin.name, origin.id, elapsed, search, compile,
+        history.add(new AlgorithmMetrics.Adoption(channel, report.revision(), improved, newProof,
+                origin.name, origin.id, elapsed, search, compile,
                 plan == null ? report.requestedAmount() : plan.amount(), plan != null && plan.feasible(),
                 report.originalInfeasible(), plan == null ? null : plan.result()));
     }

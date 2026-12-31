@@ -40,8 +40,14 @@ public record AlgorithmMetrics(long searchTicks, long compilationTicks, long ref
         public long admittedCompilationTicks() { return compilationTicks - refusedCompilationTicks; }
     }
 
-    /** Evidence about an adopted plan. Holds no plan, inventory or worker references. */
-    public record Adoption(long revision, String algorithm, long instance, long elapsedNanos,
+    /**
+     * Match channelId to the owner's PlanningSnapshot.Source before interpreting a
+     * revision. A subproblem can publish a different revision 1 in the same solve.
+     * A proof-only event describes the plan already held, if any. Neither kind of
+     * event records a host read or retains a plan, inventory or worker.
+     */
+    public record Adoption(long channelId, long revision, boolean improved, boolean newOriginalProof,
+                           String algorithm, long instance, long elapsedNanos,
                            long searchWork, long compilationWork, long amount,
                            boolean deliverable, boolean originalInfeasible, GraphPlan.Result result) {}
 

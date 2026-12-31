@@ -33,7 +33,7 @@ public final class PackedOrders {
             row(orders, "ordinal", "id", "search_ticks", "compile_ticks", "other_search_ticks",
                     "other_compile_ticks", "ticks_per_work", "selections", "selection_ns", "peak_workers",
                     "peak_bytes", "elapsed_ns", "admitted_search_ticks", "admitted_compile_ticks",
-                    "refused_search_ticks", "refused_compile_ticks");
+                    "refused_search_ticks", "refused_compile_ticks", "channel");
             row(services, "ordinal", "id", "algorithm", "instance", "search_ticks", "compile_ticks",
                     "aux_ticks", "relay_ticks", "service_ticks", "cpu_ns", "active_ns", "queued_ns",
                     "waiting_ns", "dispatches", "peak_visit_bytes", "peak_request_bytes", "first_verified_search",
@@ -41,16 +41,17 @@ public final class PackedOrders {
                     "proofs", "improvements",
                     "admitted_search_ticks", "admitted_compile_ticks", "refused_search_ticks", "refused_compile_ticks");
             row(changes, "ordinal", "id", "revision", "algorithm", "instance", "elapsed_ns", "search",
-                    "compile", "amount", "deliverable", "original_infeasible", "result");
+                    "compile", "amount", "deliverable", "original_infeasible", "result",
+                    "channel", "improved", "new_original_proof");
         }
 
-        void write(int ordinal, String name, PlanningBudget budget, long elapsed) throws IOException {
+        void write(int ordinal, String name, PlanningBudget budget, long elapsed, long channel) throws IOException {
             var trace = budget.algorithmMetrics();
             row(orders, ordinal, name, trace.searchTicks(), trace.compilationTicks(),
                     trace.unassignedSearchTicks(), trace.unassignedCompilationTicks(), AlgorithmMetrics.TICKS_PER_WORK,
                     trace.selections(), trace.selectionNanos(), budget.metrics().peakActiveWorkers(),
                     budget.peakBytes(), elapsed, trace.admittedSearchTicks(), trace.admittedCompilationTicks(),
-                    trace.refusedSearchTicks(), trace.refusedCompilationTicks());
+                    trace.refusedSearchTicks(), trace.refusedCompilationTicks(), channel);
             for (var instance : trace.instances()) {
                 var use = instance.usage();
                 var events = use.events();
@@ -68,7 +69,8 @@ public final class PackedOrders {
             for (var change : trace.changes()) {
                 row(changes, ordinal, name, change.revision(), change.algorithm(), change.instance(), change.elapsedNanos(),
                         change.searchWork(), change.compilationWork(), change.amount(), change.deliverable(),
-                        change.originalInfeasible(), change.result());
+                        change.originalInfeasible(), change.result(), change.channelId(), change.improved(),
+                        change.newOriginalProof());
             }
         }
     }
@@ -108,6 +110,7 @@ public final class PackedOrders {
         String status;
         GraphPlan<String> plan = null;
         PlanningSnapshot<String> snapshot;
+        long channel;
         var catalog = new CapturedCatalog<>(entries);
         try (var work = catalog.begin(target, amount, stock, external, Map.of(), false, true, budget)) {
             try {
@@ -127,11 +130,12 @@ public final class PackedOrders {
                 status = ex.limit().name();
             }
             snapshot = work.latest();
+            channel = work.updates().channelId();
         }
         long elapsed = budget.elapsedNanos();
         if (budget.reservedBytes() != 0) throw new AssertionError(name + " retained " + budget.reservedBytes());
         if (scheduler == null) budget.closeMemory();
-        if (profile != null) profile.write(ordinal, name, budget, elapsed);
+        if (profile != null) profile.write(ordinal, name, budget, elapsed, channel);
         if (plan == null && snapshot != null) plan = snapshot.plan();
         boolean proof = snapshot != null && snapshot.originalInfeasible();
         String bill = "-";

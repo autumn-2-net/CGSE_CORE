@@ -5,6 +5,7 @@ package org.cgse.core;
 
 import java.lang.ref.WeakReference;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * One immutable incumbent and an independent original-quantity proof. Producers
@@ -24,13 +25,21 @@ final class PlanChannel<K> implements PlanningSnapshot.Source<K> {
     private PlanChannel<K> parent;
     private Scope scope;
     // A token rather than the source channel, so finished producers can retire.
-    private final Object token = new Object();
+    private final Object token;
     private Object author;
     private boolean retired;
     private CapturedProof.Subject<K> capture;
     // A host may retain the read-only channel well beyond job disposal.
     // Provenance must not keep workers, memory accounts or a clock alive.
-    private final WeakReference<PlanningBudget> tracing;
+    private static final class TraceLink extends WeakReference<PlanningBudget> {
+        // A root can receive results from several independent attempt accounts.
+        private static final AtomicLong sequence = new AtomicLong();
+        final long id = sequence.incrementAndGet();
+
+        TraceLink(PlanningBudget owner) { super(owner); }
+    }
+
+    private final TraceLink tracing;
     private WeakReference<PlanningBudget> producer;
 
     synchronized void capture(CapturedProof.Subject<K> subject) {
@@ -56,12 +65,16 @@ final class PlanChannel<K> implements PlanningSnapshot.Source<K> {
 
     PlanChannel(long amount, PlanningBudget budget, PlanningSubmission.Clock clock) {
         this.clock = clock;
-        tracing = budget != null && budget.tracingAlgorithms() ? new WeakReference<>(budget) : null;
+        tracing = budget != null && budget.tracingAlgorithms() ? new TraceLink(budget) : null;
+        token = tracing != null ? tracing : new Object();
         head = new PlanningSnapshot<>(0, amount, null, false);
     }
 
     @Override
     public PlanningSnapshot<K> latest() { return head; }
+
+    @Override
+    public long channelId() { return tracing == null ? 0 : tracing.id; }
 
     /** Attach at creation or at a checked transfer of the same search. */
     synchronized void forward(PlanChannel<K> owner, Scope domain) {
@@ -239,7 +252,7 @@ final class PlanChannel<K> implements PlanningSnapshot.Source<K> {
         }
         head = publication;
         if (parent != null) relay();
-        else if (budget != null) budget.publication(head, previous, !old.originalInfeasible() && blocked);
+        else if (budget != null) budget.publication(channelId(), head, changed, !old.originalInfeasible() && blocked);
     }
 
     GraphPlan<K> retain(GraphPlan<K> terminal) {

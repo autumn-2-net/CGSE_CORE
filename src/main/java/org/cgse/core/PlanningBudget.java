@@ -123,9 +123,9 @@ public final class PlanningBudget {
         if (scope != null) scope.memory(delta, request);
     }
 
-    void publication(PlanningSnapshot<?> snapshot, GraphPlan<?> before, boolean proof) {
-        if (workerWork().projections != 0) return;
-        if (algorithmTrace != null) algorithmTrace.publication(snapshot, before, proof);
+    void publication(long channel, PlanningSnapshot<?> snapshot, boolean improved, boolean proof) {
+        if (algorithmTrace != null && workerWork().projections == 0)
+            algorithmTrace.publication(channel, snapshot, improved, proof);
     }
     private java.util.function.BiPredicate<Object, Object> compatibleUnits =
             (left, right) -> left instanceof String && right instanceof String;
