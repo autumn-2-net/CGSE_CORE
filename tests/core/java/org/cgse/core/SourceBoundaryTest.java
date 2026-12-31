@@ -112,6 +112,7 @@ public final class SourceBoundaryTest {
         var compiler = new GraphCompiler<>(recipes);
         var model = RecipeCountModel.forProofs(compiler, "P", 1, STOCK, Map.of(), Set.of(), Set.of(), false, budget);
         try (var proofs = new OrderProofs<>(model, budget)) {
+            OrderProofs<String>.SourceLookup parked = null;
             proofs.publish(model, List.of(new CountConflict(List.of(
                     CountConflict.bound(model.recipes.indexOf(only), BigInteger.ZERO, false)))));
             for (int i = 0; i < 132; i++) {
@@ -121,10 +122,47 @@ public final class SourceBoundaryTest {
                     while (!explain.step()) {}
                     if (!choices.equals(proofs.sourceConflict(choices))) throw new AssertionError("missing " + i);
                 }
+                if (i == 130) {
+                    parked = proofs.sourceLookup(Map.of("P", 131), null);
+                    if (CountFrontierChecks.visit(budget, 1, parked::step) || parked.result() != null)
+                        throw new AssertionError("source miss crossed a turn");
+                }
             }
             if (proofs.sourceConflict(Map.of("P", 132)) != null) throw new AssertionError("only funded source lost");
+            budget.charge(budget.remainingWork());
+            budget.compilationCharge(budget.remainingCompilationWork());
+            long paid = budget.threadTicks();
+            lookup(parked, Map.of("P", 131), budget);
+            for (int i = 0; i < 2; i++) {
+                lookup(proofs.sourceLookup(Map.of("P", 132), null), null, budget);
+                lookup(proofs.sourceLookup(Map.of("P", 131), Set.of()), null, budget);
+                lookup(proofs.sourceLookup(Map.of("P", 131), Set.of("P")), Map.of("P", 131), budget);
+            }
+            if (paid != budget.threadTicks() || budget.workRejected()) throw new AssertionError("paid source match");
+            var pending = proofs.sourceLookup(Map.of("P", 131), null);
+            if (CountFrontierChecks.visit(budget, 1, pending::step)) throw new AssertionError("unsliced source hit");
+            budget.cancel();
+            try { pending.step(); throw new AssertionError("continued a cancelled source lookup"); }
+            catch (CancellationException expected) {
+                if (pending.result() != null) throw new AssertionError("partial core");
+            }
         }
         if (budget.reservedBytes() != 0) throw new AssertionError("source table leaked");
+    }
+
+    private static void lookup(OrderProofs<String>.SourceLookup lookup, Map<String, Integer> expected, PlanningBudget b) {
+        for (int turns = 0; ; turns++) {
+            long start = b.serviceTicks();
+            boolean done = CountFrontierChecks.visit(b, 1, lookup::step);
+            long used = b.serviceTicks() - start;
+            if (used <= 0 || used > PlanningBudget.WORK_SCALE || turns > 132)
+                throw new AssertionError("unbounded source match");
+            if (done) break;
+            if (lookup.result() != null) throw new AssertionError("matched only a prefix");
+        }
+        long service = b.serviceTicks();
+        if (!Objects.equals(expected, lookup.result()) || !lookup.step() || b.serviceTicks() != service)
+            throw new AssertionError("terminal source match");
     }
 
     // Enumerate all source combinations so an irrelevant choice can

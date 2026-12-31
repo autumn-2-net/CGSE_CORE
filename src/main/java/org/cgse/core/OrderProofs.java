@@ -13,7 +13,10 @@ final class OrderProofs<K> implements AutoCloseable, PlanningBudget.Reclaimable 
     private final PlanningBudget budget;
     private final CountConflictPool conflicts;
     private static final CountConflict ROOT = new CountConflict(List.of());
-    private final Set<Map<K, Integer>> sourceCores = new LinkedHashSet<>();
+    // Append order remains stable while a source cursor is parked. Keep a
+    // set for deduplication and one indexed reference per retained core.
+    private final Set<Map<K, Integer>> sourceCores = new HashSet<>();
+    private final List<Map<K, Integer>> sourceOrder = new ArrayList<>();
     private long jumps, imported, propagated, memory;
     private boolean rootBlocked;
     private long prefixRevision = -1;
@@ -385,7 +388,8 @@ final class OrderProofs<K> implements AutoCloseable, PlanningBudget.Reclaimable 
         long bytes = 192L + 64L * core.size();
         if (!budget.tryReserveSpare(bytes)) return;
         memory += bytes;
-        sourceCores.add(Collections.unmodifiableMap(new LinkedHashMap<>(core)));
+        var copy = Collections.unmodifiableMap(new LinkedHashMap<>(core));
+        if (sourceCores.add(copy)) sourceOrder.add(copy);
         budget.algorithmEvent(AlgorithmEvent.CONFLICT);
     }
 
@@ -393,21 +397,66 @@ final class OrderProofs<K> implements AutoCloseable, PlanningBudget.Reclaimable 
         return sourceConflict(assignment, assignment.keySet());
     }
 
+    Map<K, Integer> sourceConflict(Map<K, Integer> assignment, Set<K> selected) {
+        var lookup = sourceLookup(assignment, selected);
+        if (lookup == null) return null;
+        while (!lookup.step()) { /* Drain this query for a direct caller. */ }
+        return lookup.result();
+    }
+
+    SourceLookup sourceLookup(Map<K, Integer> assignment, Set<K> selected) {
+        return sourceOrder.isEmpty() ? null : new SourceLookup(assignment, selected);
+    }
+
     /** Before compilation all omitted choices mean source zero. After
      * compilation only selected keys are in scope. Probe just the conflict
      * literals instead of materializing a full map for every graph. */
-    Map<K, Integer> sourceConflict(Map<K, Integer> assignment, Set<K> selected) {
-        outer: for (var core : sourceCores) {
-            for (var entry : core.entrySet()) {
-                budget.operation(PlanningBudget.Operation.SCAN, 0);
-                if (selected != null && !selected.contains(entry.getKey())) continue outer;
-                Integer choice = assignment.getOrDefault(entry.getKey(), 0);
-                if (!entry.getValue().equals(choice)) continue outer;
-            }
-            jumps++;
-            return core;
+    final class SourceLookup {
+        private final Map<K, Integer> assignment;
+        private final Set<K> selected;
+        private int cursor;
+        private Map<K, Integer> core;
+        private Iterator<Map.Entry<K, Integer>> entries;
+        private boolean finished;
+
+        private SourceLookup(Map<K, Integer> assignment, Set<K> selected) {
+            this.assignment = assignment;
+            this.selected = selected;
         }
-        return null;
+
+        boolean step() {
+            if (finished) return true;
+            try {
+                do {
+                    budget.cacheScan();
+                    if (entries == null) {
+                        core = sourceOrder.get(cursor++);
+                        entries = core.entrySet().iterator();
+                    }
+                    if (entries.hasNext()) {
+                        var entry = entries.next();
+                        K key = entry.getKey();
+                        if (selected != null && !selected.contains(key) ||
+                                !entry.getValue().equals(assignment.getOrDefault(key, 0))) {
+                            core = null;
+                            entries = null;
+                            if (cursor < sourceOrder.size()) continue;
+                        } else if (entries.hasNext()) continue;
+                    }
+                    budget.checkpoint();
+                    if (core != null) jumps++;
+                    return finished = true;
+                } while (budget.continueTurn());
+                return false;
+            } catch (RuntimeException failure) {
+                core = null;
+                finished = true;
+                budget.failedLookup("source_conflict", failure);
+                return true;
+            }
+        }
+
+        Map<K, Integer> result() { return finished ? core : null; }
     }
 
     @Override

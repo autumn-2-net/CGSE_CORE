@@ -72,6 +72,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
     private CountOrderModel<K> orderModel;
     private boolean proofAttempted;
     private SourceExplanation<K> explaining;
+    private OrderProofs<K>.SourceLookup sourceLookup;
     private Map<K, Integer> sourceCore;
     private SeedPortfolio<K> seedOptimization;
     private boolean seedEntryApproved;
@@ -632,7 +633,8 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
                      boolean pricing, boolean refining) {
             // No path through a final negative handoff may strand a live
             // alternative. A completed positive check is published immediately.
-            boolean terminal = sourceStep == SourceStep.ASSESS || sourceStep == SourceStep.SELECT && sources.empty() &&
+            boolean terminal = sourceStep == SourceStep.ASSESS || sourceStep == SourceStep.SELECT &&
+                    sourceLookup == null && sources.empty() &&
                     (allocationAttempted || best == null || singleSourceBill(best));
             // Only the balance trial needs the source cursor at this gate.
             // A surviving quote keeps its ticket even after stock is ruled out.
@@ -705,6 +707,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
     }
 
     private boolean selectSourceBranch() {
+        if (sourceLookup != null) return beginSourceCompilation();
         if (bootstrapTooLarge && !countAttempted) {
             budget.note("source_dispatch", "bootstrap_range_limit; trying_exact_counts");
             startCountSearch();
@@ -741,7 +744,19 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
         // Source explanations were checked with all unmentioned
         // choices free. Reusing one does not require rebuilding the
         // same rejected dependency graph first.
-        sourceCore = proofs == null || best == null ? null : proofs.sourceConflict(choices, null);
+        if (proofs != null && best != null) sourceLookup = proofs.sourceLookup(choices, null);
+        return beginSourceCompilation();
+    }
+
+    private boolean readSourceCore() {
+        if (sourceLookup != null && !sourceLookup.step()) return false;
+        sourceCore = sourceLookup == null ? null : sourceLookup.result();
+        sourceLookup = null;
+        return true;
+    }
+
+    private boolean beginSourceCompilation() {
+        if (!readSourceCore()) return false;
         if (sourceCore != null) {
             prepareAlternatives();
             budget.note("source_backjump", "before_compile; relevant_decisions=" + sourceCore.size());
@@ -763,11 +778,12 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
             graph = compiling.result();
             compiling.close();
             compiling = null;
+            long bytes = graph.estimatedBytes();
+            budget.reserve(bytes);
+            graphMemory = bytes;
+            if (proofs != null) sourceLookup = proofs.sourceLookup(choices, graph.selected().keySet());
         }
-        long bytes = graph.estimatedBytes();
-        budget.reserve(bytes);
-        graphMemory = bytes;
-        sourceCore = proofs == null ? null : proofs.sourceConflict(choices, graph.selected().keySet());
+        if (!readSourceCore()) return false;
         if (sourceCore != null && best != null) {
             prepareAlternatives();
             return false;
@@ -3401,6 +3417,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
         budget.release(graphMemory);
         graphMemory = 0;
         graph = null;
+        sourceLookup = null;
         sources.close();
         if (compiling != null) compiling.close();
         compiling = null;
