@@ -55,6 +55,11 @@ final class AnytimeQueue {
         return add(key, algorithm, 0, 0);
     }
 
+    /** A disabled strategy owns no queue slot and provides no evidence. */
+    Ticket optional(Object key, String algorithm) {
+        return budget.algorithmEnabled(algorithm) ? add(key, algorithm) : null;
+    }
+
     // An existing cursor may have paid for some of its setup before it
     // joins a portfolio. Estimates set the first visit only, never eligibility.
     Ticket add(Object key, long estimatedVisitTicks, long paidTicks) {

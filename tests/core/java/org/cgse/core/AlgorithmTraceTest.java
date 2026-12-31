@@ -13,7 +13,9 @@ public final class AlgorithmTraceTest {
         if (budget.algorithm("active") != null) throw new AssertionError("tracing must be opt-in");
         budget.enableAlgorithmMetrics();
         var q = new AnytimeQueue(budget);
-        q.add("x", "outer");
+        if (q.optional("ignored", "disabled") != null || q.select() != null)
+            throw new AssertionError("disabled task registered");
+        q.optional("x", "outer");
         var one = new String("same");
         var two = new String("same");
         var copy = new Object();
