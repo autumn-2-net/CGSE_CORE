@@ -33,12 +33,13 @@ final class CountBranchRows extends AbstractList<Constraint> implements RandomAc
         return materials.get(index);
     }
 
-    /** Only this branch may extend its linear relaxation. */
+    /** The owner lends its fixed premises for the life of the search. Each
+     * relaxation owns just its cuts and can never modify a sibling's rows. */
     static final class Relaxation extends AbstractList<Constraint> implements RandomAccess {
-        private final CountBranchRows initial;
+        private final List<Constraint> initial;
         private final List<Constraint> cuts = new ArrayList<>();
 
-        Relaxation(CountBranchRows initial) { this.initial = initial; }
+        Relaxation(List<Constraint> initial) { this.initial = initial; }
 
         @Override public int size() { return initial.size() + cuts.size(); }
 

@@ -11,12 +11,54 @@ import static org.cgse.core.ExactLinearProgram.Constraint;
 /** Imported facts keep their complete premises, even after a memory retry. */
 public final class CountLcgTransferTest {
     public static void main(String[] args) {
+        relaxationIndex();
         setupTurns();
         pendingPoint();
         lateImports();
         longClause();
         wideRows();
         publishedHistory();
+    }
+
+    private static void relaxationIndex() {
+        int n = 256;
+        var ordered = new LinkedHashMap<Integer, BigInteger>();
+        var reversed = new LinkedHashMap<Integer, BigInteger>();
+        for (int i = 0; i < n; i++) {
+            ordered.put(i, ONE);
+            reversed.put(n - i - 1, ONE);
+        }
+        var wide = new Constraint(ordered, valueOf(31));
+        var equal = new Constraint(reversed, valueOf(31));
+        var collision = new Constraint(ordered, ONE.shiftLeft(32));
+        var b = budget();
+        var source = new AbstractList<Constraint>() {
+            int reads;
+            public int size() { return 1; }
+            public Constraint get(int index) {
+                Objects.checkIndex(index, 1);
+                reads++;
+                return wide;
+            }
+        };
+        try (var solver = new CountLcg(source, filled(n, ZERO), filled(n, ONE), b, (long) n).integerRelaxation()) {
+            check(source.reads == 0 && ExactLinearProgram.RowKey.cached(wide.terms()) == null,
+                    "Premises copied or hashed before indexing");
+            var other = wide.indexingTerms();
+            other.next();
+            while (source.reads == 0) check(!CountFrontierChecks.visit(b, 1, solver::index), "Skipped row");
+            check(ExactLinearProgram.RowKey.cached(wide.terms()) == null, "Partial hash published");
+            CountFrontierChecks.finish(b, 1, solver::index);
+            check(source.reads == 1 && ExactLinearProgram.RowKey.cached(wide.terms()) != null,
+                    "Premises rescanned or index incomplete");
+            int hash = equal.hashCode();
+            check(wide.hashCode() == hash && !solver.learn(equal), "Reordered duplicate admitted");
+            other.forEachRemaining(term -> {});
+            check(wide.hashCode() == hash && collision.hashCode() == hash &&
+                    solver.learn(collision) && !solver.learn(collision), "Collision changed row membership");
+            check(source.size() == 1, "Relaxation mutated borrowed premises");
+        }
+        check(b.reservedBytes() == 0, "Relaxation index leaked");
     }
 
     private static void setupTurns() {

@@ -256,6 +256,7 @@ final class CountLcg implements CountCursor.Learning {
     private boolean complete, infeasible, indexingStarted, skipDifferences;
     private int indexed;
     private Iterator<Map.Entry<Integer, BigInteger>> indexing;
+    private ExactLinearProgram.Constraint indexingRow;
     private CountDifference differences;
     private AnytimeQueue peers;
     private AnytimeQueue.Ticket differenceTicket, treeTicket;
@@ -285,7 +286,10 @@ final class CountLcg implements CountCursor.Learning {
     private boolean awaitingRelaxation;
     private double[] relaxationPoint;
     private ExactLinearProgram.Constraint relaxationPreference;
-    private Set<ExactLinearProgram.Constraint> relaxationKnown;
+    // Equal or colliding wide premises need no full equality check just to
+    // enter this index. Compare exact rows only when a cut is proposed.
+    private record Known(ExactLinearProgram.Constraint row, Known next) {}
+    private Map<Integer, Known> relaxationKnown;
     private final List<CountProof.Combination> derivedRows = new ArrayList<>();
     private final Set<ExactLinearProgram.Constraint> cycleRows = new HashSet<>();
     private CountCycleElimination cycling;
@@ -351,8 +355,9 @@ final class CountLcg implements CountCursor.Learning {
         long bytes = 256L + 16L * low.length + 80L * rows.size();
         if (!budget.tryReserve(bytes)) return this;
         memory += bytes;
-        rows = new ArrayList<>(rows);
-        relaxationKnown = new HashSet<>(rows);
+        rows = new CountBranchRows.Relaxation(rows);
+        // Late activation keeps the exact linear lookup for its missing prefix.
+        if (!indexingStarted) relaxationKnown = new HashMap<>();
         originalRows = rows.size();
         learnedRelaxation = true;
         integerRelaxation = integers;
@@ -452,7 +457,7 @@ final class CountLcg implements CountCursor.Learning {
             // Locks already describe the active row structure. Do not count
             // the constructor's static row degrees again: redundant bounds
             // would then change this arm's initial ordering.
-            Arrays.fill(activity, 0);
+            if (indexingStarted) Arrays.fill(activity, 0);
             lockBranching = true;
         } catch (RuntimeException | Error failure) {
             close();
@@ -579,10 +584,10 @@ final class CountLcg implements CountCursor.Learning {
         if (indexed == originalRows) return true;
         indexingStarted = true;
         while (indexed < originalRows) {
-            var row = rows.get(indexed);
             if (indexing == null) {
                 charge();
-                indexing = row.terms().entrySet().iterator();
+                var row = indexingRow = rows.get(indexed);
+                indexing = relaxationKnown == null ? row.terms().entrySet().iterator() : row.indexingTerms();
                 // The public dual certificate represents at most 16384 coordinates.
                 if (!skipDifferences && row.terms().size() == 2) {
                     if (differences == null) differences = new CountDifference(rootLow, rootHigh, budget);
@@ -602,10 +607,12 @@ final class CountLcg implements CountCursor.Learning {
                 if (term.getValue().signum() != 0) {
                     int id = term.getKey();
                     incident.add(indexed, term);
-                    activity[id] += 1.0 / row.terms().size();
+                    activity[id] += 1.0 / indexingRow.terms().size();
                 }
                 if (budget.yieldRequested()) return false;
             }
+            rememberRow(indexingRow);
+            indexingRow = null;
             enqueue(indexed++);
             indexing = null;
             if (indexed < originalRows && budget.yieldRequested()) return false;
@@ -1040,23 +1047,37 @@ final class CountLcg implements CountCursor.Learning {
         return true;
     }
 
+    private void rememberRow(ExactLinearProgram.Constraint row) {
+        if (relaxationKnown == null) return;
+        Integer hash = row.hashCode();
+        relaxationKnown.put(hash, new Known(row, relaxationKnown.get(hash)));
+    }
+
+    private boolean known(ExactLinearProgram.Constraint row) {
+        // Before indexing, a peer may already have a certified cut to send.
+        if (relaxationKnown == null || indexed < originalRows) return rows.contains(row);
+        for (Known entry = relaxationKnown.get(row.hashCode()); entry != null; entry = entry.next())
+            if (entry.row().equals(row)) return true;
+        return false;
+    }
+
     private boolean admitCycleCut(CountLpLearning.Cut cut) {
         var row = cut.row();
-        boolean copy = cycleRows.isEmpty() && importedRows.isEmpty() && !learnedRelaxation;
+        boolean wrap = cycleRows.isEmpty() && importedRows.isEmpty() && !learnedRelaxation;
         int capacity = nextRowCapacity();
-        long bytes = 2048L + 1024L * row.terms().size() + (copy ? 16L * rows.size() : 0) +
+        long bytes = 2048L + 1024L * row.terms().size() + (wrap ? 128L : 0) +
                 8L * (capacity - rowActivity.length);
         bytes += extraMagnitudeBytes(row.upper()) + extraMagnitudeBytes(cut.divisor());
         for (var coefficient : row.terms().values()) { charge(); bytes += extraMagnitudeBytes(coefficient); }
         for (var multiplier : cut.parents().values()) { charge(); bytes += 128L + (multiplier.bitLength() + 7L) / 8; }
         if (!budget.tryReserveSpare(bytes)) return false;
         memory += bytes;
-        if (copy) rows = new ArrayList<>(rows);
+        if (wrap) rows = new CountBranchRows.Relaxation(rows);
         if (capacity != rowActivity.length) rowActivity = Arrays.copyOf(rowActivity, capacity);
         int id = rows.size();
         rows.add(row);
         cycleRows.add(row);
-        if (relaxationKnown != null) relaxationKnown.add(row);
+        rememberRow(row);
         if (rowPool != null) rowPool.added(id, decisions);
         for (var term : row.terms().entrySet()) {
             charge();
@@ -1173,7 +1194,7 @@ final class CountLcg implements CountCursor.Learning {
             relaxationPreference = null;
             if (result.numericalInfeasible && result.cut == null) relaxationMisses++;
             if (relaxationPoint != null && acceptRounding(relaxationPoint, result.integerPoint)) return true;
-            if (result.cut != null && !relaxationKnown.contains(result.cut.row())) {
+            if (result.cut != null && !known(result.cut.row())) {
                 var cut = result.cut.row();
                 long coefficientBytes = cut.terms().values().stream().mapToLong(value -> 32L + (value.bitLength() + 7L) / 8).sum();
                 long bytes = 384L + 208L * cut.terms().size() + coefficientBytes + (cut.upper().bitLength() + 7L) / 8;
@@ -1188,7 +1209,7 @@ final class CountLcg implements CountCursor.Learning {
                 rows.add(cut);
                 relaxationPreference = cut;
                 if (rowPool != null) rowPool.added(id, decisions);
-                relaxationKnown.add(cut);
+                rememberRow(cut);
                 relaxationCuts++;
                 for (var term : cut.terms().entrySet()) {
                     charge();
@@ -2422,16 +2443,15 @@ final class CountLcg implements CountCursor.Learning {
     }
 
     boolean learn(ExactLinearProgram.Constraint row, CountFactCursor cursor) {
-        if (complete || rows.size() >= Integer.MAX_VALUE - 8 || importedRows.contains(row) ||
-                (relaxationKnown == null ? rows.contains(row) : relaxationKnown.contains(row))) return false;
+        if (complete || rows.size() >= Integer.MAX_VALUE - 8 || importedRows.contains(row) || known(row)) return false;
         long bytes = 512L + 512L * row.terms().size() + extraMagnitudeBytes(row.upper());
         for (var term : row.terms().entrySet()) {
             charge();
             if (term.getKey() < 0 || term.getKey() >= low.length) return false;
             bytes += extraMagnitudeBytes(term.getValue());
         }
-        boolean copy = importedRows.isEmpty() && cycleRows.isEmpty() && !learnedRelaxation;
-        if (copy) bytes += 16L * rows.size();
+        boolean wrap = importedRows.isEmpty() && cycleRows.isEmpty() && !learnedRelaxation;
+        if (wrap) bytes += 128L;
         int capacity = nextRowCapacity();
         bytes += 32L + 8L * (capacity - rowActivity.length);
         // Check capacity before replay so memory retries cannot repeat the proof.
@@ -2445,13 +2465,13 @@ final class CountLcg implements CountCursor.Learning {
             } finally { if (explanation == null) budget.release(bytes); }
         }
         memory += bytes;
-        if (copy) rows = new ArrayList<>(rows);
+        if (wrap) rows = new CountBranchRows.Relaxation(rows);
         int id = rows.size();
         if (capacity != rowActivity.length) rowActivity = Arrays.copyOf(rowActivity, capacity);
         rows.add(row);
         importedRows.add(row);
         if (explanation != null) proofSteps.add(explanation);
-        if (relaxationKnown != null) relaxationKnown.add(row);
+        rememberRow(row);
         if (rowPool != null) rowPool.added(id, decisions);
         for (var term : row.terms().entrySet()) {
             charge();

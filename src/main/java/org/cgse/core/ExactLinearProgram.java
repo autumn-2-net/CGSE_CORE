@@ -59,6 +59,28 @@ final class ExactLinearProgram implements AutoCloseable {
         RowKey key() { return new RowKey(terms); }
         @Override public int hashCode() { return 31 * RowKey.rowHash(terms) + Objects.hashCode(upper); }
 
+        /** Fuse row-key construction into a resumable coefficient scan.
+         * Only the iterator over this whole frozen map can publish a hash.
+         * Interleaved scans of the same terms always publish the same sum. */
+        Iterator<Map.Entry<Integer, BigInteger>> indexingTerms() {
+            var entries = terms.entrySet().iterator();
+            if (!(terms instanceof Coefficients values) || values.vectorHashed) return entries;
+            return new Iterator<>() {
+                private int hash;
+
+                @Override public boolean hasNext() { return entries.hasNext(); }
+
+                @Override public Map.Entry<Integer, BigInteger> next() {
+                    var term = entries.next();
+                    hash += RowKey.mix(term.getKey(), term.getValue());
+                    if (!entries.hasNext()) {
+                        values.vectorHash = hash;
+                        values.vectorHashed = true;
+                    }
+                    return term;
+                }
+            };
+        }
 
         Constraint {
             // Propagation and bounded candidate search must not depend on the
