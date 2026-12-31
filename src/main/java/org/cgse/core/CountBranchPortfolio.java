@@ -113,8 +113,9 @@ final class CountBranchPortfolio {
             reduced(CountAlgorithm.CARDINALITY, choices.cardinality());
         if (choices.packing() != null && CountAlgorithm.BINS.enabled(budget))
             reduced(CountAlgorithm.BINS, choices.packing());
-        if (budget.proofJournal() == null && CountAlgorithm.STRUCTURE_REPAIR.enabled(budget))
-            reduced(CountAlgorithm.STRUCTURE_REPAIR, CountStructureSearch.repair(r.rows(), low, high, budget));
+        var repair = choices.repair();
+        if (budget.proofJournal() == null && repair != null && repair.enabled(budget))
+            reduced(repair, CountStructureSearch.repair(repair, r.rows(), low, high, budget));
         if (!CountAlgorithm.LP.enabled(budget)) return;
         var lp = CountLpSearch.create(r, branch.model.recipes.size(), budget);
         if (lp != null) {

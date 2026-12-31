@@ -17,7 +17,7 @@ final class CountStructureSearch implements CountCursor.Proving {
 
     private CountStructureSearch(Supplier<CountCursor> open) { this.open = open; }
 
-    record Offers(CountStructureSearch cardinality, CountStructureSearch packing) {}
+    record Offers(CountStructureSearch cardinality, CountStructureSearch packing, CountAlgorithm repair) {}
 
     // Even an empty ticket changes the first tournament round. Check the
     // common domain before registration, without reserving either matrix.
@@ -29,12 +29,14 @@ final class CountStructureSearch implements CountCursor.Proving {
         for (int i = 0; i < low.length; i++) {
             budget.wordOperations(0, 1);
             if (low[i].equals(high[i])) continue;
-            if (!CountBoolean.choice(low[i], high[i])) return new Offers(null, null);
+            if (high[i] == null || high[i].compareTo(low[i]) < 0) return new Offers(null, null, null);
+            if (!CountBoolean.choice(low[i], high[i]))
+                return new Offers(null, null, CountAlgorithm.RESIDUAL_FIT);
             if (low[i].signum() != 0) binary = false;
             free++;
         }
         return new Offers(free > 0 && free <= Long.SIZE ? cardinality(rows, low, high, budget) : null,
-                binary ? packing(rows, low, high, budget) : null);
+                binary ? packing(rows, low, high, budget) : null, CountAlgorithm.COVER_SEARCH);
     }
 
     static CountStructureSearch cardinality(List<ExactLinearProgram.Constraint> rows, BigInteger[] low,
@@ -47,14 +49,16 @@ final class CountStructureSearch implements CountCursor.Proving {
         return new CountStructureSearch(() -> new CountBinPackingSearch(rows, low, high, budget));
     }
 
-    /** The cover requires unit intervals. Residual fitting requires a wider
-     * interval. Only top-level branches offer this more expensive search. */
-    static CountStructureSearch repair(List<ExactLinearProgram.Constraint> rows, BigInteger[] low,
-                                       BigInteger[] high, PlanningBudget budget) {
-        return new CountStructureSearch(() -> {
-            var cover = CountCoverSearch.create(rows, low, high, budget);
-            return cover != null ? cover : CountResidualFit.create(rows, low, high, budget);
-        });
+    // Cover and residual fit are disjoint on domain width. Use the admission
+    // scan already paid by the two exact searches. Neither cursor needs to
+    // allocate a matrix to discover that the other one owns this box.
+    static CountStructureSearch repair(CountAlgorithm kind, List<ExactLinearProgram.Constraint> rows,
+                                       BigInteger[] low, BigInteger[] high, PlanningBudget budget) {
+        return switch (kind) {
+            case COVER_SEARCH -> new CountStructureSearch(() -> CountCoverSearch.create(rows, low, high, budget));
+            case RESIDUAL_FIT -> new CountStructureSearch(() -> CountResidualFit.create(rows, low, high, budget));
+            default -> throw new IllegalArgumentException("Unsupported structural search " + kind);
+        };
     }
 
     @Override public boolean step() {

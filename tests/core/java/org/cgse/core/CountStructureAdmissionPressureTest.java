@@ -48,6 +48,8 @@ public final class CountStructureAdmissionPressureTest {
             var offers = CountStructureSearch.choices(ROWS, lo, hi, b);
             if (offers.cardinality() != null || offers.packing() != null)
                 throw new AssertionError("Unsupported width claimed service");
+            if (offers.repair() != (high == null || high.signum() < 0 ? null : CountAlgorithm.RESIDUAL_FIT))
+                throw new AssertionError("Invalid structural repair on width " + high);
             decline(packing, lo, hi, b);
             if (retained[0] == 0 || b.reservedBytes() != retained[0]) throw new AssertionError("parked work evicted");
         } finally {
@@ -83,6 +85,7 @@ public final class CountStructureAdmissionPressureTest {
         var row = new ExactLinearProgram.Constraint(Map.of(0, ONE.negate()), valueOf(-6));
         var offers = CountStructureSearch.choices(List.of(row), lo, hi, budget);
         if (offers.packing() != null) throw new AssertionError("Shifted bit treated as a bin");
+        if (offers.repair() != CountAlgorithm.COVER_SEARCH) throw new AssertionError("Lost shifted cover");
         try (var search = offers.cardinality()) {
             if (search == null) throw new AssertionError("Lost shifted cardinality");
             while (!search.step()) {}

@@ -10,7 +10,7 @@ package org.cgse.core;
  */
 enum CountAlgorithm {
     FAILURE("failure_repair"), PRIMARY("primary"), CARDINALITY("cardinality"),
-    BINS("bin_packing"), STRUCTURE_REPAIR("structure_repair"),
+    BINS("bin_packing"), COVER_SEARCH("cover_search"), RESIDUAL_FIT("residual_fit"),
     LP("lp"), VIEWS("views"), SCALE("scale"), RECOVERY("recovery"),
     EQUATION("diophantine"), JUMP("jump"), JOIN("mitm"),
     ROUNDING("rounding_repair"), BOOLEAN("boolean"), PARTITION("partition"),

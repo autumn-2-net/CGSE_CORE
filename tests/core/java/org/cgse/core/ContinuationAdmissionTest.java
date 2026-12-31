@@ -69,7 +69,9 @@ public final class ContinuationAdmissionTest {
                               PlanningBudget budget, long slice) {
         var queue = new AnytimeQueue(budget);
         queue.add(rows, slice * PlanningBudget.WORK_SCALE, 0);
-        try (var search = CountStructureSearch.repair(rows, low, high, budget)) {
+        var repair = CountStructureSearch.choices(rows, low, high, budget).repair();
+        if (repair == null) return null;
+        try (var search = CountStructureSearch.repair(repair, rows, low, high, budget)) {
             while (true) {
                 try (var turn = queue.select().begin()) {
                     do {
