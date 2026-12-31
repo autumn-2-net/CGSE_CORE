@@ -57,51 +57,125 @@ final class GraphSupportNeighborhood<K> implements AutoCloseable {
         parentScope = scope;
     }
 
-    void offer(GraphCompiler.Compiled<K> graph, GraphPlan<K> candidate) {
-        offer(null, graph, candidate);
+    // A paid word is a source of bindings, not inventory or a proof. Read it
+    // on the support ticket, never inside a publication or cleanup callback.
+    private long observed;
+    private java.lang.ref.WeakReference<PlanStep> prior;
+    private Offer incoming;
+
+    private boolean newSupport() {
+        var update = owner.latest();
+        if (update.revision() == observed) return incoming != null;
+        observed = update.revision();
+        var plan = update.plan();
+        if (update.originalInfeasible() || !PlanRetention.preview(plan) ||
+                plan.amount() != amount || !target.equals(plan.target())) {
+            releaseIncoming();
+        } else if (prior == null || prior.get() != plan.steps()) {
+            releaseIncoming();
+            prior = new java.lang.ref.WeakReference<>(plan.steps());
+            incoming = new Offer(null, null, plan);
+        }
+        return incoming != null;
     }
 
-    void offer(GraphCompiler<K> origin, GraphCompiler.Compiled<K> graph, GraphPlan<K> candidate) {
-        if (origin != null && origin != sourceCompiler) throw new IllegalArgumentException("Foreign support compiler");
-        if (closed || proved || candidate.feasible() || candidate.missingExact().isEmpty()) return;
-        // Candidate counts identify the actually used support, even when the
-        // selected source graph contains thousands of irrelevant recipes.
-        var used = candidate.patternTimesExact();
-        if (used.isEmpty()) return;
-        proposals++;
-        declinedAt = -1;
-        for (String id : used.keySet()) {
-            budget.operation(PlanningBudget.Operation.SCAN, 1);
-            offerRecipe(origin, graph.recipes().get(id));
-        }
-        for (K key : candidate.missingExact().keySet()) {
-            budget.operation(PlanningBudget.Operation.SCAN, 1);
-            offerRecipe(origin, graph.selected().get(key));
-            residual.offer(key);
-        }
-        // A missing raw input may have no producer. Reopen the outputs of its
-        // consumers too: a co-producer can replace several individually cheap
-        // routes that compete for the same limited inventory.
-        for (String id : used.keySet()) {
-            var recipe = graph.recipes().get(id);
-            if (recipe != null) for (K key : recipe.executionOutputs().keySet()) residual.offer(key);
-        }
+    private void releaseIncoming() {
+        if (incoming != null) incoming.close();
+        incoming = null;
     }
 
-    private void offerRecipe(GraphCompiler<K> origin, GraphRecipe<K> recipe) {
-        // Stock views borrow from this exact compiler. A detached compiled
-        // graph must establish the same ownership before publishing a plan.
-        if (origin == null && owner != null && recipe != null && !pool.containsKey(recipe.id())) {
-            for (var source : sourceCompiler.producers(recipe.executionOutputs().keySet().iterator().next())) {
-                budget.compilationCheck();
-                if (source == recipe) {
-                    add(recipe);
-                    return;
+    /** A stock view owns its outgoing cursor until the support has been
+     * copied. A receipt borrows no selected graph and checks every binding
+     * against this compiler. The receipt's missing keys are hints only. */
+    final class Offer implements AutoCloseable {
+        private final Map<String, GraphRecipe<K>> recipes;
+        private final Map<K, GraphRecipe<K>> selected;
+        private final boolean detached;
+        private PlanCountComputation index;
+        private long held;
+        private Set<String> used;
+        private Iterator<String> rows;
+        private final Iterator<K> missing;
+        private Iterator<GraphRecipe<K>> sources;
+        private GraphRecipe<K> pending;
+        private Iterator<String> consumers;
+        private Iterator<K> outputs;
+
+        Offer(GraphCompiler<K> origin, GraphCompiler.Compiled<K> graph, GraphPlan<K> candidate) {
+            if (origin != null && (origin != sourceCompiler || graph == null)) throw new IllegalArgumentException("Foreign support compiler");
+            detached = origin == null && owner != null;
+            recipes = graph == null ? candidate.recipes() : graph.recipes();
+            selected = graph == null ? Map.of() : graph.selected();
+            missing = candidate.missingExact().keySet().iterator();
+            used = candidate.activeBindings();
+            if (used == null && candidate.steps() instanceof PlanStep.Batch batch)
+                used = batch.runs() > 0 ? Set.of(batch.recipe()) : Set.of();
+            if (used == null) index = new PlanCountComputation(candidate.steps());
+        }
+
+        boolean step() {
+            if (closed || proved) return true;
+            budget.checkpoint();
+            do {
+                if (index != null) {
+                    long next = index.nextIndexBytes();
+                    if (!budget.tryReserveSpare(next - held)) return true;
+                    held = next;
+                    used = index.stepSupport(budget);
+                    if (used != null) index = null;
+                    continue;
                 }
-            }
-            return;
+                if (rows == null) {
+                    if (used.isEmpty()) return true;
+                    rows = used.iterator();
+                }
+                if (sources != null) {
+                    if (sources.hasNext()) {
+                        budget.compilationCheck();
+                        if (sources.next() != pending) continue;
+                        add(pending);
+                    }
+                    sources = null;
+                    pending = null;
+                } else if (rows.hasNext()) {
+                    budget.operation(PlanningBudget.Operation.SCAN, 1);
+                    admit(recipes.get(rows.next()));
+                } else if (missing.hasNext()) {
+                    budget.operation(PlanningBudget.Operation.SCAN, 1);
+                    K key = missing.next();
+                    admit(selected.get(key));
+                    residual.offer(key);
+                } else {
+                    // Reopen outputs as well. A co-producer can remove a
+                    // conflict between two otherwise cheap producers.
+                    if (consumers == null) consumers = used.iterator();
+                    if (outputs != null && outputs.hasNext()) {
+                        residual.offer(outputs.next());
+                    } else if (consumers.hasNext()) {
+                        var recipe = recipes.get(consumers.next());
+                        outputs = recipe == null ? null : recipe.executionOutputs().keySet().iterator();
+                    } else {
+                        proposals++;
+                        declinedAt = -1;
+                        return true;
+                    }
+                }
+            } while (budget.continueTurn());
+            return false;
         }
-        add(recipe);
+
+        private void admit(GraphRecipe<K> recipe) {
+            if (recipe == null || pool.containsKey(recipe.id()) || excluded.contains(recipe.id())) return;
+            if (detached) {
+                pending = recipe;
+                sources = sourceCompiler.producers(recipe.executionOutputs().keySet().iterator().next()).iterator();
+            } else add(recipe);
+        }
+
+        @Override public void close() {
+            budget.release(held);
+            held = 0;
+        }
     }
 
     private boolean add(GraphRecipe<K> recipe) {
@@ -122,14 +196,23 @@ final class GraphSupportNeighborhood<K> implements AutoCloseable {
         return residual.pending() && budget.availableBytes() > declinedAt;
     }
 
+    private boolean pending() {
+        return !running && owner != null && (incoming != null || owner.latest().revision() != observed);
+    }
+
     boolean ready() {
-        return !closed && !proved && result == null && proposals != 0 && !pool.isEmpty() &&
+        if (closed || proved || result != null) return false;
+        return pending() || admitted();
+    }
+
+    private boolean admitted() {
+        return proposals != 0 && !pool.isEmpty() &&
                 (running || retrySearch || canExpand() ||
                         pool.size() > searchedSize && pool.size() > 1 && (proposals > 1 || expandedSupport));
     }
 
     boolean beginTurn() {
-        if (running || !ready()) return false;
+        if (running || closed || proved || result != null || !admitted()) return false;
         expanding = canExpand() && !retrySearch;
         if (expanding) residual.begin();
         running = true;
@@ -152,6 +235,10 @@ final class GraphSupportNeighborhood<K> implements AutoCloseable {
     private boolean stepMeasured() {
         String previousFailure = budget.failureDetail();
         try (var visit = service.enter(budget)) {
+            if (pending() && newSupport()) {
+                if (incoming.step()) releaseIncoming();
+                return false;
+            }
             if (!running && !beginTurn()) return true;
             if (expanding) {
                 if (!residual.step()) return false;
@@ -307,6 +394,7 @@ final class GraphSupportNeighborhood<K> implements AutoCloseable {
     @Override
     public void close() {
         closed = true;
+        releaseIncoming();
         releaseSearch();
         residual.close();
         pool.clear();

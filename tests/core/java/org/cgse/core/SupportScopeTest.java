@@ -46,7 +46,7 @@ public final class SupportScopeTest {
                             b,System.nanoTime(),CatalystPolicy.MINIMAL,stock).startupCatalog(c.verificationCatalog(),excluded)) {
                         while(!solve.step()) {}
                         if (solve.result().feasible()) throw new AssertionError("a single route cannot pay for two");
-                        pool.offer(g,solve.result());
+                        SupportRelayTest.publish(pool, null, g,solve.result());
                     }
                 }
             }

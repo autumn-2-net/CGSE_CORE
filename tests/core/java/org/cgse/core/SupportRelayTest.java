@@ -45,8 +45,14 @@ public final class SupportRelayTest {
         String input = recipe.inputs().keySet().iterator().next();
         var failed = new GraphPlan<>("T", amount, false, new PlanStep.Batch(recipe.id(), amount), recipes,
                 Map.of(input, amount), Map.of(), Map.of(input, amount - 1), GraphPlan.Result.MISSING_INPUT, 0, 0);
-        if (origin == null) pool.offer(graph, failed);
-        else pool.offer(origin, graph, failed);
+        publish(pool, origin, graph, failed);
+    }
+
+    static <K> void publish(GraphSupportNeighborhood<K> pool, GraphCompiler<K> origin,
+                            GraphCompiler.Compiled<K> graph, GraphPlan<K> candidate) {
+        try (var transfer = pool.new Offer(origin, graph, candidate)) {
+            while (!transfer.step()) {}
+        }
     }
 
     private static PlanningBudget budget(AtomicBoolean cancelled) {
@@ -135,6 +141,54 @@ public final class SupportRelayTest {
         check(budget.reservedBytes() == 0, mode + " leaked memory");
         check(channel.latest().originalInfeasible() == proof && (channel.latest().plan() != null) == (feasible || mode.equals("growth")),
                 mode + " close revoked a snapshot");
+    }
+
+    // No stock view calls offer(). A paid word published by a different
+    // strategy is enough to seed the support cursor. Its extra A is not stock.
+    private static void publication(boolean cancel, boolean blocked) {
+        var stop = new AtomicBoolean();
+        var b = budget(stop);
+        var compiler = new GraphCompiler<>(List.of(A, B));
+        var channel = new PlanChannel<String>(2);
+        var word = new PlanStep.Sequence(List.of(new PlanStep.Batch("a", 1), new PlanStep.Batch("a", 1)));
+        var paid = new GraphPlan<>("T", 2, false, word, Map.of("a", A), Map.of("A", 2L), Map.of(),
+                Map.of("A", 1L), GraphPlan.Result.MISSING_INPUT, 0, 0);
+        PlanVerifier.verify(paid.fundedForVerification());
+        try (var pool = new GraphSupportNeighborhood<>(compiler, "T", 2, STOCK, Set.of(), Map.of(), Set.of(),
+                false, true, b, START)) {
+            pool.forward(channel, PlanChannel.Scope.EXACT);
+            check(!pool.ready(), "Support ran without an input");
+            channel.witness(paid, true);
+            var before = channel.latest();
+            check(pool.ready() && !before.originalInfeasible() && PlanRetention.preview(before.plan()),
+                    "Paid word did not wake its consumer");
+            if (blocked) {
+                long held = b.availableBytes();
+                b.reserve(held);
+                try {
+                    pool.step();
+                    check(!pool.ready() && channel.latest() == before, "Denied index spun or revoked a receipt");
+                } finally { b.release(held); }
+            } else if (cancel) {
+                CountFrontierChecks.visit(b, 1, pool::step);
+                check(pool.ready() && b.reservedBytes() > 0, "Transfer never suspended");
+                stop.set(true);
+                try {
+                    pool.step();
+                    throw new AssertionError("Cancelled transfer resumed");
+                } catch (CancellationException expected) { }
+                check(channel.latest() == before, "Cancelled transfer altered the receipt");
+            } else {
+                while (pool.ready()) CountFrontierChecks.visit(b, 1, pool::step);
+                var plan = channel.latest().plan();
+                check(plan.feasible() && !channel.latest().originalInfeasible() &&
+                        plan.initial().equals(Map.of("A", 1L, "B", 1L)) &&
+                        plan.patternTimes().equals(Map.of("a", 1L, "b", 1L)), "Paid A leaked into stock");
+                PlanVerifier.verify(plan);
+                PlanVerifier.verifyRuntimeInventory(plan);
+            }
+        }
+        check(b.reservedBytes() == 0, "Publication cursor leaked");
     }
 
     private static void boundaries() {
@@ -239,6 +293,9 @@ public final class SupportRelayTest {
                 "full-positive", "partial-positive", "snapshot-positive" } : args) run(mode);
         for (var scope : PlanChannel.Scope.values()) portfolio(scope);
         boundaries();
+        publication(false, false);
+        publication(true, false);
+        publication(false, true);
         transfer(true);
         transfer(false);
     }

@@ -7,6 +7,23 @@ change a binding or add a proved count restriction. There is no requirement to
 compile every binding before delivering a plan. Captured slots use
 `CapturedCatalog.Work` and share the same physical checks and plan channel.
 
+## Sharing a verified route
+
+A stock view and the order's publication channel can both supply bindings to
+`graph.stock.support`. The receiver resumes an index cursor on its own turn.
+It visits positive occurrences in a shared word without multiplying repeat
+counts. A detached recipe must be the compiler's actual binding. A matching
+identifier alone cannot change the set of available sources.
+
+Only bindings and deficit keys enter the support search. The original
+inventory, seeds and domain still decide whether the new combination works.
+The expanded pool cannot change an in-flight count model. Incomplete pools
+may deliver a replayed witness. They cannot close the whole order. Only a
+full-domain, exact relay that covers every relevant producer can propagate
+an original-stock contradiction. A cancelled transfer or an unavailable
+index leaves the published plan in place. `SupportRelayTest` exercises the
+handoff, restoration of headroom and independent replay.
+
 ## Scheduling and measurement
 
 The graph's `SearchDispatch` uses `AnytimeQueue`. A `SourceStep` resumes a

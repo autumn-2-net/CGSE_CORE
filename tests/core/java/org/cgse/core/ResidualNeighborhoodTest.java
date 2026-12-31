@@ -69,8 +69,8 @@ public final class ResidualNeighborhoodTest {
         check(closure != null && closure.recipes().size() == f.compiler.catalog().size(),
                 "Support projection must not limit the full model");
         try (var search = search(f, Set.of(), budget)) {
-            search.offer(f.selected, f.failed);
-            search.offer(f.selected, f.failed);
+            SupportRelayTest.publish(search, null, f.selected, f.failed);
+            SupportRelayTest.publish(search, null, f.selected, f.failed);
             for (int turn = 0; turn < 8 && search.result() == null && search.beginTurn(); turn++) while (!search.step()) {}
             var result = search.result();
             check(result != null && result.feasible(), "Missing residual witness: " + order + "/" + chain + " " + budget.diagnostics());
@@ -94,7 +94,7 @@ public final class ResidualNeighborhoodTest {
             Fixture f = fixture(1, false, joint);
             var budget = budget(64L << 20);
             try (var search = search(f, Set.of("joint"), budget)) {
-                search.offer(f.selected, f.failed);
+                SupportRelayTest.publish(search, null, f.selected, f.failed);
                 check(search.beginTurn(), "No negative-scope scout");
                 while (!search.step()) {}
                 check(search.result() == null, "Excluded/stale recipe escaped its compiler scope");
@@ -156,7 +156,7 @@ public final class ResidualNeighborhoodTest {
         Fixture f = fixture(0, false, true);
         var budget = budget(64L << 20);
         try (var search = search(f, Set.of(), budget)) {
-            search.offer(f.selected, f.failed);
+            SupportRelayTest.publish(search, null, f.selected, f.failed);
             check(search.beginTurn() && !search.beginTurn(), "Handed a live support to two turns");
             while (!search.step()) {}
             check(search.result() != null, "Retained source frontier lost its witness");
@@ -169,7 +169,7 @@ public final class ResidualNeighborhoodTest {
         var budget = budget(64L << 20);
         var search = search(f, Set.of(), budget);
         try {
-            search.offer(f.selected, f.failed);
+            SupportRelayTest.publish(search, null, f.selected, f.failed);
             check(search.beginTurn(), "No cancellation scout");
             for (int i = 0; i < 100; i++) check(!search.step(), "Scan completed before cancellation");
             budget.cancel();
@@ -180,7 +180,7 @@ public final class ResidualNeighborhoodTest {
         for (long memory : new long[]{512, 8192, 32768, 131072, 524288}) {
             budget = budget(memory);
             try (var limited = search(f, Set.of(), budget)) {
-                limited.offer(f.selected, f.failed);
+                SupportRelayTest.publish(limited, null, f.selected, f.failed);
                 if (limited.beginTurn()) while (!limited.step()) {}
             }
             check(budget.reservedBytes() == 0, "Memory refusal leaked: " + memory);

@@ -99,7 +99,7 @@ public final class HistoricalCompilerFusionTest {
         try(var pool=new GraphSupportNeighborhood<>(c,"T",2,stock,Set.of(),Map.of(),Set.of(),false,true,b,System.nanoTime())) {
             for(int i=0;i<2;i++) {
                 var g=compile(c,"T",Map.of("T",i),Set.of(),stock.keySet(),b);
-                var missing=preview(g,stock,b);require(!missing.feasible(),"single support should be short");pool.offer(g,missing);
+                var missing=preview(g,stock,b);require(!missing.feasible(),"single support should be short");SupportRelayTest.publish(pool, null, g,missing);
             }
             for(int turn=0;turn<8 && pool.result()==null && pool.beginTurn();turn++)while(!pool.step()){}
             require(pool.result()!=null && pool.result().feasible(),"cross-view counts did not combine A and B");
