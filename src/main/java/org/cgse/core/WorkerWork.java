@@ -14,13 +14,15 @@ import org.cgse.core.PlanningBudget.WorkScope;
 /** Worker-local clocks and synchronous borrows. The request owns their lifetime. */
 final class WorkerWork {
     final Thread thread;
-    // Each component is bounded by its request ledger. Annotations contribute
-    // to slice fairness only, never to a search or compilation allowance.
-    long searchTicks, compilationTicks, annotations, auxiliaryTicks, relayTicks;
+    // Keep attempted costs for diagnostic receipts. Rejected operations
+    // perform no computation and cannot spend a turn on either clock.
+    long searchTicks, compilationTicks, refusedTicks;
+    long annotations, auxiliaryTicks, relayTicks;
 
-    void advance(long ticks, boolean compilation) {
+    void advance(long ticks, boolean compilation, boolean refused) {
         if (compilation) compilationTicks += ticks;
         else searchTicks += ticks;
+        if (refused) refusedTicks += ticks;
     }
 
     WorkScope scope;
@@ -30,9 +32,9 @@ final class WorkerWork {
     WorkerWork priorAccount;
     long visitStart;
 
-    long turnTicks() {
-        return searchTicks + compilationTicks + annotations * WORK_SCALE + auxiliaryTicks;
-    }
+    long auxiliaryServiceTicks() { return annotations * WORK_SCALE + auxiliaryTicks; }
+
+    long turnTicks() { return searchTicks + compilationTicks - refusedTicks + auxiliaryServiceTicks(); }
 
     long serviceTicks() { return turnTicks() + relayTicks; }
 

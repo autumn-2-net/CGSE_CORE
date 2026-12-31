@@ -257,7 +257,7 @@ final class AlgorithmTrace {
     final class Scope implements AutoCloseable {
         private final Probe owner;
         private final Scope parent = budget.currentAlgorithm();
-        private long startSearch, startWork, startTurn, startService, startCpu, startActive;
+        private long startSearch, startCompilation, startAuxiliary, startRelay, startCpu, startActive;
         private long search, compilation, auxiliary, relay, cpu, active;
         private long retained, peakVisit, peakRequest;
         private long refusedSearch, refusedCompilation;
@@ -284,10 +284,11 @@ final class AlgorithmTrace {
         }
 
         private void resume() {
-            startSearch = budget.threadSearchTicks();
-            startWork = budget.threadTicks();
-            startTurn = budget.turnTicks();
-            startService = budget.serviceTicks();
+            var worker = budget.measuredWorker();
+            startSearch = worker.searchTicks;
+            startCompilation = worker.compilationTicks;
+            startAuxiliary = worker.auxiliaryServiceTicks();
+            startRelay = worker.relayTicks;
             startCpu = PlanningBudget.cpuNow();
             startActive = System.nanoTime();
         }
@@ -296,13 +297,11 @@ final class AlgorithmTrace {
             active += System.nanoTime() - startActive;
             long now = PlanningBudget.cpuNow();
             cpu = cpu < 0 || startCpu < 0 || now < startCpu ? -1 : cpu + (now - startCpu);
-            long solver = budget.threadTicks() - startWork;
-            long decisions = budget.threadSearchTicks() - startSearch;
-            long metered = budget.turnTicks() - startTurn;
-            search += decisions;
-            compilation += solver - decisions;
-            auxiliary += metered - solver;
-            relay += budget.serviceTicks() - startService - metered;
+            var worker = budget.measuredWorker();
+            search += worker.searchTicks - startSearch;
+            compilation += worker.compilationTicks - startCompilation;
+            auxiliary += worker.auxiliaryServiceTicks() - startAuxiliary;
+            relay += worker.relayTicks - startRelay;
         }
 
         @Override public void close() {

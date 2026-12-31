@@ -421,7 +421,7 @@ public final class PlanningBudget {
         checkpoint();
         var ledger = compilation ? compilationLedger : searchLedger;
         var refusal = ledger.debit(ticks);
-        accountCharge(refusal == null ? ticks : refusal.increment(), compilation);
+        accountCharge(refusal == null ? ticks : refusal.increment(), compilation, refusal != null);
         if (refusal != null) {
             if (algorithmTrace != null) {
                 var scope = currentAlgorithm();
@@ -465,11 +465,11 @@ public final class PlanningBudget {
         return ticks / WORK_SCALE + (ticks % WORK_SCALE == 0 ? 0 : 1);
     }
 
-    private void accountCharge(long ticks, boolean compilation) {
+    private void accountCharge(long ticks, boolean compilation, boolean refused) {
         PlanningCostTrace trace = costTrace;
         if (countThreadWork) {
             WorkerWork counter = workerWork();
-            counter.advance(ticks, compilation);
+            counter.advance(ticks, compilation, refused);
             if (trace != null) trace.charge(counter.trace, ticks, compilation);
         } else if (trace != null) trace.charge(ticks, compilation);
     }

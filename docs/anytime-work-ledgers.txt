@@ -44,6 +44,13 @@ constructing a retained table, release on every exit, and transfer its
 reservation with ownership. A local limit is a scheduling boundary. It
 cannot replenish an account or prove anything about unexplored choices.
 
+The request and thread diagnostics include attempted debits. A refusal
+records the rejected part separately and advances neither the competitive
+turn nor the worker visit. An operation already admitted keeps its full
+cost even if it crosses a soft grant. Remaining whole units are limited
+by representable ticks. Smaller operations can spend the fractional
+remainder before the first refusal. See WorkLedgerServiceTest.
+
 Use a PlanningBudget.Meter for a resumable service. Open it on entry to one
 synchronous call and close it before parking the state. A saved mark belongs
 only to that call and worker. PlanningBudget.Charges accumulates raw deltas

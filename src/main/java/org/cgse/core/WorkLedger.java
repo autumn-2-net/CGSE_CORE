@@ -25,8 +25,8 @@ final class WorkLedger {
     long ticks() { return attempted.get(); }
     long work() { return PlanningBudget.units(ticks()); }
     long remaining() {
-        long n = ticks();
-        return n == Long.MAX_VALUE ? 0 : Math.max(0, units - PlanningBudget.units(n));
+        // Only advertise complete units that the tick counter can represent.
+        return Math.max(0, limit - ticks()) / PlanningBudget.WORK_SCALE;
     }
     boolean rejected() { return ticks() > limit; }
 
