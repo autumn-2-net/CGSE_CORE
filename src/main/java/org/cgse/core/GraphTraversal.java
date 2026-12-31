@@ -15,6 +15,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 /** Resumable selected-graph construction and iterative SCC analysis. */
@@ -42,6 +43,7 @@ final class GraphTraversal<K> implements AutoCloseable {
     private final Deque<K> pending = new ArrayDeque<>();
     private boolean started;
     private Iterator<K> discoveredInputs, physicalOutputs;
+    private Consumer<K> rootDigest;
     private int physicalPort;
     private Phase phase = Phase.DISCOVER;
     private final Map<K, List<Integer>> outputIds = new HashMap<>();
@@ -89,12 +91,14 @@ final class GraphTraversal<K> implements AutoCloseable {
     private static final int[] EMPTY = new int[0];
 
     GraphTraversal(GraphCompiler<K> compiler, GraphCompiler.CacheKey<K> key, Set<String> active,
-                   GraphCompilation.Credit<K> credit, java.util.function.Predicate<K> stockLeaf, PlanningBudget budget) {
+                   GraphCompilation.Credit<K> credit, java.util.function.Predicate<K> stockLeaf,
+                   Consumer<K> rootDigest, PlanningBudget budget) {
         this.compiler = compiler;
         choices = key.choices();
         excluded = key.excluded();
         this.active = active;
         this.stockLeaf = stockLeaf;
+        this.rootDigest = rootDigest;
         this.budget = budget;
         this.credit = credit;
         if (credit == null) {
@@ -180,7 +184,11 @@ final class GraphTraversal<K> implements AutoCloseable {
                     reserve(64);
                     pending.addLast(input);
                 }
-                if (!discoveredInputs.hasNext()) discoveredInputs = null;
+                if (rootDigest != null) rootDigest.accept(input);
+                if (!discoveredInputs.hasNext()) {
+                    discoveredInputs = null;
+                    rootDigest = null;
+                }
             } while (discoveredInputs != null && budget.continueTurn());
             return false;
         }

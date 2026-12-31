@@ -101,11 +101,11 @@ public final class GraphCompilation<K> implements PlanningScheduler.Cursor<Graph
         int hash;
         List<GraphCompiler.CachedGraph<K>> bucket;
         GraphCompiler.CachedGraph<K> entry;
-        private int root, position, decisionHash, exclusionHash;
+        private int root, position, decisionHash, exclusionHash, remaining;
         private Iterator<Map.Entry<K, Integer>> decisions;
         private GraphSourceChoices.Comparison comparison;
         private Iterator<String> exclusions;
-        private boolean started;
+        private boolean started, foldRoots;
 
         Lookup(GraphCompiler.CacheKey<K> key) { this.key = key; }
 
@@ -113,27 +113,49 @@ public final class GraphCompilation<K> implements PlanningScheduler.Cursor<Graph
         // and have no order budget. They use exactly the same comparisons.
         boolean advance(GraphCompiler<K> compiler, PlanningBudget budget) {
             do {
-                if (budget != null) budget.cacheScan();
-                if (bucket == null) {
-                    if (!digest()) continue;
-                    bucket = compiler.selections(hash);
-                    if (bucket == null) return true;
-                    if (!key.additional().isEmpty() || !key.choices().isEmpty() || !key.excluded().isEmpty())
-                        continue;
-                }
-                var peer = bucket.get(position);
-                if (!matches(peer.key)) {
-                    started = false;
-                    comparison = null;
-                    exclusions = null;
-                    if (++position == bucket.size()) return true;
-                } else if (root == key.additional().size() &&
-                        (comparison == null || !comparison.hasNext()) && exclusions == null) {
-                    entry = peer;
-                    compiler.touch(peer);
-                    return true;
+                int limit = budget == null ? Integer.MAX_VALUE : budget.cacheScanBatch(16);
+                remaining = limit;
+                try {
+                    while (takeScan()) {
+                        if (visit(compiler)) {
+                            if (budget != null) budget.checkCancellation();
+                            return true;
+                        }
+                    }
+                } finally {
+                    if (budget != null) budget.recordCacheScans(limit - remaining);
                 }
             } while (budget == null || budget.continueTurn());
+            return false;
+        }
+
+        private boolean takeScan() {
+            if (remaining == 0) return false;
+            remaining--;
+            return true;
+        }
+
+        private boolean visit(GraphCompiler<K> compiler) {
+            if (bucket == null) {
+                if (!digest()) return false;
+                if (foldRoots) return true;
+                bucket = compiler.selections(hash);
+                if (bucket == null) return true;
+                if (!key.additional().isEmpty() || !key.choices().isEmpty() || !key.excluded().isEmpty())
+                    return false;
+            }
+            var peer = bucket.get(position);
+            if (!matches(peer.key)) {
+                started = false;
+                comparison = null;
+                exclusions = null;
+                if (++position == bucket.size()) return true;
+            } else if (root == key.additional().size() &&
+                    (comparison == null || !comparison.hasNext()) && exclusions == null) {
+                entry = peer;
+                compiler.touch(peer);
+                return true;
+            }
             return false;
         }
 
@@ -144,19 +166,34 @@ public final class GraphCompilation<K> implements PlanningScheduler.Cursor<Graph
                 if (key.choices() instanceof GraphSourceChoices<?> shared) decisionHash = shared.hashCode();
                 else if (!key.choices().isEmpty()) decisions = key.choices().entrySet().iterator();
                 if (!key.excluded().isEmpty()) exclusions = key.excluded().iterator();
-            } else if (root < key.additional().size()) {
-                hash = 31 * hash + key.additional().get(root++).hashCode();
+            } else if (!foldRoots && root < key.additional().size()) {
+                do {
+                    hash = 31 * hash + key.additional().get(root++).hashCode();
+                } while (root < key.additional().size() && takeScan());
             } else if (decisions != null) {
-                decisionHash += decisions.next().hashCode();
-                if (!decisions.hasNext()) decisions = null;
+                hashDecisions();
             } else {
-                exclusionHash += exclusions.next().hashCode();
-                if (!exclusions.hasNext()) exclusions = null;
+                do {
+                    exclusionHash += exclusions.next().hashCode();
+                    if (!exclusions.hasNext()) exclusions = null;
+                } while (exclusions != null && takeScan());
             }
-            if (root < key.additional().size() || decisions != null || exclusions != null) return false;
-            hash = 31 * (31 * (31 * hash + decisionHash) + exclusionHash) + Boolean.hashCode(key.projected());
+            if ((!foldRoots && root < key.additional().size()) || decisions != null || exclusions != null) return false;
+            if (!foldRoots) finishHash();
             started = false;
             return true;
+        }
+
+        private void finishHash() {
+            hash = 31 * (31 * (31 * hash + decisionHash) + exclusionHash) + Boolean.hashCode(key.projected());
+        }
+
+        private void hashDecisions() {
+            do {
+                var decision = decisions.next();
+                decisionHash += decision.getKey().hashCode() ^ decision.getValue().hashCode();
+                if (!decisions.hasNext()) decisions = null;
+            } while (decisions != null && takeScan());
         }
 
         private boolean matches(GraphCompiler.CacheKey<K> other) {
@@ -173,20 +210,31 @@ public final class GraphCompilation<K> implements PlanningScheduler.Cursor<Graph
                 return true;
             }
             if (root < key.additional().size()) {
-                int index = root++;
-                return key.additional().get(index).equals(other.additional().get(index));
+                do {
+                    int index = root++;
+                    if (!key.additional().get(index).equals(other.additional().get(index))) return false;
+                } while (root < key.additional().size() && takeScan());
+            } else if (comparison != null && comparison.hasNext()) {
+                do {
+                    if (!comparison.matchesNext()) return false;
+                } while (comparison.hasNext() && takeScan());
+            } else {
+                do {
+                    if (!other.excluded().contains(exclusions.next())) return false;
+                    if (!exclusions.hasNext()) exclusions = null;
+                } while (exclusions != null && takeScan());
             }
-            if (comparison != null && comparison.hasNext()) return comparison.matchesNext();
-            boolean present = other.excluded().contains(exclusions.next());
-            if (!exclusions.hasNext()) exclusions = null;
-            return present;
+            return true;
         }
     }
 
     private void probe() {
         try {
             var cursor = lookup;
-            if (cursor == null) lookup = cursor = new Lookup<>(key);
+            if (cursor == null) {
+                lookup = cursor = new Lookup<>(key);
+                cursor.foldRoots = !key.additional().isEmpty() && !compiler.hasSelections();
+            }
             if (!cursor.advance(compiler, budget)) return;
             lookedUp = true;
             candidate = cursor.entry;
@@ -198,6 +246,21 @@ public final class GraphCompilation<K> implements PlanningScheduler.Cursor<Graph
             }
         } catch (RuntimeException failure) {
             decline(failure);
+        }
+    }
+
+    // With no possible hit, discover and admit each root before computing
+    // its contribution. Never delay a completed graph to hash a cold key.
+    private void foldRoot(K material) {
+        var cursor = lookup;
+        if (cursor == null) return;
+        try {
+            budget.cacheScan();
+            cursor.hash = 31 * cursor.hash + material.hashCode();
+            if (++cursor.root == key.additional().size()) cursor.finishHash();
+        } catch (RuntimeException failure) {
+            lookup = null;
+            budget.failedPreparation("compiled_cache_write", failure);
         }
     }
 
@@ -303,7 +366,8 @@ public final class GraphCompilation<K> implements PlanningScheduler.Cursor<Graph
         var traversal = building;
         if (traversal == null) {
             traversal = new GraphTraversal<>(compiler, key, active, credit,
-                    stockLeaf == null ? this::leaf : stockLeaf, budget);
+                    stockLeaf == null ? this::leaf : stockLeaf,
+                    lookup != null && lookup.foldRoots ? this::foldRoot : null, budget);
             synchronized (this) {
                 if (closed) throw new IllegalStateException("Graph compilation retired");
                 building = traversal;

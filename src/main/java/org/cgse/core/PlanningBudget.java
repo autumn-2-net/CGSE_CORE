@@ -380,6 +380,33 @@ public final class PlanningBudget {
     long cacheScans(int count) {
         if (count < 0) throw new IllegalArgumentException("Negative cache scan count");
         checkpoint();
+        return recordCacheScans(count);
+    }
+
+    /** Bound a short loop by its current owner, including a donated FIFO
+     * visit. Reserve nothing. Call recordCacheScans in finally with the
+     * number actually visited, even on a mismatch or a throwing key. */
+    int cacheScanBatch(int maximum) {
+        if (maximum <= 0) throw new IllegalArgumentException("Empty cache batch");
+        checkpoint();
+        var worker = workerWork();
+        var visit = worker.visit;
+        var turn = worker.turn;
+        int ticks = Operation.SCAN.ticks;
+        if (turn == null && (visit == null || !visit.partition()))
+            maximum = Math.min(maximum, WORK_SCALE / ticks);
+        if (visit != null) {
+            // A worker yields when less than one unit remains. The current
+            // operation may be the final one funded by that unit.
+            long left = Math.max(0, visit.donationTicks() - WORK_SCALE);
+            maximum = (int) Math.min(maximum, 1 + left / ticks);
+        }
+        if (turn != null && turn.spent(worker.turnTicks() + (long) (maximum - 1) * ticks)) return 1;
+        return maximum;
+    }
+
+    long recordCacheScans(int count) {
+        if (count < 0) throw new IllegalArgumentException("Negative cache scan count");
         long ticks = (long) count * Operation.SCAN.ticks;
         cacheAccessTicks.getAndAccumulate(ticks, (old, n) -> old > Long.MAX_VALUE - n ? Long.MAX_VALUE : old + n);
         if (countThreadWork) workerWork().auxiliaryTicks += ticks;
