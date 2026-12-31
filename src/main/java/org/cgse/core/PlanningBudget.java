@@ -70,6 +70,45 @@ public final class PlanningBudget {
 
     private final long timeoutNanos;
     private boolean acyclicUnitFlow = true;
+    private java.util.Set<String> disabledAlgorithms = java.util.Set.of();
+
+    /** Ablate optional searches on a fresh order. Required validation is unconditional. */
+    public PlanningBudget disableAlgorithms(java.util.Set<String> names) {
+        if (started.get() != Long.MIN_VALUE) throw new IllegalStateException("Order already started");
+        disabledAlgorithms = java.util.Set.copyOf(names);
+        return this;
+    }
+
+    boolean algorithmEnabled(String id) { return !disabledAlgorithms.contains(id); }
+
+    boolean tracingAlgorithms() { return algorithmTrace != null; }
+
+    String currentAlgorithmName() {
+        var scope = algorithmTrace == null ? null : currentAlgorithm();
+        return scope == null ? null : scope.name();
+    }
+
+    void attribute(Object candidate, String algorithm) {
+        if (algorithmTrace != null) algorithmTrace.attribute(candidate, algorithm);
+    }
+
+    void inherit(Object to, Object from) {
+        if (algorithmTrace != null) attribute(to, algorithmTrace.source(from));
+    }
+
+    String sourceOf(Object candidate) {
+        return algorithmTrace == null ? null : algorithmTrace.source(candidate);
+    }
+
+    AlgorithmTrace.Scope algorithm(String id) {
+        return algorithmTrace == null ? null : algorithmTrace.enter(id);
+    }
+
+    void algorithmEvent(AlgorithmEvent event) {
+        if (algorithmTrace != null) algorithmTrace.event(event);
+    }
+
+    private volatile AlgorithmTrace algorithmTrace;
     private java.util.function.BiPredicate<Object, Object> compatibleUnits =
             (left, right) -> left instanceof String && right instanceof String;
     private volatile boolean attemptStopped, retiring;
@@ -119,6 +158,7 @@ public final class PlanningBudget {
 
         WorkScope scope;
         AnytimeQueue.Turn turn;
+        AlgorithmTrace.Scope algorithm;
         Visit visit;
         WorkerWork priorAccount;
         long visitStart;
@@ -921,6 +961,8 @@ public final class PlanningBudget {
         var attempt = new PlanningBudget(timeoutNanos / 1_000_000L, maxNodes, maxCompilationNodes,
                 maxCachePreparationTicks / WORK_SCALE, maxBytes, signal, clock).shareMemory(this);
         if (metricsEnabled()) attempt.enableMetrics();
+        attempt.disabledAlgorithms = disabledAlgorithms;
+        if (algorithmTrace != null) attempt.enableAlgorithmMetrics();
         return attempt;
     }
 
@@ -1270,6 +1312,10 @@ public final class PlanningBudget {
         measuring = true;
     }
 
+    public synchronized void enableAlgorithmMetrics() {
+        if (algorithmTrace == null) algorithmTrace = new AlgorithmTrace(this);
+    }
+
     /** Exclusive costs since metrics were enabled; outcomes remain available through candidates(). */
     public PlanningCostTrace.Snapshot pipelineMetrics() {
         PlanningCostTrace trace = costTrace;
@@ -1454,7 +1500,10 @@ public final class PlanningBudget {
         }
     }
 
-    private static long cpuNow() {
+    AlgorithmTrace.Scope currentAlgorithm() { return workerWork().algorithm; }
+    void currentAlgorithm(AlgorithmTrace.Scope scope) { workerWork().algorithm = scope; }
+
+    static long cpuNow() {
         return CPU_CLOCK.isCurrentThreadCpuTimeSupported() && CPU_CLOCK.isThreadCpuTimeEnabled() ? CPU_CLOCK.getCurrentThreadCpuTime() : -1;
     }
 
