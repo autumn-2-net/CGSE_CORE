@@ -655,6 +655,10 @@ public final class GraphCompiler<K> {
         return probe.entry == null ? null : probe.entry.graph;
     }
 
+    /** A cold traversal may fold its ordered root digest into discovery.
+     * Retention still checks for intervening publications. */
+    synchronized boolean hasSelections() { return !cache.isEmpty(); }
+
     synchronized List<CachedGraph<K>> selections(int hash) {
         return selections.get(hash);
     }
