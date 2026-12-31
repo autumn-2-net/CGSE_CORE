@@ -40,7 +40,7 @@ public final class CountExecutionLearningTest {
                 check(conflict.impliedBy(dead, dead, budget), "old multiset not excluded");
                 var sessions = new CountSessions();
                 sessions.remember(model, CountSessionBudgetTest.evidence(model, conflict), budget);
-                check(sessions.reuse(model, budget).isEmpty(), "execution-only fact persisted as a count-row proof");
+                check(CountReceiptChecks.replay(sessions, model, budget).isEmpty(), "execution-only fact persisted as a count-row proof");
                 var repaired = dead.clone();
                 for (int i = 0; i < repaired.length; i++) if (model.recipes.get(i).id().equals("seed")) repaired[i] = BigInteger.ONE;
                 check(!conflict.impliedBy(repaired, repaired, budget), "exclusion removed the startup repair");
@@ -54,7 +54,7 @@ public final class CountExecutionLearningTest {
                 check(budget.reservedBytes() < before, "publication retained the staging reservation");
                 try (var refreshed = RecipeCountModel.create(new GraphCompiler<>(recipes), "goal", 1, Map.of("raw", 1L, "a", 1L), Map.of(), Set.of(), Set.of(), true, budget);
                      var schedule = new CountSchedule<>(refreshed, refreshed.recipes.stream().map(r -> r.id().equals("seed") ? BigInteger.ZERO : BigInteger.ONE).toArray(BigInteger[]::new), budget)) {
-                    check(sessions.reuse(refreshed, budget).isEmpty(), "execution conflict survived refreshed inventory");
+                    check(CountReceiptChecks.replay(sessions, refreshed, budget).isEmpty(), "execution conflict survived refreshed inventory");
                     while (!schedule.step()) {}
                     check(schedule.result() == CountSchedule.Result.WITNESS, "old inventory exclusion escaped its request");
                 }

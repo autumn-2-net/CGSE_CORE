@@ -83,7 +83,7 @@ public final class HistoricalStartupBoxTest {
             check(cut.guard().required().terms().keySet().equals(Set.of(id(m, "X"), id(m, "Y"))), "missing exits");
             verifyDomain(m, cut.conflict(), b);
             compiler.countSessions.remember(m, CountSessionBudgetTest.evidence(m, cut.conflict()), b);
-            check(compiler.countSessions.reuse(m, b).isEmpty(), "startup cut escaped into arithmetic cache");
+            check(CountReceiptChecks.replay(compiler.countSessions, m, b).isEmpty(), "startup cut escaped into arithmetic cache");
             check(separate(m, vector(m, Set.of("ab", "ba", "finish", "X")), b) == null, "active exit blocked");
             try (var shared = new OrderProofs<>(m, b)) {
                 shared.publish(m, List.of(cut.conflict()));

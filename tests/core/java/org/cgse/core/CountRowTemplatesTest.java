@@ -16,14 +16,11 @@ public final class CountRowTemplatesTest {
         var compiler = new GraphCompiler<>(recipes);
         var cache = compiler.rowTemplates;
         var initialBudget = budget();
-        int outRow;
-        List<String> order;
-        ExactLinearProgram.Constraint output;
+        Map<String, ExactLinearProgram.Constraint> original;
         try (var model = RecipeCountModel.create(compiler, "out", 3, Map.of("ore", 5L), Map.of(), Set.of(), Set.of(), false, initialBudget)) {
             check(model != null, "Missing count model");
-            outRow = model.rowKeys.indexOf("out");
-            order = model.recipes.stream().map(GraphRecipe::id).toList();
-            output = model.constraints.get(outRow);
+            original = Map.of("out", model.constraints.get(model.rowKeys.indexOf("out")),
+                    "ore", model.constraints.get(model.rowKeys.indexOf("ore")));
             var low = new BigInteger[model.recipes.size()];
             var high = new BigInteger[low.length];
             Arrays.fill(low, BigInteger.ZERO);
@@ -42,7 +39,7 @@ public final class CountRowTemplatesTest {
             check(cache.cacheMetrics().entries() == 2, "Invalid or branch-local derivation was cached");
             long occupied = initialBudget.availableBytes() - 1024;
             check(initialBudget.tryReserve(occupied), "Unable to arrange bounded cache admission");
-            try { check(cache.reuse(model, initialBudget).isEmpty(), "Template scratch ignored available memory"); }
+            try { check(CountReceiptChecks.replay(cache, model, initialBudget).isEmpty(), "Template scratch ignored available memory"); }
             finally { initialBudget.release(occupied); }
             check(cache.cacheMetrics().entries() == 2, "Memory refusal destroyed reusable templates");
         }
@@ -58,7 +55,7 @@ public final class CountRowTemplatesTest {
             budget.proofJournal(journal);
             try (var model = RecipeCountModel.forShell(shuffled, Map.of("out", BigInteger.valueOf(demand)),
                     Map.of("ore", ore, "out", storedOut), Set.of(), budget)) {
-                var cuts = cache.reuse(model, budget);
+                var cuts = CountReceiptChecks.replay(cache, model, budget);
                 check(cuts.size() == 2, "Reordered recipes or changed RHS lost a reusable derivation");
                 check(cuts.stream().anyMatch(cut -> cut.row().equals(divide(model, "ore", 2).row())) &&
                         cuts.stream().anyMatch(cut -> cut.row().equals(divide(model, "out", 2).row())), "A stale RHS or ordinal was reused");
@@ -84,16 +81,16 @@ public final class CountRowTemplatesTest {
             try (var model = RecipeCountModel.forShell(changed, Map.of("out", BigInteger.valueOf(3)), Map.of("ore", 1L, "fuel", 5L), external, budget)) {
                 if (variant == 3) budget.charge(budget.remainingWork());
                 long before = budget.threadTicks(), service = budget.serviceTicks();
-                var cuts = cache.reuse(model, budget);
+                var cuts = CountReceiptChecks.replay(cache, model, budget);
                 check(cuts.size() == (variant == 3 ? 0 : 1), "Changed supply boundary was ignored: " + variant);
                 // A changed ore coefficient need not change the output premise.
-                boolean exact = model.rowKeys.indexOf("out") == outRow &&
-                        model.recipes.stream().map(GraphRecipe::id).toList().equals(order) &&
-                        model.constraints.get(outRow).equals(output);
+                // Extra unreferenced columns and exchanges of equal coefficients
+                // leave the exact output axiom and all its coordinates intact.
+                String surviving = variant == 4 ? "ore" : "out";
+                boolean exact = model.constraints.get(model.rowKeys.indexOf(surviving)).equals(original.get(surviving));
                 check((variant == 3 || exact) == (budget.threadTicks() == before) && budget.cacheAccessWork() > 0 &&
                         budget.serviceTicks() > service && budget.cachePreparationWork() == 0 && budget.failureDetail().isEmpty(),
                         "Incorrect order work for supply variant " + variant + ", exact=" + exact);
-                String surviving = variant == 4 ? "ore" : "out";
                 if (variant != 3) check(cuts.get(0).row().equals(divide(model, surviving, 2).row()), "Wrong surviving template");
             }
             check(budget.reservedBytes() == 0, "Boundary replay leak");
@@ -105,19 +102,23 @@ public final class CountRowTemplatesTest {
         Collections.shuffle(large, random);
         var largeBudget = budget();
         try (var model = RecipeCountModel.forShell(large, Map.of("out", BigInteger.valueOf(3)), Map.of("ore", 11L), Set.of(), largeBudget)) {
-            check(cache.reuse(model, largeBudget).size() == 2, "Whole-model size blocked sparse template replay");
+            check(CountReceiptChecks.replay(cache, model, largeBudget).size() == 2, "Whole-model size blocked sparse template replay");
         }
         check(largeBudget.reservedBytes() == 0, "Large replay leak");
 
-        // Production imports reconstructed constraints into the normal count-stage cut pool.
+        // Both RHS values changed. The primary root can finish before any
+        // branch requires a fresh consequence from either template.
         var before = cache.cacheMetrics();
         var reusedBudget = budget();
         try (var search = new IntegerCountSearch<>(compiler, "out", 4, Map.of("ore", 8L), Map.of(), Set.of(), Set.of(),
                 false, false, reusedBudget, System.nanoTime())) {
             while (!search.prepare()) {}
             var after = cache.cacheMetrics();
-            check(after.hits() == before.hits() + 2 && after.misses() == before.misses(),
-                    "Production request did not reuse both row templates");
+            check(after.hits() == before.hits() && after.misses() == before.misses(),
+                    "Admission solved a changed template");
+            while (!search.step()) {}
+            check(search.result() != null && search.result().feasible(), "Deferred proofs lost a feasible assignment");
+            PlanVerifier.verify(search.result());
         }
         check(reusedBudget.reservedBytes() == 0, "Count-stage template import leaked");
 
@@ -129,7 +130,7 @@ public final class CountRowTemplatesTest {
                 futures.add(pool.submit(() -> {
                     var budget = budget();
                     try (var model = RecipeCountModel.forShell(recipes, Map.of("out", BigInteger.TEN), Map.of("ore", (long) stock), Set.of(), budget)) {
-                        var cuts = cache.reuse(model, budget);
+                        var cuts = CountReceiptChecks.replay(cache, model, budget);
                         check(cuts.size() == 2 && cuts.stream().anyMatch(cut -> cut.row().equals(divide(model, "ore", 2).row())), "Concurrent requests exchanged RHS");
                     }
                     check(budget.reservedBytes() == 0, "Concurrent replay leak");
@@ -181,7 +182,7 @@ public final class CountRowTemplatesTest {
                 try { cut.parents().clear(); throw new AssertionError("Mutable proof parents"); }
                 catch (UnsupportedOperationException expected) { /* owned immutable derivation */ }
             }
-            var replay = compiler.rowTemplates.reuse(model, budget);
+            var replay = CountReceiptChecks.replay(compiler.rowTemplates, model, budget);
             check(replay.size() == 1 && replay.get(0).row().equals(consequence), "Permuted derivation failed exact replay");
         }
         check(budget.reservedBytes() == 0, "Parent-order control leaked workspace");

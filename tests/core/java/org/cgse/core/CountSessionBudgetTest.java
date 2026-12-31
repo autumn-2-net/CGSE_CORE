@@ -43,7 +43,7 @@ public final class CountSessionBudgetTest {
         b.operations(PlanningBudget.Operation.SCAN, 0, 3);
         check(b.searchWork() == 1 && b.compilationWork() == 1, "Fractional clocks contaminated");
         long cacheWork = b.cachePreparationWork(), before = b.threadTicks(), service = b.serviceTicks();
-        var result = cache.reuse(model, b);
+        var result = CountReceiptChecks.replay(cache, model, b);
         check(result.equals(List.of(conflict(model))), "Retained conflict changed");
         check(b.threadTicks() == before && b.serviceTicks() > service && b.cacheAccessWork() > 0 &&
                 b.cachePreparationWork() == cacheWork, "Reading the same support must use only cache service");
@@ -63,7 +63,7 @@ public final class CountSessionBudgetTest {
         full.release(1);
         var depleted = new PlanningBudget(0, 1, 1, 0, 1L << 20, () -> false, System::nanoTime);
         depleted.check();
-        verified(model, cache.reuse(model, depleted));
+        verified(model, CountReceiptChecks.replay(cache, model, depleted));
         check(depleted.searchWork() == 1 && depleted.compilationWork() == 0 && depleted.failureDetail().isEmpty() &&
                 depleted.cachePreparationWork() == 0 && depleted.cacheAccessWork() > 0 && depleted.reservedBytes() == 0,
                 "Existing proof required another solve or write grant");
@@ -73,7 +73,7 @@ public final class CountSessionBudgetTest {
             cache.remember(model, receipt, b);
             check(b.searchWork() == 0 && b.peakBytes() == 0 && b.failureDetail().isEmpty(), "Partial optional cap affected request");
             check(b.cachePreparationWork() <= PlanningBudget.CACHE_PREPARATION_WORK, "Optional cap exceeded");
-            var stored = cache.reuse(model, budget());
+            var stored = CountReceiptChecks.replay(cache, model, budget());
             if (!stored.isEmpty()) verified(model, stored);
             if (cache.cacheMetrics().entries() == 0) check(cache.cacheMetrics().estimatedBytes() == 0, "Partial publication leaked");
             cache.remember(model, receipt, budget());
@@ -92,7 +92,7 @@ public final class CountSessionBudgetTest {
                     "Session proof ignored the configured retention allowance");
             check(b.searchWork() == 0 && b.compilationWork() == 0 && b.reservedBytes() == 0,
                     "Configured retention borrowed request work or memory");
-            if (!disabled) verified(model, cache.reuse(model, budget()));
+            if (!disabled) verified(model, CountReceiptChecks.replay(cache, model, budget()));
         }
     }
 
@@ -128,7 +128,7 @@ public final class CountSessionBudgetTest {
         try {
             var writing = pool.submit(() -> cache.remember(model, receipt, b));
             check(entered.await(5, TimeUnit.SECONDS), "Writer did not enter optional work");
-            var reading = pool.submit(() -> cache.reuse(model, budget()));
+            var reading = pool.submit(() -> CountReceiptChecks.replay(cache, model, budget()));
             check(!reading.get(5, TimeUnit.SECONDS).isEmpty(), "Proof saving blocked independent reader");
             long bytes = cache.cacheMetrics().estimatedBytes();
             check(bytes > 0 && bytes <= (8L << 20), "Unbounded cache workspace");
@@ -142,7 +142,7 @@ public final class CountSessionBudgetTest {
             var readerBudget = new PlanningBudget(0, 4_000_000, 128L << 20, () -> {
                 readEntered.countDown(); await(readRelease); return false;
             }, System::nanoTime);
-            var reader = pool.submit(() -> cache.reuse(model, readerBudget));
+            var reader = pool.submit(() -> CountReceiptChecks.replay(cache, model, readerBudget));
             try {
                 check(readEntered.await(5, TimeUnit.SECONDS), "Reader did not check current model");
                 pool.submit(() -> cache.remember(model, receipt, budget())).get(5, TimeUnit.SECONDS);
@@ -172,7 +172,7 @@ public final class CountSessionBudgetTest {
         var cache = new CountSessions(); cache.remember(original, receipt, budget());
         var b = budget();
         try (var funded = model(b, 4)) {
-            check(cache.reuse(funded, b).isEmpty(), "Old shortage survived replenished inventory");
+            check(CountReceiptChecks.replay(cache, funded, b).isEmpty(), "Old shortage survived replenished inventory");
             // Two runs of a now fit the material row and satisfy the goal.
             var counts = new BigInteger[]{BigInteger.TWO, BigInteger.ZERO};
             for (var row : funded.constraints) {
@@ -181,7 +181,7 @@ public final class CountSessionBudgetTest {
                 check(sum.compareTo(row.upper()) <= 0, "Funded oracle is not feasible");
             }
         }
-        check(!cache.reuse(original, budget()).isEmpty(), "Changed inventory destroyed valid saved proof");
+        check(!CountReceiptChecks.replay(cache, original, budget()).isEmpty(), "Changed inventory destroyed valid saved proof");
         check(b.reservedBytes() == 0, "Current revalidation leaked");
     }
 

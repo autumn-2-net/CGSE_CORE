@@ -6,36 +6,39 @@ package org.cgse.core;
 import java.math.BigInteger;
 import java.util.*;
 
-/** A paid material consequence and its exact proof. Changed right-hand sides
- * or recipe coordinates can reuse the rule only through a fresh derivation. */
+/** A paid material consequence and its exact proof. A different numeric
+ * premise can reuse the rule only through a fresh derivation. */
 final class CountRowTemplates {
 
     private static final int MAX_PARENTS = 16, MAX_TERMS = 128, MAX_BITS = 1024;
     private static final long SNAPSHOT_BYTES = 1024;
     private static final long RESIDENT_BYTES = 2L << 20, PREPARATION_BYTES = 3L << 20;
     private record Parent(Object key, Map<String, BigInteger> supply, BigInteger divisor, BigInteger weight) {}
-    private record Scope(int variables, GraphMode mode, List<Integer> rows, List<BigInteger> upper,
+    private record Scope(int variables, GraphMode mode, List<BigInteger> upper,
                          Map<Integer, String> columns) {}
     private record Template(List<Parent> parents, BigInteger divisor, Scope scope,
                             Consequence result, CountProof.Derivation proof, long bytes, long fixedTicks) {}
     private record Snapshot(List<Template> templates, long bytes, long revision) {}
     private record Placement(long revision, Template replace) {}
     private record Binding(int row, BigInteger divisor, BigInteger weight) {}
-    /** A fresh derivation still needs ordinary pool admission. Exact hits
-     * also own the normalized row previously produced by CountViewCuts. */
+    /** Both paths deliver an already normalized and sized row. */
     static final class Consequence {
         private final ExactLinearProgram.Constraint row, normalized;
         private final long bytes;
+        private final boolean singleParent;
 
-        private Consequence(ExactLinearProgram.Constraint row, ExactLinearProgram.Constraint normalized, long bytes) {
+        private Consequence(ExactLinearProgram.Constraint row, ExactLinearProgram.Constraint normalized,
+                            long bytes, int parents) {
             this.row = row;
             this.normalized = normalized;
             this.bytes = bytes;
+            singleParent = parents == 1;
         }
 
         ExactLinearProgram.Constraint row() { return row; }
         ExactLinearProgram.Constraint normalized() { return normalized; }
         long bytes() { return bytes; }
+        boolean singleParent() { return singleParent; }
     }
     private final Deque<Template> templates = new ArrayDeque<>();
     private long hits, misses, evictions, memory, revision, preparationMemory;
@@ -62,7 +65,7 @@ final class CountRowTemplates {
                 certified.view.substitution() != null || cut.parents().isEmpty() ||
                 cut.parents().size() > MAX_PARENTS || cut.divisor().signum() <= 0 ||
                 cut.divisor().bitLength() > MAX_BITS || cut.row().terms().size() > MAX_TERMS ||
-                model.recipes.size() > 16384 || cut.row().upper().bitLength() > 2 * MAX_BITS) return;
+                model.recipes.size() > CountProof.MAX_VARIABLES || cut.row().upper().bitLength() > 2 * MAX_BITS) return;
         var source = certified.view.rows();
         long scratch = 262144 + SNAPSHOT_BYTES;
         for (int id : cut.parents().keySet()) {
@@ -92,7 +95,7 @@ final class CountRowTemplates {
                 for (var name : supply.keySet()) bytes += 896L + 2L * name.length();
                 if (bytes > 262144) return;
             }
-            var scope = new Scope(model.recipes.size(), model.graphMode, List.copyOf(rows), List.copyOf(upper),
+            var scope = new Scope(model.recipes.size(), model.graphMode, List.copyOf(upper),
                     Collections.unmodifiableMap(columns));
             var placement = placement(parents, cut.divisor(), scope, budget);
             if (placement == null) return;
@@ -116,7 +119,7 @@ final class CountRowTemplates {
             long normalizedBytes = CountConflictPool.rowBytes(certified.normalized, () -> save(budget));
             if (certified.normalized != cut.row()) bytes += 128L + normalizedBytes;
             if (bytes > 262144) return;
-            var result = new Consequence(cut.row(), certified.normalized, normalizedBytes);
+            var result = new Consequence(cut.row(), certified.normalized, normalizedBytes, parents.size());
             long fixedTicks = fixedTicks(proof, scope.columns.size(), budget);
             var candidate = new Template(List.copyOf(parents), cut.divisor(), scope, result, proof, bytes, fixedTicks);
             if (publish(candidate, placement, budget)) budget.note("count_row_template", "retained; parents=" + parents.size() +
@@ -163,7 +166,9 @@ final class CountRowTemplates {
             save(budget);
             ticks += arithmetic(productBits(value.bitLength(), combination.divisor()), combination.divisor());
         }
-        return ticks + (checks + columns) * PlanningBudget.WORK_SCALE;
+        // The proof fixes the vector's support. Freshly normalizing the
+        // result for the pool costs a row visit and one per coefficient.
+        return ticks + (checks + columns + 1 + combination.consequence().terms().size()) * PlanningBudget.WORK_SCALE;
     }
 
     private static int productBits(int bits, BigInteger factor) {
@@ -172,9 +177,8 @@ final class CountRowTemplates {
 
     /** Changed RHS work is optional. Do not lose previously matched rows
      * to an unfunded reconstruction. This check debits no solver work. */
-    private static boolean funded(Template template, RecipeCountModel<?> model, List<Binding> parents,
+    private static boolean funded(RecipeCountModel<?> model, List<Binding> parents, BigInteger divisor, long ticks,
                                   PlanningBudget budget) {
-        long ticks = template.fixedTicks;
         int largest = 0;
         for (var parent : parents) {
             budget.cacheScan();
@@ -184,7 +188,7 @@ final class CountRowTemplates {
             largest = Math.max(largest, productBits(bits, parent.weight));
         }
         int growth = Integer.SIZE - Integer.numberOfLeadingZeros(parents.size() - 1);
-        ticks += arithmetic(largest + growth, template.divisor);
+        ticks += arithmetic(largest + growth, divisor);
         return budget.remainingWork() >= (ticks + PlanningBudget.WORK_SCALE - 1) / PlanningBudget.WORK_SCALE;
     }
 
@@ -228,12 +232,11 @@ final class CountRowTemplates {
     }
 
     private static boolean sameScope(Scope previous, Scope current, PlanningBudget budget) {
-        if (previous.variables != current.variables || previous.mode != current.mode ||
+        if (previous.mode != current.mode ||
                 previous.columns.size() != current.columns.size()) return false;
-        for (int i = 0; i < current.rows.size(); i++) {
+        for (int i = 0; i < current.upper.size(); i++) {
             budget.cacheScan();
-            if (!previous.rows.get(i).equals(current.rows.get(i)) ||
-                    !previous.upper.get(i).equals(current.upper.get(i))) return false;
+            if (!previous.upper.get(i).equals(current.upper.get(i))) return false;
         }
         for (var entry : previous.columns.entrySet()) {
             budget.cacheScan();
@@ -281,9 +284,53 @@ final class CountRowTemplates {
         return false;
     }
 
-    List<Consequence> reuse(RecipeCountModel<?> model, PlanningBudget budget) {
+    /** A matched rule does not yet prove a cut for the current rows.
+     * Keep only the paid rule's multipliers and current parent ordinals.
+     * No snapshot or earlier inventory needs to stay pinned. */
+    final class Replay {
+        private final RecipeCountModel<?> model;
+        private final List<Binding> parents;
+        private final BigInteger divisor;
+        private final long ticks, workspace;
+
+        private Replay(RecipeCountModel<?> model, Template template, List<Binding> parents) {
+            this.model = model;
+            this.parents = parents;
+            divisor = template.divisor;
+            ticks = template.fixedTicks;
+            long terms = 0;
+            for (var parent : parents) terms += model.constraints.get(parent.row).terms().size();
+            workspace = 262144L + 1024L * terms + 512L * Math.min(MAX_TERMS, terms);
+        }
+
+        long bytes() { return 512L + 512L * parents.size(); }
+        boolean singleParent() { return parents.size() == 1; }
+
+        Consequence derive(PlanningBudget budget) {
+            Consequence cut = null;
+            try {
+                if (!funded(model, parents, divisor, ticks, budget) ||
+                        !budget.tryReserveSpare(workspace)) return null;
+                try {
+                    cut = rebuild(model, parents, divisor, budget);
+                    return cut;
+                } catch (Stop ignored) {
+                    return null;
+                } finally {
+                    budget.release(workspace);
+                }
+            } finally {
+                synchronized (CountRowTemplates.this) {
+                    if (cut == null) misses++; else hits++;
+                }
+            }
+        }
+    }
+
+    List<Consequence> reuse(RecipeCountModel<?> model, PlanningBudget budget,
+                            java.util.function.Consumer<Replay> defer) {
         budget.cacheScan();
-        if (!budget.tryReserveSpare(SNAPSHOT_BYTES)) return List.of();
+        if (model.recipes.size() > CountProof.MAX_VARIABLES || !budget.tryReserveSpare(SNAPSHOT_BYTES)) return List.of();
         long scratch = SNAPSHOT_BYTES, localHits = 0, localMisses = 0;
         var matching = new Matching(model, budget);
         List<Consequence> result = new ArrayList<>();
@@ -292,7 +339,6 @@ final class CountRowTemplates {
             if (snapshot.templates.isEmpty()) return List.of();
             // Concurrent eviction may leave this request as the sole owner.
             long workspace = snapshot.bytes;
-            long proofBytes = 0, results = 0;
             for (var template : snapshot.templates) {
                 budget.cacheScan();
                 long terms = 0;
@@ -301,12 +347,9 @@ final class CountRowTemplates {
                     terms += parent.supply.size();
                 }
                 workspace += 256L + 224L * terms;
-                proofBytes = Math.max(proofBytes, 262144L + 1024L * terms);
-                results += 512L * Math.min(MAX_TERMS, terms);
             }
             if (!budget.tryReserveSpare(workspace)) return List.of();
             scratch += workspace;
-            boolean rebuilding = false;
             for (var template : snapshot.templates) {
                 List<Binding> parents;
                 boolean exact;
@@ -319,23 +362,17 @@ final class CountRowTemplates {
                     exact = false;
                 }
                 if (parents == null) { localMisses++; continue; }
-                Consequence cut;
-                if (exact) {
-                    budget.exportProof(sink -> sink.add(template.proof));
-                    cut = template.result;
-                } else {
-                    if (!funded(template, model, parents, budget)) { localMisses++; continue; }
-                    if (!rebuilding) {
-                        if (!budget.tryReserveSpare(proofBytes + results)) { localMisses++; continue; }
-                        scratch += proofBytes + results;
-                        rebuilding = true;
-                    }
-                    try {
-                        cut = rebuild(model, parents, template.divisor, budget);
-                    } catch (Stop ignored) { cut = null; }
+                if (!exact) {
+                    defer.accept(new Replay(model, template, parents));
+                    continue;
                 }
-                if (cut == null) { localMisses++; continue; }
-                result.add(cut);
+                budget.exportProof(sink -> {
+                    var proof = template.proof;
+                    int width = model.recipes.size();
+                    sink.add(proof.variables() == width ? proof :
+                            new CountProof.Derivation(proof.scope(), width, proof.axioms(), proof.steps()));
+                });
+                result.add(template.result);
                 localHits++;
             }
         } finally {
@@ -384,15 +421,17 @@ final class CountRowTemplates {
 
         boolean exact(Template template, List<Binding> parents) {
             var scope = template.scope;
-            if (scope.variables != model.recipes.size() || scope.mode != model.graphMode) return false;
+            // bind() already checked each supplier by recipe id. Derivations
+            // cite local axioms. Neither a catalog row move nor a permutation
+            // of equal coefficients changes a proof in these coordinates.
+            if (scope.mode != model.graphMode) return false;
             for (int i = 0; i < parents.size(); i++) {
                 budget.cacheScan();
-                int id = parents.get(i).row;
-                if (scope.rows.get(i) != id || !scope.upper.get(i).equals(model.constraints.get(id).upper())) return false;
-            }
-            for (var column : scope.columns.entrySet()) {
-                budget.cacheScan();
-                if (!column.getValue().equals(model.recipes.get(column.getKey()).id())) return false;
+                var current = model.constraints.get(parents.get(i).row);
+                var axiom = template.proof.axioms().get(i);
+                if (!axiom.upper().equals(current.upper())) return false;
+                budget.cacheScans(current.terms().size());
+                if (!axiom.terms().equals(current.terms())) return false;
             }
             return true;
         }
@@ -476,8 +515,11 @@ final class CountRowTemplates {
         steps.add(new CountProof.Combination(localParents, divisor, CountProof.row(row)));
         var proof = new CountProof.Derivation("current_inventory_template", model.recipes.size(), axioms, steps);
         if (CountProof.replay(proof, budget, CountProof::verify) != CountProof.Verdict.VERIFIED) return null;
+        budget.charge(1L + row.terms().size());
+        var normalized = CountReduction.normalize(row);
+        long bytes = CountConflictPool.rowBytes(normalized, budget::cacheScan);
         budget.exportProof(sink -> sink.add(proof));
-        return new Consequence(row, null, 0);
+        return new Consequence(row, normalized, bytes, parents.size());
     }
 
     private static ExactLinearProgram.Constraint divide(Map<Integer, BigInteger> terms, BigInteger upper,

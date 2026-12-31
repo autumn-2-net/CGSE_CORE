@@ -240,12 +240,28 @@ supplied pair of opposite integer rows directly, including gcd rounding.
 It does not look for such pairs among additional premises.
 
 Complete count proofs require all old coefficients and a current upper
-bound at least as strong. An unconditional exclusion has priority. Direct
-matches are returned before spending search work to translate another
-entry's guards. An extended premise qualifies for paid local
+bound at least as strong. An unconditional exclusion has priority. When
+the guard already uses the current coordinates, admission copies its
+postings directly. A move outside the guard or a swap of equal coefficients
+can leave it unchanged. An extended premise qualifies for paid local
 replay only if every added column has an explicit `x <= 0` row. Counts
 are nonnegative. Other extensions fall back to solving the current model.
 This conservative check can miss reusable proofs.
+
+Material proofs use local axiom numbers. After matching every supplier by
+recipe id and coefficient, the reader compares each cited row and bound in
+the current coordinates. An unrelated column or a different position in
+the material catalog can leave the entire proof usable. The journal records
+the current model width. `CountBounds` already normalizes each material
+row, so a positive multiple of a single premise needs no second insertion.
+
+The count tree starts with the exact matches. Changed proofs compete for
+service only after a split or another root branch supplies a consumer.
+`count_session_replay` translates a changed guard or checks an extended
+premise. `count_material_replay` derives and verifies one combination of
+material rows per visit. Each has its own switch and search charges in the
+count owner's queue. Workspace pressure can discard the pending operands.
+An unfinished proof licenses no inference. A verified plan ends this work.
 
 Recovery matches the original ordered recipes, positive goal set, supply
 set, graph mode and physical verification catalog. A view stores immutable

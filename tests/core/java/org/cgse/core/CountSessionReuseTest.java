@@ -41,7 +41,7 @@ public final class CountSessionReuseTest {
             try (var model = RecipeCountModel.forShell(recipes, Map.of("other0", BigInteger.ONE),
                     Map.of("ore", 2L, "dust", 999L, "raw0", 1L), Set.of(), b)) {
                 long before = b.threadTicks();
-                var result = cache.reuse(model, b);
+                var result = CountReceiptChecks.replay(cache, model, b);
                 check(result.equals(List.of(CountSessionBudgetTest.conflict(model))), "Coordinate/goal change lost a supported fact");
                 check((!model.recipes.get(0).id().equals("a")) == (b.threadTicks() > before) && b.cacheAccessWork() > 0,
                         "Coordinate restoration and pure matching used the wrong accounts");
@@ -54,7 +54,7 @@ public final class CountSessionReuseTest {
         large.add(CountSessionBudgetTest.RECIPES.get(0));
         var b = budget();
         try (var model = RecipeCountModel.forShell(large, Map.of("goal", BigInteger.ONE), Map.of("ore", 2L), Set.of(), b)) {
-            var result = cache.reuse(model, b);
+            var result = CountReceiptChecks.replay(cache, model, b);
             check(!result.isEmpty(), "Small proof rejected because surrounding model grew");
             CountSessionBudgetTest.verified(model, result);
         }
@@ -74,7 +74,7 @@ public final class CountSessionReuseTest {
                     Map.of("ore", version == 0 ? 4L : 2L, "raw", 1L), version == 3 ? Set.of("ore") : Set.of(), b)) {
                 var depleted = new PlanningBudget(0, 1, 1, 0, 1L << 20, () -> false, System::nanoTime);
                 depleted.check();
-                check(cache.reuse(model, depleted).isEmpty(), "Stale bound survived changed complete supply semantics " + version);
+                check(CountReceiptChecks.replay(cache, model, depleted).isEmpty(), "Stale bound survived changed complete supply semantics " + version);
                 check(depleted.cacheAccessWork() > 0 && depleted.failureDetail().isEmpty() && depleted.reservedBytes() == 0,
                         "An inapplicable support forced an arithmetic replay");
                 var witness = new BigInteger[model.recipes.size()]; Arrays.fill(witness, BigInteger.ONE); witness[0] = BigInteger.TWO;
@@ -90,7 +90,7 @@ public final class CountSessionReuseTest {
             var b = budget();
             try (var model = RecipeCountModel.forShell(CountSessionBudgetTest.RECIPES, Map.of("goal", BigInteger.valueOf(amount)),
                     Map.of("ore", ore, "dust", dust), Set.of(), b)) {
-                var imported = cache.reuse(model, b);
+                var imported = CountReceiptChecks.replay(cache, model, b);
                 for (int a = 0; a <= 3; a++) for (int c = 0; c <= 3; c++) {
                     var assignment = new BigInteger[]{BigInteger.valueOf(a), BigInteger.valueOf(c)};
                     if (satisfies(model, assignment)) for (var conflict : imported)
@@ -118,7 +118,7 @@ public final class CountSessionReuseTest {
         for (int seed = 0; seed < 12; seed++) for (long ore = 1; ore <= 4; ore++) {
             var order = new ArrayList<>(recipes); Collections.shuffle(order, new Random(seed));
             try (var model = RecipeCountModel.forShell(order, Map.of("goal", BigInteger.ONE), Map.of("ore", ore, "raw", 99L), Set.of(), b)) {
-                var conflicts = cache.reuse(model, b);
+                var conflicts = CountReceiptChecks.replay(cache, model, b);
                 check((ore <= 2) == !conflicts.isEmpty(), "Transitive resource boundary was weakened");
                 if (!conflicts.isEmpty()) CountSessionBudgetTest.verified(model, conflicts);
                 for (int a = 0; a <= 4; a++) for (int c = 0; c <= 4; c++) {
@@ -136,7 +136,7 @@ public final class CountSessionReuseTest {
         var b = budget(); var journal = new CountProof.Journal(1L << 20); b.proofJournal(journal);
         var recipes = List.of(CountSessionBudgetTest.RECIPES.get(1), CountSessionBudgetTest.RECIPES.get(0));
         try (var model = RecipeCountModel.forShell(recipes, Map.of("goal", BigInteger.TWO), Map.of("ore", 2L, "dust", 6L), Set.of(), b)) {
-            check(!cache.reuse(model, b).isEmpty(), "Reordered journal reuse failed");
+            check(!CountReceiptChecks.replay(cache, model, b).isEmpty(), "Reordered journal reuse failed");
             check(!journal.entries().isEmpty(), "Imported certificate was not exported");
             for (var proof : journal.entries()) {
                 check(proof.variables() == model.recipes.size(), "Proof retained old coordinates");
@@ -178,7 +178,7 @@ public final class CountSessionReuseTest {
             for (var candidate : candidates)
                 cache.remember(model, CountSessionBudgetTest.evidence(model, candidate), writer);
             check(writer.searchWork() == 0 && writer.peakBytes() == 0, "Borrowed current owner");
-            var read = cache.reuse(model, owner);
+            var read = CountReceiptChecks.replay(cache, model, owner);
             check(read.equals(List.of(arithmetic)), "Lost valid wide conflict or accepted an invalid witness");
             CountSessionBudgetTest.verified(model, read);
         }
@@ -198,7 +198,7 @@ public final class CountSessionReuseTest {
                     Map.of("ore", 2L, "raw", raw), Set.of(), owner)) {
                 var product = new PlanningBudget(0, 1_000, 1_000, 8_192, 128L << 10,
                         () -> false, System::nanoTime);
-                var result = cache.reuse(model, product);
+                var result = CountReceiptChecks.replay(cache, model, product);
                 check((raw == 0) == !result.isEmpty(), "Fresh row implication scope");
                 if (raw == 0) CountSessionBudgetTest.verified(model, result);
                 check(product.cachePreparationWork() == 0 && product.cacheAccessWork() > 0 &&
@@ -207,7 +207,7 @@ public final class CountSessionReuseTest {
                     var exact = new PlanningBudget(0, product.searchWork(), 1, 0, 128L << 10, () -> false, System::nanoTime);
                     var journal = new CountProof.Journal(1L << 20);
                     exact.proofJournal(journal);
-                    check(cache.reuse(model, exact).equals(result) && exact.searchWork() == product.searchWork() &&
+                    check(CountReceiptChecks.replay(cache, model, exact).equals(result) && exact.searchWork() == product.searchWork() &&
                             exact.reservedBytes() == 0 && journal.entries().size() == 1, "Exact replay required write work");
                     var proof = journal.entries().get(0);
                     check(proof.axioms().size() == 2 && model.constraints.stream().map(CountProof::row).toList().containsAll(proof.axioms()) &&
@@ -215,7 +215,7 @@ public final class CountSessionReuseTest {
                 }
                 var restricted = new PlanningBudget(0, Math.max(1, product.searchWork() - 1), 1_000, 0,
                         128L << 10, () -> false, System::nanoTime);
-                try { check(cache.reuse(model, restricted).isEmpty(), "Partial replay published an assumption"); }
+                try { check(CountReceiptChecks.replay(cache, model, restricted).isEmpty(), "Partial replay published an assumption"); }
                 catch (PlanningBudget.Exhausted stopped) {
                     check(raw == 0 && stopped.limit() == PlanningBudget.Limit.SEARCH_LIMIT, "Unexpected replay stop");
                 }
@@ -241,7 +241,7 @@ public final class CountSessionReuseTest {
             }, System::nanoTime);
             var pool = java.util.concurrent.Executors.newSingleThreadExecutor();
             try {
-                var read = pool.submit(() -> cache.reuse(original, b));
+                var read = pool.submit(() -> CountReceiptChecks.replay(cache, original, b));
                 check(entered.await(5, java.util.concurrent.TimeUnit.SECONDS), "Reader did not acquire snapshot");
                 // Force real eviction by resident bytes, not a particular number of models.
                 String prefix = "replacement" + "\u8377".repeat(200_000);
@@ -255,7 +255,7 @@ public final class CountSessionReuseTest {
                 check(cache.cacheMetrics().entries() > 0 && cache.cacheMetrics().evictions() > 0 &&
                         cache.cacheMetrics().estimatedBytes() <= 4L << 20, "Eviction fixture failed");
                 release.countDown(); check(!read.get(5, java.util.concurrent.TimeUnit.SECONDS).isEmpty(), "Pinned proof was corrupted");
-                check(cache.reuse(original, budget()).isEmpty(), "Old reader resurrected evicted proof");
+                check(CountReceiptChecks.replay(cache, original, budget()).isEmpty(), "Old reader resurrected evicted proof");
             } finally { release.countDown(); pool.shutdownNow(); }
             check(b.reservedBytes() == 0, "Pinned reader leaked");
         }

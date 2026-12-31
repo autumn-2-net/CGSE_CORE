@@ -53,7 +53,7 @@ public final class CountSessionEvidenceTest {
             read.check();
             var journal = new CountProof.Journal(1L << 20);
             read.proofJournal(journal);
-            var result = cache.reuse(model, read);
+            var result = CountReceiptChecks.replay(cache, model, read);
             if (!result.equals(List.of(guard)) || read.workRejected() || read.searchWork() != 1 ||
                     read.cachePreparationWork() != 0 || read.cacheAccessWork() == 0 || read.reservedBytes() != 0)
                 throw new AssertionError("equivalent receipt paid again");
@@ -67,7 +67,7 @@ public final class CountSessionEvidenceTest {
             try (var funded = RecipeCountModel.forShell(recipes, Map.of("plate", ONE),
                     Map.of("ore", 4L), Set.of(), owner)) {
                 other.remember(funded, evidence, budget(1, 1_000));
-                if (other.cacheMetrics().entries() != 0 || !cache.reuse(funded, read).isEmpty())
+                if (other.cacheMetrics().entries() != 0 || !CountReceiptChecks.replay(cache, funded, read).isEmpty())
                     throw new AssertionError("rewrapped a receipt with unrelated premises");
             }
         }
@@ -93,7 +93,7 @@ public final class CountSessionEvidenceTest {
                 if (!pass.blocked()) throw new AssertionError("local implication must close the pass");
                 cache.remember(model, pass.evidence(), budget(1, 1_000));
             }
-            if (cache.cacheMetrics().entries() != 0 || !cache.reuse(model, owner).isEmpty())
+            if (cache.cacheMetrics().entries() != 0 || !CountReceiptChecks.replay(cache, model, owner).isEmpty())
                 throw new AssertionError("an execution-local row became a material proof");
         }
         if (owner.reservedBytes() != 0) throw new AssertionError("local model leaked");
@@ -113,7 +113,7 @@ public final class CountSessionEvidenceTest {
             cache.remember(reversed, CountSessionBudgetTest.evidence(reversed, guard), owner);
             var read = budget(1, 0);
             read.check();
-            if (!cache.reuse(model, read).contains(guard) || read.workRejected() || read.reservedBytes() != 0)
+            if (!CountReceiptChecks.replay(cache, model, read).contains(guard) || read.workRejected() || read.reservedBytes() != 0)
                 throw new AssertionError("newer translated entry displaced an exact hit");
         }
         try (var shortfall = RecipeCountModel.forShell(recipes, Map.of("goal", TWO),
@@ -125,7 +125,7 @@ public final class CountSessionEvidenceTest {
             ordered.remember(shortfall, CountSessionBudgetTest.evidence(shortfall, guard), owner);
             var read = budget(1, 0);
             read.check();
-            if (!ordered.reuse(shortfall, read).equals(List.of(root)) || read.workRejected())
+            if (!CountReceiptChecks.replay(ordered, shortfall, read).equals(List.of(root)) || read.workRejected())
                 throw new AssertionError("a newer conditional exclusion hid a complete root proof");
         }
         if (owner.reservedBytes() != 0) throw new AssertionError("entry selection leaked");
@@ -149,7 +149,7 @@ public final class CountSessionEvidenceTest {
                 throw new AssertionError("unexpected publication cost");
             var reader = budget(1, 0);
             reader.check();
-            var imported = cache.reuse(model, reader);
+            var imported = CountReceiptChecks.replay(cache, model, reader);
             if (!imported.equals(List.of(clause))) throw new AssertionError("lost transitive premises");
             CountSessionBudgetTest.verified(model, imported);
         }

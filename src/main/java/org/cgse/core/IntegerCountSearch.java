@@ -32,6 +32,8 @@ final class IntegerCountSearch<K> implements AutoCloseable {
     final CountBounds.Checkpoints checkpoints = new CountBounds.Checkpoints();
     private final CountCutPool materialConflicts;
     private final CountConflictPool choiceConflicts;
+    private CountFactReplay replays;
+    private boolean sharedFrontier;
     private OrderProofs<K> proofs;
     private OrderProofs<K>.Exchange exchange;
     private CountBranchHistory branchHistory;
@@ -198,7 +200,10 @@ final class IntegerCountSearch<K> implements AutoCloseable {
             }
             branchHistory = new CountBranchHistory(model.recipes.size(), budget);
             scheduleContinuations = new CountScheduleContinuations<>(model, budget);
-            if (!reuseCountFacts()) enqueue(List.of());
+            if (!reuseCountFacts()) {
+                enqueue(List.of());
+                retainReplays();
+            }
             return true;
         } catch (RuntimeException | Error failure) {
             close();
@@ -210,14 +215,39 @@ final class IntegerCountSearch<K> implements AutoCloseable {
     // conjunction closes the model without admission to a bounded pool,
     // branch construction or another search turn.
     private boolean reuseCountFacts() {
-        var checked = compiler.countSessions.reuse(model, budget);
+        closeReplays();
+        var checked = compiler.countSessions.reuse(model, budget, replay -> {
+            if (budget.algorithmEnabled(CountFactReplay.SESSION)) replayOwner().session(replay);
+        });
         for (var conflict : checked) if (conflict.assumptions().isEmpty()) {
             outcomes.proveOriginal();
             return true;
         }
-        choiceConflicts.add(checked);
-        for (var cut : compiler.rowTemplates.reuse(model, budget)) materialConflicts.offer(cut);
+        choiceConflicts.transfer(checked);
+        // CountBounds already divides every original material row by the
+        // gcd of its coefficients, rounding the bound down. A positive
+        // multiple of a single premise has the same primitive inequality.
+        // Keep the proof receipt but do not teach it to the branch twice.
+        var cuts = compiler.rowTemplates.reuse(model, budget, replay -> {
+            if (!replay.singleParent() && budget.algorithmEnabled(CountFactReplay.MATERIAL))
+                replayOwner().material(replay);
+        });
+        for (var cut : cuts) if (!cut.singleParent()) materialConflicts.offer(cut);
         return false;
+    }
+
+    private CountFactReplay replayOwner() {
+        if (replays == null) replays = new CountFactReplay(budget);
+        return replays;
+    }
+
+    private void retainReplays() {
+        if (replays != null && !replays.retain()) closeReplays();
+    }
+
+    private void closeReplays() {
+        if (replays != null) replays.close();
+        replays = null;
     }
 
     private boolean acceptRootProof() {
@@ -294,6 +324,7 @@ final class IntegerCountSearch<K> implements AutoCloseable {
         if (acceptRootProof()) return Handoff.TRANSFERRED;
         exchange.publish();
         if (reuseCountFacts()) return Handoff.TRANSFERRED;
+        retainReplays();
         model.recoveryTemplates = destination.recoveryTemplates;
         model.rowTemplates = destination.rowTemplates;
         if (!sameOrder) {
@@ -342,7 +373,9 @@ final class IntegerCountSearch<K> implements AutoCloseable {
                 if (complete || stopped.get()) return true;
                 if (!partitionComplete() && budget.yieldRequested()) return false;
             }
-            return stepMeasured(slice);
+            try (var pending = replays == null ? null : budget.retained(replays)) {
+                return stepMeasured(slice);
+            }
         } catch (Error failure) {
             recordSignal(failure);
             throw failure;
@@ -413,6 +446,12 @@ final class IntegerCountSearch<K> implements AutoCloseable {
                 (executionBlocked || unresolved && frontier.isEmpty())) prepareReachability();
         if (best != null && shellLane != null) closeShell();
         if (best != null && reachability != null) closeReachability();
+        // A new proof can guide a child or another root search. It cannot
+        // change the premises of an already running arithmetic pass.
+        if (replays != null) {
+            if (best != null || frontier.isEmpty() || replays.empty()) closeReplays();
+            else if (sharedFrontier) replays.activate(lanes);
+        }
         // A different lane can win the visit and consume the freed space.
         // Recheck the request until the owner actually resumes.
         if (reachabilityRequest != 0)
@@ -420,6 +459,20 @@ final class IntegerCountSearch<K> implements AutoCloseable {
         var lane = lanes.select();
         if (lane == null) return finish(reachabilityRequest == 0 && !unresolved && best == null);
         try (var turn = lane.begin()) {
+            if (replays != null && replays.owns(lane)) {
+                long before = budget.threadTicks();
+                boolean closed;
+                try {
+                    closed = replays.step(lane, choiceConflicts, materialConflicts);
+                } finally {
+                    service.account(before);
+                }
+                if (closed) {
+                    outcomes.proveOriginal();
+                    return finish(true);
+                }
+                return false;
+            }
             if (lane == shellLane) {
                 do {
                     long before = budget.turnTicks();
@@ -1145,6 +1198,7 @@ final class IntegerCountSearch<K> implements AutoCloseable {
         }
         budget.note("count_portfolio", "offered=" + offered + "; root_split=" + rootSplit +
                 "; shared_order_budget; original_view_retained");
+        sharedFrontier |= offered > 0;
     }
 
     private void enqueue(List<ExactLinearProgram.Constraint> constraints, IntegerCountBranch<K> parent) {
@@ -1173,6 +1227,7 @@ final class IntegerCountSearch<K> implements AutoCloseable {
                 branch.ownsPartition = ordinary;
                 if (ordinary) outstanding.incrementAndGet();
                 frontier.add(branch);
+                sharedFrontier |= parent != null;
             } catch (RuntimeException | Error failure) {
                 branch.close();
                 throw failure;
@@ -1286,6 +1341,7 @@ final class IntegerCountSearch<K> implements AutoCloseable {
 
     private void release() {
         if (!released.compareAndSet(false, true)) return;
+        closeReplays();
         lanes.finish();
         releaseSources();
         orderModel = null;

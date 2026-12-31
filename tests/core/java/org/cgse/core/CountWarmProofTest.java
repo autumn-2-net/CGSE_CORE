@@ -46,7 +46,7 @@ public final class CountWarmProofTest {
         for (int i = 0; i < 2; i++) {
             var account = budget(WIDE, new Clock());
             try (var model = RecipeCountModel.create(c, "plate", 1, Map.of(), Map.of(), Set.of(), Set.of(), false, account)) {
-                var saved = c.countSessions.reuse(model, account);
+                var saved = CountReceiptChecks.replay(c.countSessions, model, account);
                 if (saved.stream().noneMatch(f -> f.assumptions().isEmpty()))
                     throw new AssertionError("expected the original empty contradiction");
                 var proof = new CountProof.Certificate("ore_balance", 1, model.constraints.stream().map(CountProof::row).toList(),

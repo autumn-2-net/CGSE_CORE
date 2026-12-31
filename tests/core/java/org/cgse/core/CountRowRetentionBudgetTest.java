@@ -55,7 +55,7 @@ public final class CountRowRetentionBudgetTest {
         check(b.searchWork() == 1 && b.compilationWork() == 1, "Cache cost contaminated fractional clocks");
         long before = b.searchWork(), cacheWork = b.cachePreparationWork();
         var journal = new CountProof.Journal(1L << 20); b.proofJournal(journal);
-        var rows = cache.reuse(model, b);
+        var rows = CountReceiptChecks.replay(cache, model, b);
         check(rows.size() == 1 && rows.get(0).row().equals(consequence()), "Retained proof changed its integer floors");
         check(b.searchWork() == before && b.cachePreparationWork() == cacheWork && b.peakBytes() > peak &&
                 b.cacheAccessWork() > 0 && journal.derivations().size() == 1 &&
@@ -88,7 +88,7 @@ public final class CountRowRetentionBudgetTest {
             check(count.get() > 0 && count.get() < 16, "Concurrent preparation was not bounded");
             check(cache.cacheMetrics().estimatedBytes() > resident && cache.cacheMetrics().estimatedBytes() <= resident + (3L << 20),
                     "Concurrent workspace exceeded independent cap");
-            check(cache.reuse(model, budget()).get(0).row().equals(consequence()), "Preparation pressure blocked ordinary reuse");
+            check(CountReceiptChecks.replay(cache, model, budget()).get(0).row().equals(consequence()), "Preparation pressure blocked ordinary reuse");
             release.countDown(); for (var job : jobs) job.get(10, TimeUnit.SECONDS);
             check(cache.cacheMetrics().estimatedBytes() == resident && cache.cacheMetrics().entries() == 1,
                     "Pressure left a reservation or duplicate entry");
@@ -122,7 +122,7 @@ public final class CountRowRetentionBudgetTest {
                     "Row derivation ignored the configured retention allowance");
             check(b.searchWork() == 0 && b.compilationWork() == 0 && b.reservedBytes() == 0,
                     "Configured retention borrowed request work or memory");
-            if (!disabled) check(cache.reuse(model, budget()).get(0).row().equals(consequence()), "Retained row changed");
+            if (!disabled) check(CountReceiptChecks.replay(cache, model, budget()).get(0).row().equals(consequence()), "Retained row changed");
         }
     }
 

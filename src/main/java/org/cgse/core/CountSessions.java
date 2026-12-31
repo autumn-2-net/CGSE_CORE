@@ -85,7 +85,22 @@ final class CountSessions {
                     extended = true;
                 }
             }
+            // The premises now refer to the current rows. A move outside
+            // the guard, or a permutation of equal terms within a row,
+            // leaves the exclusion itself ready for direct use.
+            if (!coordinates.isEmpty() && unchanged(entry.exclusion, coordinates)) coordinates = Map.of();
             return new Matched(entry, coordinates, List.copyOf(support), extended);
+        }
+
+        private boolean unchanged(CountConflict exclusion, Map<Integer, Integer> coordinates) {
+            for (var row : exclusion.assumptions()) {
+                scan.accept(1);
+                for (var term : row.terms().entrySet()) {
+                    scan.accept(1);
+                    if (!term.getValue().equals(row.terms().get(coordinates.get(term.getKey())))) return false;
+                }
+            }
+            return true;
         }
 
         private ExactLinearProgram.Constraint complete(Map<Integer, BigInteger> key, BigInteger upper) {
@@ -148,7 +163,52 @@ final class CountSessions {
                 snapshot.bytes + (preparing ? PREPARATION_BYTES : 0), hits, misses, evictions);
     }
 
-    <K> List<CountConflict> reuse(RecipeCountModel<K> model, PlanningBudget budget) {
+    /** A translated guard or extended premise is a proposal until its
+     * current coordinates and necessary proof have been reconstructed. */
+    final class Replay {
+        private final RecipeCountModel<?> model;
+        private final Matched matched;
+
+        private Replay(RecipeCountModel<?> model, Matched matched) {
+            this.model = model;
+            this.matched = matched;
+        }
+
+        long bytes() {
+            return 256L + matched.entry.bytes + 128L * matched.coordinates.size() + 16L * matched.assumptions.size();
+        }
+
+        List<CountConflict> derive(PlanningBudget budget) {
+            long setup = 0;
+            if (!matched.coordinates.isEmpty())
+                for (var row : matched.entry.exclusion.assumptions()) {
+                    budget.cacheScan();
+                    setup += 1L + row.terms().size();
+                }
+            if (matched.extended) {
+                // Include the first proof operation. The full check can
+                // still be incomplete and then licenses no consequence.
+                setup += 3L + model.recipes.size();
+                for (var row : matched.assumptions) {
+                    budget.cacheScan();
+                    setup += 1L + row.terms().size();
+                }
+                for (var row : matched.entry.exclusion.assumptions()) {
+                    budget.cacheScan();
+                    setup += 1L + row.terms().size();
+                }
+            }
+            if (budget.remainingWork() < setup) return List.of();
+            var result = matched.extended ? revalidate(model, matched, budget) : transfer(model, matched, budget);
+            synchronized (CountSessions.this) {
+                if (result.isEmpty()) misses++; else hits++;
+            }
+            return result;
+        }
+    }
+
+    <K> List<CountConflict> reuse(RecipeCountModel<K> model, PlanningBudget budget,
+                                  java.util.function.Consumer<Replay> defer) {
         var snapshot = retained;
         List<CountConflict> result = List.of();
         // A reader may finish an immutable snapshot after a writer evicts it.
@@ -157,7 +217,11 @@ final class CountSessions {
         boolean pinned = !snapshot.entries.isEmpty() && budget.tryReserveSpare(bytes);
         try {
             budget.cacheScan();
-            if (pinned) result = reuseChecked(snapshot, model, budget);
+            if (pinned) {
+                result = reuseChecked(snapshot, model, budget, defer);
+                // A deferred proof has no hit or miss until its own visit.
+                if (result == null) return List.of();
+            }
         } finally {
             if (pinned) budget.release(bytes);
         }
@@ -167,7 +231,8 @@ final class CountSessions {
         return result;
     }
 
-    private <K> List<CountConflict> reuseChecked(Snapshot snapshot, RecipeCountModel<K> model, PlanningBudget budget) {
+    private <K> List<CountConflict> reuseChecked(Snapshot snapshot, RecipeCountModel<K> model, PlanningBudget budget,
+                                                java.util.function.Consumer<Replay> defer) {
         var matching = new Matching(model, budget::cacheScans);
         Matched translated = null, extension = null;
         var direct = new ArrayList<Matched>();
@@ -191,8 +256,9 @@ final class CountSessions {
             for (var matched : direct) result.addAll(transfer(model, matched, budget));
             return List.copyOf(result);
         }
-        if (translated != null) return transfer(model, translated, budget);
-        return extension == null ? List.of() : revalidate(model, extension, budget);
+        if (translated == null && extension == null) return List.of();
+        defer.accept(new Replay(model, translated != null ? translated : extension));
+        return null;
     }
 
     private static List<CountConflict> transfer(RecipeCountModel<?> model, Matched matched, PlanningBudget budget) {

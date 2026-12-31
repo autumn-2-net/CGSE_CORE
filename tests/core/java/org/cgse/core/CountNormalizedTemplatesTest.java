@@ -54,7 +54,7 @@ public final class CountNormalizedTemplatesTest {
             request.proofJournal(journal);
             try (var model = RecipeCountModel.forShell(recipes, Map.of("out", BigInteger.valueOf(demand)),
                     Map.of("ore", ore, "dust", dust, "out", stored), Set.of(), request)) {
-                var cuts = cache.reuse(model, request);
+                var cuts = CountReceiptChecks.replay(cache, model, request);
                 check(cuts.size() == 2, "Changing inventory, demand or column order lost a derivation");
                 var capacity = new ExactLinearProgram.Constraint(Map.of(0, BigInteger.TWO, 1, BigInteger.TWO),
                         BigInteger.valueOf(Math.floorDiv(Math.floorDiv(ore, 2) + Math.floorDiv(dust, 3), 2)));
@@ -87,7 +87,7 @@ public final class CountNormalizedTemplatesTest {
             if (variant == 5) for (int i = 0; i < 1500; i++) recipes.add(recipe("noise_" + i, Map.of("i_" + i, 1L), Map.of("o_" + i, 1L)));
             var request = budget();
             try (var model = RecipeCountModel.forShell(recipes, Map.of("out", BigInteger.valueOf(3)), Map.of("ore", 17L, "dust", 29L), external, request)) {
-                check(cache.reuse(model, request).size() == (variant == 5 ? 2 : variant == 1 || variant == 4 ? 0 : 1),
+                check(CountReceiptChecks.replay(cache, model, request).size() == (variant == 5 ? 2 : variant == 1 || variant == 4 ? 0 : 1),
                         "Supply-boundary invalidation failed: " + variant);
             }
             check(request.reservedBytes() == 0, "Supply-boundary leak");
@@ -99,7 +99,7 @@ public final class CountNormalizedTemplatesTest {
             var owner = budget();
             var cancelled = new PlanningBudget(0, 4_000_000, 128L << 20, () -> checks.incrementAndGet() > limit, System::nanoTime);
             try (var model = RecipeCountModel.forShell(RECIPES, Map.of("out", BigInteger.ONE), Map.of("ore", 5L, "dust", 5L), Set.of(), owner)) {
-                try { cache.reuse(model, cancelled); } catch (CancellationException ignored) {}
+                try { CountReceiptChecks.replay(cache, model, cancelled); } catch (CancellationException ignored) {}
             }
             check(cancelled.reservedBytes() == 0 && owner.reservedBytes() == 0, "Cancellation leaked replay memory");
         }
@@ -137,7 +137,7 @@ public final class CountNormalizedTemplatesTest {
             var resident = new HashSet<>(offered.subList(Math.toIntExact(cache.cacheMetrics().evictions()), offered.size()));
             for (long memory : new long[] {131072, 262144, 2L << 20, 8L << 20, 128L << 20}) {
                 var limited = new PlanningBudget(0, 4_000_000, memory, () -> false, System::nanoTime);
-                var rows = cache.reuse(model, limited);
+                var rows = CountReceiptChecks.replay(cache, model, limited);
                 var unique = new HashSet<ExactLinearProgram.Constraint>();
                 for (var consequence : rows) {
                     check(resident.contains(consequence.row()), "Evicted or invalid template replayed");
@@ -149,7 +149,7 @@ public final class CountNormalizedTemplatesTest {
             }
             for (long work : new long[] {1, 32, 1024, 32768, 65536}) {
                 var limited = new PlanningBudget(0, work, 128L << 20, () -> false, System::nanoTime);
-                try { cache.reuse(model, limited); } catch (PlanningBudget.Exhausted ignored) {}
+                try { CountReceiptChecks.replay(cache, model, limited); } catch (PlanningBudget.Exhausted ignored) {}
                 check(limited.reservedBytes() == 0, "Limited-work replay leaked");
             }
         }

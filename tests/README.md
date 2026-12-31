@@ -582,6 +582,10 @@ proof replay. `CountSessionEvidenceTest` exercises the production branch, reject
 foreign premises and checks that an exact hit remains usable with no search work
 left, even when a newer entry would require translation. Rebuilding a translated
 guard and replaying an extended premise still consume search work.
+`CountFactReplayTest` puts exact guards and material rows next to changed
+premises in both publication orders. It checks cold and warm admission at
+the same small budgets, preserves a verified execution, and exercises
+the two reconstruction switches independently on a real branch split.
 `CountOppositionReceiptTest` checks exact rounding, the replay budget and rejection
 of a request to discover an opposing pair among additional rows.
 

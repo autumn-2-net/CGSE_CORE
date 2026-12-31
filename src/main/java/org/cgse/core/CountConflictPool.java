@@ -59,8 +59,14 @@ final class CountConflictPool implements AutoCloseable, PlanningBudget.Reclaimab
 
     void add(Collection<CountConflict> proofs) { admit(proofs); }
 
+    /** Already verified guards need their storage and postings only. Do not
+     * run an additional subsumption search while importing a saved fact. */
+    void transfer(Collection<CountConflict> proofs) { admit(proofs, true); }
+
     /** Zero if settled, otherwise retry when this much room is available. */
-    long admit(Collection<CountConflict> proofs) {
+    long admit(Collection<CountConflict> proofs) { return admit(proofs, false); }
+
+    private long admit(Collection<CountConflict> proofs, boolean transfer) {
         if (proofs.isEmpty() || cached == ROOT) return 0;
         budget.checkpoint();
         // No allocation or comparison pass may hide a finished proof.
@@ -75,7 +81,7 @@ final class CountConflictPool implements AutoCloseable, PlanningBudget.Reclaimab
         for (var conflict : proofs) {
             budget.checkpoint();
             if (entries.containsKey(conflict) || aliases.containsKey(conflict)) continue;
-            long bytes = retainedBytes(conflict);
+            long bytes = retainedBytes(conflict, transfer);
             if (!budget.tryReserveSpare(bytes)) {
                 if (retry == 0 || bytes < retry) retry = bytes;
                 continue;
@@ -83,6 +89,11 @@ final class CountConflictPool implements AutoCloseable, PlanningBudget.Reclaimab
             boolean retained = false;
             try {
                 Entry next = new Entry(conflict, bytes);
+                if (transfer) {
+                    publish(next);
+                    retained = true;
+                    continue;
+                }
                 // A nonempty covering conjunction must share at least one row.
                 // Conversely a covered conjunction must contain even the rarest
                 // new row. Choose postings or a full scan by actual incidence.
@@ -112,19 +123,23 @@ final class CountConflictPool implements AutoCloseable, PlanningBudget.Reclaimab
                     unlink(old);
                     subsumed++;
                 }
-                for (var key : next.rows.keySet())
-                    index.computeIfAbsent(key, ignored -> new LinkedHashSet<>()).add(next);
-                entries.put(conflict, next);
-                memory += bytes;
+                publish(next);
                 retained = true;
-                cached = null;
-                next.revision = ++revision;
-                learned++;
             } finally {
                 if (!retained) budget.release(bytes);
             }
         }
         return retry;
+    }
+
+    private void publish(Entry next) {
+        for (var key : next.rows.keySet())
+            index.computeIfAbsent(key, ignored -> new LinkedHashSet<>()).add(next);
+        entries.put(next.conflict, next);
+        memory += next.bytes;
+        cached = null;
+        next.revision = ++revision;
+        learned++;
     }
 
     private boolean covered(Entry next, long visits) {
@@ -151,9 +166,10 @@ final class CountConflictPool implements AutoCloseable, PlanningBudget.Reclaimab
         return result;
     }
 
-    private long retainedBytes(CountConflict conflict) {
+    private long retainedBytes(CountConflict conflict, boolean transfer) {
         long bytes = 384;
-        for (var row : conflict.assumptions()) bytes += 448 + rowBytes(row, budget);
+        for (var row : conflict.assumptions())
+            bytes += 448 + (transfer ? rowBytes(row, budget::cacheScan) : rowBytes(row, budget));
         return bytes;
     }
 

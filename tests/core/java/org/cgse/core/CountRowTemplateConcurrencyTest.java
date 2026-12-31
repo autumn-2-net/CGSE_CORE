@@ -37,7 +37,7 @@ public final class CountRowTemplateConcurrencyTest {
             gate.arm();
             Future<?> running = pool.submit(() -> {
                 if (remember) RowTemplateChecks.offer(cache, left, left.constraints, cut(left, 2), first);
-                else check(cache.reuse(left, first).get(0).row().equals(cut(left, 1).row()), "Snapshot changed during eviction");
+                else check(CountReceiptChecks.replay(cache, left, first).get(0).row().equals(cut(left, 1).row()), "Snapshot changed during eviction");
             });
             check(gate.entered.await(5, TimeUnit.SECONDS), "Did not enter exact template work");
             if (!remember)
@@ -45,7 +45,7 @@ public final class CountRowTemplateConcurrencyTest {
             Future<?> independent = pool.submit(() -> {
                 long entries = cache.cacheMetrics().entries();
                 check(entries >= 1 && entries <= 2, "Initial cache corrupted");
-                check(cache.reuse(right, second).stream().anyMatch(row -> row.row().equals(cut(right, 1).row())), "Concurrent RHS crossed requests");
+                check(CountReceiptChecks.replay(cache, right, second).stream().anyMatch(row -> row.row().equals(cut(right, 1).row())), "Concurrent RHS crossed requests");
                 // Evict the paused request's snapshot. It must remain usable and
                 // must not republish an evicted entry or corrupt cache counters.
                 for (int weight = 3; weight <= 37; weight++) RowTemplateChecks.offer(cache, right, right.constraints, cut(right, weight), second);
@@ -66,24 +66,24 @@ public final class CountRowTemplateConcurrencyTest {
             RowTemplateChecks.offer(cache, model, model.constraints, cut(model, 1), budget);
             for (long memory : new long[] {1, 1023, 1024, 262144, 2L << 20, 8L << 20}) {
                 var limited = new PlanningBudget(0, 4_000_000, memory, () -> false, System::nanoTime);
-                var rows = cache.reuse(model, limited);
+                var rows = CountReceiptChecks.replay(cache, model, limited);
                 if (memory >= (8L << 20)) check(rows.size() == 1, "Ordinary memory lost template opportunity");
                 check(limited.reservedBytes() == 0, "Snapshot admission leaked memory");
             }
             AtomicBoolean cancel = new AtomicBoolean();
             var cancelled = budget(cancel::get);
             cancel.set(true);
-            try { cache.reuse(model, cancelled); throw new AssertionError("Cancellation ignored"); }
+            try { CountReceiptChecks.replay(cache, model, cancelled); throw new AssertionError("Cancellation ignored"); }
             catch (CancellationException expected) { check(cancelled.reservedBytes() == 0, "Cancelled snapshot leak"); }
             var visits = new AtomicInteger();
             var complete = budget(() -> { visits.incrementAndGet(); return false; });
-            check(cache.reuse(model, complete).size() == 1 && complete.reservedBytes() == 0, "No proof checkpoint");
+            check(CountReceiptChecks.replay(cache, model, complete).size() == 1 && complete.reservedBytes() == 0, "No proof checkpoint");
             long hits = cache.cacheMetrics().hits();
             for (int stop = 1; stop <= visits.get(); stop++) {
                 int at = stop;
                 var seen = new AtomicInteger();
                 var duringProof = budget(() -> seen.incrementAndGet() >= at);
-                try { cache.reuse(model, duringProof); throw new AssertionError("Ignored stop at " + at); }
+                try { CountReceiptChecks.replay(cache, model, duringProof); throw new AssertionError("Ignored stop at " + at); }
                 catch (CancellationException expected) {
                     check(duringProof.reservedBytes() == 0, "Cancelled proof pinned snapshot");
                 }
@@ -106,7 +106,7 @@ public final class CountRowTemplateConcurrencyTest {
                     try (var model = model(budget, stock)) {
                         for (int repeat = 0; repeat < 32; repeat++) {
                             RowTemplateChecks.offer(cache, model, model.constraints, cut(model, 1), budget);
-                            var rows = cache.reuse(model, budget);
+                            var rows = CountReceiptChecks.replay(cache, model, budget);
                             check(rows.size() == 1 && rows.get(0).row().equals(cut(model, 1).row()), "Duplicate publication or stale RHS");
                         }
                     }
@@ -122,7 +122,7 @@ public final class CountRowTemplateConcurrencyTest {
                 var changed = new ArrayList<>(RECIPES);
                 changed.add(new GraphRecipe<>("new-producer", "new-producer", List.of(new GraphRecipe.Slot<>("fuel", 1)), Map.of("ore", 2L)));
                 try (var model = RecipeCountModel.forShell(changed, Map.of("out", BigInteger.ONE), Map.of("ore", 11L), Set.of(), budget)) {
-                    check(cache.reuse(model, budget).isEmpty(), "Concurrent replay ignored complete supply boundary");
+                    check(CountReceiptChecks.replay(cache, model, budget).isEmpty(), "Concurrent replay ignored complete supply boundary");
                 }
                 check(budget.reservedBytes() == 0, "Rejected proof workspace leaked");
             }));
@@ -150,7 +150,7 @@ public final class CountRowTemplateConcurrencyTest {
                         for (int weight = 1; weight <= 32; weight++) expected.add(cut(model, weight).row());
                         start.await();
                         for (int i = 0; i < 100; i++) {
-                            var replayed = cache.reuse(model, budget);
+                            var replayed = CountReceiptChecks.replay(cache, model, budget);
                             var actual = new HashSet<ExactLinearProgram.Constraint>();
                             for (var consequence : replayed) actual.add(consequence.row());
                             check(expected.equals(actual), "Replayed terms or inventory bounds changed");

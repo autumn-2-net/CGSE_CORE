@@ -40,7 +40,6 @@ final class CountCutPool implements AutoCloseable, PlanningBudget.Reclaimable {
     }
 
     boolean offer(CountRowTemplates.Consequence candidate) {
-        if (candidate.normalized() == null) return offer(candidate.row());
         budget.cacheScan();
         return offer(candidate.normalized(), null, candidate.bytes());
     }

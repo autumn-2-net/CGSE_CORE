@@ -62,7 +62,7 @@ public final class CountTemplateTransferTest {
         b.proofJournal(journal);
         try (var model = create(rows, stock, demand, source)) {
             long start = b.threadTicks(), service = b.serviceTicks();
-            var result = cache.reuse(model, b);
+            var result = CountReceiptChecks.replay(cache, model, b);
             check((expected == Expected.DERIVE) == (b.threadTicks() > start));
             check(b.cacheAccessWork() > 0 && b.serviceTicks() > service && !b.workRejected() && b.cachePreparationWork() == 0);
             check(result.size() == (expected == Expected.MISS ? 0 : 1) && journal.derivations().size() == result.size());
@@ -100,10 +100,10 @@ public final class CountTemplateTransferTest {
                     Map.of(model.rowKeys.indexOf("ore"), ONE, model.rowKeys.indexOf("out"), ONE), ONE);
             RowTemplateChecks.offer(compiler.rowTemplates, model, model.constraints, cut, b);
             check(prepare(compiler, 5, true) == control);
-            check(prepare(compiler, 9, true) > changed);
+            check(prepare(compiler, 9, false) == changed);
             check(prepare(compiler, 5, true) == control);
 
-            var replay = compiler.rowTemplates.reuse(model, b).get(0);
+            var replay = CountReceiptChecks.replay(compiler.rowTemplates, model, b).get(0);
             check(replay.row() == raw && replay.normalized().equals(consequence(model, 1)));
             long bytes;
             var ordinary = owner();
@@ -151,7 +151,7 @@ public final class CountTemplateTransferTest {
             var changed = half(model, "ore").row();
             var control = owner();
             long controlStart = control.threadTicks();
-            check(cache.reuse(model, control).size() == 2 && control.reservedBytes() == 0);
+            check(CountReceiptChecks.replay(cache, model, control).size() == 2 && control.reservedBytes() == 0);
             long paid = control.threadTicks() - controlStart;
             long cost = control.searchWork();
             check(cost > 1 && paid > 0);
@@ -159,7 +159,7 @@ public final class CountTemplateTransferTest {
                 var limited = account(Math.max(1, grant), 0, 8L << 20);
                 if (grant == 0) limited.check();
                 long start = limited.threadTicks();
-                var rows = cache.reuse(model, limited).stream().map(CountRowTemplates.Consequence::row).toList();
+                var rows = CountReceiptChecks.replay(cache, model, limited).stream().map(CountRowTemplates.Consequence::row).toList();
                 check(rows.contains(exact) && rows.contains(changed) == (grant >= cost));
                 check(limited.threadTicks() - start == (grant >= cost ? paid : 0));
                 check(!limited.workRejected() && limited.reservedBytes() == 0);
