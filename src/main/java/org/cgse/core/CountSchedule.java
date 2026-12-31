@@ -1543,7 +1543,7 @@ final class CountSchedule<K> implements AutoCloseable {
     boolean sameCounts(BigInteger[] counts) {
         if (counts.length != fullCounts.length) return false;
         for (int i = 0; i < fullCounts.length; i++) {
-            budget.check();
+            budget.cacheScan();
             if (!fullCounts[i].equals(counts[i])) return false;
         }
         return true;
