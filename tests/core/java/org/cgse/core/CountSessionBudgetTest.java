@@ -7,7 +7,7 @@ import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.*;
 
-/** Saved arithmetic conflicts are optional; checking the current order is not. */
+/** Retention, immutable support matching and actual replay have separate accounts. */
 public final class CountSessionBudgetTest {
     static final List<GraphRecipe<String>> RECIPES = List.of(
             new GraphRecipe<>("a", "a", List.of(new GraphRecipe.Slot<>("ore", 2)), Map.of("goal", 1L)),
@@ -41,10 +41,11 @@ public final class CountSessionBudgetTest {
         check(b.cachePreparationWork() > 0, "Retention proof was not charged to optional account");
         b.operations(PlanningBudget.Operation.SCAN, 0, 3);
         check(b.searchWork() == 1 && b.compilationWork() == 1, "Fractional clocks contaminated");
-        long cacheWork = b.cachePreparationWork(), before = b.searchWork();
+        long cacheWork = b.cachePreparationWork(), before = b.threadTicks(), service = b.serviceTicks();
         var result = cache.reuse(model, b);
         check(result.equals(List.of(conflict(model))), "Retained conflict changed");
-        check(b.searchWork() > before && b.cachePreparationWork() == cacheWork, "Current-order check escaped solver work");
+        check(b.threadTicks() == before && b.serviceTicks() > service && b.cacheAccessWork() > 0 &&
+                b.cachePreparationWork() == cacheWork, "Reading the same support must use only cache service");
         check(b.reservedBytes() == 0, "Reuse leaked workspace");
         verified(model, result);
     }
@@ -58,6 +59,12 @@ public final class CountSessionBudgetTest {
         check(full.searchWork() == 1 && full.compilationWork() == 0 && full.reservedBytes() == 1 && full.peakBytes() == 1,
                 "Retention charged exhausted request accounts");
         full.release(1);
+        var depleted = new PlanningBudget(0, 1, 1, 0, 1L << 20, () -> false, System::nanoTime);
+        depleted.check();
+        verified(model, cache.reuse(model, depleted));
+        check(depleted.searchWork() == 1 && depleted.compilationWork() == 0 && depleted.failureDetail().isEmpty() &&
+                depleted.cachePreparationWork() == 0 && depleted.cacheAccessWork() > 0 && depleted.reservedBytes() == 0,
+                "Existing proof required another solve or write grant");
         for (int available = 0; available <= 96; available++) {
             cache = new CountSessions(); var b = budget();
             check(b.tryCacheCharge(PlanningBudget.CACHE_PREPARATION_WORK - available), "Cannot arrange optional budget");

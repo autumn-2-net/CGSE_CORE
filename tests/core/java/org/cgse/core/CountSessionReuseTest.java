@@ -38,8 +38,11 @@ public final class CountSessionReuseTest {
             var b = budget();
             try (var model = RecipeCountModel.forShell(recipes, Map.of("other0", BigInteger.ONE),
                     Map.of("ore", 2L, "dust", 999L, "raw0", 1L), Set.of(), b)) {
+                long before = b.threadTicks();
                 var result = cache.reuse(model, b);
                 check(result.equals(List.of(CountSessionBudgetTest.conflict(model))), "Coordinate/goal change lost a supported fact");
+                check((!model.recipes.get(0).id().equals("a")) == (b.threadTicks() > before) && b.cacheAccessWork() > 0,
+                        "Coordinate restoration and pure matching used the wrong accounts");
                 CountSessionBudgetTest.verified(model, result);
             }
             check(b.reservedBytes() == 0, "Reordered reuse leaked");
@@ -67,7 +70,11 @@ public final class CountSessionReuseTest {
             var b = budget();
             try (var model = RecipeCountModel.forShell(variants.get(version), Map.of("goal", BigInteger.ONE),
                     Map.of("ore", version == 0 ? 4L : 2L, "raw", 1L), version == 3 ? Set.of("ore") : Set.of(), b)) {
-                check(cache.reuse(model, b).isEmpty(), "Stale bound survived changed complete supply semantics " + version);
+                var depleted = new PlanningBudget(0, 1, 1, 0, 1L << 20, () -> false, System::nanoTime);
+                depleted.check();
+                check(cache.reuse(model, depleted).isEmpty(), "Stale bound survived changed complete supply semantics " + version);
+                check(depleted.cacheAccessWork() > 0 && depleted.failureDetail().isEmpty() && depleted.reservedBytes() == 0,
+                        "An inapplicable support forced an arithmetic replay");
                 var witness = new BigInteger[model.recipes.size()]; Arrays.fill(witness, BigInteger.ONE); witness[0] = BigInteger.TWO;
                 check(satisfies(model, witness), "Changed-supply oracle is not feasible");
             }
@@ -191,11 +198,28 @@ public final class CountSessionReuseTest {
                 var result = cache.reuse(model, product);
                 check((raw == 0) == !result.isEmpty(), "Fresh row implication scope");
                 if (raw == 0) CountSessionBudgetTest.verified(model, result);
-                var restricted = new PlanningBudget(0, 1_000, 1_000, product.cachePreparationWork() - 1,
+                check(product.cachePreparationWork() == 0 && product.cacheAccessWork() > 0 &&
+                        (product.searchWork() > 0) == (raw == 0), "Only an eligible extension may replay on search work");
+                if (raw == 0) {
+                    var exact = new PlanningBudget(0, product.searchWork(), 1, 0, 128L << 10, () -> false, System::nanoTime);
+                    var journal = new CountProof.Journal(1L << 20);
+                    exact.proofJournal(journal);
+                    check(cache.reuse(model, exact).equals(result) && exact.searchWork() == product.searchWork() &&
+                            exact.reservedBytes() == 0 && journal.entries().size() == 1, "Exact replay required write work");
+                    var proof = journal.entries().get(0);
+                    check(proof.axioms().size() == 2 && model.constraints.stream().map(CountProof::row).toList().containsAll(proof.axioms()) &&
+                            CountProof.verify(proof, 100_000) == CountProof.Verdict.VERIFIED, "Wrong sparse extension support");
+                }
+                var restricted = new PlanningBudget(0, Math.max(1, product.searchWork() - 1), 1_000, 0,
                         128L << 10, () -> false, System::nanoTime);
-                check(cache.reuse(model, restricted).isEmpty(), "Partial replay published an assumption");
-                check(restricted.searchWork() == product.searchWork() &&
-                        restricted.reservedBytes() == 0 && product.reservedBytes() == 0, "Cache boundary charged search");
+                try { check(cache.reuse(model, restricted).isEmpty(), "Partial replay published an assumption"); }
+                catch (PlanningBudget.Exhausted stopped) {
+                    check(raw == 0 && stopped.limit() == PlanningBudget.Limit.SEARCH_LIMIT, "Unexpected replay stop");
+                }
+                check(restricted.cachePreparationWork() == 0 && restricted.reservedBytes() == 0 &&
+                        product.reservedBytes() == 0, "Cache boundary leaked replay work");
+                System.out.println("Extension raw=" + raw + " search=" + product.searchWork() +
+                        " access=" + product.cacheAccessWork());
             }
         }
         check(owner.reservedBytes() == 0, "Changed producer leaked");

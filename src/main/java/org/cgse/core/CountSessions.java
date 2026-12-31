@@ -12,70 +12,125 @@ final class CountSessions {
     private static final long RESIDENT_BYTES = 4L << 20, PREPARATION_BYTES = 4L << 20;
 
     private record Column(int source, String recipe) {}
-    private record Entry(List<Column> columns, List<ExactLinearProgram.Constraint> assumptions,
+    private record Entry(int variables, List<Column> columns, List<ExactLinearProgram.Constraint> assumptions,
                          List<CountConflict> conflicts, long terms, long bytes) {}
     private record Snapshot(List<Entry> entries, long terms, long bytes) {}
-    private record Matched(List<ExactLinearProgram.Constraint> assumptions, List<CountConflict> conflicts) {}
+    private record Matched(Entry entry, Map<Integer, Integer> coordinates,
+                           List<ExactLinearProgram.Constraint> assumptions, boolean extended) {
 
-    /** Most hot proofs keep their coordinates and need only one or two material rows. */
-    private static final class Matching {
-        final RecipeCountModel<?> model;
-        final java.util.function.LongConsumer charge;
-        Map<String, Integer> ids;
-        Map<Map<Integer, BigInteger>, BigInteger> bounds;
-        int scanned;
-
-        Matching(RecipeCountModel<?> model, java.util.function.LongConsumer charge) {
-            this.model = model; this.charge = charge;
-        }
-
-        Matched match(Entry entry) {
-            boolean identity = true;
-            for (var column : entry.columns) {
-                charge.accept(1);
-                if (column.source >= model.recipes.size() || !column.recipe.equals(model.recipes.get(column.source).id())) {
-                    identity = false; break;
-                }
-            }
-            if (identity) return new Matched(entry.assumptions, entry.conflicts);
-            if (ids == null) {
-                charge.accept(model.recipes.size());
-                ids = new HashMap<>();
-                for (int i = 0; i < model.recipes.size(); i++)
-                    if (ids.put(model.recipes.get(i).id(), i) != null) { ids.clear(); break; }
-            }
-            Map<Integer, Integer> coordinates = new HashMap<>();
-            for (var column : entry.columns) {
-                charge.accept(1);
-                Integer id = ids.get(column.recipe);
-                if (id == null) return null;
-                coordinates.put(column.source, id);
-            }
-            List<ExactLinearProgram.Constraint> assumptions = new ArrayList<>();
-            for (var row : entry.assumptions) assumptions.add(remap(row, coordinates, charge));
+        /** A failed lookup never constructs a new constraint. Restore the
+         * actual conflict only after all its supporting rows have matched. */
+        List<CountConflict> conflicts(java.util.function.LongConsumer charge) {
+            if (coordinates.isEmpty()) return entry.conflicts;
             List<CountConflict> conflicts = new ArrayList<>();
             for (var conflict : entry.conflicts) {
                 List<ExactLinearProgram.Constraint> rows = new ArrayList<>();
                 for (var row : conflict.assumptions()) rows.add(remap(row, coordinates, charge));
                 conflicts.add(new CountConflict(rows));
             }
-            return new Matched(List.copyOf(assumptions), List.copyOf(conflicts));
+            return List.copyOf(conflicts);
+        }
+    }
+
+    /** Most hot proofs keep their coordinates and need only one or two material rows. */
+    private static final class Matching {
+        final RecipeCountModel<?> model;
+        final java.util.function.IntConsumer scan;
+        Map<String, Integer> ids;
+        final Map<Map<Integer, BigInteger>, ExactLinearProgram.Constraint> bounds = new HashMap<>();
+        int scanned;
+        boolean unitZero;
+
+        Matching(RecipeCountModel<?> model, java.util.function.IntConsumer scan) {
+            this.model = model; this.scan = scan;
         }
 
-        boolean implies(List<ExactLinearProgram.Constraint> assumptions) {
-            if (bounds == null) bounds = new HashMap<>();
-            for (var row : assumptions) {
-                charge.accept(1L + row.terms().size());
-                while (true) {
-                    var current = bounds.get(row.terms());
-                    if (current != null && current.compareTo(row.upper()) <= 0) break;
-                    if (scanned == model.constraints.size()) return false;
-                    var next = model.constraints.get(scanned++);
-                    charge.accept(1L + next.terms().size());
-                    bounds.merge(next.terms(), next.upper(), BigInteger::min);
+        private Map<Integer, Integer> coordinates(Entry entry) {
+            boolean identity = true;
+            for (var column : entry.columns) {
+                scan.accept(1);
+                if (column.source >= model.recipes.size() || !column.recipe.equals(model.recipes.get(column.source).id())) {
+                    identity = false; break;
                 }
             }
-            return true;
+            if (identity) return Map.of();
+            if (ids == null) {
+                ids = new HashMap<>();
+                for (int i = 0; i < model.recipes.size(); i++) {
+                    scan.accept(1);
+                    if (ids.put(model.recipes.get(i).id(), i) != null) { ids.clear(); break; }
+                }
+            }
+            Map<Integer, Integer> coordinates = new HashMap<>();
+            for (var column : entry.columns) {
+                scan.accept(1);
+                Integer id = ids.get(column.recipe);
+                if (id == null) return null;
+                coordinates.put(column.source, id);
+            }
+            return coordinates;
+        }
+
+        Matched match(Entry entry, boolean allowExtension) {
+            scan.accept(1);
+            var coordinates = coordinates(entry);
+            if (coordinates == null) return null;
+            var support = new LinkedHashSet<ExactLinearProgram.Constraint>();
+            boolean extended = false;
+            for (var row : entry.assumptions) {
+                scan.accept(1);
+                scan.accept(row.terms().size());
+                var key = coordinates.isEmpty() ? row.terms() : translatedTerms(row, coordinates);
+                var current = complete(key, row.upper());
+                if (current != null) support.add(current);
+                else {
+                    if (!allowExtension || !unitZero || model.recipes.size() <= entry.variables ||
+                            !extension(key, row.upper(), support)) return null;
+                    extended = true;
+                }
+            }
+            return new Matched(entry, coordinates, List.copyOf(support), extended);
+        }
+
+        private ExactLinearProgram.Constraint complete(Map<Integer, BigInteger> key, BigInteger upper) {
+            var current = bounds.get(key);
+            if (current != null && current.upper().compareTo(upper) <= 0) return current;
+            while (scanned < model.constraints.size()) {
+                var next = model.constraints.get(scanned++);
+                scan.accept(1);
+                scan.accept(next.terms().size());
+                if (next.terms().size() == 1 && next.upper().signum() == 0 &&
+                        next.terms().containsValue(BigInteger.ONE)) unitZero = true;
+                bounds.merge(next.terms(), next, (a, b) -> a.upper().compareTo(b.upper()) <= 0 ? a : b);
+                if (next.upper().compareTo(upper) <= 0 && key.equals(next.terms())) return next;
+            }
+            return null;
+        }
+
+        // A larger domain may append terms to a premise. Only consider a
+        // replay if each extra column has an explicit x <= 0 axiom. No bound
+        // propagation, speculative solve or arithmetic replay on a miss.
+        private boolean extension(Map<Integer, BigInteger> key, BigInteger upper,
+                                  Set<ExactLinearProgram.Constraint> support) {
+            candidates: for (var current : model.constraints) {
+                scan.accept(1);
+                if (current.terms().size() <= key.size() || current.upper().compareTo(upper) > 0) continue;
+                scan.accept(key.size());
+                if (!current.terms().entrySet().containsAll(key.entrySet())) continue;
+                for (int id : current.terms().keySet()) {
+                    scan.accept(1);
+                    if (key.containsKey(id)) continue;
+                    var zero = bounds.get(Map.of(id, BigInteger.ONE));
+                    if (zero == null || zero.upper().signum() != 0) continue candidates;
+                }
+                support.add(current);
+                for (int id : current.terms().keySet()) {
+                    scan.accept(1);
+                    if (!key.containsKey(id)) support.add(bounds.get(Map.of(id, BigInteger.ONE)));
+                }
+                return true;
+            }
+            return false;
         }
     }
 
@@ -103,9 +158,12 @@ final class CountSessions {
         // A reader may finish an immutable snapshot after a writer evicts it.
         // Charge that pinned lifetime to this request, never resurrect the entry.
         long bytes = snapshot.bytes + 512L + 128L * (model.recipes.size() + (long) model.constraints.size());
-        if (!snapshot.entries.isEmpty() && budget.tryReserveSpare(bytes)) {
-            try { result = reuseChecked(snapshot, model, budget); }
-            finally { budget.release(bytes); }
+        boolean pinned = !snapshot.entries.isEmpty() && budget.tryReserveSpare(bytes);
+        try {
+            budget.cacheScan();
+            if (pinned) result = reuseChecked(snapshot, model, budget);
+        } finally {
+            if (pinned) budget.release(bytes);
         }
         synchronized (this) {
             if (result.isEmpty()) misses++; else hits++;
@@ -114,47 +172,43 @@ final class CountSessions {
     }
 
     private <K> List<CountConflict> reuseChecked(Snapshot snapshot, RecipeCountModel<K> model, PlanningBudget budget) {
-        var matching = new Matching(model, budget::charge);
-        var stale = new ArrayList<List<CountConflict>>();
+        var matching = new Matching(model, budget::cacheScans);
+        Matched extension = null;
         for (var entry : snapshot.entries) {
-            var matched = matching.match(entry);
+            var matched = matching.match(entry, extension == null);
             if (matched == null) continue;
-            if (!matching.implies(matched.assumptions)) {
-                stale.add(matched.conflicts);
+            if (matched.extended) {
+                extension = matched;
                 continue;
             }
+            var conflicts = matched.conflicts(budget::charge);
             // Every retained parent matches a COMPLETE current row. A new
             // producer changes that row's left side and cannot be ignored.
             budget.exportProof(sink -> sink.addCertificate("reused_count_support", model.recipes.size(),
-                    matched.assumptions, matched.conflicts, null, false));
-            budget.note("count_session", "reused_cores=" + matched.conflicts.size() + "; assumptions_rechecked; support=" + entry.columns.size());
-            return matched.conflicts;
+                    matched.assumptions, conflicts, null, false));
+            budget.note("count_session", "reused_cores=" + conflicts.size() + "; assumptions_rechecked; support=" + entry.columns.size());
+            return conflicts;
         }
-        // Changed models can sometimes prove the same exclusions. Try that
-        // only after all direct hits, so a stale entry cannot crowd one out.
-        // This is a fresh optional certificate with complete current rows.
-        if (!stale.isEmpty()) {
-            try { return revalidate(model, stale, budget); }
-            catch (Stop declined) { /* optional cache account exhausted */ }
-        }
-        return List.of();
+        return extension == null ? List.of() : revalidate(model, extension, budget);
     }
 
-    private static List<CountConflict> revalidate(RecipeCountModel<?> model, List<List<CountConflict>> stale,
+    private static List<CountConflict> revalidate(RecipeCountModel<?> model, Matched extension,
                                                    PlanningBudget budget) {
-        long bytes = workspace(model, budget);
+        long bytes = 1024L + 128L * model.recipes.size();
+        for (var row : extension.assumptions) bytes += 256L * (1L + row.terms().size());
         if (!budget.tryReserveSpare(bytes)) return List.of();
         try {
-            for (var row : model.constraints) retainCharge(budget, row.terms().size());
-            var rows = model.constraints.stream().map(CountProof::row).toList();
-            for (var conflicts : stale) {
-                var proof = certificate("revalidated_count_assumptions", model.recipes.size(), rows, conflicts, budget);
-                if (!valid(proof, budget)) continue;
-                budget.exportProof(sink -> sink.add(proof));
-                budget.note("count_session", "revalidated_cores=" + conflicts.size() + "; current_model_certificate");
-                return conflicts;
-            }
-            return List.of();
+            var conflicts = extension.conflicts(budget::charge);
+            for (var row : extension.assumptions) budget.charge(1L + row.terms().size());
+            budget.charge(1L + model.recipes.size() + conflicts.size());
+            for (var conflict : conflicts) for (var row : conflict.assumptions())
+                budget.charge(1L + row.terms().size());
+            var proof = CountProof.certificate("revalidated_count_assumptions", model.recipes.size(),
+                    extension.assumptions, conflicts, null, false);
+            if (CountProof.replay(proof, budget, CountProof::verify) != CountProof.Verdict.VERIFIED) return List.of();
+            budget.exportProof(sink -> sink.add(proof));
+            budget.note("count_session", "revalidated_cores=" + conflicts.size() + "; current_model_certificate");
+            return conflicts;
         } finally {
             budget.release(bytes);
         }
@@ -236,11 +290,10 @@ final class CountSessions {
         var matching = new Matching(model, units -> retainCharge(budget, units));
         retainCharge(budget, conflicts.size());
         for (var entry : snapshot.entries) {
-            var matched = matching.match(entry);
+            var matched = matching.match(entry, false);
             if (matched == null) continue;
             retainCharge(budget, conflicts.size());
-            if (!matched.conflicts.containsAll(conflicts)) continue;
-            if (matching.implies(matched.assumptions)) return true;
+            if (matched.conflicts(units -> retainCharge(budget, units)).containsAll(conflicts)) return true;
         }
         return false;
     }
@@ -323,7 +376,7 @@ final class CountSessions {
         for (var row : support) bytes += magnitudes(row);
         for (var conflict : conflicts) for (var row : conflict.assumptions())
             bytes += 512L * (1L + row.terms().size()) + magnitudes(row);
-        return new Entry(List.copyOf(columns), List.copyOf(support), List.copyOf(conflicts), terms, bytes);
+        return new Entry(model.recipes.size(), List.copyOf(columns), List.copyOf(support), List.copyOf(conflicts), terms, bytes);
     }
 
     private static long magnitudes(ExactLinearProgram.Constraint row) {
@@ -335,12 +388,17 @@ final class CountSessions {
     private static ExactLinearProgram.Constraint remap(ExactLinearProgram.Constraint row, Map<Integer, Integer> coordinates,
                                                        java.util.function.LongConsumer charge) {
         charge.accept(1L + row.terms().size());
+        return new ExactLinearProgram.Constraint(translatedTerms(row, coordinates), row.upper());
+    }
+
+    private static Map<Integer, BigInteger> translatedTerms(ExactLinearProgram.Constraint row,
+                                                            Map<Integer, Integer> coordinates) {
         Map<Integer, BigInteger> terms = new TreeMap<>();
         for (var term : row.terms().entrySet()) {
             int id = coordinates.get(term.getKey());
             terms.put(id, term.getValue());
         }
-        return new ExactLinearProgram.Constraint(terms, row.upper());
+        return terms;
     }
 
     private static CountProof.Certificate certificate(String scope, int variables, List<CountProof.Row> rows,
