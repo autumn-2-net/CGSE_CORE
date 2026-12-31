@@ -8,7 +8,6 @@ import org.cgse.core.GraphProposalReview.Producer;
 import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.HashSet;
-import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -61,7 +60,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
     private boolean outputViewTried;
     private boolean stockViewTried, stockViewDelayed;
     private SearchDispatch dispatch;
-    private Bootstrap bootstrap;
+    private GraphBootstrap<K> bootstrap;
     private PlanVerification<K> verifying;
     private GraphProposalReview<K> validation;
     private CatalystWaves<K> waves;
@@ -916,7 +915,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         solving.close();
         solving = null;
         if (waves != null) {
-            if (!candidate.feasible() && !candidate.missingExact().isEmpty()) bootstrap = new Bootstrap(candidate);
+            if (!candidate.feasible() && !candidate.missingExact().isEmpty()) startBootstrap();
             phase = 3;
             return false;
         }
@@ -1099,13 +1098,25 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         return result != null && finishResult();
     }
 
+    private void startBootstrap() {
+        if (graphMode == GraphMode.FULL && budget.algorithmEnabled(GraphBootstrap.ID))
+            bootstrap = new GraphBootstrap<>(compiler, graph, order, candidate, catalystPolicy, waves,
+                    triedTargetSeedConsumption, budget, started);
+    }
+
+    private void closeBootstrap() {
+        if (bootstrap != null) bootstrap.close();
+        bootstrap = null;
+    }
+
     private boolean stepBootstrapCandidate() {
         if (bootstrap != null) {
-            if (!bootstrap.step()) return false;
-            candidate = bootstrap.result;
-            candidateOrigin = PlanningBudget.CandidateOrigin.BOOTSTRAP;
-            bootstrap.close();
-            bootstrap = null;
+            if (bootstrap.advance() != TaskState.FINISHED) return false;
+            bootstrapTooLarge |= bootstrap.outOfRange();
+            paidWitnessMemory += bootstrap.takeCharge();
+            if (candidate != bootstrap.result()) candidateOrigin = PlanningBudget.CandidateOrigin.BOOTSTRAP;
+            candidate = bootstrap.result();
+            closeBootstrap();
         }
         if (waves != null && !increasesParallelism()) return acceptVerified();
         if (candidate.feasible()) {
@@ -1538,7 +1549,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
             // A verified peer can win during an ordinary region or
             // bootstrap. Neither cursor describes this witness's waves.
             if (solving != null) { solving.close(); solving = null; }
-            if (bootstrap != null) { bootstrap.close(); bootstrap = null; }
+            closeBootstrap();
             waves = new CatalystWaves<>(graph, compiler, plan, stock, external, catalystPolicy, budget);
             phase = 2;
             return true;
@@ -1594,9 +1605,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
                 graph.regions().stream().anyMatch(GraphCompiler.Region::cyclic) &&
                 graph.selected().keySet().stream().anyMatch(key -> compiler.producers(key).size() > 1))
             requestStockView();
-        solving = new GraphSolve<>(graph, target, amount, stock, external, requiredSeeds, preserve, forceCraft, budget, started, catalystPolicy, stock, graphMode)
-                .startupCatalog(compiler.mode() == GraphMode.FULL ? compiler.verificationCatalog() : compiler.catalog(), Set.of())
-                .program(compiler.demandProgram(graph, budget));
+        solving = GraphSolve.selected(compiler, graph, order, stock, preserve, catalystPolicy, false, budget, started);
         phase = 2;
     }
 
@@ -2682,10 +2691,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         // perfectly executable net-output plan using exactly the same sources.
         triedTargetSeedConsumption = true;
         budget.note("region_solve", "retry_with_target_seed; same_sources");
-        solving = new GraphSolve<>(graph, target, amount, stock, external, requiredSeeds, preserve, forceCraft, budget, started, catalystPolicy, stock, graphMode)
-                .startupCatalog(compiler.mode() == GraphMode.FULL ? compiler.verificationCatalog() : compiler.catalog(), Set.of())
-                .program(compiler.demandProgram(graph, budget))
-                .allowTargetSeedConsumption(true);
+        solving = GraphSolve.selected(compiler, graph, order, stock, preserve, catalystPolicy, true, budget, started);
         phase = 2;
         return true;
     }
@@ -2756,7 +2762,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
             // Ordinary DAG propagation already accounts for every selected
             // input. Recursively crafting its missing leaves cannot improve
             // that source selection; compile the alternatives instead.
-            if (graphMode == GraphMode.FULL && graph.regions().stream().anyMatch(GraphCompiler.Region::cyclic)) bootstrap = new Bootstrap(candidate);
+            if (graphMode == GraphMode.FULL && graph.regions().stream().anyMatch(GraphCompiler.Region::cyclic)) startBootstrap();
         }
         if (!candidate.feasible() && candidate.missingExact().isEmpty()) requestStockView();
         phase = 3;
@@ -3267,7 +3273,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         missingExpansion = null;
         if (countSearch != null) countSearch.close();
         if (allocating != null) allocating.discard();
-        if (bootstrap != null) bootstrap.close();
+        closeBootstrap();
         if (verifying != null) verifying.close();
         discardQuantityAnalysis();
         if (explaining != null) explaining.close();
@@ -3298,153 +3304,5 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
             if (needed && !canStart) return true;
         }
         return false;
-    }
-
-    private final class Bootstrap implements AutoCloseable {
-
-        private final GraphPlan<K> original;
-        private final Iterator<Map.Entry<K, BigInteger>> deficits;
-        private final List<PlanStep> prefix = new ArrayList<>();
-        private final Map<String, GraphRecipe<K>> recipes;
-        private final Map<K, BigInteger> available = new LinkedHashMap<>(PlanningInventory.exactAmounts(stock));
-        private CountFunding<K> seedWork;
-        private SummaryComputation<K> summary;
-        private Iterator<K> updating;
-        private GraphSolve<K> restarted;
-        private PlanAssembly<K> assembly;
-        private GraphPlan<K> result;
-
-        private Bootstrap(GraphPlan<K> original) {
-            this.original = original;
-            deficits = original.missingExact().entrySet().iterator();
-            recipes = new LinkedHashMap<>(original.recipes());
-        }
-
-        private boolean step() {
-            budget.check();
-            if (assembly != null) {
-                if (assembly.step()) result = assembly.result();
-                return result != null;
-            }
-            if (restarted != null) {
-                if (!restarted.step()) return false;
-                GraphPlan<K> tail = restarted.result();
-                restarted.close();
-                restarted = null;
-                recipes.putAll(tail.recipes());
-                prefix.add(tail.steps());
-                assembly = new PlanAssembly<>(target, amount, preserve, new PlanStep.Sequence(prefix), recipes,
-                        tail.seeds(), stock, external, graph, budget, started, catalystPolicy, graphMode).startupCatalog(compiler.mode() == GraphMode.FULL ? compiler.verificationCatalog() : compiler.catalog(), Set.of());
-                return false;
-            }
-            if (summary != null) {
-                if (updating == null) {
-                    if (!summary.step()) return false;
-                    updating = summary.result().delta().keySet().iterator();
-                }
-                if (updating.hasNext()) {
-                    K key = updating.next();
-                    BigInteger next = available.getOrDefault(key, BigInteger.ZERO).add(summary.result().delta(key));
-                    if (next.signum() < 0) {
-                        // This speculative prefix cannot fit the bootstrap's
-                        // inventory representation. It says nothing about an
-                        // interleaved count witness or another source choice.
-                        budget.note("bootstrap", "prefix_inventory_out_of_range; resource=" + key + "; exact=" + next + "; continuing_other_strategies");
-                        bootstrapTooLarge = true;
-                        result = original;
-                        return true;
-                    }
-                    available.put(key, next);
-                } else {
-                    summary.close();
-                    summary = null;
-                    updating = null;
-                }
-                return false;
-            }
-            if (seedWork != null) {
-                if (!seedWork.step()) return false;
-                GraphPlan<K> seed = seedWork.result();
-                if (seed != null) paidWitnessMemory += seedWork.takeCharge();
-                seedWork.close();
-                seedWork = null;
-                if (seed != null && seed.feasible()) {
-                    prefix.add(seed.steps());
-                    recipes.putAll(seed.recipes());
-                    seed.initialExact().forEach((key, count) -> {
-                        if (external.contains(key)) available.merge(key, count, BigInteger::max);
-                    });
-                    summary = SummaryComputation.borrowed(seed.steps(), seed.recipes(), budget);
-                }
-                return false;
-            }
-            if (!deficits.hasNext()) {
-                if (prefix.isEmpty()) {
-                    result = original;
-                    return true;
-                }
-                if (waves != null) {
-                    // Only the top-up precedes this already chosen periodic tail.
-                    // A new stock search could select a different period or treat
-                    // manufactured seeds as fresh inventory. Replay the exact
-                    // concatenation instead; any deficit retains the paid plan.
-                    prefix.add(original.steps());
-                    assembly = new PlanAssembly<>(target, amount, preserve, new PlanStep.Sequence(prefix), recipes,
-                            original.seeds(), stock, external, graph, budget, started, catalystPolicy, graphMode)
-                            .startupCatalog(compiler.verificationCatalog(), Set.of());
-                    return false;
-                }
-                // Bootstrapping material is newly manufactured, not new stock that
-                // grants another allowance of extra catalysts during the tail solve.
-                restarted = new GraphSolve<>(graph, target, amount, PlanningInventory.exactSnapshot(available), external, requiredSeeds, preserve, forceCraft, budget, started, catalystPolicy, stock, graphMode)
-                        .startupCatalog(compiler.mode() == GraphMode.FULL ? compiler.verificationCatalog() : compiler.catalog(), Set.of())
-                        .program(compiler.demandProgram(graph, budget))
-                        .allowTargetSeedConsumption(triedTargetSeedConsumption);
-                return false;
-            }
-            var deficit = deficits.next();
-            if (deficit.getValue().compareTo(ExactAmounts.LONG_MAX) > 0) {
-                budget.note("bootstrap", "seed_request_out_of_range; continuing_other_strategies");
-                bootstrapTooLarge = true;
-                result = original;
-                return true;
-            }
-            if (waves != null) {
-                var source = waves.direct(deficit.getKey());
-                if (source != null) {
-                    var n = CheckedAmounts.ceilDiv(deficit.getValue(), BigInteger.valueOf(source.outputs().get(deficit.getKey())));
-                    recipes.put(source.id(), source);
-                    var batch = new PlanStep.Batch(source.id(), n.longValueExact());
-                    prefix.add(batch);
-                    summary = SummaryComputation.borrowed(batch, recipes, budget);
-                    return false;
-                }
-            }
-            var owner = graph.regions().stream().filter(region -> region.cyclic() &&
-                    region.recipes().stream().anyMatch(recipe -> recipe.outputs().containsKey(deficit.getKey()))).findFirst().orElse(null);
-            if (owner == null) return false;
-            Set<String> banned = new HashSet<>();
-            owner.recipes().forEach(recipe -> banned.add(recipe.id()));
-            if (compiler.producers(deficit.getKey()).stream().noneMatch(recipe -> !banned.contains(recipe.id()))) return false;
-            // A startup request is a zero-purchase box with its owner
-            // component removed. Neither a failed probe nor a proof in
-            // this smaller model excludes an order-level execution.
-            seedWork = new CountFunding<>(compiler, deficit.getKey(), deficit.getValue().longValueExact(),
-                    PlanningInventory.exactSnapshot(available), Map.of(), external, banned,
-                    false, true, Map.of(), budget, started);
-            return false;
-        }
-
-        @Override
-        public void close() {
-            if (seedWork != null) seedWork.close();
-            seedWork = null;
-            if (summary != null) summary.close();
-            summary = null;
-            if (restarted != null) restarted.close();
-            restarted = null;
-            if (assembly != null) assembly.close();
-            assembly = null;
-        }
     }
 }

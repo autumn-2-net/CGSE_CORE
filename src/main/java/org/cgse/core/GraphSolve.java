@@ -56,6 +56,17 @@ final class GraphSolve<K> implements AutoCloseable {
     private GraphCompiler.Region<K> unresolvedRegion;
     private final CatalystPolicy catalystPolicy;
 
+    /** The selected source graph and catalyst allowance remain request-scoped.
+     * A replayed startup prefix can change only the inventory of the tail. */
+    static <K> GraphSolve<K> selected(GraphCompiler<K> compiler, GraphCompiler.Compiled<K> graph,
+                                       CapturedBounds.Order<K> order, Map<K, Long> available, boolean preserve,
+                                       CatalystPolicy policy, boolean allowTargetSeed, PlanningBudget budget, long started) {
+        return new GraphSolve<>(graph, order.target(), order.amount(), available, order.external(), order.required(),
+                preserve, order.force(), budget, started, policy, order.stock(), compiler.mode())
+                .startupCatalog(compiler.mode() == GraphMode.FULL ? compiler.verificationCatalog() : compiler.catalog(), Set.of())
+                .program(compiler.demandProgram(graph, budget)).allowTargetSeedConsumption(allowTargetSeed);
+    }
+
     GraphSolve(GraphCompiler.Compiled<K> graph, K target, long amount, Map<K, Long> stock, Set<K> external, Map<K, Long> requiredSeeds,
                boolean preserve, boolean forceCraft, PlanningBudget budget, long started, CatalystPolicy catalystPolicy, Map<K, Long> catalystStock) {
         this(graph, target, amount, stock, external, requiredSeeds, preserve, forceCraft, budget, started, catalystPolicy, catalystStock, GraphMode.FULL);
