@@ -8,6 +8,7 @@ import static org.cgse.core.PlanRetention.cause;
 import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ArrayBlockingQueue;
@@ -389,7 +390,7 @@ public final class PlanningScheduler implements AutoCloseable {
             // The public projection may be cancelled before the suppliers
             // exit. Conversely, close() must observe a settled projection
             // before releasing its own search buffers and global account.
-            owner.track(CompletableFuture.allOf(drained, result));
+            owner.track(result, drained);
             for (int i = 0; i < size; i++) {
                 var child = children.get(i);
                 try {
@@ -442,6 +443,7 @@ public final class PlanningScheduler implements AutoCloseable {
          * Join that callback to the same private drain as the suppliers.
          */
         void releaseAfter(CompletableFuture<?> batch, Runnable release) {
+            batch = owner.releaseFence(batch);
             if (batch.isDone()) {
                 if (owner.retiring) release.run();
                 else releaseBuffers(release);
@@ -513,6 +515,7 @@ public final class PlanningScheduler implements AutoCloseable {
         private final CompletableFuture<T> future = new CompletableFuture<>();
         private final AtomicBoolean queued = new AtomicBoolean();
         private CompletableFuture<Void> draining;
+        private IdentityHashMap<CompletableFuture<?>, CompletableFuture<Void>> waves;
         // Until the cancellation listener is installed a concurrent close
         // may complete the ticket, but cannot yet withdraw the registration.
         private volatile boolean bound;
@@ -700,6 +703,25 @@ public final class PlanningScheduler implements AutoCloseable {
         private synchronized void track(CompletableFuture<Void> batch) {
             if (retiring) throw new java.util.concurrent.CancellationException();
             draining = draining == null || draining.isDone() ? batch : CompletableFuture.allOf(draining, batch);
+        }
+
+        // A caller can cancel or complete the returned projection. Keep its
+        // own drain addressable until settled, independently of other waves
+        // that might need these buffers returned before they can finish.
+        private synchronized void track(CompletableFuture<?> result, CompletableFuture<Void> drained) {
+            var settled = CompletableFuture.allOf(drained, result);
+            track(settled);
+            if (settled.isDone()) return;
+            if (waves == null) waves = new IdentityHashMap<>(1);
+            waves.put(result, settled);
+            settled.whenComplete((ignored, failure) -> {
+                synchronized (this) { waves.remove(result); }
+            });
+        }
+
+        private synchronized CompletableFuture<?> releaseFence(CompletableFuture<?> result) {
+            var settled = waves == null ? null : waves.get(result);
+            return settled == null ? result : settled;
         }
 
         // Retirement can start before the owner observes its join. Only

@@ -173,6 +173,12 @@ closing its shared memory account. Expose a dependent notification with
 PlanRetention.observe so cancelling a listener cannot settle the owner's
 join. ProgramObservationTest exercises this boundary.
 
+Each fork keeps a private join through its result projection. Both job
+retirement and releaseAfter use that same join. Cancelling or completing
+the returned future early cannot release an in-flight partition's
+workspace. SchedulerReleaseFenceTest checks both registration orders and
+independent cancellation of a notification.
+
 Explicit budget cancellation withdraws the request even while its future
 is awaiting cleanup. Check withdrawal before another RUNNABLE visit and
 before asking for or registering a wake notification. An in-progress
