@@ -1,0 +1,145 @@
+# Integer search services
+
+`IntegerCountSearch` owns a partition of the order's count domain.
+`IntegerCountBranch` owns one node, the current propagation and LP state,
+its split witnesses, and one typed continuation for a proposed vector.
+`CountBranchPortfolio` and `CountQuickSolve` submit independent cursors to
+`AnytimeQueue`. The quick entry also serves restricted subproblems. An
+active root companion owns its own cursor and borrows the immutable model.
+
+Service names below have the prefix `count_`. Use full names with
+`PlanningBudget.disableAlgorithms` **before** starting the order.
+`CountAlgorithm` gives a shared family a branch name and a `quick_` name.
+Disabling the branch name also disables its quick variant. View instances
+have a separate `view_` namespace so an ablation can isolate a formulation.
+Disable all relevant entry points when removing a method from an experiment.
+A metric for common work such as `compile`, `bounds`, `assemble` or `verify`
+tracks required work. A metric cannot disable a correctness check.
+`quick`, `quick_bounds`, `quick_reduce`, `view_discovery` and
+`packing_compile` track shared work. `quick_congruence` names the optional
+modular check in a quick subproblem.
+
+## Ownership and evidence
+
+- `CountCursor.Binding` binds a cursor to its inverse coordinates. Deferred
+  factories receive the box on their first paid visit. An idle binding can
+  be retired without opening it. A completed binding retains the lifted
+  point or local contradiction while a transfer yields. Repeated reads
+  neither rerun the search nor charge for the point a second time.
+- In a runnable search a slice ending produces `YIELDED`. A view waiting
+  for physical feedback returns `WAITING`. A finished cursor may have
+  no conclusion. The owner closes its workspace once, including a partial
+  construction or a cancellation. Each instance has a single active owner.
+  Branch retirement also drops the old inverse maps and LP basis coordinates.
+- A **box** result below is either an integer point or a contradiction for
+  the supplied rows and bounds. It requires an explicit `infeasible()`
+  result from a proving cursor. A **proposal** can produce a point only.
+  A restricted face, an unfinished partition or an exhausted workspace
+  cannot close the parent. A proof from a transformed view must transfer
+  through its declared semantics and scope. An order-wide negative result
+  needs original-domain evidence or complete coverage of all child guards.
+- A point resumes the joint count and physical search. `CountSchedule`
+  orders the fixed multiset. `CountWitnessReplay` owns assembly and
+  independent verification, including transfer of the plan's memory.
+  Rejection resumes the typed continuation, for example a pending split or
+  a fractional relaxation. A failed order for one sequence carries no
+  general no-good. Proven startup or material conflicts can feed a guarded
+  cut back to the count owner. A verified plan can be published while
+  other guarded branches are still live.
+
+## Entry points
+
+The tables group algorithms that consume the same kind of input. Each ID
+denotes a separate service unless marked as shared work. Each cursor stops
+on its own point, valid local evidence, or exhaustion of its supported
+search. A budget stop or unsupported representation leaves the box open.
+
+| Entry and IDs | Required input, private state and transferable output |
+| --- | --- |
+| `IntegerCountSearch` and `CountBranchRole` — `tree`, `branch`, `root_learning_rate`, `root_lcg`, `root_integer_lcg`, `root_certificate` | The primary tree owns split and coverage state. Companions start at the root with a finite learning-rate encoding, lazy bounds, supported integer LP relaxation, or proving views. Exact domain conflicts and restored points can transfer. A companion ending does not complete a split. |
+| `IntegerCountSearch` — `suffix`, `reachability` | Optional continuations on the current production model. Only independently applicable evidence can close a domain. |
+| `IntegerCountBranch` — `bounds`, `compile`, `row_balance`, `congruence`, `capacity_congruence`, `zero_half`, `probing`, `obbt`, `branch_probe` | Shared bound propagation and reversible reduction precede row combinations, modular checks, binary cuts, domain probing and LP bound tightening. Each auxiliary retains its own scan or trial. Only valid deductions on the current guards transfer. Split scores only order decisions. |
+| `CountBranchPortfolio` and `CountQuickSolve` — `boolean`, `cdcl`, `diagram`, `mitm` | Unit, order-encoded or finite boxes. Private Boolean trail, lazy bounds, diagram layers or sparse half sums. Box results. Learned conflicts travel through `CountMapping.Archive`. A saturated quick trial exports points only. |
+| `CountStructureSearch` — `cardinality`, `bin_packing`, `cover_search`, `residual_fit` | A shared width scan admits one-word cardinality masks, binary bins, unit-width covers or wider residual fitting. Cardinality, bins and covers can close their box. Floating residuals seed a checked proposal only. The latter two are mutually exclusive branch services. |
+| `CountBranchPortfolio` — `scale`, `groups`, `network`, `components`, `conditioning`, `separator`, `partition` | Scaling and partition guesses are proposals. Group maps, exact flow relaxations, independent components and finite separator enumeration may prove a box. Unsolved components can pass a partial assignment to conditioning. Guessed fixings suppress its proof. Quick subproblems also offer network, components, separator and partition. |
+| `CountDiophantine`, `CountJump`, `CountQuickSolve.SourceFaces`, `CountPacking` — `diophantine`, `jump`, `source_face`, `packing` | Bounded equations, jump moves, trial source faces or packing proposals. Each owns its point and traversal. Direct symbolic projection can defer repeated face expansion while independent searches remain ready. Enumeration releases that dependency. |
+| `CountLpSearch`, `IntegerCountBranch` and `CountQuickSolve` — `lp`, `lp_probe`, `exact_lp` | Reduced LP and supported probe, exact tableau or revised basis. Share checked cuts, points, prices and basis hints in their own coordinates. A numerical estimate alone cannot close an integer box. The exact result supplies either a contradiction, a point or a fractional split. |
+| `CountSeparation` — `cover_cuts`, `clique_cuts`, `rounding_cuts`, `gomory` | Independent cursors on one exact fractional optimum. Original structural rows supply rank-one rounding. The shared owner consumes applicable inequalities and reoptimizes. A separation round may find no cut and still leave the box open. |
+| `CountRepairPortfolio` and `CountNeighborhood` — `rounding_repair`, `diving`, `lattice_repair`, `lattice_face`, `neighborhood`, `failure_repair`, `neighborhood_binary`, `neighborhood_relaxed`, `neighborhood_incumbent`, `neighborhood_pump` | Private face, rounding, lattice or pump state from a fractional point, failed allocation or incumbent. Proposal only. With an incumbent every method receives the same strict objective row. A non-improvement cannot terminate the improving search. |
+| `CountRecovery`, `CountExecution`, `CountSchedule`, `CountWitnessReplay` — `recovery`, `place_omit`, `place_conservation`, `place_siphon`, `place_trap`, `schedule`, `assemble`, `verify` | Original recipe columns, physical quantities and startup conditions. Place-set separators own their subsets. Only rechecked resource constraints transfer. The order and verification cursors keep separate progress and must return a physically valid plan. |
+
+## View and nested services
+
+`CountViewSearch` schedules one family share for equivalent forms of a
+service. `CountViewDiscovery` admits cursor instances on immutable views.
+`CountViewCursor` retains bound, cut and conflict revision cursors per
+instance. A consumed prefix never acknowledges future publications. The
+producer ID, view and receipt ID travel with the restored point. Feedback
+identifies a physical witness, rejection, verified plan or unknown result.
+An adopted finite cursor must match the rows and bounds exactly.
+
+| IDs | Entry, admissible inputs, state and evidence |
+| --- | --- |
+| `view_lcg`, `view_locks`, `view_integer_lp`, `view_pb` | Lazy bounds with optional lock or integer LP guidance, or a supported pseudo-Boolean encoding. Box trail and learned rows. A transferable contradiction requires checked coverage. |
+| `view_finite`, `view_mitm`, `view_resource_flow` | Finite separator continuation, half sums or resource network. A covered search or a valid infeasible relaxation can refute a view. |
+| `view_transport`, `view_jump`, `view_integer_lp_hint`, `view_relaxation_neighborhood` | Transportation, jump point, numerical scout or a retained LP neighborhood. Reusable points and priorities only. |
+| `view_grouped_partition`, `view_ratio_parameters`, `view_priced_table`, `view_tight_face`, `view_equality_support`, `view_equality_domains`, `view_equality_message` | Compiled groups, ratio coordinates, priced table, trial tight capacities, support sets or equality messages. Each retains its own row indices and partial choices. Restricted search yields proposals. |
+| `packing_core`, `packing_population` | Capacity view with prices and ranked columns. See [packing services](packing-services.md) for the parent pool, genetic, local, pair exchange and face services. |
+| `lcg_tree`, `lcg_difference`, `lcg_cycle`, `lp_lcg`, `lp_core`, `lp_proximity` | `CountLcg` retains the proving trail while optional difference and cycle separators produce checked deductions. `CountLpSearch` shares LP information with its bound engine, core and proximity subproblems. Restricted misses remain local. |
+| `subset_exact`, `subset_closest`, `subset_lattice`, `affine_enumerate`, `affine_kernel`, `jump_walk`, `jump_exchange` | `CountMeetInMiddle` retains its exact subset search. Closest and lattice offers are proposals. `CountAffineLattice` owns integer coordinates and the residual kernel. `CountJump` owns a move trajectory and an optional exchange scout. |
+| `component_quick`, `component_scale`, `conditional_lcg`, `conditional_affine`, `interface_tuple`, `interface_assign` | `CountComponents`, `CountConditionalSearch` and `CountInterfaceSearch` retain a component map, conditional root trail or interface cursor. A guessed tuple or affine repair cannot close other tuples. |
+| `vector_match`, `vector_affine`, `vector_centered`, `vector_relaxed`, `vector_repair` | `CountVectorPartition` and `CountVectorNeighborhood` retain bin choices and a residual box. Only an exact residual contradiction may transfer under those choices. |
+| `proposal_demand`, `proposal_cycle`, `proposal_tree`, `cyclic_forward`, `cyclic_reverse` | `CountProposals` shares immutable terminal rows. Demand, conditional cyclic direction and count tree keep separate overlays. Cyclic startup belongs to FULL only. A word requires independent physical replay. |
+| `supply_corner`, `supply_pricing`, `terminal_lots`, `terminal_model`, `terminal_jump`, `terminal_restricted`, `terminal_unrestricted`, `transfer_backward`, `transfer_exchange`, `transfer_bound` | `CountSupplySearch`, `CountTerminalBalance` and `CountTransfers` work on offers, ending debts and transfers. A proposed payment or transfer must be repriced with its schedule. A restricted miss never becomes a global lower bound. |
+| `payment_prefix`, `payment_seeds`, `payment_mix`, `payment_loan`, `payment_sources`, `payment_balance`, `payment_prune`, `payment_period`, `payment_transfer`, `payment_fund`, `payment_openings`, `payment_entry`, `payment_masks`, `payment_fresh`, `payment_order` | `CountPayments` owns one current bill and individual optional move cursors. Prefix pricing is required. Repricing coalesces descendants of a stale leader while preserving validated alternatives. |
+| `lot_proposal`, `lot_integer`, `burn_counts`, `burn_rounding`, `reorder_fixed`, `reorder_demand` | `CountLotMix`, `CountRecoveryFuel` and `CountReordering` retain model-specific proposal state. A restored point or order still needs replay. |
+
+Names such as `lcg_tree`, `jump_walk` and `conditional_lcg` identify the
+primary continuation when a companion competes. Disable the owning service
+to remove the continuation. Optional companions can be disabled separately.
+An attribution name for a mandatory phase does not create another solver.
+
+## Controlled checks
+
+`CountServiceLifecycleTest` covers idempotent terminal receipts, deferred
+construction and release, explicit view disablement, attribution, restricted
+quick trials and strict incumbent improvement. `CountStructureAdmissionPressureTest`
+covers wide, shifted and unsupported boxes. `CountStructurePaidCloseTest`
+checks the last charged proof step. `CountCyclicStockSearchTest` compares
+a restricted cycle service against explicitly disabled competitors.
+
+The following local checks compare `7dd2c358` with `56798ec3`. The candidate
+includes concurrent runtime and graph work. Rows count executions across
+orders and budgets, so repeated variants are correlated. Work is the sum
+of reported search units. Peak is the maximum request-accounted bytes.
+
+| Suite | Witness / negative / open, before → after | Work | Peak bytes |
+| --- | --- | --- | --- |
+| Quick, 768 runs | 166 / 396 / 206 → same | 354,443 → 356,655 | 219,820 → 289,436 |
+| Views, 192 runs | 55 / 61 / 76 → 56 / 63 / 73 | 135,212 → 133,888 | 302,943 → 302,943 |
+| Signed boxes, 48 runs | 30 / 18 / 0 → same | 305,702 → 318,445 | 1,171,309 → 1,346,969 |
+| Physical graphs, 52 runs | 48 / 3 / 1 → same | 5,276,718 → 5,370,673 | 17,430,865 → 17,430,865 |
+
+Quick and view runs used brute-force checks, reversed rows, 512 and 131,072
+work, 2 or 16 MiB and slices of 1, 31, 256 or 100,000. Quick open includes
+36 unsolved trials and 170 budget stops. Signed boxes used 131,072 work,
+64 MiB and independent enumeration. Physical graphs used one worker,
+1,500,000 work, 256 MiB and `GraphFixtureRegression.review`. Published
+statuses, bills and negative flags matched. The largest individual work
+increase was 77,435. These small checks cannot establish corpus speedup.
+
+Two forced ablations isolate tradeoffs. With most other strategies disabled,
+the LP comparison went from 22 witnesses and 16 proofs to 23 and 16 on
+48 runs. Two formerly stopped runs solved and one witness reached its
+limit. Work fell from 2,509,468 to 2,295,204. Separating unrestricted
+rounding on derived cuts had instead reduced the result to 19 and 15.
+The retained rank-one variant starts from structural rows.
+
+On a separate 72-run branch comparison at 65,536 work, a purely serial
+CDCL path gave 42 witnesses and 30 proofs. Registering diagram and exact LP
+as peers lost one proof before accounting for live domain learning.
+Giving an advancing full-domain trail the same focus as a covering view
+restored all 72 outcomes. Work rose from 398,045 to 534,470 and peak bytes
+from 578,352 to 994,016. This isolates a cost of extra competing methods
+without the ordinary fast paths. Both experiments used intermediate
+pre-change controls because the original baseline lacked service switches.
