@@ -160,6 +160,32 @@ public final class TaskGroupTest {
         }
     }
 
+    private static void join() {
+        var b = budget(new AtomicBoolean());
+        for (boolean omit : new boolean[]{true, false}) {
+            var pair = new ArrayList<String>();
+            try (var g = new TaskGroup(b, b)) {
+                var left = g.<String>topic();
+                var right = g.<String>topic();
+                g.add("write", c -> { c.offer(left, 64, () -> "a"); return FINISHED; }).writes(left);
+                g.add("join", c -> {
+                    var a = c.poll(left);
+                    var bInput = c.poll(right);
+                    check(a != null && bInput != null, "incomplete inputs");
+                    pair.add(a.value() + bInput.value());
+                    return WAITING;
+                }).joins(left, right);
+                g.add("other", c -> {
+                    if (!omit) c.offer(right, 64, () -> "b");
+                    return FINISHED;
+                }).writes(right);
+                while (g.step() != FINISHED) {}
+                check(pair.equals(omit ? List.of() : List.of("ab")), "wrong dependency join");
+                check(b.reservedBytes() == 0, "join retained a finished input");
+            }
+        }
+    }
+
     private static void permissions() {
         var b = budget(new AtomicBoolean()).disableAlgorithms(Set.of("absent"));
         try (var left = new TaskGroup(b, b); var right = new TaskGroup(b, b)) {
@@ -187,6 +213,7 @@ public final class TaskGroupTest {
         cancellation(true);
         permissions();
         handoff();
+        join();
         System.out.println("TaskGroupTest PASS");
     }
 }

@@ -76,46 +76,50 @@ public final class CountPackingMetricTest {
                     a.gain += s.profit[j];
                     for (int r = 0; r < M; r++) a.free[r] -= load[j][r];
                 }
-            var parents = new CountPackingPopulation.Member[mode == 1 ? 2 : 300];
-            Arrays.fill(parents, a);
-            try (var walk = CountPackingWalk.create(parents, parents.length, load, s.profit, s.target, identity, identity,
-                        new CountPackingVolume.Prior(lp, identity), b)) {
-                    while (!walk.prepareMetric()) check(!walk.advance(), "Inactive source walk");
-                    try (var pairs = walk.takePairs()) {
-                        check(pairs != null && !walk.prepareMetric(), "Repeated metric handoff");
+                var parents = new CountPackingPopulation.Member[mode == 1 ? 2 : 300];
+                Arrays.fill(parents, a);
+                try (var layout = CountPackingLayout.create(parents, load, s.profit, s.target, identity,
+                        identity, new CountPackingVolume.Prior(lp, identity), b)) {
+                    while (!layout.advance()) {}
+                    try (var pairs = CountPackingPairs.create(b, load, s.profit, s.target,
+                            layout.rank, layout.scale, layout.radius, a.bits.length)) {
+                        check(pairs != null, "shared basis unavailable to independent exchange");
                     }
-                    if (mode == 2) {
-                        long blocked = b.availableBytes();
-                        b.reserve(blocked);
-                        try {
-                            check(walk.advance(), "unpaid matrix");
-                        } finally {
-                            b.release(blocked);
-                        }
-                        return 0;
-                    }
-                    // Follow the live worker handoff independently of the
-                    // metric's internal phase and its distance block size.
-                    for (int visit = 0; visit < 300; ++visit) {
-                        boolean done = mode == 3 && (visit & 1) != 0
-                                ? worker.submit(() -> CountFrontierChecks.visit(b, N, walk::advance)).get()
-                                : CountFrontierChecks.visit(b, N, walk::advance);
-                        if (done) {
-                            var out = p.new Member();
-                            check(mode == 1 && walk.supply(out), "bad endpoint");
-                            var x = new BigInteger[N];
-                            for (int j = 0; j < N; j++) x[j] = valueOf(out.bits[j >>> 6] >>> (j & 63) & 1);
-                            check(s.accepts(x), "invalid exchange");
+                    try (var walk = CountPackingWalk.create(layout)) {
+                        check(walk.prepareMetric() && !walk.prepareMetric(), "repeated metric handoff");
+                        if (mode == 2) {
+                            long blocked = b.availableBytes();
+                            b.reserve(blocked);
+                            try {
+                                check(walk.advance(), "unpaid matrix");
+                            } finally {
+                                b.release(blocked);
+                            }
                             return 0;
                         }
-                    }
-                    check(mode != 1, "missed improving move");
-                    stop.set(true);
-                    try {
-                        walk.advance();
-                        throw new AssertionError("ignored cancellation");
-                    } catch (java.util.concurrent.CancellationException expected) {
-                        return b.searchWork();
+                        // Follow the live worker handoff independently of the
+                        // metric's internal phase and its distance block size.
+                        for (int visit = 0; visit < 300; ++visit) {
+                            boolean done = mode == 3 && (visit & 1) != 0
+                                    ? worker.submit(() -> CountFrontierChecks.visit(b, N, walk::advance)).get()
+                                    : CountFrontierChecks.visit(b, N, walk::advance);
+                            if (done) {
+                                var out = p.new Member();
+                                check(mode == 1 && walk.supply(out), "bad endpoint");
+                                var x = new BigInteger[N];
+                                for (int j = 0; j < N; j++) x[j] = valueOf(out.bits[j >>> 6] >>> (j & 63) & 1);
+                                check(s.accepts(x), "invalid exchange");
+                                return 0;
+                            }
+                        }
+                        check(mode != 1, "missed improving move");
+                        stop.set(true);
+                        try {
+                            walk.advance();
+                            throw new AssertionError("ignored cancellation");
+                        } catch (java.util.concurrent.CancellationException expected) {
+                            return b.searchWork();
+                        }
                     }
                 }
             }

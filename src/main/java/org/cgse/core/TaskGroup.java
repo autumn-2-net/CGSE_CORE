@@ -71,7 +71,7 @@ final class TaskGroup implements AutoCloseable {
         }
 
         private void finishWriter() {
-            if (--writers == 0) for (var reader : readers) reader.cursor.checkEnd();
+            if (--writers == 0) for (var reader : readers) reader.cursor.refresh();
         }
     }
 
@@ -113,7 +113,7 @@ final class TaskGroup implements AutoCloseable {
             if (cursor.task == null) return;
             if (topic.latest && !pending.isEmpty()) pending.remove().drop();
             pending.add(value);
-            if (cursor.waiting) cursor.waiting(false);
+            cursor.refresh();
         }
 
         Input<T> poll() {
@@ -162,7 +162,7 @@ final class TaskGroup implements AutoCloseable {
         private Task task;
         private AnytimeQueue.Ticket ticket;
         private AnytimeQueue.Turn turn;
-        private boolean waiting;
+        private boolean waiting, join;
 
         private Cursor(String id, Task task) {
             this.id = id;
@@ -175,6 +175,19 @@ final class TaskGroup implements AutoCloseable {
         void progress() { turn.progress(); }
 
         Cursor reads(Topic<?>... topics) {
+            watches(topics);
+            if (task != null && !waiting) waiting(true);
+            return this;
+        }
+
+        /** Require a current or pending value on every channel before waking. */
+        Cursor joins(Topic<?>... topics) {
+            join = true;
+            return reads(topics);
+        }
+
+        /** An optional input can inform work already available in the model. */
+        Cursor watches(Topic<?>... topics) {
             registering();
             if (task != null) for (var topic : topics) subscribe(topic);
             return this;
@@ -188,7 +201,6 @@ final class TaskGroup implements AutoCloseable {
             inputs.add(reader);
             topic.readers.add(reader);
             topic.listeners++;
-            if (!waiting) waiting(true);
         }
 
         Cursor writes(Topic<?>... topics) {
@@ -265,15 +277,27 @@ final class TaskGroup implements AutoCloseable {
         }
 
         private void park() {
-            for (var input : inputs) if (!input.pending.isEmpty()) return;
-            waiting(true);
-            checkEnd();
+            waiting = true;
+            refresh();
+            if (waiting && task != null) ticket.ready(false);
         }
 
-        private void checkEnd() {
+        private void refresh() {
             if (!waiting || task == null) return;
-            for (var input : inputs) if (input.topic.writers > 0) return;
-            finish();
+            boolean pending = false, open = false, missing = false;
+            for (var input : inputs) {
+                if (!input.pending.isEmpty()) pending = true;
+                else if (join && input.current == null) {
+                    if (input.topic.writers == 0) {
+                        finish();
+                        return;
+                    }
+                    missing = true;
+                }
+                open |= input.topic.writers > 0;
+            }
+            if (pending && !missing) waiting(false);
+            else if (!open) finish();
         }
 
         private void finish() {
@@ -297,7 +321,7 @@ final class TaskGroup implements AutoCloseable {
             budget.checkpoint();
             if (!started) {
                 started = true;
-                for (var cursor : tasks) cursor.checkEnd();
+                for (var cursor : tasks) cursor.refresh();
             }
             var ticket = queue.select();
             if (ticket == null) return live == 0 ? TaskState.FINISHED : TaskState.WAITING;

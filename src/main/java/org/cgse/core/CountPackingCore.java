@@ -90,7 +90,8 @@ final class CountPackingCore implements CountContinuation {
     // An LP point, prices and ordering are sufficient to start crossover.
     // Waiting for every Boolean projection to fail would starve this peer.
     CountPackingPopulation continuedPopulation() {
-        if (probing || populationOffered || ranked == null || counts != null || closedBox) return null;
+        if (probing || populationOffered || ranked == null || counts != null || closedBox
+                || !budget.algorithmEnabled("count_packing_population")) return null;
         // Declining a workspace is not a transfer. The same live core can
         // retry after a sibling returns memory, without rebuilding the LP.
         var population = CountPackingPopulation.create(structure, lp, ranked, budget);

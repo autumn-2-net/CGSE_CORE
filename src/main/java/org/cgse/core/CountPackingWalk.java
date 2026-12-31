@@ -20,12 +20,11 @@ final class CountPackingWalk implements AutoCloseable {
     private final long[][] load;
     private final long[] value, bits, slack;
     private final long target;
-    private final int[] columns, offsets, order, opposite, lead;
+    private final int[] offsets, order, opposite, lead;
     private final long[] recent, blocked;
     private final Integer[] rank;
-    private final int[] incidence;
-    private final CountPackingVolume.Prior prior;
-    private final double[] freedom, penalty, scale, rate, pressure, forecast, score;
+    private final CountPackingLayout layout;
+    private final double[] penalty, scale, rate, pressure, forecast, score;
     private final double[][] vectors;
     private final SplittableRandom random;
     private SplittableRandom rankedStream;
@@ -38,151 +37,99 @@ final class CountPackingWalk implements AutoCloseable {
     private long memory;
     private boolean found;
 
-    private enum Stage { ROW, COLUMN, ORDER, START, PRICE, NEIGHBOR, APPLY, METRIC, DISTANCE, GRADIENT, SELECT }
-    private Stage stage = Stage.ROW;
-    private CountPackingPairs pairs;
+    @FunctionalInterface
+    interface Record {
+        void accept(long[] bits, long[] slack, double loss);
+    }
 
-    static CountPackingWalk create(CountPackingPopulation.Member[] parents, int size, long[][] load, long[] value,
-            long target, int[] columns, int[] byLoss, CountPackingVolume.Prior prior,
-            PlanningBudget budget) {
-        if (prior == null || size < 2 || parents[0].amount != null) return null;
-        int n = value.length, d = prior.price.length + 1;
-        long bytes = 8192L + 24 + 136L * n + 8L * n * d + 128L * d + 8L * HISTORY;
-        if (!budget.tryReserveSpare(bytes)) return null;
+    private enum Stage { START, PRICE, NEIGHBOR, APPLY, METRIC, DISTANCE, GRADIENT, SELECT }
+    private Stage stage = Stage.START;
+
+    static CountPackingWalk create(CountPackingLayout layout) {
+        if (!layout.ready()) throw new IllegalArgumentException("Unpriced basis");
+        return allocate(layout, null);
+    }
+
+    private static CountPackingWalk allocate(CountPackingLayout layout, CountPackingWalk source) {
+        int n = layout.n, d = layout.d;
+        long bytes = 512L + 8L * (HISTORY + layout.parents[0].bits.length) + 16L * n + 40L * d;
+        if (!layout.budget.tryReserveSpare(bytes)) return null;
         try {
-            var walk = new CountPackingWalk(parents, size, load, value, target, columns, byLoss, prior, budget, bytes);
+            var result = new CountPackingWalk(layout, source, bytes);
             bytes = 0;
-            return walk;
+            return result;
         } finally {
-            budget.release(bytes);
+            layout.budget.release(bytes);
         }
     }
 
-    private CountPackingWalk(CountPackingPopulation.Member[] parents, int size, long[][] load, long[] value,
-            long target, int[] columns, int[] byLoss, CountPackingVolume.Prior prior, PlanningBudget budget,
-            long bytes) {
-        this.budget = budget;
-        this.parents = parents;
-        this.size = size;
-        this.load = load;
-        this.value = value;
-        this.target = target;
-        this.columns = columns;
-        this.prior = prior;
-        memory = bytes;
-        d = prior.price.length + 1;
-        n = value.length;
+    private CountPackingWalk(CountPackingLayout layout, CountPackingWalk source, long bytes) {
+        this.layout = layout;
+        budget = layout.budget;
+        parents = layout.parents;
+        size = layout.size;
+        load = layout.load;
+        value = layout.value;
+        target = layout.target;
+        n = layout.n;
+        d = layout.d;
         width = Math.min(n, (int) Math.ceil(Math.sqrt(d)));
-        long seed = 0x9e3779b97f4a7c15L ^ ((long) n << 32) ^ d;
-        random = new SplittableRandom(seed);
-        rankedStream = new SplittableRandom(seed);
-        ranked = false;
-        rank = new Integer[n];
-        incidence = new int[n];
-        recent = new long[HISTORY];
-        offsets = new int[n];
+        tenure = Math.max(2, width / 2);
+        radius = layout.radius;
+        extent = Math.min(n, 2 * radius);
+        memory = bytes;
+        rank = layout.rank;
+        penalty = layout.penalty;
+        vectors = layout.vectors;
+        scale = layout.scale;
+        rate = layout.rate;
+        gap = layout.gap;
+        total = layout.total;
         blocked = new long[n];
         bits = new long[parents[0].bits.length];
         slack = new long[d];
         lead = new int[width];
         opposite = new int[n];
         order = new int[d];
-        freedom = new double[n];
-        penalty = new double[n];
-        scale = new double[d];
-        rate = new double[d];
         forecast = new double[d];
         pressure = new double[d];
         score = new double[width];
-        vectors = new double[n][d];
-        gap = -target;
-        for (int j = 0; j < n; j++) gap += prior.point[columns[j]] * value[j];
-        double sum = 0.;
-        int count = 0;
-        for (int j : byLoss) {
-            sum += prior.cost[columns[j]];
-            if (sum > gap) break;
-            ++count;
-        }
-        // The cumulative price is used for proposal density only. Every
-        // disagreement and even unanimous exterior columns can still move.
-        radius = Math.min(n, Math.max(2, (count + d + 1) / 2));
-        extent = Math.min(n, 2 * radius);
-        tenure = Math.max(2, width / 2);
-        budget.wordOperations(4 * n, 2 * n);
-    }
-
-    // The gain-ranked and diversified orders have exactly the same
-    // incumbent prefix. Split at its first restart. Until then mirror
-    // only the perturbation draws: no repeated search or matrix setup.
-    // The owner keeps the immutable price tables alive for both cursors.
-    CountPackingWalk branch() {
-        if (rankedStream == null || stage != Stage.START || round != 1) return null;
-        var stream = rankedStream;
-        rankedStream = null;
-        long bytes = 512L + 8L * (recent.length + bits.length) + 12L * (n + width) + 28L * d;
-        if (!budget.tryReserveSpare(bytes)) return null;
-        try {
+        ranked = source != null;
+        if (ranked) {
+            random = source.rankedStream;
+            recent = source.recent.clone();
+            steps = source.steps;
+            round = source.round;
+            offsets = source.offsets.clone();
             budget.wordOperations(0, recent.length + bits.length + 2 * n + 2 * width + 4 * d);
-            var other = new CountPackingWalk(this, stream, bytes);
-            bytes = 0;
-            return other;
-        } finally {
-            budget.release(bytes);
+        } else {
+            random = new SplittableRandom(layout.seed);
+            rankedStream = new SplittableRandom(layout.seed);
+            recent = new long[HISTORY];
+            offsets = new int[n];
+            for (int j = 0; j < n; j++) {
+                offsets[j] = random.nextInt();
+                rankedStream.nextInt();
+            }
+            budget.wordOperations(n, n);
         }
     }
 
-    private CountPackingWalk(CountPackingWalk source, SplittableRandom stream, long bytes) {
-        budget = source.budget;
-        parents = source.parents;
-        load = source.load;
-        value = source.value;
-        columns = source.columns;
-        prior = source.prior;
-        target = source.target;
-        n = source.n;
-        d = source.d;
-        size = source.size;
-        width = source.width;
-        tenure = source.tenure;
-        radius = source.radius;
-        extent = source.extent;
-        offsets = source.offsets;
-        rank = source.rank;
-        incidence = source.incidence;
-        freedom = source.freedom;
-        penalty = source.penalty;
-        vectors = source.vectors;
-        scale = source.scale;
-        rate = source.rate;
-        total = source.total;
-        gap = source.gap;
-
-        ranked = true;
-        memory = bytes;
-        random = stream;
-        recent = source.recent.clone();
-        steps = source.steps;
-        round = source.round;
-        blocked = new long[n];
-        bits = new long[source.bits.length];
-        slack = new long[d];
-        lead = new int[width];
-        opposite = new int[n];
-        order = new int[d];
-        forecast = new double[d];
-        pressure = new double[d];
-        score = new double[width];
-        stage = Stage.START;
+    // Ranked and diversified restarts share their common prefix. No second
+    // sweep is needed for a single parent, which has no alternative restart.
+    boolean atSplit() { return size > 1 && rankedStream != null && stage == Stage.START && round == 1; }
+    CountPackingWalk branch() {
+        if (!atSplit()) throw new IllegalStateException("No ranked prefix");
+        var child = allocate(layout, this);
+        rankedStream = null;
+        return child;
     }
 
-    long rankedChoices() { return (long) size + radius; }
-
-    // Retry the parent sweep with a covariance metric after harvesting pair candidates.
+    // The covariance exchange has its own resumable metric and search state.
     private Metric metric;
     boolean prepareMetric() {
-        if (memory == 0 || stage == Stage.METRIC || metric != null || radius < 2 ||
-                stage == Stage.ROW || stage == Stage.COLUMN || stage == Stage.ORDER) return false;
+        if (memory == 0 || stage != Stage.START || metric != null || radius < 2) return false;
+        rankedStream = null;
         stage = Stage.METRIC;
         return true;
     }
@@ -330,21 +277,13 @@ final class CountPackingWalk implements AutoCloseable {
 
     boolean advance() { return advance(null); }
 
-    // Before handoff this walk owns the buffer. Afterwards its owner
-    // can interleave the pair query with the next exchange.
-    boolean advance(CountPackingPairs feed) {
-        if (found || memory == 0 || !(gap > 0.) || !Double.isFinite(gap)) return true;
+    boolean advance(Record feed) {
+        if (found || memory == 0) return true;
         if (stage == Stage.START && round == size) return true;
         budget.checkpoint();
         arithmetic = scans = 0;
         try {
             switch (stage) {
-                case ROW -> row();
-                case COLUMN -> column();
-                case ORDER -> {
-                    prepare();
-                    pairs = CountPackingPairs.create(budget, load, value, target, rank, scale, radius, bits.length);
-                }
                 case METRIC -> {
                     long bytes = 512L + radius * (40L + 8L * radius) + 16L * d;
                     if (!budget.tryReserveSpare(bytes)) return true;
@@ -365,7 +304,7 @@ final class CountPackingWalk implements AutoCloseable {
                     return false;
                 }
                 case SELECT -> select();
-                case PRICE -> price(feed != null ? feed : pairs);
+                case PRICE -> price(feed);
                 case NEIGHBOR -> evaluate();
                 case APPLY -> apply();
             }
@@ -376,61 +315,6 @@ final class CountPackingWalk implements AutoCloseable {
             throw failure;
         }
         return found;
-    }
-
-    private void row() {
-        int r = cursor++;
-        double sum = 0, ss = 0;
-        for (int j = 0; j < n; j++) {
-            double x = r == d - 1 ? -value[j] : load[j][r];
-            sum += x;
-            ss += x * x;
-        }
-        double dev = Math.max(1., Math.sqrt(Math.max(0., ss / n - (sum / n) * (sum / n))));
-        scale[r] = 1. / dev;
-        total += rate[r] = dev * (r == d - 1 ? 1. : prior.price[r]);
-        for (int j = 0; j < n; j++) vectors[j][r] = (r == d - 1 ? -value[j] : load[j][r]) * scale[r];
-        arithmetic += 4 * n + 11;
-        scans += 2 * n;
-        if (cursor == d) {
-            cursor = 0;
-            stage = Stage.COLUMN;
-        }
-    }
-
-    private void column() {
-        int j = cursor++;
-        rank[j] = j;
-        offsets[j] = random.nextInt();
-        rankedStream.nextInt();
-        arithmetic++;
-        int used = 0;
-        for (int i = 0; i < size; i++)
-            if ((parents[i].bits[j >>> 6] & (1L << j)) != 0) ++used;
-        incidence[columns[j]] = used;
-        double agreement = 2. * used / size - 1.;
-        double x = prior.point[columns[j]], cost = prior.cost[columns[j]];
-        penalty[j] = (x > .5 ? cost : -cost) * d / gap;
-        double confidence = agreement * agreement * (2 * x - 1.);
-        freedom[j] = confidence * confidence * Math.min(1., cost * n / (gap * d));
-        arithmetic += size * 2 + 22;
-        scans += size + 1;
-        if (cursor == n) {
-            cursor = 0;
-            stage = Stage.ORDER;
-        }
-    }
-
-    private void prepare() {
-        Arrays.sort(rank, (a, b) -> {
-            scans++;
-            return Double.compare(freedom[a], freedom[b]);
-        });
-        for (int r = 0; r < d; r++) {
-            rate[r] = (1. + 2. * d * rate[r] / total) / 3.;
-        }
-        arithmetic += 6 * d;
-        stage = Stage.START;
     }
 
     private void start() {
@@ -457,7 +341,7 @@ final class CountPackingWalk implements AutoCloseable {
 
     private boolean uses(int j) { return (bits[j >>> 6] & (1L << j)) != 0; }
 
-    private void price(CountPackingPairs pairs) {
+    private void price(Record feed) {
         double loss = 0.;
         for (int r = 0; r < d; r++) {
             double e = pressure[r] = -slack[r] * scale[r];
@@ -467,7 +351,7 @@ final class CountPackingWalk implements AutoCloseable {
             order[r] = r;
         }
         if (loss < record) {
-            if (pairs != null) pairs.observe(bits, slack, loss, key);
+            if (feed != null) feed.accept(bits, slack, loss);
             record = loss;
             improve = steps;
         }
@@ -632,18 +516,6 @@ final class CountPackingWalk implements AutoCloseable {
         arithmetic += 2 * d + 8;
     }
 
-    // At the first start all column counts are final. Consumers need
-    // neither the result nor the completion of the exchange sweep.
-    boolean incidenceReady() { return stage == Stage.START; }
-    int[] incidence() { return incidence; }
-    int population() { return size; }
-
-    CountPackingPairs takePairs() {
-        var pending = pairs;
-        pairs = null;
-        return pending;
-    }
-
     boolean supply(CountPackingPopulation.Member out) {
         if (!found) return false;
         System.arraycopy(bits, 0, out.bits, 0, bits.length);
@@ -655,7 +527,6 @@ final class CountPackingWalk implements AutoCloseable {
 
     @Override
     public void close() {
-        if (pairs != null) pairs.close();
         budget.release(memory);
         memory = 0;
     }

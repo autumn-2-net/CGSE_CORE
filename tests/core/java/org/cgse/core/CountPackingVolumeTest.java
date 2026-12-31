@@ -129,17 +129,24 @@ public final class CountPackingVolumeTest {
                 var held = b.availableBytes();
                 b.reserve(held);
                 try {
-                    check(CountPackingWalk.create(parents, 2, load, s.profit, s.target, ids, ids,
-                            prior, b) == null, "memory limit");
+                    check(CountPackingLayout.create(parents, load, s.profit, s.target, ids, ids,
+                            prior, b) == null, "layout memory limit");
                 } finally { b.release(held); }
-                try (var walk = CountPackingWalk.create(parents, 2, load, s.profit, s.target, ids, ids, prior, b)) {
-                    check(walk != null && !walk.supply(left), "unverified prefix");
-                    while (!walk.advance()) {}
-                    check(walk.supply(left), "missed exchange");
-                    var x = box.lower.clone();
-                    for (int i : ids) if ((left.bits[0] & (1L << i)) != 0) x[s.columns[i]] = ONE;
-                    check(box.valid(x), "unaffordable swap");
-                    check(parents[0].bits[0] == 3 && parents[1].bits[0] == 9, "corrupted pool");
+                try (var layout = CountPackingLayout.create(parents, load, s.profit, s.target, ids, ids, prior, b)) {
+                    while (!layout.advance()) {}
+                    held = b.availableBytes();
+                    b.reserve(held);
+                    try { check(CountPackingWalk.create(layout) == null, "walk memory limit"); }
+                    finally { b.release(held); }
+                    try (var walk = CountPackingWalk.create(layout)) {
+                        check(walk != null && !walk.supply(left), "unverified prefix");
+                        while (!walk.advance()) {}
+                        check(walk.supply(left), "missed exchange");
+                        var x = box.lower.clone();
+                        for (int i : ids) if ((left.bits[0] & (1L << i)) != 0) x[s.columns[i]] = ONE;
+                        check(box.valid(x), "unaffordable swap");
+                        check(parents[0].bits[0] == 3 && parents[1].bits[0] == 9, "corrupted pool");
+                    }
                 }
                 check(before == b.reservedBytes(), "held move state");
             }
@@ -226,7 +233,32 @@ public final class CountPackingVolumeTest {
         check(b.reservedBytes() == 0, "Sampler leaked across a generation");
     }
 
+    /** A detached price point is enough for either sampler. Lack of a
+     * population producer must finish dependent consumers without a proof. */
+    private static void ablate() {
+        for (String sampler : List.of("ordered", "sample", "neither")) {
+            var disabled = new HashSet<>(List.of("count_packing_genetic", "count_packing_ordered", "count_packing_sample"));
+            String selected = "count_packing_" + sampler;
+            disabled.remove(selected);
+            var b = new PlanningBudget(0, 1_000_000, 4L << 20, () -> false, System::nanoTime).disableAlgorithms(disabled);
+            b.enableAlgorithmMetrics();
+            var box = fixture(32, 10);
+            try (var s = box.open(b); var pool = CountPackingPopulation.create(s, price(s, b), order(32), b)) {
+                while (!pool.step()) {}
+                check(!pool.canOfferParent() && pool.parentCount() == 0, "disabled producer ran");
+                if (sampler.equals("neither")) {
+                    check(pool.counts() == null && pool.candidateOrigin() == null, "invented proposal");
+                } else {
+                    check(pool.counts() != null && box.valid(pool.counts()), "missed independent sampler");
+                    check(selected.equals(pool.candidateOrigin()), "wrong sampler provenance");
+                }
+            }
+            check(b.reservedBytes() == 0, "disabled service leaked");
+        }
+    }
+
     public static void main(String[] args) throws Exception {
+        ablate();
         lifetime();
         for (int n : new int[]{5, 8, 9, 16, 63, 65, 129})
             for (int epoch = 0; epoch < 2; epoch++)

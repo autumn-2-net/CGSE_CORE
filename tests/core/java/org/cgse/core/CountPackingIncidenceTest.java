@@ -72,12 +72,17 @@ public final class CountPackingIncidenceTest {
                     }
                     check(x.feasible() && x.gain < s.target, "parent");
                 }
-                try (var walk = CountPackingWalk.create(voters, 10, load, gains, s.target, columns,
-                        ranked, new CountPackingVolume.Prior(lp, ranked), b)) {
-                    check(!walk.prepareMetric(), "early access");
-                    for (int j = 0; j < N + M + 2; j++) check(!walk.advance(), "setup");
-                    check(walk.prepareMetric(), "ranking");
-                    check(walk.population() == 10 && Arrays.equals(walk.incidence(), expected), "coordinate map");
+                try (var layout = CountPackingLayout.create(Arrays.copyOf(voters, 10), load, gains, s.target,
+                        columns, ranked, new CountPackingVolume.Prior(lp, ranked), b)) {
+                    check(!layout.ready(), "premature publication");
+                    try (var ignored = CountPackingWalk.create(layout)) {
+                        throw new AssertionError("early reader");
+                    } catch (IllegalArgumentException expectedFailure) {}
+                    while (!layout.advance()) {}
+                    check(layout.size == 10 && Arrays.equals(layout.incidence, expected), "coordinate map");
+                    try (var walk = CountPackingWalk.create(layout)) {
+                        check(walk.prepareMetric(), "ranking");
+                    }
                 }
             }
         }
