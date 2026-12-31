@@ -12,6 +12,7 @@ import java.util.concurrent.TimeUnit;
 public final class AlgorithmTraceTest {
     public static void main(String[] arguments) throws Exception {
         instances();
+        retirement();
         divisions();
         provenance();
         publication();
@@ -52,6 +53,43 @@ public final class AlgorithmTraceTest {
                 .findFirst().orElseThrow().id();
         if (owner == 0 || stats.changes().size() != 2 || stats.changes().stream().anyMatch(a -> a.instance() != owner))
             throw new AssertionError("Attribution changed during handoff " + stats.changes());
+    }
+
+    private static void retirement() throws Exception {
+        var b = new PlanningBudget(0, 1000, () -> false);
+        b.enableAlgorithmMetrics();
+        var q = new AnytimeQueue(b);
+        var first = q.add("run", "run", 2L * AlgorithmMetrics.TICKS_PER_WORK, 0);
+        var other = q.add("blocked", "blocked");
+        other.ready(false);
+        var next = new AnytimeQueue(b);
+        next.add("one", "one", 1000, 0);
+        next.add("two", "two", 1000, 0);
+        AnytimeQueue.Route route;
+        try (var a = q.select().begin(); var active = next.select().begin()) {
+            b.check();
+            route = active.route();
+            next.finish();
+            q.finish();
+        }
+        q.finish();
+        first.ready(true);
+        other.ready(true);
+        if (q.select() != null || next.select() != null) throw new AssertionError("retired cursor reopened");
+        var donation = new FutureTask<>(() -> {
+            try (var receipt = route.enter(1000)) {
+                if (receipt.yielded()) throw new AssertionError("missing donated visit");
+                b.check();
+                if (!receipt.yielded()) throw new AssertionError("lost ancestor on another worker");
+            }
+            return true;
+        });
+        new Thread(donation).start();
+        donation.get(5, TimeUnit.SECONDS);
+        var after = b.algorithmMetrics().instances();
+        b.check();
+        if (!after.equals(b.algorithmMetrics().instances()) || b.searchWork() != 3)
+            throw new AssertionError("retired or delayed receipt still accrues wait time");
     }
 
     private static void provenance() {

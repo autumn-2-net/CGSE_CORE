@@ -439,8 +439,12 @@ public final class AnytimeQueueTest {
             try (var b = fresh.begin()) {
                 budget.charge(1);
                 if (budget.yieldRequested()) throw new AssertionError("early preemption");
+                if (budget.forkRoom() != PlanningBudget.WORK_SCALE || b.route().grant() != PlanningBudget.WORK_SCALE)
+                    throw new AssertionError("Donated beyond the effective visit " + budget.forkRoom());
                 budget.charge(1);
                 if (!b.yielded() || !budget.yieldRequested()) throw new AssertionError("ignored ancestor");
+                if (budget.forkRoom() != 0 || b.route().grant() != 0)
+                    throw new AssertionError("Spent visit gained a fresh transfer");
             }
             if (!budget.yieldRequested() || !a.yielded()) throw new AssertionError("lost ancestor");
         }

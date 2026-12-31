@@ -12,6 +12,8 @@ public final class AnytimeFocusTest {
             share(views, false, false, false);
             share(views, true, true, false);
             share(views, false, true, true);
+            uncharged(views, false);
+            uncharged(views, true);
         }
         fractional();
         delegated();
@@ -67,6 +69,44 @@ public final class AnytimeFocusTest {
         }
         if (visits != 1200 || budget.searchWork() != 1800)
             throw new AssertionError("views=" + count + " wrap=" + wrap + " remote=" + migrate + " visits=" + visits);
+    }
+
+    // A leaf may just observe a dependency change. It owes one transition
+    // of service through any number of wrappers, even with a focused owner.
+    private static void uncharged(int count, boolean migrate) throws Exception {
+        var budget = new PlanningBudget(0, 1, () -> false);
+        var root = new AnytimeQueue(budget);
+        var group = root.add("group");
+        root.add("peer");
+        var views = AnytimeQueue.variants(budget);
+        for (int i = 0; i < count; i++) views.add(i);
+        var worker = Executors.newSingleThreadExecutor();
+        int visits = 0;
+        try {
+            for (int i = 0; i < 300; i++) {
+                var selected = root.select();
+                AnytimeQueue.Route route;
+                try (var parent = selected.begin()) {
+                    if (selected != group) continue;
+                    parent.focus();
+                    visits++;
+                    if (!migrate) {
+                        try (var view = views.select().begin()) { view.focus(); }
+                        continue;
+                    }
+                    route = parent.route();
+                }
+                worker.submit(() -> {
+                    try (var parent = route.enter(1); var view = views.select().begin()) {
+                        view.focus();
+                    }
+                }).get();
+            }
+        } finally {
+            worker.shutdownNow();
+        }
+        if (visits != 200 || budget.searchWork() != 0 || budget.compilationWork() != 0)
+            throw new AssertionError("Uncharged transition skew " + count + "/" + migrate + "/" + visits);
     }
 
     private static void fractional() {
