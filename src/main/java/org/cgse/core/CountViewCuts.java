@@ -5,6 +5,7 @@ package org.cgse.core;
 
 import java.math.BigInteger;
 import java.util.*;
+import java.util.function.Consumer;
 import java.util.function.Predicate;
 
 /** Exact linear consequences, certified before crossing a model's coordinate boundary. */
@@ -27,11 +28,27 @@ final class CountViewCuts extends CountViewFacts {
         return facts.size();
     }
 
+    /** Only this verifier may attest to a proposal in its source coordinates. */
+    static final class Certified {
+        final CountModelViews.View view;
+        final CountLpLearning.Cut cut;
+
+        private Certified(CountModelViews.View view, CountLpLearning.Cut cut) {
+            this.view = view;
+            this.cut = cut;
+        }
+    }
+
     void publish(CountModelViews.View view, List<CountLpLearning.Cut> cuts, int from, Object origin) {
         publish(view, cuts, new CountFactCursor(from), origin);
     }
 
     void publish(CountModelViews.View view, List<CountLpLearning.Cut> cuts, CountFactCursor cursor, Object origin) {
+        publish(view, cuts, cursor, origin, null);
+    }
+
+    void publish(CountModelViews.View view, List<CountLpLearning.Cut> cuts, CountFactCursor cursor, Object origin,
+                 Consumer<Certified> retained) {
         cursor.bind(this, view, origin, true);
         if (!cursor.ready(cuts.size(), budget)) return;
         if (view.semantics() != CountModelViews.Semantics.EQUIVALENT || !exportable(view)) {
@@ -63,6 +80,7 @@ final class CountViewCuts extends CountViewFacts {
                         view.lower().length, view.rows().stream().map(CountProof::row).toList(),
                         List.of(new CountProof.Combination(cut.parents(), cut.divisor(), CountProof.row(cut.row()))));
                 facts.add(new Fact(origin, row, proof, proof == null ? List.of() : CountAffineProof.mapping(view)));
+                if (retained != null) retained.accept(new Certified(view, cut));
             }
         }
     }

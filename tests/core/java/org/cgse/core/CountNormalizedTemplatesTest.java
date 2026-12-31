@@ -33,11 +33,11 @@ public final class CountNormalizedTemplatesTest {
                 views.publishCuts(view, List.of(combine(view.rows(), oreId, dustId), combine(view.rows(), oreId, outId)), 0, new Object());
                 check(cache.cacheMetrics().entries() == 2, "Normalized portfolio cuts were discarded");
                 var forged = new ExactLinearProgram.Constraint(ore.terms(), ore.upper().subtract(BigInteger.ONE));
-                cache.remember(model, List.of(forged), new CountLpLearning.Cut(forged, Map.of(0, BigInteger.ONE), BigInteger.ONE), budget);
+                RowTemplateChecks.offer(cache, model, List.of(forged), new CountLpLearning.Cut(forged, Map.of(0, BigInteger.ONE), BigInteger.ONE), budget);
                 var branch = new ExactLinearProgram.Constraint(Map.of(0, BigInteger.ONE), BigInteger.ZERO);
-                cache.remember(model, List.of(branch), new CountLpLearning.Cut(branch, Map.of(0, BigInteger.ONE), BigInteger.ONE), budget);
+                RowTemplateChecks.offer(cache, model, List.of(branch), new CountLpLearning.Cut(branch, Map.of(0, BigInteger.ONE), BigInteger.ONE), budget);
                 var capped = new ExactLinearProgram.Constraint(Map.of(0, BigInteger.ONE, 1, BigInteger.ONE), BigInteger.ONE);
-                cache.remember(model, List.of(capped), new CountLpLearning.Cut(capped, Map.of(0, BigInteger.ONE), BigInteger.ONE), budget);
+                RowTemplateChecks.offer(cache, model, List.of(capped), new CountLpLearning.Cut(capped, Map.of(0, BigInteger.ONE), BigInteger.ONE), budget);
                 check(cache.cacheMetrics().entries() == 2, "Conditional or forged premise became a catalog rule");
             }
         }
@@ -122,6 +122,7 @@ public final class CountNormalizedTemplatesTest {
         var cache = new CountRowTemplates();
         var owner = budget();
         try (var model = RecipeCountModel.forShell(RECIPES, Map.of("out", BigInteger.ONE), Map.of("ore", 13L, "dust", 17L), Set.of(), owner)) {
+            model.rowTemplates = cache;
             var source = normalized(model, "ore", 2);
             var offered = new ArrayList<ExactLinearProgram.Constraint>();
             for (int weight = 1; weight <= 48; weight++) {
@@ -130,7 +131,7 @@ public final class CountNormalizedTemplatesTest {
                 source.terms().forEach((id, a) -> terms.put(id, a.multiply(factor)));
                 var row = new ExactLinearProgram.Constraint(terms, source.upper().multiply(factor));
                 offered.add(row);
-                cache.remember(model, List.of(source), new CountLpLearning.Cut(row, Map.of(0, factor), BigInteger.ONE), owner);
+                RowTemplateChecks.quotients(cache, model, List.of(source), new CountLpLearning.Cut(row, Map.of(0, factor), BigInteger.ONE), owner);
             }
             check(cache.cacheMetrics().entries() == 32 && cache.cacheMetrics().evictions() == 16, "Template residency is not bounded");
             var resident = new HashSet<>(offered.subList(Math.toIntExact(cache.cacheMetrics().evictions()), offered.size()));

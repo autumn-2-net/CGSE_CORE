@@ -724,17 +724,27 @@ final class CountReduction implements AutoCloseable {
     }
 
     static ExactLinearProgram.Constraint normalize(ExactLinearProgram.Constraint row) {
+        return normalize(row, null);
+    }
+
+    static ExactLinearProgram.Constraint normalize(ExactLinearProgram.Constraint row,
+            java.util.function.BiConsumer<ExactLinearProgram.Constraint, BigInteger> witness) {
         if (row.hasZeroCoefficient()) {
             Map<Integer, BigInteger> sparse = new LinkedHashMap<>(row.terms());
             sparse.values().removeIf(value -> value.signum() == 0);
             row = new ExactLinearProgram.Constraint(sparse, row.upper());
         }
         BigInteger gcd = row.coefficientGcd();
-        if (gcd.compareTo(BigInteger.ONE) <= 0) return row;
+        if (gcd.compareTo(BigInteger.ONE) <= 0) {
+            if (witness != null) witness.accept(row, BigInteger.ONE);
+            return row;
+        }
         Map<Integer, BigInteger> terms = new LinkedHashMap<>();
         BigInteger divisor = gcd;
         row.terms().forEach((key, value) -> terms.put(key, value.divide(divisor)));
-        return new ExactLinearProgram.Constraint(terms, IntegerBounds.floor(row.upper(), divisor));
+        var normalized = new ExactLinearProgram.Constraint(terms, IntegerBounds.floor(row.upper(), divisor));
+        if (witness != null) witness.accept(normalized, divisor);
+        return normalized;
     }
 
     private void finish() {

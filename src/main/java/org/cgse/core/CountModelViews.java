@@ -94,8 +94,20 @@ final class CountModelViews implements AutoCloseable {
     private CountViewConflicts conflicts;
     private CountViewCuts cuts;
     private RecipeCountModel<?> templateModel;
+    record Material(int slot, BigInteger divisor) {}
+    private IdentityHashMap<ExactLinearProgram.Constraint, Material> materialOrigins;
 
     void retainTemplates(RecipeCountModel<?> model) { templateModel = model; }
+
+    /** A branch row, affine view or coefficient cap is never a material axiom.
+     * An unchanged row or its exact GCD quotient has a known source slot. */
+    Material materialRow(RecipeCountModel<?> model, CountViewCuts.Certified proof, int parent) {
+        if (model != templateModel || original.lower.length != model.recipes.size()) return null;
+        var origin = proof.view == original ? new Material(parent, BigInteger.ONE) : materialOrigins == null ? null :
+                materialOrigins.get(proof.view.rows.get(parent));
+        return origin != null && origin.slot < model.rowKeys.size() &&
+                original.rows.get(origin.slot) == model.constraints.get(origin.slot) ? origin : null;
+    }
 
     /**
      * The exact model owns the column dictionary. Reduced or projected views
@@ -263,7 +275,7 @@ final class CountModelViews implements AutoCloseable {
 
         boolean step(boolean resumable) {
             while (next < original.rows.size()) {
-                var row = simplify(original.rows.get(next++));
+                var row = simplify(next++);
                 if (row != null) {
                     var key = row.key();
                     var previous = unique.get(key);
@@ -278,6 +290,7 @@ final class CountModelViews implements AutoCloseable {
                     normalized = new CountShapeScan(rows, original.lower, original.upper, false);
                 else {
                     rows = original.rows;
+                    materialOrigins = null;
                     budget.release(bytes);
                     memory -= bytes;
                 }
@@ -309,7 +322,11 @@ final class CountModelViews implements AutoCloseable {
         }
     }
 
-    private ExactLinearProgram.Constraint simplify(ExactLinearProgram.Constraint row) {
+    private ExactLinearProgram.Constraint simplify(int index) {
+        var row = original.rows.get(index);
+        boolean material = templateModel != null && templateModel.rowTemplates != null &&
+                index < templateModel.rowKeys.size() && row == templateModel.constraints.get(index) &&
+                budget.remainingCachePreparationTicks() > 0;
         Map<Integer, BigInteger> terms = new LinkedHashMap<>();
         BigInteger bound = row.upper(), maximum = BigInteger.ZERO;
         boolean finite = true;
@@ -317,8 +334,9 @@ final class CountModelViews implements AutoCloseable {
             budget.check();
             int id = term.getKey();
             BigInteger a = term.getValue();
-            if (a.signum() == 0) continue;
+            if (a.signum() == 0) { material = false; continue; }
             if (original.lower[id].equals(original.upper[id])) {
+                material = false;
                 bound = bound.subtract(a.multiply(original.lower[id]));
                 continue;
             }
@@ -338,6 +356,7 @@ final class CountModelViews implements AutoCloseable {
                 budget.check();
                 BigInteger a = term.getValue();
                 if (a.abs().compareTo(gap) <= 0) continue;
+                material = false;
                 int id = term.getKey();
                 BigInteger next = a.signum() > 0 ? gap : gap.negate();
                 BigInteger endpoint = a.signum() > 0 ? original.upper[id] : original.lower[id];
@@ -345,8 +364,17 @@ final class CountModelViews implements AutoCloseable {
                 term.setValue(next);
             }
         }
-        var normalized = CountReduction.normalize(new ExactLinearProgram.Constraint(terms, bound));
-        return CountIntegerCoefficients.simplify(normalized, original.lower, original.upper, budget);
+        // Record the division already performed by light compilation. The
+        // identity index shares the row workspace owned by this compilation.
+        var normalized = CountReduction.normalize(new ExactLinearProgram.Constraint(terms, bound),
+                !material ? null : (quotient, divisor) -> {
+                    if (!budget.tryCacheScan(1)) return;
+                    if (materialOrigins == null) materialOrigins = new IdentityHashMap<>();
+                    materialOrigins.put(quotient, new Material(index, divisor));
+                });
+        var simplified = CountIntegerCoefficients.simplify(normalized, original.lower, original.upper, budget);
+        if (simplified != normalized && materialOrigins != null) materialOrigins.remove(normalized);
+        return simplified;
     }
 
     /** The owner retains the reduction until all searches using its inverse close. */
@@ -451,20 +479,16 @@ final class CountModelViews implements AutoCloseable {
 
     void publishCuts(View view, List<CountLpLearning.Cut> learned, CountFactCursor cursor, Object origin) {
         if (!cursor.ready(learned.size(), budget) || !sharesCuts(view)) return;
-        int from = cursor.next;
         if (cuts == null) cuts = CountViewCuts.create(budget, original);
         if (cuts == null) return;
         int before = cuts.version();
-        cuts.publish(view, learned, cursor, origin);
+        var model = templateModel;
+        var cache = model == null || view.inverse != null || view.substitution != null ||
+                view.semantics != Semantics.EQUIVALENT ? null : model.rowTemplates;
+        cuts.publish(view, learned, cursor, origin, cache == null ? null :
+                proof -> cache.remember(model, this, proof, budget));
         if (cuts.version() > before) budget.note("count_view_cuts", "origin=" + view.name() + "; certified=" + (cuts.version() - before) +
                 "; version=" + cuts.version() + "; scope=owned_count_model");
-        // Identity-coordinate views may cite normalized material rows. The cache
-        // independently reconstructs each premise from the complete material row;
-        // bound-dependent simplifications and unmapped affine rows are rejected.
-        if (view.inverse == null && view.substitution == null && view.semantics == Semantics.EQUIVALENT &&
-                templateModel != null && templateModel.rowTemplates != null)
-            for (int i = from; i < cursor.next; i++)
-                templateModel.rowTemplates.remember(templateModel, view.rows(), learned.get(i), budget);
     }
 
     int cutVersion() {
@@ -831,6 +855,7 @@ final class CountModelViews implements AutoCloseable {
         boundSides = null;
         directSnapshot = null;
         light = null;
+        materialOrigins = null;
         initialStride = initialReduced = null;
         waitingView = null;
         updated = null;

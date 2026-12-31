@@ -27,7 +27,7 @@ public final class CountRowTemplateConcurrencyTest {
     private static void isolatedExactWork(boolean remember) throws Exception {
         var cache = new CountRowTemplates();
         var initial = budget(() -> false);
-        try (var model = model(initial, 11)) { cache.remember(model, model.constraints, cut(model, 1), initial); }
+        try (var model = model(initial, 11)) { RowTemplateChecks.offer(cache, model, model.constraints, cut(model, 1), initial); }
         var gate = new Gate(cache);
         var first = budget(gate);
         var second = budget(() -> false);
@@ -36,7 +36,7 @@ public final class CountRowTemplateConcurrencyTest {
             long modelBytes = first.reservedBytes(), templateBytes = cache.cacheMetrics().estimatedBytes();
             gate.arm();
             Future<?> running = pool.submit(() -> {
-                if (remember) cache.remember(left, left.constraints, cut(left, 2), first);
+                if (remember) RowTemplateChecks.offer(cache, left, left.constraints, cut(left, 2), first);
                 else check(cache.reuse(left, first).get(0).row().equals(cut(left, 1).row()), "Snapshot changed during eviction");
             });
             check(gate.entered.await(5, TimeUnit.SECONDS), "Did not enter exact template work");
@@ -48,7 +48,7 @@ public final class CountRowTemplateConcurrencyTest {
                 check(cache.reuse(right, second).stream().anyMatch(row -> row.row().equals(cut(right, 1).row())), "Concurrent RHS crossed requests");
                 // Evict the paused request's snapshot. It must remain usable and
                 // must not republish an evicted entry or corrupt cache counters.
-                for (int weight = 3; weight <= 37; weight++) cache.remember(right, right.constraints, cut(right, weight), second);
+                for (int weight = 3; weight <= 37; weight++) RowTemplateChecks.offer(cache, right, right.constraints, cut(right, weight), second);
             });
             try { independent.get(5, TimeUnit.SECONDS); }
             finally { gate.release.countDown(); }
@@ -63,7 +63,7 @@ public final class CountRowTemplateConcurrencyTest {
         var cache = new CountRowTemplates();
         var budget = budget(() -> false);
         try (var model = model(budget, 11)) {
-            cache.remember(model, model.constraints, cut(model, 1), budget);
+            RowTemplateChecks.offer(cache, model, model.constraints, cut(model, 1), budget);
             for (long memory : new long[] {1, 1023, 1024, 262144, 2L << 20, 8L << 20}) {
                 var limited = new PlanningBudget(0, 4_000_000, memory, () -> false, System::nanoTime);
                 var rows = cache.reuse(model, limited);
@@ -105,7 +105,7 @@ public final class CountRowTemplateConcurrencyTest {
                     var budget = budget(() -> false);
                     try (var model = model(budget, stock)) {
                         for (int repeat = 0; repeat < 32; repeat++) {
-                            cache.remember(model, model.constraints, cut(model, 1), budget);
+                            RowTemplateChecks.offer(cache, model, model.constraints, cut(model, 1), budget);
                             var rows = cache.reuse(model, budget);
                             check(rows.size() == 1 && rows.get(0).row().equals(cut(model, 1).row()), "Duplicate publication or stale RHS");
                         }
@@ -135,7 +135,7 @@ public final class CountRowTemplateConcurrencyTest {
         var cache = new CountRowTemplates();
         var owner = budget(() -> false);
         try (var model = model(owner, 11)) {
-            for (int weight = 1; weight <= 32; weight++) cache.remember(model, model.constraints, cut(model, weight), owner);
+            for (int weight = 1; weight <= 32; weight++) RowTemplateChecks.offer(cache, model, model.constraints, cut(model, weight), owner);
         }
         var pool = Executors.newFixedThreadPool(4);
         var start = new CountDownLatch(1);

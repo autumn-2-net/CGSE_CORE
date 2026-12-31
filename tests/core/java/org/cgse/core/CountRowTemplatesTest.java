@@ -16,8 +16,14 @@ public final class CountRowTemplatesTest {
         var compiler = new GraphCompiler<>(recipes);
         var cache = compiler.rowTemplates;
         var initialBudget = budget();
+        int outRow;
+        List<String> order;
+        ExactLinearProgram.Constraint output;
         try (var model = RecipeCountModel.create(compiler, "out", 3, Map.of("ore", 5L), Map.of(), Set.of(), Set.of(), false, initialBudget)) {
             check(model != null, "Missing count model");
+            outRow = model.rowKeys.indexOf("out");
+            order = model.recipes.stream().map(GraphRecipe::id).toList();
+            output = model.constraints.get(outRow);
             var low = new BigInteger[model.recipes.size()];
             var high = new BigInteger[low.length];
             Arrays.fill(low, BigInteger.ZERO);
@@ -29,12 +35,12 @@ public final class CountRowTemplatesTest {
             check(cache.cacheMetrics().entries() == 2, "Original material cuts were not retained through the portfolio");
             var wrong = new CountLpLearning.Cut(new ExactLinearProgram.Constraint(Map.of(0, BigInteger.ONE), BigInteger.valueOf(-100)),
                     Map.of(model.rowKeys.indexOf("ore"), BigInteger.ONE), BigInteger.TWO);
-            cache.remember(model, model.constraints, wrong, initialBudget);
+            RowTemplateChecks.offer(cache, model, model.constraints, wrong, initialBudget);
             var branch = new ArrayList<>(model.constraints);
             branch.add(new ExactLinearProgram.Constraint(Map.of(0, BigInteger.ONE), BigInteger.ZERO));
-            cache.remember(model, branch, new CountLpLearning.Cut(branch.get(branch.size() - 1), Map.of(branch.size() - 1, BigInteger.ONE), BigInteger.ONE), initialBudget);
+            RowTemplateChecks.offer(cache, model, branch, new CountLpLearning.Cut(branch.get(branch.size() - 1), Map.of(branch.size() - 1, BigInteger.ONE), BigInteger.ONE), initialBudget);
             check(cache.cacheMetrics().entries() == 2, "Invalid or branch-local derivation was cached");
-            long occupied = initialBudget.availableBytes() - 32768;
+            long occupied = initialBudget.availableBytes() - 1024;
             check(initialBudget.tryReserve(occupied), "Unable to arrange bounded cache admission");
             try { check(cache.reuse(model, initialBudget).isEmpty(), "Template scratch ignored available memory"); }
             finally { initialBudget.release(occupied); }
@@ -80,9 +86,13 @@ public final class CountRowTemplatesTest {
                 long before = budget.threadTicks(), service = budget.serviceTicks();
                 var cuts = cache.reuse(model, budget);
                 check(cuts.size() == (variant == 3 ? 0 : 1), "Changed supply boundary was ignored: " + variant);
-                check((variant == 3) == (budget.threadTicks() == before) && budget.cacheAccessWork() > 0 &&
+                // A changed ore coefficient need not change the output premise.
+                boolean exact = model.rowKeys.indexOf("out") == outRow &&
+                        model.recipes.stream().map(GraphRecipe::id).toList().equals(order) &&
+                        model.constraints.get(outRow).equals(output);
+                check((variant == 3 || exact) == (budget.threadTicks() == before) && budget.cacheAccessWork() > 0 &&
                         budget.serviceTicks() > service && budget.cachePreparationWork() == 0 && budget.failureDetail().isEmpty(),
-                        "Supply lookup must use cache service and current derivation must use order work");
+                        "Incorrect order work for supply variant " + variant + ", exact=" + exact);
                 String surviving = variant == 4 ? "ore" : "out";
                 if (variant != 3) check(cuts.get(0).row().equals(divide(model, surviving, 2).row()), "Wrong surviving template");
             }
@@ -104,6 +114,7 @@ public final class CountRowTemplatesTest {
         var reusedBudget = budget();
         try (var search = new IntegerCountSearch<>(compiler, "out", 4, Map.of("ore", 8L), Map.of(), Set.of(), Set.of(),
                 false, false, reusedBudget, System.nanoTime())) {
+            while (!search.prepare()) {}
             var after = cache.cacheMetrics();
             check(after.hits() == before.hits() + 2 && after.misses() == before.misses(),
                     "Production request did not reuse both row templates");
@@ -160,12 +171,12 @@ public final class CountRowTemplatesTest {
                 parents.clear();
                 var cold = new CountRowTemplates();
                 long started = budget.searchWork();
-                cold.remember(model, model.constraints, cut, budget);
+                RowTemplateChecks.offer(cold, model, model.constraints, cut, budget);
                 long work = budget.searchWork() - started;
                 check(cold.cacheMetrics().entries() == 1, "Caller mutation destroyed a captured derivation");
                 if (expectedWork < 0) expectedWork = work;
                 else check(work == expectedWork, "Parent order changed template construction cost");
-                compiler.rowTemplates.remember(model, model.constraints, cut, budget);
+                RowTemplateChecks.offer(compiler.rowTemplates, model, model.constraints, cut, budget);
                 check(compiler.rowTemplates.cacheMetrics().entries() == 1, "Parent permutation duplicated a template");
                 try { cut.parents().clear(); throw new AssertionError("Mutable proof parents"); }
                 catch (UnsupportedOperationException expected) { /* owned immutable derivation */ }

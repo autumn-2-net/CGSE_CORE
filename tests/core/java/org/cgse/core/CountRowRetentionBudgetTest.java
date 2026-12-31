@@ -7,7 +7,7 @@ import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.*;
 
-/** Saving a derivation is optional; applying it to a current order is solver work. */
+/** Saving a paid derivation is optional. An identical scope uses the checked result. */
 public final class CountRowRetentionBudgetTest {
     private static final List<GraphRecipe<String>> RECIPES = List.of(
             new GraphRecipe<>("a", "a", List.of(new GraphRecipe.Slot<>("ore", 2), new GraphRecipe.Slot<>("dust", 9)), Map.of("out", 2L)),
@@ -17,6 +17,7 @@ public final class CountRowRetentionBudgetTest {
         var owner = budget();
         try (var model = RecipeCountModel.forShell(RECIPES, Map.of("out", BigInteger.ONE),
                 Map.of("ore", 11L, "dust", 17L), Set.of(), owner)) {
+            model.rowTemplates = new CountRowTemplates();
             independentAccounts(model);
             configuredRetention(model);
             exhaustedAccounts(model);
@@ -41,7 +42,7 @@ public final class CountRowRetentionBudgetTest {
         check(b.nodes() == nodes && b.threadWork() == local && b.threadSearchWork() == search && b.remainingWork() == remaining,
                 "Saving a template consumed current solver or continuation work");
         check(b.reservedBytes() == 0 && b.peakBytes() == peak, "Saving a template borrowed solver memory");
-        check(b.cachePreparationWork() > 0, "Optional proof validation was not accounted");
+        check(b.cachePreparationWork() > 0, "Optional proof copying was not accounted");
         var duplicate = new PlanningBudget(0, 1, 1, () -> false, System::nanoTime);
         var resident = cache.cacheMetrics().estimatedBytes();
         remember(cache, model, duplicate);
@@ -56,8 +57,10 @@ public final class CountRowRetentionBudgetTest {
         var journal = new CountProof.Journal(1L << 20); b.proofJournal(journal);
         var rows = cache.reuse(model, b);
         check(rows.size() == 1 && rows.get(0).row().equals(consequence()), "Retained proof changed its integer floors");
-        check(b.searchWork() > before && b.cachePreparationWork() == cacheWork && b.peakBytes() > peak,
-                "Current-order derivation became uncharged cache work");
+        check(b.searchWork() == before && b.cachePreparationWork() == cacheWork && b.peakBytes() > peak &&
+                b.cacheAccessWork() > 0 && journal.derivations().size() == 1 &&
+                CountProof.verify(journal.derivations().get(0), 1000) == CountProof.Verdict.VERIFIED,
+                "Exact transfer recomputed or dropped its proof");
         check(b.reservedBytes() == 0, "Current-order proof workspace leaked");
     }
 
@@ -186,7 +189,7 @@ public final class CountRowRetentionBudgetTest {
 
     private static void remember(CountRowTemplates cache, RecipeCountModel<?> model, PlanningBudget b) {
         var source = List.of(normalize(model, "ore", 2), normalize(model, "dust", 3));
-        cache.remember(model, source, new CountLpLearning.Cut(consequence(), Map.of(0, BigInteger.ONE, 1, BigInteger.ONE), BigInteger.TWO), b);
+        RowTemplateChecks.quotients(cache, model, source, new CountLpLearning.Cut(consequence(), Map.of(0, BigInteger.ONE, 1, BigInteger.ONE), BigInteger.TWO), b);
     }
     private static ExactLinearProgram.Constraint normalize(RecipeCountModel<?> model, String key, long divisor) {
         var row = model.constraints.get(model.rowKeys.indexOf(key)); var terms = new TreeMap<Integer, BigInteger>();
