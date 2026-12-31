@@ -1,26 +1,54 @@
 Explicit complete-plan reuse
 ============================
 
-RequestPlanningWork can hand a completed, full-quantity feasible result to one
-refresh without rerunning graph/count search. The caller keeps the opaque
-RequestPlanningWork.ReuseCandidate<K> from work.reuseCandidate(), then passes it
-to the new work via work.reuseCandidate(previous). Incomplete, failed and reduced
-quantity requests do not export handles. This is a caller-owned immutable
-handoff; no global success/negative cache was added.
+RequestPlanningWork can hand a completed, full-quantity feasible result to
+subsequent refreshes without rerunning graph/count search. The caller keeps
+the opaque RequestPlanningWork.ReuseCandidate<K> from work.reuseCandidate()
+and passes it to the new work via work.reuseCandidate(previous). Incomplete,
+failed and reduced quantity requests do not export handles. The caller
+controls the lifetime of each immutable handle.
 
 The request handle snapshots target, quantity, preserve mode, strategy,
 craft-less policy, catalyst policy, forced production, replanning status,
 fallback/alternative policies, external supply and mandatory recovery seeds.
-Only stock/forecast availability can change without rejecting this scope.
-Availability is captured again for the new request. A different scope discards
-the candidate and continues ordinary planning.
+Availability is captured again for the new request. A different request scope
+discards the candidate and continues ordinary planning.
+
+An exact refresh can transfer a verified execution. The previous request must
+have published its own matching FULL receipt for the complete order. Replans,
+reduced quantities, fallback attempts, supply previews and callback-defined
+state transitions cannot transfer verification. The new request must have
+the very same immutable compiler or finite captured catalog, allocation policy,
+exact inventory (including stock excluded for direct emission) and scope.
+The handle shares the frozen stock snapshot while the caller retains it.
+It references the catalog owner weakly, so it cannot pin the owner's caches.
+Dropping the handle releases its interest in that inventory and plan.
+
+Lookup and static binding comparisons are resumable and cancellable. They
+consume scheduler service and are reported under cache access. An exact
+transfer spends zero search and compilation work. The new request publishes
+its own receipt for the execution and still observes time and cancellation.
+Disabling graph.replay disables transfer and proposal replay. Structural
+compiler hits alone do not establish that the current order is executable.
 
 GraphPlanningWork.reuseCandidate(GraphPlan<K>) and the corresponding lower-level
-RequestPlanningWork overload accept an explicit program proposal. These do not
-infer its old policies: they validate every current request obligation. Prefer
+RequestPlanningWork overload accept an explicit program proposal. They
+validate every current request obligation independently of prior policies. Prefer
 the opaque request handle for confirmation-page refreshes.
 
-Reuse verification is resumable, charged and cancellable. It checks:
+With changed inventory or a replaced source, a compatible proposal still
+needs current validation. The planner compares frozen bindings before
+funding. When replacing a captured catalog, the handle also checks the
+selected providers' input declarations, candidate order and outputs before
+decoding. A reordered provider list can still match by ID. A changed
+declaration, even for an unused alternative on a selected row, can conservatively
+decline the proposal. If the previous catalog has expired, the request may
+also resume ordinary planning. A public plan carries no former declaration
+snapshot, so checking its captured ordinal still requires actual decoding.
+
+Actual decoding, binding construction, funding, physical verification and
+startup checks remain charged. Replay is resumable and cancellable. It checks
+the following.
 - The exact requested target/quantity/preserve mode and a feasible, nonmissing
   candidate, then every BigInteger initial requirement against current stock or
   explicit external supply. Saturated long compatibility views are not used.
@@ -34,22 +62,26 @@ Reuse verification is resumable, charged and cancellable. It checks:
 Success shares the immutable PlanStep tree and immutable recipes, returning new
 request accounting. It reports FEASIBLE_NOT_PROVEN_OPTIMAL and discards old
 optimality/alternative claims. Host submission must still recheck live provider
-bindings and perform atomic stock reservation/extraction; a portable snapshot
+bindings and perform atomic stock reservation/extraction. A portable snapshot
 cannot promise that the external world stays unchanged.
 
 Rejection neither bans counts/orders nor learns a cross-stock failure. The
 ordinary main solver remains eligible. Optional memory admission or workspace
-failure releases reuse state; cancellation and exhausted time/work remain
+failure releases reuse state. Cancellation and exhausted time/work remain
 request limits. Candidate costs and first verified plan metrics are attributed
 to PLAN_REUSE. Each concurrent request owns its own verification frontier.
 
-Regression coverage: PlanReuseTest includes funded stock decreases, startup
+VerifiedRequestReuseTest covers concurrent exact refreshes, new receipt
+verification, exhausted work accounts, wide and excluded stock, read-only
+snapshots, cancellation, timeout, dynamic callbacks and replacement recipes.
+PlanReuseTest includes funded stock decreases, startup
 stock loss/restoration, external inputs, exact requirements above Long.MAX_VALUE,
 recovery seeds, forced production, every binding/slot/configuration/return
 change, independent ordering for equal recipe counts, strict request handles,
 180 cancellation boundaries, low-memory admission and 32 concurrent refreshes.
 
-Local Radox report replay (2026-10-11, 40M work, 128 MiB logical budget):
+Historical Radox proposal replay (2026-10-11, 40M work, 128 MiB logical budget)
+predates verified transfer.
 The same 100 B full-tower case still needed 2,571,921 search work with only the
 structural compiler cache. Explicit same-request reuse needed 27,992 search
 work and zero compilation work, including full execution/force verification.
