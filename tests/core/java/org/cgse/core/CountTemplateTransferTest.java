@@ -125,8 +125,52 @@ public final class CountTemplateTransferTest {
         } finally { check(b.reservedBytes() == 0); }
     }
 
+    private static CountLpLearning.Cut half(RecipeCountModel<String> model, String material) {
+        int id = model.rowKeys.indexOf(material);
+        var row = model.constraints.get(id);
+        Map<Integer, BigInteger> terms = new TreeMap<>();
+        row.terms().forEach((key, value) -> terms.put(key, value.divide(TWO)));
+        var consequence = new ExactLinearProgram.Constraint(terms, row.upper().shiftRight(1));
+        return new CountLpLearning.Cut(consequence, Map.of(id, ONE), TWO);
+    }
+
+    private static void partial(boolean changedFirst) {
+        var cache = new CountRowTemplates();
+        var b = owner();
+        try (var model = create(RECIPES, 5, 3, b);
+             var views = CountModelViews.create(model.constraints, new BigInteger[]{ZERO, ZERO},
+                     new BigInteger[]{TEN, TEN}, b)) {
+            model.rowTemplates = cache;
+            views.retainTemplates(model);
+            var ore = half(model, "ore");
+            var out = half(model, "out");
+            views.publishCuts(views.original(), changedFirst ? List.of(out, ore) : List.of(ore, out), 0, new Object());
+        }
+        try (var model = create(RECIPES, 11, 3, b)) {
+            var exact = half(model, "out").row();
+            var changed = half(model, "ore").row();
+            var control = owner();
+            long controlStart = control.threadTicks();
+            check(cache.reuse(model, control).size() == 2 && control.reservedBytes() == 0);
+            long paid = control.threadTicks() - controlStart;
+            long cost = control.searchWork();
+            check(cost > 1 && paid > 0);
+            for (long grant : new long[]{0, 1, cost - 1, cost, cost + 1}) {
+                var limited = account(Math.max(1, grant), 0, 8L << 20);
+                if (grant == 0) limited.check();
+                long start = limited.threadTicks();
+                var rows = cache.reuse(model, limited).stream().map(CountRowTemplates.Consequence::row).toList();
+                check(rows.contains(exact) && rows.contains(changed) == (grant >= cost));
+                check(limited.threadTicks() - start == (grant >= cost ? paid : 0));
+                check(!limited.workRejected() && limited.reservedBytes() == 0);
+            }
+        } finally { check(b.reservedBytes() == 0); }
+    }
+
     public static void main(String[] args) {
         admission();
+        partial(true);
+        partial(false);
         var cache = new CountRowTemplates();
         publish(cache, 5, true, false);
         check(cache.cacheMetrics().entries() == 0);

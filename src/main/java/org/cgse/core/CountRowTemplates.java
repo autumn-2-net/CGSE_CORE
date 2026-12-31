@@ -17,7 +17,7 @@ final class CountRowTemplates {
     private record Scope(int variables, GraphMode mode, List<Integer> rows, List<BigInteger> upper,
                          Map<Integer, String> columns) {}
     private record Template(List<Parent> parents, BigInteger divisor, Scope scope,
-                            Consequence result, CountProof.Derivation proof, long bytes) {}
+                            Consequence result, CountProof.Derivation proof, long bytes, long fixedTicks) {}
     private record Snapshot(List<Template> templates, long bytes, long revision) {}
     private record Placement(long revision, Template replace) {}
     private record Binding(int row, BigInteger divisor, BigInteger weight) {}
@@ -117,7 +117,8 @@ final class CountRowTemplates {
             if (certified.normalized != cut.row()) bytes += 128L + normalizedBytes;
             if (bytes > 262144) return;
             var result = new Consequence(cut.row(), certified.normalized, normalizedBytes);
-            var candidate = new Template(List.copyOf(parents), cut.divisor(), scope, result, proof, bytes);
+            long fixedTicks = fixedTicks(proof, scope.columns.size(), budget);
+            var candidate = new Template(List.copyOf(parents), cut.divisor(), scope, result, proof, bytes, fixedTicks);
             if (publish(candidate, placement, budget)) budget.note("count_row_template", "retained; parents=" + parents.size() +
                     "; material_derivation_steps=" + steps.size());
         } catch (Stop ignored) {
@@ -130,6 +131,61 @@ final class CountRowTemplates {
     private static CountProof.Row copy(ExactLinearProgram.Constraint row, PlanningBudget budget) {
         if (!budget.tryCacheScan(1 + row.terms().size())) throw new Stop();
         return CountProof.row(row);
+    }
+
+    private static long arithmetic(int bits, BigInteger factor) {
+        return PlanningBudget.WORK_SCALE + PlanningBudget.operationTicks(PlanningBudget.Operation.INTEGER,
+                Math.max(bits, factor.bitLength()));
+    }
+
+    /** Estimate visits from the recorded proof, without recomputing any
+     * product. CountProof inspects each axiom and consequence, then visits
+     * each cited parent, its coefficients and the union of its columns. */
+    private static long fixedTicks(CountProof.Derivation proof, int columns, PlanningBudget budget) {
+        long checks = proof.axioms().size() + proof.steps().size();
+        long ticks = 0;
+        int n = proof.axioms().size();
+        var combination = proof.steps().get(proof.steps().size() - 1);
+        for (var step : proof.steps()) {
+            boolean last = step == combination;
+            for (var term : step.parents().entrySet()) {
+                int id = term.getKey();
+                var cited = id < n ? proof.axioms().get(id) : proof.steps().get(id - n).consequence();
+                checks += 1 + cited.terms().size();
+                if (!last) checks += cited.terms().size();
+                for (var value : cited.terms().values()) {
+                    save(budget);
+                    ticks += arithmetic(value.bitLength(), last ? term.getValue() : step.divisor());
+                }
+            }
+        }
+        for (var value : combination.consequence().terms().values()) {
+            save(budget);
+            ticks += arithmetic(productBits(value.bitLength(), combination.divisor()), combination.divisor());
+        }
+        return ticks + (checks + columns) * PlanningBudget.WORK_SCALE;
+    }
+
+    private static int productBits(int bits, BigInteger factor) {
+        return factor.equals(BigInteger.ONE) ? bits : bits + factor.bitLength();
+    }
+
+    /** Changed RHS work is optional. Do not lose previously matched rows
+     * to an unfunded reconstruction. This check debits no solver work. */
+    private static boolean funded(Template template, RecipeCountModel<?> model, List<Binding> parents,
+                                  PlanningBudget budget) {
+        long ticks = template.fixedTicks;
+        int largest = 0;
+        for (var parent : parents) {
+            budget.cacheScan();
+            int bits = model.constraints.get(parent.row).upper().bitLength();
+            if (!parent.divisor.equals(BigInteger.ONE)) ticks += arithmetic(bits, parent.divisor);
+            ticks += arithmetic(bits, parent.weight);
+            largest = Math.max(largest, productBits(bits, parent.weight));
+        }
+        int growth = Integer.SIZE - Integer.numberOfLeadingZeros(parents.size() - 1);
+        ticks += arithmetic(largest + growth, template.divisor);
+        return budget.remainingWork() >= (ticks + PlanningBudget.WORK_SCALE - 1) / PlanningBudget.WORK_SCALE;
     }
 
     private synchronized boolean reservePreparation(long bytes) {
@@ -268,7 +324,7 @@ final class CountRowTemplates {
                     budget.exportProof(sink -> sink.add(template.proof));
                     cut = template.result;
                 } else {
-                    if (budget.remainingWork() == 0) { localMisses++; continue; }
+                    if (!funded(template, model, parents, budget)) { localMisses++; continue; }
                     if (!rebuilding) {
                         if (!budget.tryReserveSpare(proofBytes + results)) { localMisses++; continue; }
                         scratch += proofBytes + results;
