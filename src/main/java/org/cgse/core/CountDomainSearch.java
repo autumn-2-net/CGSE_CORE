@@ -13,6 +13,13 @@ import java.util.*;
  * A learning-rate companion is meaningful only on the Boolean encoding.
  */
 final class CountDomainSearch implements CountContinuation.WithProof, CountCursor.Learning {
+    private static final long TABLES = 2048;
+    private static final long ROW = 192;
+    private static final long TERM = 128;
+    private static final long LINK = 96; // Constraint and a pair of primitive coordinates.
+    private static final long REFERENCE = Long.BYTES;
+    private static final BigInteger MINUS_ONE = BigInteger.ONE.negate();
+
     private static final String LAZY = "count_domain_lazy";
     private static final String SYMMETRY = "count_domain_symmetry";
     private final CountCdcl.Branching branching;
@@ -79,28 +86,39 @@ final class CountDomainSearch implements CountContinuation.WithProof, CountCurso
                 compact();
                 return;
             }
-            long terms = 2L * links;
+            long terms = 0;
             for (var row : rows) for (int id : row.terms().keySet()) {
                 budget.operation(PlanningBudget.Operation.SCAN, 0);
                 terms += width[id];
             }
-            long pb = CountCdcl.workspace(variables, encodedRows, terms);
-            long bytes = 2048 + 256L * variables + 192L * encodedRows;
-            if (pb == Long.MAX_VALUE || terms > (Long.MAX_VALUE - bytes) / 128L) { compact(); return; }
-            bytes += 128L * terms;
-            // A fitting matrix alone is useless if it crowds out its own
-            // solver. Keep the original domain available for lazy bounds.
-            if (pb > budget.availableBytes() - bytes || !budget.tryReserveSpare(bytes)) {
+            long pb = CountCdcl.workspace(variables, encodedRows, terms + 2L * links);
+            // Preflight the entire overlap, but a suspended encoder owns only the
+            // index arrays and its materialized prefix. Bounds point to ZERO/ONE.
+            long tables = TABLES + Integer.BYTES * (long) variables + REFERENCE * encodedRows;
+            long bytes = tables + LINK * links + ROW * rows.size() + 2 * REFERENCE * variables;
+            if (pb == Long.MAX_VALUE || terms > (Long.MAX_VALUE - bytes) / TERM ||
+                    pb > budget.availableBytes() - (bytes + TERM * terms)) {
                 compact();
                 return;
             }
-            memory += bytes;
+            if (!grow(tables)) return;
             owner = new int[variables];
             encoding = new Encoding(encodedRows);
         } catch (RuntimeException | Error failure) {
             close();
             throw failure;
         } finally { work += charges.addSearch(budget, before); }
+    }
+
+    private boolean grow(long bytes) {
+        if (!budget.tryReserveSpare(bytes)) {
+            // Another frontier may have grown since preflight. Never take
+            // its checkpoint to finish this optional encoding.
+            compact();
+            return false;
+        }
+        memory += bytes;
+        return true;
     }
 
     private void compact() {
@@ -132,7 +150,7 @@ final class CountDomainSearch implements CountContinuation.WithProof, CountCurso
         final List<ExactLinearProgram.Constraint> rows;
         int column, row, offset;
         BigInteger bound;
-        Map<Integer, BigInteger> entries;
+        ExactLinearProgram.RowBuilder entries;
         Iterator<Map.Entry<Integer, BigInteger>> terms;
         Map.Entry<Integer, BigInteger> term;
 
@@ -146,16 +164,19 @@ final class CountDomainSearch implements CountContinuation.WithProof, CountCurso
                 budget.check();
                 int id = start[column] + offset++;
                 owner[id] = column;
-                if (offset > 1) rows.add(new ExactLinearProgram.Constraint(Map.of(
-                        id, BigInteger.ONE, id - 1, BigInteger.ONE.negate()), BigInteger.ZERO));
+                if (offset > 1) {
+                    if (!grow(LINK)) return;
+                    rows.add(ExactLinearProgram.Constraint.pair(id - 1, MINUS_ONE, id, BigInteger.ONE, BigInteger.ZERO));
+                }
                 if (budget.yieldRequested()) return;
             }
             while (row < original.size()) {
                 if (terms == null) {
                     budget.operation(PlanningBudget.Operation.SCAN, 0);
+                    if (!grow(ROW)) return;
                     terms = original.get(row).terms().entrySet().iterator();
                     bound = original.get(row).upper();
-                    entries = new LinkedHashMap<>();
+                    entries = new ExactLinearProgram.RowBuilder();
                 }
                 while (term != null || terms.hasNext()) {
                     if (term == null) {
@@ -166,19 +187,21 @@ final class CountDomainSearch implements CountContinuation.WithProof, CountCurso
                     int id = term.getKey();
                     while (offset < width[id]) {
                         budget.check();
-                        entries.put(start[id] + offset++, term.getValue());
+                        if (!grow(TERM)) return;
+                        entries.add(start[id] + offset++, term.getValue());
                         if (budget.yieldRequested()) return;
                     }
                     offset = 0;
                     term = null;
                     if (budget.yieldRequested()) return;
                 }
-                rows.add(new ExactLinearProgram.Constraint(entries, bound));
+                rows.add(entries.build(bound));
                 terms = null;
                 entries = null;
                 row++;
                 if (budget.yieldRequested()) return;
             }
+            if (!grow(2 * REFERENCE * owner.length)) return;
             var low = new BigInteger[owner.length];
             var high = new BigInteger[owner.length];
             Arrays.fill(low, BigInteger.ZERO);

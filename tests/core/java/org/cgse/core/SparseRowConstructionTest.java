@@ -9,8 +9,29 @@ import java.util.*;
 public final class SparseRowConstructionTest {
     public static void main(String[] args) {
         rows();
+        pairs();
         materials();
         System.out.println("Sparse construction: immutable ordered rows and 4096 full-range material equations passed");
+    }
+
+    private static void pairs() {
+        for (int a : new int[]{0, 127, 256, Integer.MAX_VALUE - 1}) {
+            var x = BigInteger.ONE.shiftLeft(90).negate();
+            for (var y : List.of(BigInteger.ZERO, BigInteger.ONE, x)) {
+                var terms = Map.of(a + 1, y, a, x);
+                var expected = new ExactLinearProgram.Constraint(terms, BigInteger.TWO);
+                var row = ExactLinearProgram.Constraint.pair(a, x, a + 1, y, BigInteger.TWO);
+                check(row.equals(expected) && expected.equals(row) && row.hashCode() == expected.hashCode() &&
+                        row.key().equals(expected.key()) && row.key().hashCode() == expected.key().hashCode(),
+                        "Inconsistent map or proof key");
+                check(new ArrayList<>(row.terms().keySet()).equals(List.of(a, a + 1))
+                        && row.terms().hashCode() == terms.hashCode() && row.terms().get(-1) == null &&
+                        row.coefficientGcd().equals(expected.coefficientGcd()) &&
+                        row.hasZeroCoefficient() == expected.hasZeroCoefficient(), "Changed sparse pair");
+                try { row.terms().entrySet().iterator().next().setValue(BigInteger.ONE); throw new AssertionError("Mutable pair"); }
+                catch (UnsupportedOperationException immutable) {}
+            }
+        }
     }
 
     private static void rows() {

@@ -168,7 +168,31 @@ public final class CountDomainEncodingTest {
         if (b.reservedBytes() != 0) throw new AssertionError("Retained literal matrix");
     }
 
+    private static void interruptedPrefix() {
+        // An admitted representation can be much larger than the prefix
+        // materialized so far. A peer must be able to use that headroom.
+        var b = new PlanningBudget(0, 100_000, 32L << 20, () -> false, System::nanoTime);
+        b.disableAlgorithms(Set.of("count_domain_lazy"));
+        var rows = List.of(new ExactLinearProgram.Constraint(Map.of(0, ONE.negate()), ONE.negate()));
+        try (var search = new CountDomainSearch(rows, new BigInteger[]{ZERO},
+                new BigInteger[]{valueOf(8192)}, b)) {
+            long tables = b.reservedBytes();
+            if (CountFrontierChecks.visit(b, 64, search::step) || b.reservedBytes() <= tables)
+                throw new AssertionError("Missing suspended literal prefix");
+            long peer = b.availableBytes() - 256;
+            if (peer < (28L << 20) || !b.tryReserveSpare(peer))
+                throw new AssertionError("Unbuilt rows monopolized memory");
+            try {
+                CountFrontierChecks.finish(b, 8, search::step);
+                if (search.counts() != null || search.infeasible() || b.reservedBytes() != peer)
+                    throw new AssertionError("Denied extension retained a matrix, stole a lease or invented a result");
+            } finally { b.release(peer); }
+        }
+        if (b.reservedBytes() != 0) throw new AssertionError("Retained interrupted prefix");
+    }
+
     public static void main(String[] args) {
+        interruptedPrefix();
         for (var branch : CountCdcl.Branching.values()) for (boolean wide : List.of(true, false))
             for (boolean lazy : List.of(true, false)) domainAlternatives(branch, wide, lazy);
         releaseBeforeSymmetry(false);

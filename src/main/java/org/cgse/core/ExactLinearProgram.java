@@ -33,13 +33,16 @@ final class ExactLinearProgram implements AutoCloseable {
             return terms instanceof Coefficients values ? values.rowHash() : mix(terms);
         }
 
+        private static int mix(int key, BigInteger value) {
+            int pair = key * 0x9e3779b9 + value.hashCode();
+            pair = (pair ^ pair >>> 16) * 0x85ebca6b;
+            return pair ^ pair >>> 13;
+        }
+
         private static int mix(Map<Integer, BigInteger> terms) {
+            if (terms instanceof Pair pair) return mix(pair.a, pair.x) + mix(pair.b, pair.y);
             int hash = 0;
-            for (var term : terms.entrySet()) {
-                int pair = term.getKey() * 0x9e3779b9 + term.getValue().hashCode();
-                pair = (pair ^ pair >>> 16) * 0x85ebca6b;
-                hash += pair ^ pair >>> 13;
-            }
+            for (var term : terms.entrySet()) hash += mix(term.getKey(), term.getValue());
             return hash;
         }
     }
@@ -54,9 +57,9 @@ final class ExactLinearProgram implements AutoCloseable {
             // Propagation and bounded candidate search must not depend on the
             // per-JVM iteration salt of Map.copyOf. Keep coordinate order stable
             // across launches, while retaining immutable constant-time lookup.
-            if (terms instanceof Coefficients) {
-                // This private representation has already copied, ordered and
-                // frozen its keys and values. RHS overlays can borrow it.
+            if (terms instanceof Coefficients || terms instanceof Pair) {
+                // These private representations own ordered, frozen keys and
+                // values. RHS overlays can borrow them.
             } else if (terms.size() < 2) terms = Map.copyOf(terms);
             else {
                 int[] keys = new int[terms.size()];
@@ -78,6 +81,10 @@ final class ExactLinearProgram implements AutoCloseable {
             }
         }
 
+        static Constraint pair(int a, BigInteger x, int b, BigInteger y, BigInteger upper) {
+            return new Constraint(new Pair(a, x, b, y), upper);
+        }
+
         boolean hasZeroCoefficient() {
             return terms instanceof Coefficients values ? values.hasZero() : terms.containsValue(BigInteger.ZERO);
         }
@@ -93,6 +100,40 @@ final class ExactLinearProgram implements AutoCloseable {
                 if (result.equals(BigInteger.ONE)) break;
             }
             return result;
+        }
+    }
+
+    /** Two ordered coefficients without a per-row hash table. Both lookup
+     * and traversal are deterministic, including for negative coefficients. */
+    private static final class Pair extends AbstractMap<Integer, BigInteger> {
+        private final int a, b;
+        private final BigInteger x, y;
+
+        Pair(int a, BigInteger x, int b, BigInteger y) {
+            if (a < 0 || b <= a) throw new IllegalArgumentException("Unordered columns");
+            this.a = a;
+            this.b = b;
+            this.x = Objects.requireNonNull(x);
+            this.y = Objects.requireNonNull(y);
+        }
+
+        @Override public int size() { return 2; }
+        @Override public BigInteger get(Object key) {
+            if (!(key instanceof Integer i)) return null;
+            return i == a ? x : i == b ? y : null;
+        }
+        @Override public boolean containsKey(Object key) { return get(key) != null; }
+        @Override public void forEach(BiConsumer<? super Integer, ? super BigInteger> action) {
+            action.accept(a, x);
+            action.accept(b, y);
+        }
+        @Override public Set<Entry<Integer, BigInteger>> entrySet() {
+            return new AbstractSet<>() {
+                @Override public int size() { return 2; }
+                @Override public Iterator<Entry<Integer, BigInteger>> iterator() {
+                    return List.of(Map.entry(a, x), Map.entry(b, y)).iterator();
+                }
+            };
         }
     }
 
