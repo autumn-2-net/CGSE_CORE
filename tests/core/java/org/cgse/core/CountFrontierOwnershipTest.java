@@ -62,7 +62,7 @@ public final class CountFrontierOwnershipTest {
             }
             try (var counts = new IntegerCountSearch<>(full, "G", 1, stock, Map.of(),
                     Set.of(), Set.of(), false, true, b, 1234L, proofs)) {
-                check(counts.admitted(), "missing primary model");
+                check(counts.prepare() && counts.admitted(), "missing primary model");
                 while (!counts.step()) b.check();
                 var plan = counts.result();
                 check(!counts.infeasible() && plan != null && plan.feasible() &&

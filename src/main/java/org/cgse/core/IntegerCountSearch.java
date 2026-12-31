@@ -14,10 +14,11 @@ import java.util.function.Supplier;
 /** Bounded branch search with retained continuations, shared proofs and verified incumbents. */
 final class IntegerCountSearch<K> implements AutoCloseable {
 
-    private final RecipeCountModel<K> model;
+    private CountModelCompilation<K> building;
+    private RecipeCountModel<K> model;
     private final boolean borrowed;
     private GraphCompiler<K> compiler;
-    private final CountExecution<K> execution;
+    private CountExecution<K> execution;
     private final K target;
     private final long amount, started;
     private final Map<K, Long> stock, seeds;
@@ -33,6 +34,7 @@ final class IntegerCountSearch<K> implements AutoCloseable {
     private OrderProofs<K>.Exchange exchange;
     private CountBranchHistory branchHistory;
     private CountScheduleContinuations<K> scheduleContinuations;
+    private final PlanningBudget.Charges preparation = new PlanningBudget.Charges();
     private long compilationWork;
     private final AtomicBoolean stopped = new AtomicBoolean(), released = new AtomicBoolean();
     private volatile PlanningWave running;
@@ -59,7 +61,7 @@ final class IntegerCountSearch<K> implements AutoCloseable {
     private boolean executionBlocked, reachabilityAttempted;
     private boolean executionScoutRequested, executionScoutAssessed;
     private final AnytimeQueue lanes;
-    private final AnytimeQueue.Ticket tree;
+    private AnytimeQueue.Ticket tree;
     private AnytimeQueue.Ticket originalState;
     private CountReachability<K> reachability;
     private IntegerCountBranch<K> reachabilityProbe;
@@ -114,55 +116,76 @@ final class IntegerCountSearch<K> implements AutoCloseable {
                                Map<K, Long> seeds, Set<K> external, Set<String> excluded, boolean preserve, boolean force,
                                PlanningBudget budget, long started, OrderProofs<K> proofs, boolean compileRecovery,
                                RecipeCountModel<K> shared) {
-        try (var costs = budget.trace(budget.traceContext() == null ? PlanningCostTrace.Origin.INTEGER_COUNTS : null, PlanningCostTrace.Stage.PREPARE)) {
-            this.compileRecovery = compileRecovery;
-            this.compiler = compiler;
-            this.target = target;
-            this.amount = amount;
-            this.outcomes = new PlanChannel<>(amount, budget);
-            this.stock = PlanningInventory.snapshot(stock);
-            // Seed traversal contributes to the closure key. Keep the order
-            // supplied by this request and preserve immutable exact amounts.
-            this.seeds = shared != null || PlanningInventory.hasWideAmounts(seeds) ?
-                    seeds : PlanningInventory.orderedCopy(seeds);
-            this.external = Set.copyOf(external);
-            this.preserve = preserve;
-            this.force = force;
-            this.budget = budget;
-            service = new CountTreeService(budget);
-            this.proofs = proofs;
-            choiceConflicts = new CountConflictPool(budget);
-            materialConflicts = new CountCutPool(budget);
-            this.started = started;
-            long compilationStarted = budget.threadTicks();
-            borrowed = shared != null;
-            model = borrowed ? shared : RecipeCountModel.create(compiler, target, amount, this.stock, this.seeds,
-                    this.external, excluded, force, budget);
-            lanes = new AnytimeQueue(budget);
-            // Start with one pass over the coordinates. Subsequent service
-            // follows measured visits, including every donated partition.
-            tree = lanes.add("tree", "count_tree", model == null ? 0 :
-                    ((long) model.keys.size() + model.recipes.size()) * PlanningBudget.WORK_SCALE, 0);
-            try {
-                execution = model == null ? null : CountExecution.deferred(model, budget);
-                compilationWork = budget.workSince(compilationStarted);
+        // Keep cancellation and the order's original wall-clock origin at
+        // registration, even when the first service visit comes much later.
+        budget.checkpoint();
+        this.compileRecovery = compileRecovery;
+        this.compiler = compiler;
+        this.target = target;
+        this.amount = amount;
+        this.outcomes = new PlanChannel<>(amount, budget);
+        this.stock = PlanningInventory.snapshot(stock);
+        // Seed traversal contributes to the closure key. Keep the order
+        // supplied by this request and preserve immutable exact amounts.
+        this.seeds = shared != null || PlanningInventory.hasWideAmounts(seeds) ?
+                seeds : PlanningInventory.orderedCopy(seeds);
+        this.external = Set.copyOf(external);
+        this.preserve = preserve;
+        this.force = force;
+        this.budget = budget;
+        service = new CountTreeService(budget);
+        this.proofs = proofs;
+        choiceConflicts = new CountConflictPool(budget);
+        materialConflicts = new CountCutPool(budget);
+        this.started = started;
+        borrowed = shared != null;
+        model = shared;
+        if (!borrowed) building = new CountModelCompilation<>(compiler, target, amount, this.stock, this.seeds,
+                this.external, Set.copyOf(excluded), force, false, budget);
+        lanes = new AnytimeQueue(budget);
+    }
+
+    /** Registering a frontier does not run it. The first and all resumed
+     * preparation visits use the same outer service and order ledgers.
+     * Only the completed model can receive proofs or own a branch. */
+    boolean prepare() {
+        if (tree != null || complete || stopped.get()) return true;
+        try (var costs = budget.trace(budget.traceContext() == null ? PlanningCostTrace.Origin.INTEGER_COUNTS : null,
+                PlanningCostTrace.Stage.PREPARE)) {
+            if (building != null) {
+                long start = budget.threadTicks();
+                try {
+                    if (!building.step()) return false;
+                    model = building.take();
+                    building.close();
+                    building = null;
+                } finally {
+                    compilationWork += preparation.add(budget, start);
+                }
                 if (model == null) {
                     complete = true;
                     close();
-                    return;
+                    return true;
                 }
-                if (proofs != null) {
-                    exchange = proofs.connect(model, choiceConflicts);
-                    if (acceptRootProof()) return;
-                    exchange.receive();
-                }
-                branchHistory = new CountBranchHistory(model.recipes.size(), budget);
-                scheduleContinuations = new CountScheduleContinuations<>(model, budget);
-                if (!reuseCountFacts()) enqueue(List.of());
-            } catch (RuntimeException | Error failure) {
-                close();
-                throw failure;
+                if (budget.yieldRequested()) return false;
             }
+            // Start with one pass over the coordinates. Subsequent service
+            // follows measured visits, including every donated partition.
+            tree = lanes.add("tree", "count_tree",
+                    ((long) model.keys.size() + model.recipes.size()) * PlanningBudget.WORK_SCALE, 0);
+            execution = CountExecution.deferred(model, budget);
+            if (proofs != null) {
+                exchange = proofs.connect(model, choiceConflicts);
+                if (acceptRootProof()) return true;
+                exchange.receive();
+            }
+            branchHistory = new CountBranchHistory(model.recipes.size(), budget);
+            scheduleContinuations = new CountScheduleContinuations<>(model, budget);
+            if (!reuseCountFacts()) enqueue(List.of());
+            return true;
+        } catch (RuntimeException | Error failure) {
+            close();
+            throw failure;
         }
     }
 
@@ -190,7 +213,7 @@ final class IntegerCountSearch<K> implements AutoCloseable {
         return step(null);
     }
 
-    boolean admitted() { return model != null; }
+    boolean admitted() { return tree != null && model != null; }
 
     enum Handoff { DECLINED, SHARED, TRANSFERRED }
 
@@ -198,9 +221,10 @@ final class IntegerCountSearch<K> implements AutoCloseable {
     Handoff joinFullSearch(GraphCompiler<K> destination, K target, long amount, Map<K, Long> stock,
                     Map<K, Long> seeds, Set<K> external, Set<String> excluded, boolean preserve, boolean force,
                     PlanningBudget budget, long started, OrderProofs<K> proofs) {
-        if (model == null || complete || stopped.get() || running != null || !dispatched.isEmpty() ||
+        if (complete || stopped.get() || running != null || !dispatched.isEmpty() ||
                 this.proofs != null || proofs == null || !compileRecovery || this.budget != budget || this.started != started)
             return Handoff.DECLINED;
+        if (!admitted()) return Handoff.DECLINED;
         budget.cacheScan();
         if (!this.target.equals(target) || this.amount != amount || this.preserve != preserve || this.force != force ||
                 model.graphMode != destination.mode()) return Handoff.DECLINED;
@@ -277,7 +301,7 @@ final class IntegerCountSearch<K> implements AutoCloseable {
 
     /** Pull original order clauses into an optional program view. No reverse inference is made. */
     void importProgramConflicts(RecipeCountModel<K> original, Map<String, PlanStep> programs, List<CountConflict> conflicts) {
-        if (model == null || partitionComplete() || conflicts.isEmpty() || service.work() != 0) return;
+        if (!admitted() || partitionComplete() || conflicts.isEmpty() || service.work() != 0) return;
         Map<String, Integer> positions = new HashMap<>();
         for (int i = 0; i < original.recipes.size(); i++) positions.put(original.recipes.get(i).id(), i);
         List<Map<Integer, BigInteger>> terms = new ArrayList<>();
@@ -303,6 +327,11 @@ final class IntegerCountSearch<K> implements AutoCloseable {
              var cuts = budget.retained(materialConflicts);
              var retained = budget.retained(checkpoints);
              var costs = budget.trace(budget.traceContext() == null ? PlanningCostTrace.Origin.INTEGER_COUNTS : null, PlanningCostTrace.Stage.SEARCH)) {
+            if (tree == null) {
+                if (!prepare()) return false;
+                if (complete || stopped.get()) return true;
+                if (!partitionComplete() && budget.yieldRequested()) return false;
+            }
             return stepMeasured(slice);
         } catch (Error failure) {
             recordSignal(failure);
@@ -839,11 +868,12 @@ final class IntegerCountSearch<K> implements AutoCloseable {
      * The producer owns the returned branch until handoff or cleanup. It can
      * deliver a physically checked plan but cannot close the search domain. */
     IntegerCountBranch<K> proposal(BigInteger[] counts, PlanStep word) {
-        if (model == null || stopped.get()) throw new IllegalStateException("Inactive count search");
+        Objects.requireNonNull(word);
+        if (stopped.get() || !prepare() || !admitted()) throw new IllegalStateException("Inactive count search");
         if (counts.length != model.recipes.size()) throw new IllegalArgumentException("Wrong count dimension");
         var branch = proposalOwner();
         try {
-            branch.compiledCandidate(counts, Objects.requireNonNull(word));
+            branch.compiledCandidate(counts, word);
             return branch;
         } catch (RuntimeException | Error failure) {
             branch.close();
@@ -1230,6 +1260,10 @@ final class IntegerCountSearch<K> implements AutoCloseable {
     private void release() {
         if (!released.compareAndSet(false, true)) return;
         lanes.finish();
+        if (building != null) {
+            building.close();
+            building = null;
+        }
         service.close();
         // close() reaches here only after the workers drain. Drop the
         // completed batch without keeping all of its branch objects alive.

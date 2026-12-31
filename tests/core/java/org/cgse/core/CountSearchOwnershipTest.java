@@ -44,6 +44,7 @@ public final class CountSearchOwnershipTest {
             var budget = budget(new AtomicBoolean());
             try (var search = new IntegerCountSearch<>(compiler, "G", 1, stock, seeds, Set.of(), Set.of(),
                     false, true, budget, STARTED); var proofs = new OrderProofs<String>(null, budget)) {
+                check(search.prepare() && search.admitted(), "No ordered model to transfer");
                 check(search.joinFullSearch(compiler, "G", 1, different, seeds, Set.of(), Set.of(),
                         false, true, budget, STARTED, proofs) == IntegerCountSearch.Handoff.DECLINED,
                         "Equal capped stock hid a different planning amount");
@@ -85,6 +86,7 @@ public final class CountSearchOwnershipTest {
             // Both transitions are necessary irrespective of count order. Use
             // the ordinary program-to-count and order-to-count handoffs.
             var localClause = requiredTransition(model, 0);
+            check(search.prepare() && search.admitted(), "No local model for the program view");
             search.importProgramConflicts(model, Map.of(), List.of(localClause));
             check(!search.step(), "No paid frontier for the handoff");
             long global = budget.searchWork(), local = budget.threadSearchTicks();

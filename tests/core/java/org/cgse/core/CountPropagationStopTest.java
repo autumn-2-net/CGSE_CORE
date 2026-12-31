@@ -45,7 +45,7 @@ public final class CountPropagationStopTest {
             }
         } else try (var search = new IntegerCountSearch<>(compiler, "part", 1, stock, Map.of(),
                 Set.of(), Set.of(), false, true, b, System.nanoTime())) {
-            if (!search.admitted()) throw new AssertionError("Fixture was not admitted");
+            if (!search.prepare() || !search.admitted()) throw new AssertionError("Fixture was not admitted");
             if (memory) {
                 long pressure = b.availableBytes();
                 b.reserve(pressure);

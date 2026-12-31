@@ -56,6 +56,7 @@ public final class CountBranchWorkspaceTest {
         var worker = Executors.newSingleThreadExecutor();
         try (var s = new IntegerCountSearch<>(new GraphCompiler<>(CYCLE), "p", pairs, Map.of("x", 1L),
                 Map.of(), Set.of(), Set.of(), false, true, b, 0)) {
+            check(s.prepare() && s.admitted(), "missing owner before handoff");
             long initial = b.reservedBytes();
             long active;
             var n = BigInteger.valueOf(pairs);

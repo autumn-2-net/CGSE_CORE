@@ -21,7 +21,7 @@ final class CountRecovery<K> implements AutoCloseable {
     private CountChainSchedule<K> entry;
     private Map<K, Long> entryStock;
     private boolean entryTried, entryActive;
-    private boolean pricedFuel;
+    private boolean pricedFuel, importing;
     private PlanStep witness;
     private PlanStep production;
     private PlanRewrite.Cursor lift;
@@ -52,7 +52,7 @@ final class CountRecovery<K> implements AutoCloseable {
         search = new IntegerCountSearch<>(child.result(), owner.target, owner.amount,
                 pricedFuel && fuel != null ? fuel.pricedStock() : entryActive ? entryStock : owner.stock,
                 owner.seeds, owner.external, Set.of(), owner.preserve, owner.force, budget, owner.started, null, false);
-        if (fuel == null) search.importProgramConflicts(owner.model, catalog.bodies(), owner.knownChoices());
+        importing = fuel == null;
         return false;
     }
 
@@ -90,6 +90,13 @@ final class CountRecovery<K> implements AutoCloseable {
             return child == null;
         }
         if (search == null) return child == null || advanceCompiler();
+        if (importing) {
+            if (!search.prepare()) return false;
+            if (budget.yieldRequested()) return false;
+            search.importProgramConflicts(owner.model, catalog.bodies(), owner.knownChoices());
+            importing = false;
+            if (budget.yieldRequested()) return false;
+        }
         if (entry != null && entryStock == null) {
             try (var observation = budget.algorithm(CountSchedule.Strategy.CHAIN.id)) {
                 if (!entry.step()) return false;

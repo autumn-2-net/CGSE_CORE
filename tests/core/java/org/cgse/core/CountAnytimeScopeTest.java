@@ -55,6 +55,7 @@ public final class CountAnytimeScopeTest {
         var compiler = new GraphCompiler<>(List.of(make("press", "blank", "die")));
         try (var owner = new IntegerCountSearch<>(compiler, "die", 1, Map.of("blank", 1L),
                 Map.of(), Set.of(), Set.of(), false, true, b, 0)) {
+            check(owner.prepare() && owner.admitted(), "Missing owner before proposal");
             var counts = new BigInteger[]{BigInteger.ONE};
             var word = new PlanStep.Batch("press", 1);
             long open = b.reservedBytes();

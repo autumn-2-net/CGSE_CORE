@@ -38,6 +38,12 @@ public final class CountFeedbackCloseTest {
     record Key(String name,Probe probe) {
         @Override public int hashCode() { probe.price(); return name.hashCode(); }
     }
+    private static CountExecution<Key> execution(IntegerCountSearch<Key> owner, OrderProofs<Key> exchange,
+                                                  PlanningBudget budget) {
+        if (!owner.prepare() || !owner.admitted()) throw new AssertionError("Missing feedback model");
+        return new CountExecution<>(exchange.model, budget);
+    }
+
     static void run(String mode) throws Exception {
         var probe = new Probe(mode);
         var b = new PlanningBudget(0,1_000_000,1_000_000,0,64L << 20,() -> false,System::nanoTime);
@@ -54,7 +60,7 @@ public final class CountFeedbackCloseTest {
         try (var exchange = new OrderProofs<Key>(null, b);
              var owner = new IntegerCountSearch<>(compiler, t, 1, stock, Map.of(), Set.of(), Set.of(),
                      false, true, b, System.nanoTime(), exchange, false);
-             var execution = new CountExecution<>(exchange.model, b)) {
+             var execution = execution(owner, exchange, b)) {
             var model = exchange.model;
             int i = model.recipes.get(0).id().equals("dear") ? 0 : 1;
             var dearPlan = new GraphPlan<>(t, 1, false, new PlanStep.Batch("dear", 1), Map.of("dear", dear),

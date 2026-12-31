@@ -21,7 +21,7 @@ final class GraphSupportNeighborhood<K> implements AutoCloseable {
     private IntegerCountSearch<K> search;
     private PlanChannel<K> owner;
     private PlanChannel.Scope parentScope;
-    private boolean exactSearch, proved;
+    private boolean admitting, exactSearch, proved;
     private GraphPlan<K> result;
     private int searchedSize, proposals;
     private final PlanningBudget.Meter service = new PlanningBudget.Meter();
@@ -263,9 +263,14 @@ final class GraphSupportNeighborhood<K> implements AutoCloseable {
                 // This compiler owns its arithmetic cuts and continuations.
                 // The scope is frozen for this child even if offers later grow the pool.
                 var compiler = new GraphCompiler<>(recipes, sourceCompiler.mode(), sourceCompiler.verificationCatalog());
-                boolean exact = owner != null && coversOrder(compiler);
+                exactSearch = owner != null && coversOrder(compiler);
                 search = new IntegerCountSearch<>(compiler, target, amount, stock, seeds, external, excluded,
                         preserve, force, budget, started);
+                admitting = true;
+            }
+            if (admitting) {
+                if (!search.prepare()) return false;
+                admitting = false;
                 if (!search.admitted() && residual.releaseRankings() > 0) {
                     releaseSearch();
                     retrySearch = true;
@@ -273,8 +278,7 @@ final class GraphSupportNeighborhood<K> implements AutoCloseable {
                     return false;
                 }
                 if (owner != null && search.admitted()) {
-                    search.forward(owner, exact ? PlanChannel.Scope.EXACT : PlanChannel.Scope.DELIVERY_ONLY);
-                    exactSearch = exact;
+                    search.forward(owner, exactSearch ? PlanChannel.Scope.EXACT : PlanChannel.Scope.DELIVERY_ONLY);
                 }
                 budget.note("support_neighborhood", "start; recipes=" + searchedSize + "; proposals=" + proposals);
             }
@@ -365,7 +369,7 @@ final class GraphSupportNeighborhood<K> implements AutoCloseable {
     private IntegerCountSearch<K> detachSearch() {
         var previous = search;
         search = null;
-        exactSearch = false;
+        admitting = exactSearch = false;
         return previous;
     }
 
@@ -378,7 +382,7 @@ final class GraphSupportNeighborhood<K> implements AutoCloseable {
                                          Map<K, Long> seeds, Set<K> external, Set<String> excluded,
                                          boolean preserve, boolean force, PlanningBudget budget, long started,
                                          OrderProofs<K> proofs) {
-        if (closed || proved || expanding || result != null || search == null ||
+        if (closed || proved || expanding || admitting || result != null || search == null ||
                 owner != null && (sourceCompiler != compiler || !this.excluded.equals(excluded)) ||
                 search.joinFullSearch(compiler, target, amount, stock, seeds, external, excluded,
                         preserve, force, budget, started, proofs) != IntegerCountSearch.Handoff.TRANSFERRED) return null;

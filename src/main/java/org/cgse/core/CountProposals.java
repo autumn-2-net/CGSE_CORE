@@ -6,7 +6,6 @@ package org.cgse.core;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Function;
-import java.util.function.Supplier;
 
 /**
  * Stock and bounded or open purchases share the same primal producers.
@@ -18,7 +17,7 @@ final class CountProposals<K> implements AutoCloseable {
     private final AnytimeQueue queue;
     private final PlanningBudget budget;
     private final AnytimeQueue.Ticket demand;
-    private Supplier<RecipeCountModel<K>> compile;
+    private CountModelCompilation<K> compile;
     private RecipeCountModel<K> rows;
     private AnytimeQueue.Ticket tree;
     private Function<RecipeCountModel<K>, IntegerCountSearch<K>> open;
@@ -33,9 +32,8 @@ final class CountProposals<K> implements AutoCloseable {
                    boolean force, boolean cyclic, PlanningBudget budget, long started) {
         this.budget = budget;
         queue = new AnytimeQueue(budget);
-        compile = () -> physical == null ?
-                RecipeCountModel.create(compiler, target, amount, stock, seeds, supplied, excluded, force, budget) :
-                RecipeCountModel.terminalProposal(compiler, target, amount, stock, seeds, supplied, excluded, force, budget);
+        compile = new CountModelCompilation<>(compiler, target, amount, stock, seeds, supplied, excluded, force,
+                physical != null, budget);
         demand = queue.optional(CountDemandSearch.class, "count_proposal_demand");
         if (demand != null) {
             amounts = new CountDemandSearch<>(compiler, target, amount, stock, supplied, seeds, excluded,
@@ -62,7 +60,9 @@ final class CountProposals<K> implements AutoCloseable {
     boolean step() {
         if (compile != null) {
             if (amounts == null && cycles == null && tree == null) return true;
-            rows = compile.get();
+            if (!compile.step()) return false;
+            rows = compile.take();
+            compile.close();
             compile = null;
             if (rows == null) return true;
             if (amounts != null) amounts.shareRows(rows);
@@ -119,6 +119,7 @@ final class CountProposals<K> implements AutoCloseable {
 
     @Override public void close() {
         queue.finish();
+        if (compile != null) compile.close();
         compile = null;
         if (amounts != null) { amounts.close(); amounts = null; }
         if (cycles != null) { cycles.close(); cycles = null; }
