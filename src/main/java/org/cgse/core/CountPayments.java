@@ -47,6 +47,7 @@ final class CountPayments<K> implements AutoCloseable {
     private CountSourceMoves<K> sources;
     private CountOpenings<K> openings;
     private CountFunding<K> entry, funding;
+    private GraphPlan<K> openingLeader;
     private BalanceTrial<K> balance;
 
     CountPayments(GraphCompiler<K> compiler, GraphPlan<K> previous, Map<K, Long> stock,
@@ -161,6 +162,10 @@ final class CountPayments<K> implements AutoCloseable {
                 if (checked != null && !PlanRetention.sameWitness(checked, origin.base)) {
                     if (origin.kind == Task.SOURCES || origin.kind == Task.TRANSFER) {
                         if (!changedAllocation(origin, checked)) return false;
+                    } else if (origin.kind == Task.MASKS && stockClosed && !exploreAllocations) {
+                        // A sweep reprices each coordinate from the latest leader.
+                        // Publish each quote, coalesce its optional descendants.
+                        if (PlanRetention.sameWitness(checked, book.result())) openingLeader = checked;
                     } else adjust(checked, origin.kind);
                 }
                 if (origin.kind == Task.LOAN) paymentMoves(checked == null ? origin.base : checked);
@@ -545,7 +550,12 @@ final class CountPayments<K> implements AutoCloseable {
                 case MASKS -> {
                     if (funding == null) {
                         if (!openings.next(book.result())) return false;
-                        if (!openings.ready()) return true;
+                        if (!openings.ready()) {
+                            if (PlanRetention.sameWitness(openingLeader, book.result()))
+                                adjust(openingLeader, Task.MASKS);
+                            openingLeader = null;
+                            return true;
+                        }
                         var cell = openings.coordinate();
                         funding = cell == null ?
                                 CountFunding.terminals(compiler, book.result(), held, mandatory, external, openings.domain(),
