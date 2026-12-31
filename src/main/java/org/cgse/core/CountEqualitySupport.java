@@ -19,7 +19,7 @@ final class CountEqualitySupport implements AutoCloseable {
     private static final class Box {
         final BigInteger[] low, high;
         final int[] masks;
-        boolean masked;
+        boolean masked, deferred;
         Result result;
 
         Box(int size) {
@@ -157,8 +157,13 @@ final class CountEqualitySupport implements AutoCloseable {
             if (small && weighted) {
                 Integer reverse = known.get(opposite);
                 if (reverse != null && reverse != candidate && row.upper().negate().equals(rows.get(reverse).upper())) {
-                    equations[candidate] = equations[reverse] = new Equation(row);
-                    pairs++;
+                    // An opposite row can serve several identical copies.
+                    // Keep their single equation and its exact input box.
+                    if (equations[reverse] == null) {
+                        equations[reverse] = new Equation(row);
+                        pairs++;
+                    }
+                    equations[candidate] = equations[reverse];
                 }
             }
             terms = null;
@@ -181,7 +186,7 @@ final class CountEqualitySupport implements AutoCloseable {
             budget.check();
             var equation = equations[expanding];
             if (equation != null) {
-                equation.previous = null;
+                if (equation.previous != null && equation.previous.deferred) equation.previous = null;
                 wake.accept(expanding);
             }
             if (++expanding == equations.length) {
@@ -200,7 +205,7 @@ final class CountEqualitySupport implements AutoCloseable {
         return propagation.step(rowId, low, high, masks);
     }
 
-    Result result() { return propagation.result; }
+    Result result() { return propagation.active() ? null : propagation.result; }
 
     /** One private worker advances the propagation, including after
      * migration. Equation caches own only their input box and final result. */
@@ -298,7 +303,8 @@ final class CountEqualitySupport implements AutoCloseable {
             } else allowed[k] = (1 << (width[k] + 1)) - 1;
             if (width[k] > 0 && a.signum() != 0) { gcd = gcd.gcd(a); free++; }
             if (++k < n) return;
-            if (free < 2 || free > 4 && (!expanded || !box.masked) || gcd.signum() == 0) {
+            box.deferred = free > 4 && box.masked && !expanded;
+            if (free < 2 || free > 4 && !box.masked || box.deferred || gcd.signum() == 0) {
                 finish(null);
                 return;
             }
