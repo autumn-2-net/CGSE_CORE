@@ -59,14 +59,25 @@ public final class CountExchangeReleaseTest {
                     }
                 }
                 // Pay through the independently measured second compiler.
-                // There is no solver step before construction hands off the
-                // two translated facts. Non-budget faults follow the first debit.
+                // Registration is lazy. The first preparation visits compile
+                // the model and receive the translated facts before tree search.
                 stop.afterCompilation = at;
                 if (mode.equals("work")) b.charge(WORK - at);
                 if (Set.of("cancel", "fault", "fatal").contains(mode)) stop.at = mode;
-                boolean accepted = false;
+                long held = b.reservedBytes(), shared = memory.used();
+                boolean accepted = false, registered = false;
                 try (var search = new IntegerCountSearch<>(c, "plate", 1, STOCK, Map.of(), Set.of(), Set.of(),
                         false, false, b, 0, proofs)) {
+                    registered = true;
+                    try {
+                        while (!search.prepare()) {}
+                    } catch (RuntimeException | Error failure) {
+                        // The failed handoff itself must retire the private
+                        // model before the caller's automatic close can help.
+                        if (b.reservedBytes() != held || memory.used() != shared || !proofs.hasCountConflicts())
+                            throw new AssertionError("failed preparation did not restore ownership", failure);
+                        throw failure;
+                    }
                     if (!mode.equals("control")) throw new AssertionError("expected stop");
                     while (!search.step()) {}
                     PlanVerifier.verify(search.result());
@@ -85,7 +96,7 @@ public final class CountExchangeReleaseTest {
                     if (!mode.equals("fatal") || !stop.fired) throw ex;
                     accepted = true;
                 }
-                if (!accepted) throw new AssertionError("unexpected result");
+                if (!registered || !accepted) throw new AssertionError("unexpected result or eager failure");
             }
             long retired = b.reservedBytes(), used = memory.used();
             var next = b.independentSolve(() -> false);
