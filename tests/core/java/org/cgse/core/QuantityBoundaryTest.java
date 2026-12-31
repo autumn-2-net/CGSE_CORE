@@ -14,6 +14,8 @@ public final class QuantityBoundaryTest {
     }
 
     public static void main(String[] args) {
+        interruptedCompilation();
+        cutCoordinates();
         for (int tail : new int[]{0, 127}) {
             var rows = new ArrayList<GraphRecipe<String>>();
             rows.add(press("plate", "ore", "T"));
@@ -32,6 +34,62 @@ public final class QuantityBoundaryTest {
             } finally {
                 q.discard();
                 if (b.reservedBytes() != 0) throw new AssertionError("Retained aggregate analysis");
+            }
+        }
+    }
+
+    private static void interruptedCompilation() {
+        var seeds = new LinkedHashMap<String, Long>();
+        for (int i = 0; i < 1024; i++) seeds.put("kept" + i, 1L);
+        var stock = new LinkedHashMap<>(seeds);
+        stock.put("ore", 2L);
+        var c = new GraphCompiler<>(List.of(press("end", "ore", "T")));
+        for (boolean interrupt : List.of(true, false)) {
+            var b = budget(LARGE);
+            var q = new QuantityAnalysis<>(c, "T", 2, stock, Set.of(), seeds, Set.of(), b, true);
+            try {
+                boolean done;
+                do {
+                    long start = b.threadTicks();
+                    long prior = b.compilationWork();
+                    done = CountFrontierChecks.visit(b, 1, q::step);
+                    if (b.compilationWork() > prior + 2)
+                        throw new AssertionError("Quantity model drained a full compilation on its first turn");
+                    if (interrupt && b.compilationWork() != 0) {
+                        if (done || b.threadTicks() <= start) throw new AssertionError("No partial model");
+                        b.cancel();
+                        q.step();
+                        throw new AssertionError("Missed cancellation");
+                    }
+                } while (!done);
+                if (interrupt || q.blocked()) throw new AssertionError("Failed to preserve the opening inventory");
+            } catch (java.util.concurrent.CancellationException stopped) {
+                if (!interrupt || !b.explicitlyCancelled()) throw stopped;
+            } finally {
+                q.discard();
+                if (b.reservedBytes() != 0) throw new AssertionError("Retained quantity model");
+            }
+        }
+    }
+
+    private static void cutCoordinates() {
+        // Backward discovery always puts the root first. In catalog order
+        // the inaccessible supplier can be on either side of both live rows.
+        var rows = new ArrayList<>(List.of(press("dead", "absent", "B"),
+                press("last", "B", "T"), press("feed", "ore", "B"), press("noise", "absent", "Z")));
+        for (int seed = 0; seed < 24; seed++) {
+            Collections.shuffle(rows, new Random(seed));
+            var c = new GraphCompiler<>(rows);
+            for (var omit : List.of(Set.<String>of(), Set.of("dead"), Set.of("feed"))) {
+                var b = budget(LARGE);
+                var q = new QuantityAnalysis<>(c, "T", 2, Map.of("ore", 2L), Set.of(), Map.of(), omit, b, true);
+                try {
+                    while (!CountFrontierChecks.visit(b, 1, q::step)) {}
+                    if (q.blocked() != omit.contains("feed")) throw new AssertionError("Swapped startup cut " + seed);
+                } finally {
+                    q.discard();
+                    if (b.reservedBytes() != 0) throw new AssertionError("Retained cut rows");
+                }
             }
         }
     }

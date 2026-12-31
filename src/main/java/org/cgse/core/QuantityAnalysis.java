@@ -6,36 +6,34 @@ package org.cgse.core;
 import java.math.BigInteger;
 import java.util.*;
 
-/** Integer supply bounds, exact resource certificates, and continuous prechecks. */
+/** One resumable quantity proof over one immutable request and producer scope. */
 final class QuantityAnalysis<K> {
+    private enum Stage { LOOKUP, DOMAIN, SUPPLY, PROPAGATION, HEAVY, LINEAR, CONTINUOUS, PRICES, DONE }
 
     private final GraphCompiler<K> compiler;
-    private final List<GraphRecipe<K>> recipes;
     private final Map<K, Long> stock, goals;
     private final Set<K> external;
     private final Set<String> excluded;
     private final PlanningBudget budget;
     private final K target;
     private final long amount;
-    private int phase = -1;
-    private boolean blocked, needsMultipleSources;
-
-    boolean needsMultipleSources() { return needsMultipleSources; }
-    private boolean linearAttempted;
-    private RecipeCountModel<K> model;
-    private ExactLinearProgram linear;
+    private final boolean forceCraft;
     private final ResourceProof.Query<K> query;
+    private Stage stage = Stage.LOOKUP;
+    private boolean blocked, needsMultipleSources, linearAttempted;
     private QuantityReceipts<K>.Lookup lookup;
     private List<QuantityReceipts.Term<K>> prices;
+    private List<GraphRecipe<K>> recipes;
+    private int source;
+    private long domainBytes;
+    private ConservationAnalysis<K> conservation;
+    private QuantityPropagation<K> propagation;
+    private RecipeCountModel<K> model;
+    private ExactLinearProgram linear;
     private ResourceProof<K> original;
     private ContinuousCoverability<K> continuous;
-    private ConservationAnalysis<K> conservation;
-    private CountBounds bounds;
-    private MissingStockAnalysis<K> startup;
-    private ReturnedStockBounds<K> returns;
-    private BigInteger[] lower;
     private QuantityPotential<K> potential;
-    private final boolean forceCraft;
+    private MissingStockAnalysis<K> opening;
 
     QuantityAnalysis(GraphCompiler<K> compiler, K target, long amount, Map<K, Long> stock, Set<K> external,
                      Map<K, Long> required, Set<String> excluded, PlanningBudget budget) {
@@ -45,13 +43,11 @@ final class QuantityAnalysis<K> {
     QuantityAnalysis(GraphCompiler<K> compiler, K target, long amount, Map<K, Long> stock, Set<K> external,
                      Map<K, Long> required, Set<String> excluded, PlanningBudget budget, boolean forceCraft) {
         this.compiler = compiler;
-        recipes = excluded.isEmpty() ? compiler.catalog() :
-                compiler.catalog().stream().filter(r -> !excluded.contains(r.id())).toList();
         this.stock = stock;
         this.external = external;
         this.excluded = excluded;
         this.budget = budget;
-        goals = new LinkedHashMap<>(required);
+        goals = required;
         this.target = target;
         this.amount = amount;
         this.forceCraft = forceCraft;
@@ -59,228 +55,187 @@ final class QuantityAnalysis<K> {
     }
 
     boolean step() {
-        if (phase == 4) return true;
-        if (phase == -1) {
-            budget.checkpoint();
-            if (lookup == null) lookup = query.lookup(budget);
-            switch (lookup.step()) {
-                case CONTINUE -> { return false; }
-                case COVERED -> { return finish(true); }
-                case PRICES -> {
-                    // Check all direct receipts first. A compatible vector is
-                    // only a hint for subsequent paid stock analysis.
-                    var current = lookup.takePrices();
-                    if (prices == null || current.size() < prices.size()) prices = current;
-                    return false;
-                }
-                case MISS -> {
-                    lookup = null;
-                    conservation = new ConservationAnalysis<>(compiler, target, amount, stock, external, goals,
-                            excluded, budget, recipes);
-                    conservation.prices(prices);
-                    prices = null;
-                }
-            }
-            phase = 5;
-        }
-        // This stage already charges its own step, including the first scan.
-        if (phase == 5) {
-            if (!conservation.deferForCountBounds()) {
-                if (!conservation.step()) return false;
-                if (conservation.blocked()) return finish(true);
-                needsMultipleSources = conservation.needsMultipleSources(forceCraft);
-                conservation = null;
-            }
-            if (conservation == null) {
-                model = RecipeCountModel.forBounds(compiler, target, amount, stock, goals, external, excluded, budget);
-                if (model == null) return finish(false);
-            }
-            startup = new MissingStockAnalysis<>(compiler, target, stock, external, goals.keySet(), excluded, forceCraft, budget);
-            phase = 7;
-            return false;
-        }
-        // Use the existing heavy phase, including the ordinary count scout.
-        // A declined bounds workspace resumes the same conservation proof
-        // directly. Neither case may restart its accumulated work.
-        if (phase == 12) return conservation.step() && finish(conservation.blocked());
-        if (phase == 8 && conservation != null) {
-            if (!conservation.step()) return false;
-            if (conservation.blocked()) return finish(true);
-            conservation = null;
-        }
-        // The retained phases charge their scans, pivots and closure updates.
-        // Resuming one after a ticket ends does not repeat the analysis.
+        if (stage == Stage.DONE) return true;
         budget.checkpoint();
-        if (phase == 7) {
-            // The optimistic closure is optional. A partial closure proves
-            // nothing and must not consume the workspace of a live search.
-            // Release it and continue any independent conservation proof.
-            String prior = budget.failureDetail();
-            try {
-                if (!startup.step()) return false;
-            } catch (PlanningBudget.Exhausted failure) {
-                if (failure.limit() != PlanningBudget.Limit.MEMORY_LIMIT) throw failure;
-                budget.failureDetail(prior);
-                return finishBounds();
-            }
-            if (startup.blocked()) return finish(true);
-            if (model == null) {
-                model = RecipeCountModel.forBounds(compiler, target, amount, stock, goals, external, excluded, budget);
-                // Decline optional reordering if the model would crowd out
-                // the retained proof. No speculative dense allocation.
-                if (model == null || budget.availableBytes() < conservation.workspaceBytes()) return finishBounds();
-            }
-            if (compiler.mode() == GraphMode.FULL) returns = new ReturnedStockBounds<>(model);
-            phase = 10;
-        }
-        if (phase == 10) {
-            if (returns != null && !returns.step()) return false;
-            Set<String> unreachable = startup.unreachableRecipes();
-            startup.close();
-            startup = null;
-            List<ExactLinearProgram.Constraint> rows = new ArrayList<>(model.constraints);
-            if (returns != null && !returns.cuts().isEmpty()) {
-                rows.addAll(returns.cuts());
-                budget.note("quantity_returns", "retained_balance_rows=" + returns.cuts().size());
-            }
-            // A returned credential or catalyst has zero net consumption but
-            // still has to exist before its first use. Transitions unreachable
-            // even without consuming any input must execute zero times.
-            for (int i = 0; i < model.recipes.size(); i++) {
-                budget.check();
-                if (unreachable.contains(model.recipes.get(i).id()))
-                    rows.add(new ExactLinearProgram.Constraint(Map.of(i, BigInteger.ONE), BigInteger.ZERO));
-            }
-            if (forceCraft && !external.contains(target)) {
-                // Stored target items do not fulfill a fresh crafting order.
-                // Require gross physical production, not a stronger net-gain
-                // assumption that could exclude valid target-recycling routes.
-                Map<Integer, BigInteger> fresh = new LinkedHashMap<>();
-                for (int i = 0; i < model.recipes.size(); i++) {
-                    budget.check();
-                    long output = model.recipes.get(i).executionOutputs().getOrDefault(target, 0L);
-                    if (output != 0) fresh.put(i, BigInteger.valueOf(output).negate());
-                }
-                rows.add(new ExactLinearProgram.Constraint(fresh, BigInteger.valueOf(amount).negate()));
-            }
-            bounds = new CountBounds(model.recipes.size(), rows, budget);
-            phase = 6;
-            return false;
-        }
-        if (phase == 6) {
-            if (!bounds.step()) return false;
-            if (bounds.blocked()) {
-                budget.note("quantity_bounds", "proven_blocked; recipes=" + model.recipes.size() + "; keys=" + model.keys.size());
-                return finish(true);
-            }
-            lower = bounds.lowerBounds();
-            phase = 11;
-        }
-        if (phase == 11) {
-            if (returns != null) {
-                if (!returns.prefixStep(lower)) return false;
-                if (returns.prefixBlocked()) {
-                    budget.note("quantity_returns", "proven_blocked; return prefix");
-                    return finish(true);
+        switch (stage) {
+            case LOOKUP -> {
+                if (lookup == null) lookup = query.lookup(budget);
+                switch (lookup.step()) {
+                    case CONTINUE -> { return false; }
+                    case COVERED -> { return finish(true); }
+                    case PRICES -> {
+                        // Compatible prices are a hint for a later paid pass.
+                        // A complete match elsewhere takes precedence.
+                        var current = lookup.takePrices();
+                        if (prices == null || current.size() < prices.size()) prices = current;
+                        return false;
+                    }
+                    case MISS -> {
+                        lookup = null;
+                        stage = Stage.DOMAIN;
+                        if (!budget.yieldRequested()) return domain();
+                    }
                 }
             }
-            lower = null;
-            bounds.close();
-            bounds = null;
-            if (returns != null) { returns.close(); returns = null; }
-            // The parent can run physical and count searches as soon as
-            // propagation stops. Shape hints must not gate those frontiers.
-            phase = 8;
-            return false;
-        }
-        if (phase == 8) {
-            if (QuantityPotential.applicable(model, target) && QuantityPotential.prefer(model))
-                return beginPricing();
-            return beginLinear();
-        }
-        if (phase == 2) {
-            if (original == null) {
-                if (!linear.step()) return false;
-                if (linear.result() == ExactLinearProgram.Result.INFEASIBLE) {
-                    var ray = model.certificate(linear.certificate());
-                    if (!ray.isEmpty()) original = new ResourceProof<>(query, recipes, ray, budget);
+            case DOMAIN -> { return domain(); }
+            case SUPPLY -> {
+                // Keep a suspended elimination intact while cheaper sparse
+                // propagation runs. No second copy of either model is built.
+                if (!conservation.deferForCountBounds()) {
+                    if (!conservation.step()) return false;
+                    if (conservation.blocked()) return finish(true);
+                    needsMultipleSources = conservation.needsMultipleSources(forceCraft);
+                    conservation = null;
                 }
+                var work = new CountModelCompilation<>(compiler, target, amount, stock, goals, external,
+                        excluded, false, false, budget);
+                propagation = new QuantityPropagation<>(target, amount, forceCraft, compiler.mode(), budget,
+                        opening(), work, conservation);
+                stage = Stage.PROPAGATION;
             }
-            if (original != null) {
-                if (!original.step()) return false;
-                if (original.valid()) return finish(true);
-                original = null;
+            case PROPAGATION -> {
+                if (!propagation.step()) return false;
+                if (propagation.blocked()) return finish(true);
+                model = propagation.take();
+                propagation.close();
+                propagation = null;
+                opening = null;
+                if (model == null && conservation == null) return finish(false);
+                // Hand the caller a scheduling boundary before either exact
+                // algorithm. Optional shapes cannot gate physical search.
+                stage = Stage.HEAVY;
             }
-            var point = linear.result() == ExactLinearProgram.Result.OPTIMAL ? linear.point() : null;
-            linear.close();
-            linear = null;
-            if (point == null) {
-                if (potential == null && QuantityPotential.applicable(model, target)) return beginPricing();
-                return finish(false);
+            case HEAVY -> {
+                if (conservation != null) {
+                    if (!conservation.step()) return false;
+                    if (conservation.blocked()) return finish(true);
+                    conservation = null;
+                    if (model == null) return finish(false);
+                }
+                if (QuantityPotential.applicable(model, target) && QuantityPotential.prefer(model)) beginPricing();
+                else beginLinear();
             }
-            continuous = new ContinuousCoverability<>(model, budget, point);
-            phase = 3;
-            return false;
+            case LINEAR -> { return linear(); }
+            case CONTINUOUS -> {
+                if (!continuous.step()) return false;
+                return finish(continuous.result() == ContinuousCoverability.Result.BLOCKED);
+            }
+            case PRICES -> {
+                if (!potential.step()) return false;
+                if (!potential.certificate().isEmpty()) return finish(true);
+                if (linearAttempted) return finish(false);
+                beginLinear();
+            }
+            case DONE -> { return true; }
         }
-        if (phase == 3) {
-            if (!continuous.step()) return false;
-            return finish(continuous.result() == ContinuousCoverability.Result.BLOCKED);
-        }
-        if (phase == 9) {
-            if (!potential.step()) return false;
-            if (!potential.certificate().isEmpty()) return finish(true);
-            return linearAttempted ? finish(false) : beginLinear();
-        }
-        return true;
+        return false;
     }
 
-    private boolean beginLinear() {
+    private boolean domain() {
+        // A covered receipt never needs to materialize a projected domain.
+        var catalog = compiler.catalog();
+        if (excluded.isEmpty()) recipes = catalog;
+        else {
+            if (recipes == null) {
+                long bytes = 64L + 8L * catalog.size();
+                budget.reserve(bytes);
+                domainBytes = bytes;
+                recipes = new ArrayList<>(catalog.size());
+            }
+            while (source < catalog.size()) {
+                budget.compilationScan();
+                var r = catalog.get(source++);
+                if (!excluded.contains(r.id())) recipes.add(r);
+                if (!budget.continueTurn()) return false;
+            }
+        }
+        conservation = new ConservationAnalysis<>(compiler, target, amount, stock, external, goals,
+                excluded, budget, recipes);
+        conservation.prices(prices);
+        prices = null;
+        stage = Stage.SUPPLY;
+        return false;
+    }
+
+    private boolean linear() {
+        if (original == null) {
+            if (!linear.step()) return false;
+            if (linear.result() == ExactLinearProgram.Result.INFEASIBLE) {
+                var ray = model.certificate(linear.certificate());
+                if (!ray.isEmpty()) original = new ResourceProof<>(query, recipes, ray, budget);
+            }
+        }
+        if (original != null) {
+            if (!original.step()) return false;
+            if (original.valid()) return finish(true);
+            original = null;
+        }
+        var point = linear.result() == ExactLinearProgram.Result.OPTIMAL ? linear.point() : null;
+        linear.close();
+        linear = null;
+        if (point == null) {
+            if (potential != null || !QuantityPotential.applicable(model, target)) return finish(false);
+            beginPricing();
+        } else {
+            continuous = new ContinuousCoverability<>(model, budget, point);
+            stage = Stage.CONTINUOUS;
+        }
+        return false;
+    }
+
+    private void beginLinear() {
         linearAttempted = true;
         linear = new ExactLinearProgram(model.recipes.size(), model.constraints, model.objective(false), budget);
-        phase = 2;
-        return false;
+        stage = Stage.LINEAR;
     }
 
-    private boolean beginPricing() {
+    private void beginPricing() {
         potential = new QuantityPotential<>(model, target, recipes, budget, query);
-        phase = 9;
-        return false;
-    }
-
-    private boolean finishBounds() {
-        if (conservation == null) return finish(false);
-        if (startup != null) { startup.close(); startup = null; }
-        if (model != null) { model.close(); model = null; }
-        phase = 12;
-        return false;
+        stage = Stage.PRICES;
     }
 
     private BigInteger goal(K key) {
-        BigInteger value = BigInteger.valueOf(goals.getOrDefault(key, 0L));
+        var value = PlanningInventory.exactAmount(goals, key);
         return key.equals(target) ? value.add(BigInteger.valueOf(amount)) : value;
+    }
+
+    private MissingStockAnalysis<K> opening() {
+        if (opening == null)
+            opening = new MissingStockAnalysis<>(compiler, target, stock, external, goals.keySet(), excluded, forceCraft, budget);
+        return opening;
     }
 
     private boolean finish(boolean value) {
         blocked = value;
-        phase = 4;
+        stage = Stage.DONE;
         if (original != null) original.close();
-        original = null;
-        prices = null;
-        lookup = null;
         if (linear != null) linear.close();
         if (continuous != null) continuous.close();
         if (conservation != null) conservation.close();
-        if (model != null) model.close();
-        if (bounds != null) bounds.close();
-        if (startup != null) startup.close();
-        if (returns != null) returns.close();
+        if (propagation != null) propagation.close();
+        if (opening != null) opening.close();
         if (potential != null) potential.close();
-        startup = null;
+        if (model != null) model.close();
+        budget.release(domainBytes);
+        domainBytes = 0;
+        recipes = null;
+        original = null;
+        prices = null;
+        lookup = null;
+        model = null;
+        conservation = null;
+        opening = null;
+        propagation = null;
+        continuous = null;
+        linear = null;
+        potential = null;
         return true;
     }
 
+    boolean needsMultipleSources() { return needsMultipleSources; }
+
     boolean blocked() {
-        if (phase != 4) throw new IllegalStateException("Quantity analysis is incomplete");
+        if (stage != Stage.DONE) throw new IllegalStateException("Quantity analysis is incomplete");
         return blocked;
     }
 
@@ -289,18 +244,10 @@ final class QuantityAnalysis<K> {
     }
 
     boolean readyToShare() {
-        return readyForHeavyAnalysis() || phase == 5 && conservation != null && conservation.readyForElimination();
+        return readyForHeavyAnalysis() || stage == Stage.SUPPLY && conservation.readyForElimination();
     }
 
-    boolean eliminating() {
-        return phase == 5 && conservation != null && conservation.eliminating();
-    }
-
-    boolean readyForHeavyAnalysis() {
-        return phase == 8;
-    }
-
-    void discard() {
-        if (phase != 4) finish(false);
-    }
+    boolean eliminating() { return stage == Stage.SUPPLY && conservation.eliminating(); }
+    boolean readyForHeavyAnalysis() { return stage == Stage.HEAVY && model != null; }
+    void discard() { if (stage != Stage.DONE) finish(false); }
 }

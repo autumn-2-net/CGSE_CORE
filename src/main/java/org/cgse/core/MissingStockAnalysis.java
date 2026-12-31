@@ -23,7 +23,7 @@ import java.util.Set;
 final class MissingStockAnalysis<K> implements AutoCloseable {
 
     private final GraphCompiler<K> compiler;
-    private final GraphConsumers<K> sharedIndex;
+    private GraphConsumers<K> sharedIndex;
     private GraphCatalogIndex.Builder<K> building;
     private final Map<K, Long> stock;
     private final Set<K> external, required;
@@ -33,7 +33,7 @@ final class MissingStockAnalysis<K> implements AutoCloseable {
     private final PlanningBudget budget;
     private final List<GraphRecipe<K>> recipes;
     private int[] waiting;
-    private int indexing;
+    private int indexing, inaccessible;
     private Iterator<Map.Entry<K, Long>> inputs;
     private Iterator<K> checking;
     private final Map<K, List<Integer>> consumers = new HashMap<>();
@@ -53,7 +53,6 @@ final class MissingStockAnalysis<K> implements AutoCloseable {
                          Set<K> required, Set<String> excluded, boolean force, PlanningBudget budget) {
         this.compiler = compiler;
         recipes = compiler.catalog();
-        sharedIndex = compiler.consumers(budget);
         this.target = target;
         this.stock = stock;
         this.external = external;
@@ -71,7 +70,6 @@ final class MissingStockAnalysis<K> implements AutoCloseable {
         stock = domain.stock;
         external = domain.external;
         budget = domain.budget;
-        sharedIndex = null;
         target = null;
         excluded = Set.of();
         required = Set.of();
@@ -114,6 +112,7 @@ final class MissingStockAnalysis<K> implements AutoCloseable {
             return finish();
         }
         if (waiting == null) {
+            if (compiler != null) sharedIndex = compiler.consumers(budget);
             reserve(16L + 4L * recipes.size());
             waiting = new int[recipes.size()];
         }
@@ -176,6 +175,7 @@ final class MissingStockAnalysis<K> implements AutoCloseable {
         }
         inputs = null;
         if (waiting[id] == 0) ready.add(id);
+        else inaccessible++;
         return false;
     }
 
@@ -209,7 +209,10 @@ final class MissingStockAnalysis<K> implements AutoCloseable {
 
     private void wake(int id) {
         budget.operation(PlanningBudget.Operation.SCAN, 1);
-        if (--waiting[id] == 0) ready.add(id);
+        if (--waiting[id] == 0) {
+            inaccessible--;
+            ready.add(id);
+        }
     }
 
     private K wakingKey;
@@ -229,8 +232,13 @@ final class MissingStockAnalysis<K> implements AutoCloseable {
         return blocked;
     }
 
+    boolean hasInaccessible() {
+        if (!complete || closed) throw new IllegalStateException("No completed closure");
+        return inaccessible != 0;
+    }
+
     boolean inaccessible(int recipe) {
-        if (compiler != null || !complete || closed) throw new IllegalStateException("No active projected closure");
+        if (!complete || closed) throw new IllegalStateException("No completed closure");
         return waiting[recipe] > 0;
     }
 
@@ -246,6 +254,7 @@ final class MissingStockAnalysis<K> implements AutoCloseable {
 
     @Override
     public void close() {
+        if (closed) return;
         if (prefix != null) { prefix.close(); prefix = null; }
         if (building != null) building.close();
         building = null;
