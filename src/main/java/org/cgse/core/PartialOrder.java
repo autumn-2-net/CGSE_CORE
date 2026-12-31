@@ -7,20 +7,41 @@ import java.math.BigInteger;
 import java.util.*;
 import java.util.function.Function;
 import java.util.function.IntFunction;
+
 /** Strong diamonds for sequential programs, including enabledness and inventory peaks. */
 final class PartialOrder<K> implements AutoCloseable, PlanningBudget.Reclaimable {
 
     private final int size;
     private final IntFunction<SequenceSummary<K>> actions;
     private final PlanningBudget budget;
-    // Only queried pairs occupy rows. One 2-bit value suffices for both
-    // orientations (unknown / dependent / independent). A missing entry
-    // always runs the same exact check.
-    private record Row(int index, long[] bits, Row prior) {
-        long bytes() { return 48L + 8L * bits.length; }
+    // One long stores 32 two-bit decisions (unknown, dependent, independent).
+    // A page covers 32 x 32 pairs but stores words only for queried rows.
+    // The entire table migrates with one exclusively driven search cursor.
+    private static final int SIDE = Long.SIZE / 2;
+    private static final int ENTRY_BYTES = 64;
+
+    private static final class Page {
+        final long key;
+        final Page prior;
+        int mask;
+        long[] words;
+
+        Page(long key, int mask, long value, Page prior) {
+            this.key = key;
+            this.mask = mask;
+            this.words = new long[]{value};
+            this.prior = prior;
+        }
+
+        int slot(int bit) { return Integer.bitCount(mask & (bit - 1)); }
+        long read(int bit) { return (mask & bit) == 0 ? 0 : words[slot(bit)]; }
+        long bytes() { return 48L + 8L * words.length; }
     }
-    private Row[] rows;
-    private Row last;
+
+    private Map<Long, Page> pages;
+    private Page last;
+    private int count;
+    private long memory, tableBytes;
 
     PartialOrder(List<SequenceSummary<K>> actions, PlanningBudget budget) {
         this(actions.size(), actions::get, budget);
@@ -32,47 +53,124 @@ final class PartialOrder<K> implements AutoCloseable, PlanningBudget.Reclaimable
         this.budget = budget;
     }
 
-    private long indexBytes() { return 16L + 8L * size; }
+    private Page page(long key) {
+        if (last == null || last.key == key) return last;
+        if (pages != null) return pages.get(key);
+        return last.prior != null && last.prior.key == key ? last.prior : null;
+    }
 
     boolean independent(int a, int b) {
         if (a == b) return false;
-        int i = Math.min(a, b), j = Math.max(a, b) - i - 1;
-        Row row = rows == null ? null : rows[i];
-        int word = j >>> 5, shift = 2 * (j & 31);
-        if (row != null) {
-            long seen = row.bits[word] >>> shift & 3;
-            if (seen != 0) return seen == 2;
+        int i = Math.min(a, b), j = Math.max(a, b);
+        // Number upper-triangular pages by column, including the diagonal.
+        long column = j / SIDE;
+        long key = column * (column + 1) / 2 + i / SIDE;
+        int bit = 1 << (i % SIDE), shift = 2 * (j % SIDE);
+        try {
+            budget.cacheScan();
+            var page = page(key);
+            if (page != null) {
+                long seen = page.read(bit) >>> shift & 3;
+                if (seen != 0) return seen == 2;
+            }
+        } catch (RuntimeException failure) {
+            budget.failedLookup("partial_order", failure);
+            return commute(actions.apply(a), actions.apply(b), budget);
         }
         boolean safe = commute(actions.apply(a), actions.apply(b), budget);
-        if (row == null) {
-            int words = ((size - i - 2) >>> 5) + 1;
-            if (!budget.tryReserveSpare(48L + 8L * words + (rows == null ? indexBytes() : 0))) return safe;
-            if (rows == null) rows = new Row[size];
-            row = rows[i] = last = new Row(i, new long[words], last);
-        }
-        row.bits[word] |= (safe ? 2L : 1L) << shift;
+        budget.prepareCache("partial_order", () -> remember(key, i, bit, (safe ? 2L : 1L) << shift));
         return safe;
+    }
+
+    private void remember(long key, int i, int bit, long value) {
+        // Record the computed diamond only. A closure often queries
+        // just one or two rows in every page across a large domain.
+        budget.cacheScan();
+        var page = page(key);
+        if (page == null) {
+            allocate(key, bit, value);
+            return;
+        }
+        int slot = page.slot(bit);
+        if ((page.mask & bit) != 0) {
+            page.words[slot] |= value;
+            return;
+        }
+        int used = Integer.bitCount(page.mask);
+        if (used == page.words.length) {
+            int remainingRows = size - 1 - (i / SIDE) * SIDE;
+            int capacity = Math.min(used * 2, remainingRows);
+            long bytes = 16L + 8L * capacity;
+            if (!budget.tryReserveSpare(bytes)) return;
+            try {
+                budget.cacheScans(used);
+                page.words = Arrays.copyOf(page.words, capacity);
+                memory += 8L * (capacity - used);
+                bytes = 16L + 8L * used;
+            } finally { budget.release(bytes); }
+        }
+        if (slot < used) {
+            budget.cacheScans(used - slot);
+            System.arraycopy(page.words, slot, page.words, slot + 1, used - slot);
+        }
+        page.words[slot] = value;
+        page.mask |= bit;
+    }
+
+    private void allocate(long key, int bit, long value) {
+        budget.cacheScan();
+        // Two pages fit without a directory. Keep paying for a grown
+        // hash table after a partial trim until it can be detached.
+        long table = count < 2 ? 0 : Math.max(tableBytes, 128L + 16L * (count + 1L));
+        long entries = count < 2 ? 0 : count == 2 ? 3L * ENTRY_BYTES : ENTRY_BYTES;
+        long bytes = 56L + entries + table - tableBytes;
+        if (!budget.tryReserveSpare(bytes)) return;
+        try {
+            var created = new Page(key, bit, value, last);
+            if (count >= 2) {
+                if (pages == null) {
+                    pages = new HashMap<>();
+                    pages.put(last.key, last);
+                    pages.put(last.prior.key, last.prior);
+                }
+                pages.put(key, created);
+            }
+            last = created;
+            count++;
+            memory += bytes;
+            tableBytes = table;
+            bytes = 0;
+        } finally { if (bytes != 0) budget.release(bytes); }
     }
 
     @Override public void trim(long request, PlanningBudget.Pressure level) {
         if (level != PlanningBudget.Pressure.CACHE) return;
         while (last != null && budget.shortage(request) > 0) {
-            budget.release(last.bytes());
-            rows[last.index] = null;
+            budget.cacheScan();
+            long bytes = last.bytes();
+            if (pages != null) {
+                if (count == 3) {
+                    pages = null;
+                    bytes += tableBytes + 3L * ENTRY_BYTES;
+                    tableBytes = 0;
+                } else {
+                    pages.remove(last.key);
+                    bytes += ENTRY_BYTES;
+                }
+            }
             last = last.prior;
+            count--;
+            memory -= bytes;
+            budget.release(bytes);
         }
-        if (last == null) close();
     }
 
     @Override public void close() {
-        if (rows == null) return;
-        long bytes = indexBytes();
-        while (last != null) {
-            bytes += last.bytes();
-            last = last.prior;
-        }
-        rows = null;
-        budget.release(bytes);
+        pages = null;
+        last = null;
+        count = 0;
+        budget.release(memory);
+        memory = tableBytes = 0;
     }
 
     BitSet after(BitSet sleeping, int action) {
