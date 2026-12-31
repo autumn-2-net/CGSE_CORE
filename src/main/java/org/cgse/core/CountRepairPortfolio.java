@@ -8,6 +8,7 @@ import java.util.*;
 
 /** Independent rounding and face proposals over the same reduced coordinates. */
 final class CountRepairPortfolio implements CountCursor, PlanningBudget.Reclaimable {
+    private static final String FACE = "count_lattice_face";
 
     private static final class View {
         final ExactRational[] point;
@@ -47,7 +48,8 @@ final class CountRepairPortfolio implements CountCursor, PlanningBudget.Reclaima
         long bytes = 256L + 64L * lower.length;
         queue = new AnytimeQueue(budget);
         queue.optional(CountDiving.class, "count_diving");
-        if (queue.optional(CountLatticeStructure.class, "count_lattice_repair") == null) return;
+        if (!budget.algorithmEnabled(FACE) ||
+                queue.optional(CountLatticeStructure.class, "count_lattice_repair") == null) return;
         if (alternative != null && !Arrays.equals(primary, alternative) && budget.tryReserveSpare(bytes)) {
             memory = bytes;
             this.alternative = alternative;
@@ -130,7 +132,7 @@ final class CountRepairPortfolio implements CountCursor, PlanningBudget.Reclaima
     private void add(ExactRational[] point, CountLatticeStructure.Face face) {
         View view = new View(point, face);
         views.add(view);
-        variants.add(view, "count_lattice_face");
+        variants.add(view, FACE);
     }
 
     @Override public void trim(long request, PlanningBudget.Pressure level) {

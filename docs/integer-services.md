@@ -160,7 +160,7 @@ view labels and correcting peer admission preserved all 72 witnesses and
 | `view_tight_face` family | `view_tight_routes` retains finite row supports, `view_tight_basis` eliminates a modular matrix, `view_tight_box` intersects intervals. The chosen cursor shares the same family slot. A contradiction on a trial tight face leaves the original box open. |
 | `view_ratio_parameters`, `view_priced_table`, `view_equality_support`, `view_equality_domains`, `view_equality_message` | Ratio coordinates, priced table, support sets or equality messages. Each retains its own row indices and partial choices. Restricted search yields proposals. |
 | `packing_core`, `packing_population` | Capacity view with prices and ranked columns. See [packing services](packing-services.md) for the parent pool, genetic, local, pair exchange and face services. |
-| `lcg_tree`, `lcg_difference`, `lcg_cycle`, `lp_lcg`, `lp_core`, `lp_proximity` | `CountLcg` retains the proving trail while optional difference and cycle separators produce checked deductions. `CountLpSearch` shares LP information with its bound engine, core and proximity subproblems. Restricted misses remain local. |
+| `lcg_tree`, `lcg_difference`, `lcg_cycle`, `lp_lcg`, `lp_repair_hint`, `lp_core`, `lp_proximity` | `CountLcg` retains the proving trail while optional difference and cycle separators produce checked deductions. `CountLpSearch` can obtain a point and prices from the tree or from a standalone numerical root. Restricted misses remain local. |
 | `subset_exact`, `subset_closest`, `subset_lattice`, `affine_enumerate`, `affine_kernel`, `jump_walk`, `jump_exchange` | `CountMeetInMiddle` retains its exact subset search. Closest and lattice offers are proposals. `CountAffineLattice` owns integer coordinates and the residual kernel. `CountJump` owns a move trajectory and an optional exchange scout. |
 | `component_quick`, `component_scale` | `CountComponents` retains an independent component map and restores local points to the original columns. Only an exact component contradiction excludes the corresponding box. |
 | `separator_table`, `interface`, `interface_tuple`, `interface_assign`, `conditional_lcg`, `conditional_affine` | `CountSeparator` can use finite bucket elimination or cutset decomposition. The cutset requires its assignment producer, tuple service and at least one conditional solver. The affine proposal can run on declared bounds alone. Only complete tuple coverage with valid local contradictions can refute the box. |
@@ -180,6 +180,34 @@ retained 10 points and 10 proofs. Five points changed on the star.
 Total proof work stayed at 24,554 units. Positive search work rose from
 23,302 to 23,417 units. Peak memory stayed at 149,576 bytes. The new
 ownership rule leaves one tuple forwarding work to the shared cursor.
+
+The two LP repairs can also run independently. Normally they reuse
+`lp_lcg`'s relaxation. If that tree is disabled or its workspace is
+unavailable, `lp_repair_hint` runs one resumable root relaxation on
+the same reversible columns. It opens only for an enabled consumer.
+Proximity needs a point and core ordering also needs prices. The root
+exports no proof. The expanding core may refute the box only after exact
+coverage of every free column. A tree that stops for lack of space leaves
+already admitted repairs runnable.
+
+`lattice_face` gates the lattice variants and their common preparation.
+The independent diving task remains eligible. Turning off `vector_repair`
+skips the projected affine searches while keeping both interior roundings
+and direct LP rounding available. A successful projected bin retains the
+repair ticket through copies. Complete allocations still require every
+bin and an original-row check.
+
+In `CountIntegerLeafServicesTest` even columns of a weighted Boolean
+box satisfy the supply and demand rows exactly. A 64-run comparison
+included disabled LP, lattice and vector services. Disabled tasks still
+ran in 44 baseline cases and zero revised cases. The 20 enabled controls
+kept the same outcomes, work and peaks. With the tree disabled, proximity
+found 12 of 12 points and the priced core found two. The other ten boxes
+yielded no usable price for that core and remained unresolved. Under a
+2,000,000 work and 16 MiB limit, a sibling leaving 24, 32 or 40 KiB at
+admission previously lost all six 20-column points across two row orders.
+All six were recovered after release. Leaving 8 or 16 KiB still prevented
+admission on both orders.
 
 Names such as `lcg_tree` and `jump_walk` identify the
 primary continuation when a companion competes. Disable the owning service

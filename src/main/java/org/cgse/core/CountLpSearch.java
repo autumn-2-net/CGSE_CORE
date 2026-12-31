@@ -6,11 +6,15 @@ package org.cgse.core;
 import java.math.BigInteger;
 import java.util.*;
 
-/** Retained Boolean LP/LCG search with its own reversible coordinate snapshot. */
+/** Boolean LP and optional searches with their own reversible coordinate snapshot. */
 final class CountLpSearch implements CountCursor.Proving {
+    private static final String LCG = "count_lp_lcg", HINT = "count_lp_repair_hint";
+    private static final String NEAR = "count_lp_proximity", CORE = "count_lp_core";
     private final PlanningBudget budget;
     private final CountCanonicalModel canonical;
     private final CountLcg search;
+    private CountLpLearning.Session hint;
+    private CountLpLearning.Result root;
     private final CountReduction.Coordinates coordinates;
     private final int[] column;
     private final boolean singleWord;
@@ -51,10 +55,18 @@ final class CountLpSearch implements CountCursor.Proving {
         }
         this.memory = memory;
         queue = new AnytimeQueue(budget);
-        queue.add(CountLcg.class, "count_lp_lcg");
+        if (search != null) queue.add(CountLcg.class, LCG);
+        else {
+            hint = new CountLpLearning.Session(false);
+            queue.add(hint, HINT);
+        }
     }
 
     static CountLpSearch create(CountReduction reduction, int originalVariables, PlanningBudget budget) {
+        boolean tree = budget.algorithmEnabled(LCG);
+        boolean standalone = budget.algorithmEnabled(HINT) &&
+                (budget.algorithmEnabled(NEAR) || budget.algorithmEnabled(CORE));
+        if (!CountAlgorithm.LP.enabled(budget) || !tree && !standalone) return null;
         int variables = reduction.variables();
         var original = reduction.rows();
         if (variables < 2 || originalVariables < variables) return null;
@@ -106,8 +118,14 @@ final class CountLpSearch implements CountCursor.Proving {
             if (canonical == null) return null;
             var coordinates = reduction.coordinates();
             if (coordinates.roots().size() != originalVariables) throw new IllegalArgumentException("Coordinate length mismatch");
-            search = new CountLcg(canonical.rows(), canonical.lower(), canonical.upper(), budget).learnedRelaxation();
-            if (!search.learnedRelaxationEnabled()) return null;
+            if (tree) {
+                search = new CountLcg(canonical.rows(), canonical.lower(), canonical.upper(), budget).learnedRelaxation();
+                if (!search.learnedRelaxationEnabled()) {
+                    search.close();
+                    search = null;
+                    if (!standalone) return null;
+                }
+            }
             var result = new CountLpSearch(budget, canonical, search, coordinates, reduction.representatives(), bytes);
             canonical = null;
             search = null;
@@ -125,39 +143,62 @@ final class CountLpSearch implements CountCursor.Proving {
         if (complete) return true;
         budget.checkpoint();
         var choice = queue.select();
+        if (choice == null) return complete = true;
         try (var turn = choice.begin()) {
             if (choice == near) return stepProximity();
             if (choice == wide) return stepCore();
+            if (hint != null) {
+                // A standalone repair needs only the root point and prices.
+                // Numerical failure supplies neither a count nor a proof.
+                root = hint.pending() ? hint.resume() :
+                        hint.solve(canonical.rows(), canonical.lower(), canonical.upper(), budget);
+                if (hint.pending()) return false;
+                hint.close();
+                hint = null;
+                choice.finish();
+                if (root != null && root.point != null) offerRepairs(turn);
+                return complete = near == null && wide == null;
+            }
             // A single-word Boolean box can be covered by the exact prefix.
             // On wider boxes keep normal service for the competing repair lanes.
             if (singleWord && !search.exploredBox()) turn.focus();
             if (search.step()) {
                 accept(search.counts());
-                return complete = true;
+                if (counts != null || search.infeasible()) return complete = true;
+                // A local workspace stop cannot retire a live sibling.
+                choice.finish();
             }
-            if (!offeredRepairs && search.relaxationPoint() != null) {
-                // Each optional neighborhood pays its own conversion and
-                // enumeration costs. Only the unrestricted arm imports rows.
-                offeredRepairs = true;
-                near = queue.optional(CountLpProximity.class, "count_lp_proximity");
-                wide = queue.optional(CountLpCoreSearch.class, "count_lp_core");
-                if (near != null || wide != null) turn.progress();
-            }
+            if (!offeredRepairs && search.relaxationPoint() != null) offerRepairs(turn);
             return false;
         }
+    }
+
+    private void offerRepairs(AnytimeQueue.Turn turn) {
+        // Each optional neighborhood pays its own conversion and enumeration.
+        offeredRepairs = true;
+        near = queue.optional(CountLpProximity.class, NEAR);
+        if (search != null || root.cut != null) wide = queue.optional(CountLpCoreSearch.class, CORE);
+        if (near != null || wide != null) turn.progress();
+    }
+
+    private double[] point() { return search == null ? root.point : search.relaxationPoint(); }
+
+    private ExactLinearProgram.Constraint preference() {
+        if (search != null) return search.relaxationPreference();
+        return root.cut == null ? null : root.cut.row();
     }
 
     private boolean stepProximity() {
         if (proximity == null) {
             proximity = priced
                     ? CountLpProximity.createPriced(canonical.rows(), canonical.lower(), canonical.upper(),
-                            search.relaxationPoint(), search.relaxationPreference(), budget)
+                            point(), preference(), budget)
                     : CountLpProximity.create(canonical.rows(), canonical.lower(), canonical.upper(),
-                            search.relaxationPoint(), search.relaxationPreference(), budget);
+                            point(), preference(), budget);
             if (proximity == null) {
                 // A price restriction can eliminate enough coordinates for
                 // the next index to fit even when the ordinary one could not.
-                if (priced || search.relaxationPreference() == null) near.finish();
+                if (priced || preference() == null) near.finish();
                 priced = true;
                 return false;
             }
@@ -174,7 +215,7 @@ final class CountLpSearch implements CountCursor.Proving {
     private boolean stepCore() {
         if (core == null) {
             core = CountLpCoreSearch.create(canonical.rows(), canonical.lower(), canonical.upper(),
-                    search.relaxationPoint(), search.relaxationPreference(), budget);
+                    point(), preference(), budget);
             if (core == null) { wide.finish(); return false; }
         }
         if (!core.step()) return false;
@@ -189,7 +230,7 @@ final class CountLpSearch implements CountCursor.Proving {
     boolean retained() { return !complete; }
 
     void shareRows() {
-        search.shareRows();
+        if (search != null) search.shareRows();
     }
 
     // Keep the solver's own inverse. Its writer and any blocked cut
@@ -200,7 +241,7 @@ final class CountLpSearch implements CountCursor.Proving {
     }
 
     void publishCuts(CountModelViews models, CountReduction reduction) {
-        if (models == null || publishedCuts == null) return;
+        if (search == null || models == null || publishedCuts == null) return;
         var cuts = search.sharedRows();
         if (!publishedCuts.ready(cuts.size(), budget)) return;
         if (sharingView == null) sharingView = models.registerLp(reduction, canonical);
@@ -208,7 +249,7 @@ final class CountLpSearch implements CountCursor.Proving {
     }
 
     @Override public boolean infeasible() {
-        return coreInfeasible || search.infeasible();
+        return coreInfeasible || search != null && search.infeasible();
     }
 
     // All three private searches check this exact canonical domain.
@@ -239,7 +280,11 @@ final class CountLpSearch implements CountCursor.Proving {
         core = null;
         if (proximity != null) proximity.close();
         proximity = null;
-        search.close();
+        if (search != null) search.close();
+        if (hint != null) hint.close();
+        hint = null;
+        if (root != null) root.close();
+        root = null;
         canonical.close();
         budget.release(memory);
         memory = 0;

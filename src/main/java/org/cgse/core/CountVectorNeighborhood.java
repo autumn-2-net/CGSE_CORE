@@ -8,6 +8,8 @@ import java.util.*;
 
 /** Finite LP/interior-guided repairs of a wide allocation bin; failure proves nothing. */
 final class CountVectorNeighborhood implements CountContinuation {
+    private static final String REPAIR = "count_vector_repair";
+    private final boolean repairEnabled;
     private final PlanningBudget.Charges charges = new PlanningBudget.Charges();
     private final List<ExactLinearProgram.Constraint> rows;
     private final BigInteger[] lower, upper;
@@ -78,6 +80,7 @@ final class CountVectorNeighborhood implements CountContinuation {
                                     BigInteger[] upper, PlanningBudget budget, long bytes, boolean centered) {
         this.rows = rows; this.lower = lower; this.upper = upper; this.budget = budget;
         this.centered = centered;
+        repairEnabled = budget.algorithmEnabled(REPAIR);
         memory = bytes;
         queue = new AnytimeQueue(budget);
     }
@@ -106,6 +109,7 @@ final class CountVectorNeighborhood implements CountContinuation {
                     }
                     completedProgress++;
                     if (valid(seed)) { counts = seed.clone(); return finish("rounded_candidate"); }
+                    if (!repairEnabled) return finish("rounding_unresolved");
                     return false;
                 }
             }
@@ -142,7 +146,11 @@ final class CountVectorNeighborhood implements CountContinuation {
                         budget.check();
                         repair.seed[repair.free[i]] = local[i];
                     }
-                    if (valid(repair.seed)) { counts = repair.seed.clone(); return finish("verified_candidate"); }
+                    if (valid(repair.seed)) {
+                        counts = repair.seed.clone();
+                        CountCursor.produced(counts, budget, ticket);
+                        return finish("verified_candidate");
+                    }
                 }
                 ticket.finish();
                 completedProgress += repair.search.progress();
@@ -245,9 +253,12 @@ final class CountVectorNeighborhood implements CountContinuation {
             budget.check();
             long rounded = centered && attempt == 0 ? (long) Math.floor(point[i] + rounding.nextDouble()) : Math.round(point[i]);
             seed[i] = BigInteger.valueOf(rounded).max(lower[i]).min(upper[i]);
-            if (!lower[i].equals(upper[i])) ranked.add(i);
+            if (repairEnabled && !lower[i].equals(upper[i])) ranked.add(i);
         }
         if (centered && valid(seed)) { counts = seed.clone(); return; }
+        // Both interior roundings can propose a point without starting a
+        // restricted affine search or materializing its projected rows.
+        if (!repairEnabled) return;
         // LP repairs keep fractional coordinates free. Interior points are
         // usually fractional throughout: first try unbiased rounding, then a
         // smaller nearest-rounding core. Every fixing is a candidate restriction,
@@ -288,7 +299,7 @@ final class CountVectorNeighborhood implements CountContinuation {
         }
         var repair = new Repair(seed, free, new CountAffineLattice(projected, lo, hi, budget).enumerateBox());
         repairs.add(repair);
-        queue.add(repair, "count_vector_repair");
+        queue.add(repair, REPAIR);
         budget.note("count_vector_neighborhood", "attempt=" + attempt + "; variables=" + lower.length + "; free=" + free.length + "; centered=" + centered);
     }
 
@@ -311,11 +322,13 @@ final class CountVectorNeighborhood implements CountContinuation {
     private boolean finish(String reason) {
         planes = null;
         complete = true;
+        CountCursor.produced(counts, budget, null);
         budget.note("count_vector_neighborhood", reason + "; work=" + work + "; attempts=" +
                 attempt + "; centered=" + centered);
         return true;
     }
-    @Override public BigInteger[] counts() { return counts == null ? null : counts.clone(); }
+    @Override public BigInteger[] counts() { return CountCursor.copy(counts, budget); }
+    @Override public String candidateOrigin() { return counts == null ? null : budget.sourceOf(counts); }
     @Override public long work() { return work; }
     @Override public long progress() {
         long total = completedProgress;
