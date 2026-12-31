@@ -4,20 +4,21 @@
 package org.cgse.core;
 
 import java.util.ArrayDeque;
-import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.Iterator;
-import java.util.Set;
 
 /**
  * One binding visit at a time, even on a very wide sequence. The stack
- * contains only siblings of active ancestors. Repeated subwords are read
- * once by identity, and a zero repeat cannot introduce a binding.
+ * contains only siblings of active ancestors. Even a zero repeat needs its
+ * bindings for structural verification. Revisit a shared subword only if
+ * a live occurrence follows a dormant one.
  */
 final class WordBindings {
-    private final ArrayDeque<Iterator<PlanStep>> siblings = new ArrayDeque<>();
-    private final Set<PlanStep> seen = Collections.newSetFromMap(new IdentityHashMap<>());
+    private record Frame(Iterator<PlanStep> children, boolean live) {}
+    private final ArrayDeque<Frame> siblings = new ArrayDeque<>();
+    private final IdentityHashMap<PlanStep, Boolean> seen = new IdentityHashMap<>();
     private PlanStep next;
+    private boolean live = true;
     private long edges, deferred;
 
     WordBindings(PlanStep root) { next = root; }
@@ -27,44 +28,53 @@ final class WordBindings {
     PlanStep.Batch nextBatch() { return next instanceof PlanStep.Batch batch ? batch : null; }
 
     private long outgoing() {
-        if (next == null || next instanceof PlanStep.Batch || seen.contains(next)) return 0;
-        if (next instanceof PlanStep.Repeat repeat) return repeat.times() == 0 ? 0 : 1;
+        if (next == null || next instanceof PlanStep.Batch) return 0;
+        if (next instanceof PlanStep.Repeat) return 1;
         return ((PlanStep.Sequence) next).children().size();
     }
+
+    private boolean visitRequired(Boolean previous) { return previous == null || live && !previous; }
 
     // The word already owns all its children. Reserve the unvisited leaves
     // as well as the links even though this traversal needs no wide deque.
     long pendingNodes() { return nodes() + (next == null ? 0L : 1L); }
-    long pendingEdges() { return edges + outgoing(); }
-    long pendingLeaves() { return deferred + outgoing(); }
+    long pendingEdges() { return seen.containsKey(next) ? edges : edges + outgoing(); }
+    long pendingLeaves() { return visitRequired(seen.get(next)) ? deferred + outgoing() : deferred; }
 
     PlanStep.Batch visit(PlanningBudget budget) {
         budget.check();
         var current = next;
         PlanStep.Batch binding = null;
-        if (seen.add(current)) {
+        Boolean previous = seen.get(current);
+        if (visitRequired(previous)) {
+            seen.put(current, live);
             if (current instanceof PlanStep.Repeat repeat) {
-                if (repeat.times() > 0) {
-                    edges++;
-                    next = repeat.body();
-                    return null;
-                }
+                if (previous == null) edges++;
+                live &= repeat.times() > 0;
+                next = repeat.body();
+                return null;
             } else if (current instanceof PlanStep.Sequence sequence) {
                 var children = sequence.children();
                 if (!children.isEmpty()) {
-                    edges += children.size();
+                    if (previous == null) edges += children.size();
                     deferred += children.size();
-                    siblings.push(children.iterator());
+                    siblings.push(new Frame(children.iterator(), live));
                 }
-            } else binding = (PlanStep.Batch) current;
+            } else {
+                var batch = (PlanStep.Batch) current;
+                // Match a zero-run opcode for the caller's active index,
+                // without rewriting the physical word.
+                binding = live ? batch : new PlanStep.Batch(batch.recipe(), 0);
+            }
         }
         var frame = siblings.peek();
         if (frame == null) next = null;
         else {
             budget.check();
-            next = frame.next();
+            live = frame.live();
+            next = frame.children().next();
             deferred--;
-            if (!frame.hasNext()) siblings.pop();
+            if (!frame.children().hasNext()) siblings.pop();
         }
         return binding;
     }
