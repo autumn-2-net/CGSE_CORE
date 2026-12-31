@@ -31,12 +31,13 @@ public final class ReplanFallbackHandoffTest {
                 Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
     }
 
-    private static long run(GraphPlan<String> source, GraphJobRuntime.Backend backend, boolean reload, Cut cut, long cap) {
+    private static long run(GraphPlan<String> source, GraphJobRuntime.Backend backend, boolean reload, Cut cut, long cap,
+                            long preparation) {
         var job = new GraphJobRuntime<>(source, source.initial(), Map.of(), Map.of(), backend);
         if (reload) job = new GraphJobRuntime<>(job.snapshot());
         var checkpoint = job.beginReplan();
         var memory = new PlanningMemory(cap);
-        var b = new PlanningBudget(0, WORK, WORK, 0, MEMORY, () -> false, () -> 0L).memory(memory);
+        var b = new PlanningBudget(0, WORK, WORK, preparation, MEMORY, () -> false, () -> 0L).memory(memory);
         var compiler = new GraphCompiler<>(List.copyOf(source.recipes().values()));
         var work = new RequestPlanningWork<>(compiler, source.target(), 1, Map.of(), Set.of(),
                 checkpoint, false, false, "REPLAN", CatalystPolicy.MINIMAL, true, false, b, () -> false,
@@ -80,10 +81,12 @@ public final class ReplanFallbackHandoffTest {
 
     public static void main(String[] args) {
         for (var backend : GraphJobRuntime.Backend.values()) for (boolean reload : List.of(false, true)) {
-            var source = chain(12);
-            // The independent recovery attempt must fit in its own measured peak.
-            long peak = run(source, backend, reload, Cut.BEFORE, MEMORY);
-            for (var cut : Cut.values()) run(source, backend, reload, cut, peak);
+            for (long prep : new long[]{0, 8192}) {
+                var source = chain(12);
+                // The independent recovery attempt must fit in its own measured peak.
+                long peak = run(source, backend, reload, Cut.BEFORE, MEMORY, prep);
+                for (var cut : Cut.values()) run(source, backend, reload, cut, peak, prep);
+            }
         }
     }
 }

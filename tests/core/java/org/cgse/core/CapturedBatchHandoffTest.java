@@ -74,12 +74,13 @@ public final class CapturedBatchHandoffTest {
             var funded = p.fundedForVerification();
             PlanVerifier.verify(funded);
             PlanVerifier.verifyRuntimeInventory(funded);
-            long scans = (n * 5L + 3) / 4;
+            check(shape.path(), "external stock was classified as an intermediate dependency");
+            long scans = (n * 2L + 3) / 4;
             var shortBudget = budget(scans - 1);
-            funded.prepareExecutionGraph(shortBudget);
+            JitIndexBuildTest.prepare(funded, shortBudget);
             check(shortBudget.cachePreparationWork() == 0, "spent cache on an oversized graph");
             var exact = budget(scans);
-            funded.prepareExecutionGraph(exact);
+            JitIndexBuildTest.prepare(funded, exact);
             check(exact.cachePreparationWork() == scans && exact.reservedBytes() == 0, "wrong JIT cost");
             check(funded.executionGraph().singleSource(p.target()), "target has no producer");
         }

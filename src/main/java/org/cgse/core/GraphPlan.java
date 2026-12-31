@@ -35,7 +35,7 @@ public final class GraphPlan<K> {
     private volatile Map<K, Long> initialView, missingView;
     private volatile Map<String, BigInteger> exactTimes;
     private volatile ExecutionDependencies<K> executionDependencies;
-    private volatile JitExecutionGraph<K> jitGraph;
+    final JitIndexBuild.Slot<K> jit;
     private volatile JitExecutionGraph.Shape shape;
 
     JitExecutionGraph.Shape executionShape() { return shape; }
@@ -68,34 +68,7 @@ public final class GraphPlan<K> {
     }
 
     JitExecutionGraph<K> executionGraph() {
-        var graph = jitGraph;
-        if (graph == null) jitGraph = graph = JitExecutionGraph.compile(this, null);
-        return graph;
-    }
-
-    /** Prepare only the selected plan. A cache miss cannot discard a verified answer. */
-    void prepareExecutionGraph(PlanningBudget budget) {
-        if (!feasible()) return;
-        long reserved = 0;
-        try {
-            budget.cacheScan();
-            if (jitGraph != null) return;
-            budget.cacheScan();
-            if (exactTimes == null) {
-                var counts = new PlanCountComputation(steps);
-                do {
-                    if (!budget.tryCacheScan(32) || !budget.tryReserve(32 * 96)) return;
-                    reserved += 32 * 96;
-                } while (!counts.step(null));
-                exactTimes = counts.result();
-            }
-            var compiled = JitExecutionGraph.compile(this, budget);
-            if (compiled != null) jitGraph = compiled;
-        } catch (PlanningBudget.Exhausted exhausted) {
-            // The runtime can reconstruct the graph from the saved plan.
-        } finally {
-            if (reserved != 0) budget.release(reserved);
-        }
+        return jit.load(this);
     }
 
     ExecutionDependencies<K> executionDependencies() {
@@ -224,7 +197,7 @@ public final class GraphPlan<K> {
         shape = original.shape;
         allBindingsUsed = original.allBindingsUsed;
         executionDependencies = original.executionDependencies;
-        jitGraph = original.jitGraph;
+        jit = original.jit;
         initializeSources(original);
     }
 
@@ -395,6 +368,7 @@ public final class GraphPlan<K> {
         this.preserveSeeds = preserveSeeds;
         this.steps = steps;
         this.recipes = Collections.unmodifiableMap(new LinkedHashMap<>(recipes));
+        jit = new JitIndexBuild.Slot<>();
         boolean receipt = !missing.isEmpty();
         this.initial = ExactAmounts.copy(initial, receipt);
         this.seeds = GraphRecipe.amounts(seeds, receipt);
@@ -471,11 +445,11 @@ public final class GraphPlan<K> {
         this.netPrefixVerified = sameProgram && original.netPrefixVerified;
         this.loansListed = sameProgram && original.loansListed;
         this.targetAdvanceVerified = sameProgram && original.targetAdvanceVerified;
+        jit = steps == original.steps && recipes == original.recipes ? original.jit : new JitIndexBuild.Slot<>();
         if (steps == original.steps) {
             exactTimes = original.exactTimes;
             if (recipes == original.recipes) {
                 executionDependencies = original.executionDependencies;
-                jitGraph = original.jitGraph;
                 shape = original.shape;
                 allBindingsUsed = original.allBindingsUsed;
             }

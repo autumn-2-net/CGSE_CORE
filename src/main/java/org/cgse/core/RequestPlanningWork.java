@@ -6,6 +6,7 @@ package org.cgse.core;
 import java.lang.ref.WeakReference;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
@@ -124,6 +125,7 @@ public final class RequestPlanningWork<K> implements PlanningScheduler.Cursor<Gr
     private boolean partialSearch, tryEstimate, tryNeighbor;
     private boolean fallbackAttempted, fallbackMode;
     private PlanningScheduler.Work<GraphPlan<K>> fallbackWork;
+    private JitIndexBuild<K> index;
     private volatile PlanningBudget fallbackBudget;
     private GraphMode firstMode = GraphMode.FULL;
     private AttemptReport firstReport, secondReport;
@@ -133,6 +135,7 @@ public final class RequestPlanningWork<K> implements PlanningScheduler.Cursor<Gr
     // An active ACYCLIC attempt can still supply a witness. Otherwise the
     // original failure outlives the child, including after close().
     private RuntimeException primaryFailure;
+    private Throwable terminalSignal;
     private boolean advancing, started, closed, expandAllocations;
 
     /** Also explore mixed lots across sources within the selected domain.
@@ -149,6 +152,7 @@ public final class RequestPlanningWork<K> implements PlanningScheduler.Cursor<Gr
     }
 
     private void enter() {
+        if (terminalSignal != null) PlanRetention.checkSignal(terminalSignal);
         started = true;
         checkRequestCancellation();
         // Terminal failure replay, like result(), survives retirement.
@@ -389,7 +393,7 @@ public final class RequestPlanningWork<K> implements PlanningScheduler.Cursor<Gr
     private void checkRequestCancellation() {
         if (fallbackBudget != null && fallbackBudget.explicitlyCancelled() ||
                 budget.requestCancelled(cancelled))
-            throw new java.util.concurrent.CancellationException("Graph planning cancelled");
+            throw new CancellationException("Graph planning cancelled");
     }
 
     public boolean fallbackMode() {
@@ -407,8 +411,27 @@ public final class RequestPlanningWork<K> implements PlanningScheduler.Cursor<Gr
     @Override
     public TaskTransition resume(PlanningScheduler.Slice slice) {
         if (completed) return TaskTransition.FINISHED;
-        enter();
-        if (fallbackWork != null) return advanceFallback(slice);
+        try {
+            enter();
+            if (index != null) return advanceIndex(slice);
+            var transition = fallbackWork == null ? resumePrimary(slice) : advanceFallback(slice);
+            // A settled word does not need another queue wait just to check
+            // whether its fixed execution index is already present.
+            return index == null ? transition : TaskTransition.RUNNABLE;
+        } catch (CancellationException | PlanChannel.Conflict | Error stop) {
+            abort(stop);
+            throw stop;
+        }
+    }
+
+    private void abort(Throwable stop) {
+        // Direct callers can retry either public entry after a one-shot
+        // signal. Never resume a cursor in the middle of a failed mutation.
+        terminalSignal = stop;
+        releaseIndex();
+    }
+
+    private TaskTransition resumePrimary(PlanningScheduler.Slice slice) {
         advancing = true;
         try {
             return advancePrimary(slice);
@@ -703,7 +726,7 @@ public final class RequestPlanningWork<K> implements PlanningScheduler.Cursor<Gr
                 primaryFailure = limitOrUnknown(reason);
                 throw primaryFailure;
             }
-            if (fallbackWork != null) return false;
+            return completed;
         }
         if (selected.feasible() && selectedIncomplete) {
             // A restricted positive witness is valid, but its seed/material
@@ -711,16 +734,38 @@ public final class RequestPlanningWork<K> implements PlanningScheduler.Cursor<Gr
             selected = selected.restrictedArchive();
         }
         selected = outcomes.settle(selected);
-        if ((fallbackBudget == null ? firstLimit : secondLimit) == null) {
-            try {
-                selected.prepareExecutionGraph(activeBudget());
-            } catch (RuntimeException fault) {
-                // The JIT index is a rebuildable cache over an accepted word.
-                PlanRetention.secondaryFailure(budget, "execution_index", fault);
-            }
+        if (selected.feasible() && (fallbackBudget == null ? firstLimit : secondLimit) == null &&
+                activeBudget().remainingCachePreparationTicks() >= PlanningBudget.Operation.SCAN.ticks) {
+            index = new JitIndexBuild<>(selected, activeBudget());
+            return false;
         }
+        return deliver();
+    }
+
+    /** The incumbent is settled. Subsequent visits can only fill its
+     * fixed execution index, never re-enter a search or replace the answer. */
+    private TaskTransition advanceIndex(PlanningScheduler.Slice slice) {
+        try {
+            if (slice != null && !slice.withBudget(activeBudget()).nextUncharged()) return TaskTransition.YIELDED;
+            if (!index.step()) return TaskTransition.RUNNABLE;
+        } catch (RuntimeException fault) {
+            PlanRetention.secondaryFailure(activeBudget(), "execution_index", fault);
+        }
+        return TaskTransition.boundary(deliver());
+    }
+
+    private void releaseIndex() {
+        if (index != null) index.close();
+        index = null;
+    }
+
+    private boolean deliver() {
+        releaseIndex();
         recordFirst(selected.result());
-        if (fallbackWork != null) releaseFallbackWork();
+        if (fallbackWork != null) {
+            releaseFallbackWork();
+            budget.phase(PlanningBudget.Phase.COMPLETE);
+        }
         // Reporting and closing an attempt may themselves observe cancellation.
         // Historical evidence stays readable but is not permission to submit.
         checkRequestCancellation();
@@ -756,7 +801,7 @@ public final class RequestPlanningWork<K> implements PlanningScheduler.Cursor<Gr
         budget.note("fallback", "mode=ACYCLIC; same_primary_limits; trigger=" + reason);
         // Public limited() remains synchronous for callers outside the
         // scheduler. Scheduled requests resume the identical state in advance.
-        if (!advancing) while (!advanceFallback(null).finished()) {}
+        if (!advancing) while (!resume(null).finished()) { /* includes the post-settlement handoff */ }
         return true;
     }
 
@@ -809,7 +854,7 @@ public final class RequestPlanningWork<K> implements PlanningScheduler.Cursor<Gr
                 if (limit != null && fallbackWork != null) return TaskTransition.boundary(fallbackLimited(limit));
                 return TaskTransition.boundary(interruptedProbe(failure, fallbackBudget));
             } finally {
-                if (!completed && fallbackWork != null) closeFallback();
+                if (!completed && index == null && fallbackWork != null) closeFallback();
             }
         } catch (Error error) {
             closeFallback();
@@ -853,13 +898,11 @@ public final class RequestPlanningWork<K> implements PlanningScheduler.Cursor<Gr
             } catch (RuntimeException fault) {
                 PlanRetention.secondaryFailure(budget, "fallback_report", fault);
             }
-            try { return finish(); }
-            finally { releaseFallbackWork(); }
+            return finish();
         }
         budget.note("fallback", "mode=ACYCLIC; restricted_failure=" + (candidate == null ? "UNKNOWN" : candidate.result()));
         if (selected != null && (selected.feasible() || verifiedRefill(selected, selectedIncomplete))) {
-            try { return finish(); }
-            finally { releaseFallbackWork(); }
+            return finish();
         }
         closeFallback();
         // A failed subset proves nothing about the original domain. Preserve
@@ -902,6 +945,7 @@ public final class RequestPlanningWork<K> implements PlanningScheduler.Cursor<Gr
         if (started) delivery.returned();
         outcomes.retire();
         closed = true;
+        releaseIndex();
         scopeMatch = null;
         declarations = null;
         reuseCandidate = null;
@@ -927,6 +971,7 @@ public final class RequestPlanningWork<K> implements PlanningScheduler.Cursor<Gr
 
     @Override
     public CompletableFuture<?> waitingFor() {
+        if (index != null) return null;
         if (fallbackWork != null) return fallbackWork.waitingFor();
         return current == null ? null : current.waitingFor();
     }
@@ -946,7 +991,20 @@ public final class RequestPlanningWork<K> implements PlanningScheduler.Cursor<Gr
     @Override
     public GraphPlan<K> limited(PlanningBudget.Exhausted limit) {
         if (completed) return selected;
-        enter();
+        try {
+            enter();
+            return retainAtLimit(limit);
+        } catch (CancellationException | PlanChannel.Conflict | Error stop) {
+            abort(stop);
+            throw stop;
+        }
+    }
+
+    private GraphPlan<K> retainAtLimit(PlanningBudget.Exhausted limit) {
+        if (index != null) {
+            deliver();
+            return selected;
+        }
         if (fallbackWork != null) {
             fallbackLimited(limit);
             return selected;

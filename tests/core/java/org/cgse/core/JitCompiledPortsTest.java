@@ -69,20 +69,21 @@ public final class JitCompiledPortsTest {
             check(shape != null && shape.ports() == ports && shape.ordered() == (variant != 3 && variant != 4),
                     "incorrect first-writer scan");
             check(shape.path() == (variant == 0 || variant == 8), "chain proof ignored extra or missing edge");
-            if (variant == 0) {
-                var tight = new PlanningBudget(0, 60_000_000, 60_000_000, 8192, 512L * size,
-                        () -> false, System::nanoTime);
-                check(JitExecutionGraph.compile(plan2, tight) != null && tight.reservedBytes() == 0,
-                        "preparing a chain retained its port table");
-            }
-            long scans = (size + ports + 3) / 4;
+            // Only the header and its single output are read for a proven path.
+            long scans = (size + (shape.path() ? size : ports) + 3L) / 4;
             var shortBudget = budget(scans - 1);
-            plan2.prepareExecutionGraph(shortBudget);
+            JitIndexBuildTest.prepare(plan2, shortBudget);
             check(shortBudget.reservedBytes() == 0 && shortBudget.cachePreparationWork() == 0,
                     "partial incidence discarded despite known port count");
-            var exact = budget(scans);
-            plan2.prepareExecutionGraph(exact);
+            var exact = variant != 0 ? budget(scans) :
+                    new PlanningBudget(0, 60_000_000, 60_000_000, scans, 512L * size,
+                            () -> false, System::nanoTime);
+            JitIndexBuildTest.prepare(plan2, exact);
             check(exact.reservedBytes() == 0 && exact.cachePreparationWork() == scans, "wrong port cost");
+            var hot = budget(8192);
+            JitIndexBuildTest.prepare(plan2, hot);
+            check(hot.cachePreparationWork() == 0 && hot.cacheAccessWork() > 0,
+                    "partial index escaped or full index was lost");
             var rebound = GraphPlan.ownedRefill(plan2, word, new LinkedHashMap<>(recipes), opening, Map.of(),
                     GraphPlan.Result.FEASIBLE, 0);
             check(rebound.executionShape() == null, "port count survived rebinding");

@@ -50,22 +50,22 @@ public final class JitExecutionGraphTest {
             }
             check(plan.feasible() && plan.patternTimesExact().size() == 5, "missing solved bindings");
             var probe = budget(8192);
-            plan.prepareExecutionGraph(probe);
+            JitIndexBuildTest.prepare(plan, probe);
             check((probe.cachePreparationWork() == 0) == (cache != 0), "unexpected cache handoff");
             check(probe.cacheAccessWork() > 0 && probe.searchWork() == 0 && probe.compilationWork() == 0,
                     "JIT lookup charged planning");
             var hot = budget(0);
-            plan.prepareExecutionGraph(hot);
+            JitIndexBuildTest.prepare(plan, hot);
             check(hot.cacheAccessWork() > 0 && hot.cachePreparationWork() == 0 &&
                     hot.searchWork() == 0 && hot.compilationWork() == 0, "hot graph preparation repeated");
             var time = new java.util.concurrent.atomic.AtomicLong();
             var expired = new PlanningBudget(1, 1, 1, 0, 4096, () -> false, time::get);
             expired.start();
             time.set(1_000_001L);
-            plan.prepareExecutionGraph(expired);
+            JitIndexBuildTest.prepare(plan, expired);
             check(expired.cacheAccessWork() == 0, "deadline ignored on hot graph");
             try {
-                plan.prepareExecutionGraph(new PlanningBudget(0, 1, 1, 0, 4096, () -> true, () -> 0L));
+                JitIndexBuildTest.prepare(plan, new PlanningBudget(0, 1, 1, 0, 4096, () -> true, () -> 0L));
                 throw new AssertionError("cancelled hot graph lookup ran");
             } catch (java.util.concurrent.CancellationException expected) {}
             check(probe.reservedBytes() == 0 && budget.reservedBytes() == 0, "retained graph scratch");
