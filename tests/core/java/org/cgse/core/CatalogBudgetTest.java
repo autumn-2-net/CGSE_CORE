@@ -81,8 +81,7 @@ public final class CatalogBudgetTest {
         var c = new GraphCompiler<>(chain(n));
         var b = budget(1, 1, 100_000, 32L << 20);
         try (var builder = new GraphCatalogIndex.Builder<>(c.catalog(), b)) {
-            for (int i = 0; i < n; i++) builder.add(c.catalog().get(i), i);
-            while (!builder.step()) {}
+            while (!builder.prepare()) {}
             var index = builder.result();
             if (index == null || index.resourceCount() != n + 1 || index.estimatedBytes() > 8L << 20)
                 throw new AssertionError("Affordable catalog declined");

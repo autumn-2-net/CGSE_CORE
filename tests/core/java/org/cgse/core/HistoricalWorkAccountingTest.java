@@ -82,8 +82,7 @@ public final class HistoricalWorkAccountingTest {
         var compiler = new GraphCompiler<>(recipes);
         var b = budget();
         if (warm) try (var builder = new GraphCatalogIndex.Builder<>(recipes, b)) {
-            for (int i = 0; i < recipes.size(); i++) builder.add(recipes.get(i), i);
-            while (!builder.step()) {}
+            while (!builder.prepare()) {}
             compiler.rememberCatalogIndex(builder.result());
         }
         try (var search = new MissingStockAnalysis<>(compiler, "T", Map.of("A", (long) quantity),

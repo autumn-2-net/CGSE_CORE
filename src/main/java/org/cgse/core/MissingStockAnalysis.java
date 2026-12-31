@@ -52,7 +52,9 @@ final class MissingStockAnalysis<K> implements AutoCloseable {
                          Set<K> required, Set<String> excluded, boolean force, PlanningBudget budget) {
         this.compiler = compiler;
         recipes = compiler.catalog();
+        budget.cacheScan();
         sharedIndex = compiler.catalogIndex();
+        if (sharedIndex == null) budget.cacheScan();
         sharedSources = sharedIndex == null ? compiler.sourceIndex() : null;
         this.target = target;
         this.stock = stock;

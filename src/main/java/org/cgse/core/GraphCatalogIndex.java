@@ -21,11 +21,11 @@ final class GraphCatalogIndex<K> {
     private final int[][] consumers, producers;
     private final long estimatedBytes;
 
-    private GraphCatalogIndex(List<GraphRecipe<K>> catalog, Map<K, Integer> resources,
+    private GraphCatalogIndex(List<GraphRecipe<K>> catalog, List<K> keys, Map<K, Integer> resources,
                               Map<GraphRecipe<K>, Ports> ports, int[][] consumers, int[][] producers, long bytes) {
         estimatedBytes = bytes;
         this.catalog = catalog;
-        this.resources = List.copyOf(resources.keySet());
+        this.resources = Collections.unmodifiableList(keys);
         resourceIds = Collections.unmodifiableMap(resources);
         this.ports = Collections.unmodifiableMap(ports);
         this.consumers = consumers;
@@ -68,200 +68,232 @@ final class GraphCatalogIndex<K> {
     }
 
     static final class Builder<K> implements AutoCloseable {
-
+        // Temporary construction space belongs to this order. A complete
+        // immutable index transfers into the compiler's retention allowance.
+        private static final long RETAINED_BYTES = 8L << 20;
         private final List<GraphRecipe<K>> catalog;
         private final PlanningBudget budget;
-        // Retained by the compiler across orders. Temporary construction
-        // space is paid separately from this persistent cache limit.
-        private static final long RETAINED_BYTES = 8L << 20;
-        private Map<K, Integer> resources = new LinkedHashMap<>();
+        private Map<K, Integer> resources = new HashMap<>();
+        private List<K> keys = new ArrayList<>();
         private Map<GraphRecipe<K>, Ports> ports = new IdentityHashMap<>();
-        private final List<List<Integer>> consumers = new ArrayList<>(), producers = new ArrayList<>();
+        private List<IntRow> consumers = new ArrayList<>(), producers = new ArrayList<>();
         private int[][] frozenConsumers, frozenProducers;
+        private int[] positions = EMPTY;
         private GraphCatalogIndex<K> result;
         private GraphCompiler<K> owner;
+        private Row row;
         private int recipes, freezing;
-        private long memory, entries, retained = 256;
-        private boolean declined;
+        private long memory, retained = 256, paidTicks, minimumTicks;
+        private boolean closed;
 
         Builder(List<GraphRecipe<K>> catalog, PlanningBudget budget) {
             this.catalog = catalog;
             this.budget = budget;
-            if (!budget.tryCacheScan(1) || !reserve(256L + 32L * catalog.size())) decline();
         }
 
         static <K> Builder<K> start(GraphCompiler<K> compiler, PlanningBudget budget) {
-            if (!compiler.claimCatalogIndex()) return null;
-            Builder<K> builder = null;
+            budget.cacheScan();
+            if (!compiler.claimCatalogIndex(budget.remainingCachePreparationTicks())) return null;
             try {
-                builder = new Builder<>(compiler.catalog(), budget);
-                if (builder.declined) return null;
+                var builder = new Builder<>(compiler.catalog(), budget);
                 builder.owner = compiler;
                 return builder;
-            } finally {
-                if (builder == null || builder.declined) compiler.finishCatalogIndex(null);
+            } catch (RuntimeException | Error failure) {
+                compiler.finishCatalogIndex(null, 0);
+                throw failure;
             }
         }
 
-        // Prepare at most one catalog row or freeze one resource.
-        // Publication can use only a complete immutable index.
-        boolean prepare() {
-            if (!declined && recipes < catalog.size()) {
-                add(catalog.get(recipes), recipes);
+        // Do not use other algorithms' concurrent charges as a cost estimate.
+        // A failed payment proves this many ticks are necessary to repeat
+        // this exact deterministic traversal, even if those peers are gone.
+        private boolean pay(PlanningBudget.Operation op, int count) {
+            if (!budget.tryCacheOperations(op, Long.SIZE, count)) {
+                minimumTicks = paidTicks + op.ticks * count;
+                close();
                 return false;
             }
-            return step();
-        }
-
-        private boolean scan() {
-            if (budget.tryCacheScan(1)) return true;
-            decline();
-            return false;
-        }
-
-        private int resource(K key) {
-            Integer old = resources.get(key);
-            if (old != null) return old;
-            retained += 208L;
-            if (retained > RETAINED_BYTES || !reserve(208)) {
-                decline();
-                return -1;
-            }
-            int id = resources.size();
-            resources.put(key, id);
-            consumers.add(new ArrayList<>());
-            producers.add(new ArrayList<>());
-            return id;
-        }
-
-        void add(GraphRecipe<K> recipe, int id) {
-            if (declined) return;
-            if (id != recipes || recipe != catalog.get(id)) throw new IllegalArgumentException("Catalog indexing order changed");
-            recipes++;
-            int n = recipe.inputs().size(), m = recipe.outputs().size();
-            entries += (long) n + m;
-            if (!budget.tryCacheScan(1) || !reserve(384L + 128L * ((long) n + m))) {
-                decline();
-                return;
-            }
-            int[] inputs = new int[n], outputs = new int[m], physical = new int[recipe.executionOutputs().size()];
-            long[] inputAmounts = new long[n], outputAmounts = new long[m], configurations = new long[n], reusable = new long[n];
-            Map<Integer, BigInteger> changes = new LinkedHashMap<>();
-            int at = 0;
-            for (var entry : recipe.inputs().entrySet()) {
-                if (!budget.tryCacheOperations(PlanningBudget.Operation.INTEGER, Long.SIZE, 1)) {
-                    decline();
-                    return;
-                }
-                int key = resource(entry.getKey());
-                if (declined) return;
-                inputs[at] = key;
-                inputAmounts[at] = entry.getValue();
-                configurations[at] = recipe.configurationInputs().getOrDefault(entry.getKey(), 0L);
-                reusable[at] = recipe.reusableInputs().getOrDefault(entry.getKey(), 0L);
-                changes.put(key, BigInteger.valueOf(entry.getValue()).subtract(BigInteger.valueOf(configurations[at])).add(BigInteger.valueOf(reusable[at])).negate());
-                consumers.get(key).add(id);
-                at++;
-            }
-            at = 0;
-            for (var entry : recipe.outputs().entrySet()) {
-                if (!budget.tryCacheOperations(PlanningBudget.Operation.INTEGER, Long.SIZE, 1)) {
-                    decline();
-                    return;
-                }
-                int key = resource(entry.getKey());
-                if (declined) return;
-                outputs[at] = key;
-                outputAmounts[at++] = entry.getValue();
-                changes.merge(key, BigInteger.valueOf(entry.getValue()), BigInteger::add);
-            }
-            at = 0;
-            for (K key : recipe.executionOutputs().keySet()) {
-                if (!scan()) return;
-                int index = resources.get(key);
-                physical[at++] = index;
-                producers.get(index).add(id);
-            }
-            if (!budget.tryCacheScan(changes.size())) {
-                decline();
-                return;
-            }
-            changes.values().removeIf(value -> value.signum() == 0);
-            retained += 256L + 32L * n + 12L * m + 8L * physical.length + 64L * changes.size();
-            if (retained > RETAINED_BYTES) {
-                decline();
-                return;
-            }
-            ports.put(recipe, new Ports(inputs, inputAmounts, configurations, reusable, outputs, outputAmounts, physical,
-                    changes.keySet().stream().mapToInt(Integer::intValue).toArray(), changes.values().toArray(BigInteger[]::new)));
-        }
-
-        boolean step() {
-            if (declined || result != null) return true;
-            if (!scan()) return true;
-            if (recipes != catalog.size()) throw new IllegalStateException("Incomplete catalog index");
-            if (frozenConsumers == null) {
-                if (!reserve(64L + 32L * resources.size() + 8L * entries)) {
-                    decline();
-                    return true;
-                }
-                frozenConsumers = new int[resources.size()][];
-                frozenProducers = new int[resources.size()][];
-            }
-            if (freezing < resources.size()) {
-                frozenConsumers[freezing] = freeze(consumers.get(freezing));
-                if (declined) return true;
-                frozenProducers[freezing] = freeze(producers.get(freezing));
-                if (declined) return true;
-                freezing++;
-                return false;
-            }
-            if (!budget.tryCacheScan(resources.size())) {
-                decline();
-                return true;
-            }
-            result = new GraphCatalogIndex<>(catalog, resources, ports, frozenConsumers, frozenProducers, retained);
-            resources = null;
-            ports = null;
-            close();
+            paidTicks += op.ticks * count;
             return true;
         }
 
-        private int[] freeze(List<Integer> source) {
-            int[] result = new int[source.size()];
-            for (int i = 0; i < result.length; i++) {
-                if (!scan()) return null;
-                result[i] = source.get(i);
-            }
-            return result;
-        }
-
-        GraphCatalogIndex<K> result() {
-            return result;
-        }
+        private boolean scan() { return pay(PlanningBudget.Operation.SCAN, 1); }
 
         private boolean reserve(long bytes) {
-            if (!budget.tryReserveSpare(bytes)) return false;
+            if (retained > RETAINED_BYTES || !budget.tryReserveSpare(bytes)) {
+                close();
+                return false;
+            }
             memory += bytes;
             return true;
         }
 
-        private void decline() {
-            declined = true;
+        private int resource(K key) {
+            Integer known = resources.get(key);
+            if (known != null) return known;
+            retained += 208L;
+            if (!scan() || !reserve(208)) return -1;
+            int id = keys.size();
+            resources.put(key, id);
+            keys.add(key);
+            consumers.add(new IntRow());
+            producers.add(new IntRow());
+            if (id == positions.length)
+                positions = Arrays.copyOf(positions, Math.max(1, id * 2));
+            return id;
+        }
+
+        /** One paid port or resource at a time, even for a single very wide recipe. */
+        boolean prepare() {
+            try {
+                do {
+                    if (closed) return true;
+                    if (memory == 0 && (!scan() || !reserve(256L + 32L * catalog.size()))) return true;
+                    if (recipes == catalog.size()) freeze();
+                    else if (row == null) begin(catalog.get(recipes));
+                    else if (row.advance()) {
+                        row = null;
+                        recipes++;
+                    }
+                } while (!closed && budget.continueTurn());
+                return closed;
+            } catch (RuntimeException failure) {
+                close();
+                budget.failedPreparation("catalog_index", failure);
+                return true;
+            } catch (Error failure) {
+                close();
+                throw failure;
+            }
+        }
+
+        private void begin(GraphRecipe<K> recipe) {
+            int n = recipe.inputs().size(), m = recipe.outputs().size(), p = recipe.executionOutputs().size();
+            retained += 256L + 32L * n + 12L * m + 8L * p;
+            // Include scratch change coordinates before allocating either
+            // row. The retained bound also proves n + m fits array indexing.
+            if (scan() && reserve(384L + 128L * ((long) n + m))) row = new Row(recipe, n, m, p);
+        }
+
+        private final class Row {
+            private final GraphRecipe<K> recipe;
+            private final Iterator<Map.Entry<K, Long>> in, out;
+            private final Iterator<K> physical;
+            private final int[] inputs, outputs, returned, changed;
+            private final long[] counts, produced, configuration, reusable;
+            private final BigInteger[] changes;
+            private int input, output, port, size, read, kept;
+
+            Row(GraphRecipe<K> recipe, int n, int m, int p) {
+                this.recipe = recipe;
+                in = recipe.inputs().entrySet().iterator();
+                out = recipe.outputs().entrySet().iterator();
+                physical = recipe.executionOutputs().keySet().iterator();
+                inputs = new int[n];
+                counts = new long[n];
+                configuration = new long[n];
+                reusable = new long[n];
+                outputs = new int[m];
+                produced = new long[m];
+                returned = new int[p];
+                changed = new int[n + m];
+                changes = new BigInteger[n + m];
+            }
+
+            // Sparse accumulator. A prior row's position is valid only if
+            // it points back to this key in the current live prefix.
+            private void change(int key, BigInteger delta) {
+                int slot = positions[key];
+                if (slot < size && changed[slot] == key) changes[slot] = changes[slot].add(delta);
+                else {
+                    positions[key] = size;
+                    changed[size] = key;
+                    changes[size++] = delta;
+                }
+            }
+
+            boolean advance() {
+                if (in.hasNext()) {
+                    if (!pay(PlanningBudget.Operation.INTEGER, 1) || !scan()) return false;
+                    var entry = in.next();
+                    int id = resource(entry.getKey());
+                    if (id < 0) return false;
+                    inputs[input] = id;
+                    counts[input] = entry.getValue();
+                    configuration[input] = recipe.configurationInputs().getOrDefault(entry.getKey(), 0L);
+                    reusable[input] = recipe.reusableInputs().getOrDefault(entry.getKey(), 0L);
+                    change(id, BigInteger.valueOf(configuration[input]).subtract(BigInteger.valueOf(counts[input]))
+                            .subtract(BigInteger.valueOf(reusable[input])));
+                    consumers.get(id).add(recipes);
+                    input++;
+                } else if (out.hasNext()) {
+                    if (!pay(PlanningBudget.Operation.INTEGER, 1)) return false;
+                    var entry = out.next();
+                    int id = resource(entry.getKey());
+                    if (id < 0) return false;
+                    outputs[output] = id;
+                    produced[output++] = entry.getValue();
+                    change(id, BigInteger.valueOf(entry.getValue()));
+                } else if (physical.hasNext()) {
+                    if (!pay(PlanningBudget.Operation.SCAN, 2)) return false;
+                    int id = resources.get(physical.next());
+                    returned[port++] = id;
+                    producers.get(id).add(recipes);
+                } else if (read < size) {
+                    if (!scan()) return false;
+                    if (changes[read].signum() != 0) {
+                        changed[kept] = changed[read];
+                        changes[kept++] = changes[read];
+                    }
+                    read++;
+                } else {
+                    retained += 64L * kept;
+                    if (retained > RETAINED_BYTES) close();
+                    else ports.put(recipe, new Ports(inputs, counts, configuration, reusable, outputs, produced, returned,
+                            kept == changed.length ? changed : Arrays.copyOf(changed, kept),
+                            kept == changes.length ? changes : Arrays.copyOf(changes, kept)));
+                    return true;
+                }
+                return false;
+            }
+        }
+
+        private void freeze() {
+            if (!scan()) return;
+            if (frozenConsumers == null) {
+                if (!reserve(64L + 32L * keys.size())) return;
+                frozenConsumers = new int[keys.size()][];
+                frozenProducers = new int[keys.size()][];
+            }
+            if (freezing < keys.size()) {
+                // Incidence visits were charged together with the primitive
+                // append. Transferring a row never re-hashes its materials.
+                frozenConsumers[freezing] = consumers.get(freezing).array();
+                frozenProducers[freezing] = producers.get(freezing).array();
+                freezing++;
+                return;
+            }
+            result = new GraphCatalogIndex<>(catalog, keys, resources, ports, frozenConsumers, frozenProducers, retained);
             close();
         }
 
-        @Override
-        public void close() {
-            if (resources != null) resources.clear();
-            if (ports != null) ports.clear();
-            consumers.clear();
-            producers.clear();
+        GraphCatalogIndex<K> result() { return result; }
+
+        @Override public void close() {
+            if (closed) return;
+            closed = true;
+            row = null;
+            positions = null;
+            resources = null;
+            keys = null;
+            ports = null;
+            consumers = producers = null;
             frozenConsumers = frozenProducers = null;
-            budget.release(memory);
-            memory = 0;
-            if (owner != null) {
-                owner.finishCatalogIndex(result);
+            try {
+                budget.release(memory);
+                memory = 0;
+            } finally {
+                if (owner != null) owner.finishCatalogIndex(result, minimumTicks);
                 owner = null;
             }
         }

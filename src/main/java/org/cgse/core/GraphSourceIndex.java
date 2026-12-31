@@ -22,10 +22,10 @@ final class GraphSourceIndex<K> {
     static final class Builder<K> implements AutoCloseable {
         private final List<GraphRecipe<K>> recipes;
         private final PlanningBudget budget;
-        private final Map<K, Ints> waiting = new HashMap<>();
+        private final Map<K, IntRow> waiting = new HashMap<>();
         private final Map<K, int[]> consumers = new HashMap<>();
         private Iterator<K> inputs;
-        private Iterator<Map.Entry<K, Ints>> freezing;
+        private Iterator<Map.Entry<K, IntRow>> freezing;
         private int id;
         private long memory, entries;
         private GraphSourceIndex<K> result;
@@ -53,10 +53,11 @@ final class GraphSourceIndex<K> {
                 var list = waiting.get(key);
                 if (list == null) {
                     if (!reserve(192)) return done = true;
-                    list = new Ints();
+                    list = new IntRow();
                     waiting.put(key, list);
                 }
                 if (!reserve(16)) return done = true;
+                budget.compilationScan();
                 list.add(id);
                 entries++;
                 return false;
@@ -64,7 +65,6 @@ final class GraphSourceIndex<K> {
             if (freezing == null) freezing = waiting.entrySet().iterator();
             if (freezing.hasNext()) {
                 var entry = freezing.next();
-                budget.compilationCharge((entry.getValue().size + 3L) / 4);
                 consumers.put(entry.getKey(), entry.getValue().array());
                 freezing.remove();
                 return false;
@@ -80,15 +80,5 @@ final class GraphSourceIndex<K> {
             memory = 0;
             done = true;
         }
-    }
-
-    private static final class Ints {
-        int[] values = new int[4];
-        int size;
-        void add(int value) {
-            if (size == values.length) values = Arrays.copyOf(values, Math.multiplyExact(size, 2));
-            values[size++] = value;
-        }
-        int[] array() { return Arrays.copyOf(values, size); }
     }
 }

@@ -50,8 +50,12 @@ final class GraphSourceRanking<K> implements AutoCloseable {
             visited.add(target);
         } else {
             recipes = compiler.catalog();
+            budget.cacheScan();
             catalog = compiler.catalogIndex();
-            if (catalog == null) index = compiler.sourceIndex();
+            if (catalog == null) {
+                budget.cacheScan();
+                index = compiler.sourceIndex();
+            }
         }
     }
 

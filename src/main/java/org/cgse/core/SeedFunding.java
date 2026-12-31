@@ -70,6 +70,7 @@ final class SeedFunding<K> {
         if (undecided.isEmpty()) return true;
         if (row == 0 && consumers == null) {
             inspecting = undecided.iterator().next();
+            budget.cacheScan();
             consumers = compiler.knownConsumers(inspecting);
         }
         budget.operation(PlanningBudget.Operation.SCAN, 0);

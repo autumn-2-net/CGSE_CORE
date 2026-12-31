@@ -58,9 +58,9 @@ public final class GraphCompilation<K> implements PlanningScheduler.Cursor<Graph
     private final Map<K, List<Integer>> outputIds = new HashMap<>();
     private final Map<Integer, List<Integer>> resourceHubs = new HashMap<>();
     private final List<GraphRecipe<K>> nodes = new ArrayList<>();
-    private final List<Ints> out = new ArrayList<>(), in = new ArrayList<>();
+    private final List<IntRow> out = new ArrayList<>(), in = new ArrayList<>();
     private final List<GraphCompiler.Region<K>> regions = new ArrayList<>();
-    private final Ints finish = new Ints();
+    private final IntRow finish = new IntRow();
     private Iterator<GraphRecipe<K>> candidates;
     private K currentKey;
     private int candidateIndex;
@@ -92,7 +92,7 @@ public final class GraphCompilation<K> implements PlanningScheduler.Cursor<Graph
     private long memory;
     private volatile boolean closed;
     private final List<GraphCatalogIndex.Ports> ports = new ArrayList<>();
-    private Ints[] packedOutputs;
+    private IntRow[] packedOutputs;
     private int[] firstProducers;
     private int[][] packedTargets;
     private final Map<Integer, int[]> packedHubs = new HashMap<>();
@@ -117,6 +117,7 @@ public final class GraphCompilation<K> implements PlanningScheduler.Cursor<Graph
         this.excluded = Set.copyOf(excluded);
         this.stockLeaf = stockLeaf;
         this.budget = budget;
+        budget.cacheScan();
         catalogIndex = compiler.catalogIndex();
         // Snapshot caller-owned roots in encounter order. Defer admission
         // to the first turn so a cancelled constructor owns no reservation.
@@ -353,7 +354,7 @@ public final class GraphCompilation<K> implements PlanningScheduler.Cursor<Graph
                 long bytes = 1024L + 72L * catalogIndex.resourceCount() + 16L * selectedOutputs;
                 if (bytes <= budget.availableBytes() / 8 && budget.tryReserve(bytes)) {
                     indexedMemory = bytes;
-                    packedOutputs = new Ints[catalogIndex.resourceCount()];
+                    packedOutputs = new IntRow[catalogIndex.resourceCount()];
                     firstProducers = new int[catalogIndex.resourceCount()];
                     packedTargets = new int[catalogIndex.resourceCount()][];
                     budget.note("graph_catalog", "packed_selected_mask; recipes=" + recipes.size() + "; resources=" + catalogIndex.resourceCount());
@@ -374,7 +375,7 @@ public final class GraphCompilation<K> implements PlanningScheduler.Cursor<Graph
                 if (firstProducers[key] == 0) firstProducers[key] = out.size();
                 else {
                     if (packedOutputs[key] == null) {
-                        packedOutputs[key] = new Ints();
+                        packedOutputs[key] = new IntRow();
                         packedOutputs[key].add(firstProducers[key] - 1);
                     }
                     packedOutputs[key].add(out.size() - 1);
@@ -387,8 +388,8 @@ public final class GraphCompilation<K> implements PlanningScheduler.Cursor<Graph
         } else if (out.size() < nodes.size()) {
             GraphRecipe<K> recipe = nodes.get(out.size());
             edgeBound += recipe.inputs().size();
-            out.add(new Ints());
-            in.add(new Ints());
+            out.add(new IntRow());
+            in.add(new IntRow());
             if (packedTargets != null) ports.add(catalogIndex.ports(recipe));
             if (!recipe.executionOutputs().isEmpty()) {
                 physicalOutputs = recipe.executionOutputs().keySet().iterator();
@@ -410,8 +411,8 @@ public final class GraphCompilation<K> implements PlanningScheduler.Cursor<Graph
                 edgeBound += targets.length;
                 int id = out.size();
                 packedHubs.put(id, targets);
-                out.add(new Ints());
-                in.add(new Ints());
+                out.add(new IntRow());
+                in.add(new IntRow());
                 targets = new int[] { id };
             }
             packedTargets[resource] = targets;
@@ -427,8 +428,8 @@ public final class GraphCompilation<K> implements PlanningScheduler.Cursor<Graph
                 int id = out.size();
                 resourceHubs.put(id, output.getValue());
                 output.setValue(List.of(id));
-                out.add(new Ints());
-                in.add(new Ints());
+                out.add(new IntRow());
+                in.add(new IntRow());
             }
         } else {
             stack = new int[out.size()];
@@ -645,7 +646,7 @@ public final class GraphCompilation<K> implements PlanningScheduler.Cursor<Graph
     private void finishOrder() {
         if (depth == 0) {
             if (root == out.size()) {
-                finishRoot = finish.size - 1;
+                finishRoot = finish.size() - 1;
                 phase = Phase.COMPONENTS;
                 return;
             }
@@ -684,7 +685,7 @@ public final class GraphCompilation<K> implements PlanningScheduler.Cursor<Graph
                 phase = Phase.PUBLISH;
                 return;
             }
-            int id = finish.data[finishRoot--];
+            int id = finish.get(finishRoot--);
             if (visited[id] == 2) return;
             members = new ArrayList<>();
             componentSize = 0;
@@ -747,21 +748,5 @@ public final class GraphCompilation<K> implements PlanningScheduler.Cursor<Graph
         if (closed) throw new IllegalStateException("Graph compilation retired");
         budget.reserve(bytes);
         memory += bytes;
-    }
-
-    private static final class Ints {
-
-        private int[] data = EMPTY;
-        private int size;
-
-        void add(int value) {
-            if (size == data.length) data = Arrays.copyOf(data, size == 0 ? 4 : Math.multiplyExact(size, 2));
-            data[size++] = value;
-        }
-
-        int[] array() {
-            // All callers freeze a completed row and stop appending to it.
-            return size == data.length ? data : Arrays.copyOf(data, size);
-        }
     }
 }

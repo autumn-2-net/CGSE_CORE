@@ -338,8 +338,12 @@ public final class PlanningBudget {
         try {
             write.run();
         } catch (RuntimeException failure) {
-            cacheFailure(stage, "declined_cache_write", failure);
+            failedPreparation(stage, failure);
         }
+    }
+
+    void failedPreparation(String stage, RuntimeException failure) {
+        cacheFailure(stage, "declined_cache_write", failure);
     }
 
     // Only the optional lookup can turn into a miss. Stops and invalid
@@ -414,9 +418,13 @@ public final class PlanningBudget {
     /** Completed diagnostic visits, separate from search, compilation and cache preparation. */
     public long refillDiagnosticWork() { return refillVisits.get(); }
 
+    synchronized long remainingCachePreparationTicks() {
+        return maxCachePreparationTicks - cachePreparationTicks;
+    }
+
     /** Whole work units still admissible; fractional retention and all workers share this balance. */
     synchronized long remainingCachePreparationWork() {
-        return (maxCachePreparationTicks - cachePreparationTicks) / WORK_SCALE;
+        return remainingCachePreparationTicks() / WORK_SCALE;
     }
 
     void compilationCharge(long units) {

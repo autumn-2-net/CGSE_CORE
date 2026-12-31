@@ -256,9 +256,7 @@ public final class SeedScopeTest {
             throw new AssertionError("Missing consumer index");
         if (mode == 2) {
             try (var builder = new GraphCatalogIndex.Builder<>(compiler.catalog(), b)) {
-                for (int i = 0; i < compiler.catalog().size(); i++) builder.add(compiler.catalog().get(i), i);
-                while (!builder.step()) {
-                }
+                while (!builder.prepare()) {}
                 if (builder.result() == null) throw new AssertionError("Missing catalog index");
                 compiler.rememberCatalogIndex(builder.result());
             }

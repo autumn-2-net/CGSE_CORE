@@ -204,8 +204,7 @@ public final class GraphEdgeCompactionTest {
     private static <K> void installPacked(GraphCompiler<K> compiler) {
         var b = new PlanningBudget(0, 1, 1, 100_000, 256L << 20, () -> false, System::nanoTime);
         try (var builder = new GraphCatalogIndex.Builder<>(compiler.catalog(), b)) {
-            for (int i = 0; i < compiler.catalog().size(); i++) builder.add(compiler.catalog().get(i), i);
-            while (!builder.step()) {}
+            while (!builder.prepare()) {}
             check(builder.result() != null, "Packed test declined");
             compiler.rememberCatalogIndex(builder.result());
         }

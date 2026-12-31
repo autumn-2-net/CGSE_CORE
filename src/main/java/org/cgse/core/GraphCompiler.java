@@ -36,6 +36,7 @@ public final class GraphCompiler<K> {
     private GraphCatalogIndex<K> catalogIndex;
     private GraphSourceIndex<K> sourceIndex;
     private boolean catalogIndexRequested, catalogIndexReusable, preparingIndex;
+    private long indexMinimumTicks;
     private final List<QuantityCertificate<K>> quantityCertificates = new ArrayList<>();
     private final Map<ConservationKey<K>, ConservationEntry<K>> conservationBases = new LinkedHashMap<>(16, 0.75f, true);
     private boolean preparingConservation;
@@ -508,16 +509,18 @@ public final class GraphCompiler<K> {
 
     /** Preparing an optional immutable index never blocks a cold traversal.
      * A compiler can outlive any request. Keep no reference to its cursor. */
-    synchronized boolean claimCatalogIndex() {
-        if (!catalogIndexReusable || catalogIndex != null || preparingIndex) return false;
+    synchronized boolean claimCatalogIndex(long availableTicks) {
+        if (!catalogIndexReusable || catalogIndex != null || preparingIndex || availableTicks < indexMinimumTicks)
+            return false;
         preparingIndex = true;
         return true;
     }
 
-    synchronized void finishCatalogIndex(GraphCatalogIndex<K> prepared) {
+    synchronized void finishCatalogIndex(GraphCatalogIndex<K> prepared, long minimumTicks) {
         if (!preparingIndex) throw new IllegalStateException("No catalog builder");
-        if (prepared != null) rememberCatalogIndex(prepared);
         preparingIndex = false;
+        if (prepared != null) rememberCatalogIndex(prepared);
+        else indexMinimumTicks = Math.max(indexMinimumTicks, minimumTicks);
     }
 
     synchronized void rememberCatalogIndex(GraphCatalogIndex<K> index) {
