@@ -359,10 +359,13 @@ final class CountSparseRelaxation implements AutoCloseable {
     private Boolean compatible(int variables, List<Constraint> model, BigInteger[] c) {
         if (borrowed && basic != null) return variables == n && rows == model && c == costs;
         boolean resume = pending && comparing == null;
-        if (variables != n || model.size() < m || resume && model.size() != m) return false;
+        if (variables != n || model.size() < m || resume && model.size() != m) {
+            budget.cacheScan();
+            return false;
+        }
         while (costIndex < n) {
-            if (yieldAt()) return null;
-            op();
+            if (borrowed && budget.yieldRequested()) return null;
+            budget.cacheScan();
             if (!costs[costIndex].equals(c[costIndex])) return false;
             costIndex++;
         }
@@ -371,16 +374,16 @@ final class CountSparseRelaxation implements AutoCloseable {
             var a = rows.get(rowIndex);
             var b = model.get(rowIndex);
             if (termCursor == null) {
-                if (yieldAt()) return null;
-                op();
+                if (borrowed && budget.yieldRequested()) return null;
+                budget.cacheScan();
                 if (resume && !a.upper().equals(b.upper())) return false;
                 if (a.terms() == b.terms()) { rowIndex++; continue; }
                 if (a.terms().size() != b.terms().size()) return false;
                 termCursor = a.terms().entrySet().iterator();
             }
             while (termCursor.hasNext()) {
-                if (yieldAt()) return null;
-                op();
+                if (borrowed && budget.yieldRequested()) return null;
+                budget.cacheScan();
                 var e = termCursor.next();
                 if (!e.getValue().equals(b.terms().get(e.getKey()))) return false;
             }
@@ -657,14 +660,12 @@ final class CountSparseRelaxation implements AutoCloseable {
             }
         }
 
-        // Charge the scalar copies made here, not a reservation for future visits.
+        // Each pivot mutates its own vectors. Copy a whole position across
+        // the parallel arrays and keep the snapshot immutable for siblings.
         private int block(int left, int width) {
-            if (afterBlock()) return 0;
-            // Keep copies at the same cancellation cadence as scalar work.
-            int count = Math.min(left, 256 / width);
-            long next = ticks + (long) count * width;
-            budget.charge(CountNumericRelaxation.scalarUnits(next) - units());
-            ticks = next;
+            if (borrowed && budget.yieldRequested()) return 0;
+            int count = borrowed && budget.continueTurn() ? 1 : Math.min(left, 256 / width);
+            budget.cacheScans(count * width);
             return count;
         }
 
@@ -688,8 +689,8 @@ final class CountSparseRelaxation implements AutoCloseable {
                 column += k;
             }
             while (factor < saved.factors.length) {
-                if (yieldAt()) return false;
-                op();
+                if (borrowed && budget.yieldRequested()) return false;
+                budget.cacheScan();
                 factors.add(saved.factors[factor++]);
             }
             return true;
@@ -701,7 +702,7 @@ final class CountSparseRelaxation implements AutoCloseable {
                     if (!extension.advance()) return false;
                     extension = null;
                 }
-                if (saved != null && !copy()) return false;
+                if (saved != null && (!copy() || borrowed && budget.yieldRequested())) return false;
                 while (slack < m) {
                     if (afterBlock()) return false;
                     addSlack(slack++);

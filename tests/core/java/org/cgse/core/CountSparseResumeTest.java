@@ -28,11 +28,16 @@ public final class CountSparseResumeTest {
         long start = budget.searchWork(), held = budget.reservedBytes();
         try (var s = new CountSparseRelaxation(parent, true)) {
             CountNumericRelaxation.Result answer;
+            boolean sawLookup = false;
             do {
-                long before = budget.searchWork();
+                long before = budget.serviceTicks(), search = budget.threadTicks();
                 answer = sliced ? LpTurns.visit(budget, () -> s.solve(N, rows, cost, budget)) : s.solve(N, rows, cost, budget);
-                if (s.pending()) require(budget.searchWork() > before && answer == null && s.snapshot() == null);
+                if (s.pending()) {
+                    require(budget.serviceTicks() > before && answer == null && s.snapshot() == null);
+                    sawLookup |= budget.threadTicks() == search;
+                }
             } while (s.pending());
+            require(!sliced || sawLookup && budget.cacheAccessWork() > 0);
             long spent = budget.searchWork() - start;
             if (answer == null) return -spent;
             require(s.warm());

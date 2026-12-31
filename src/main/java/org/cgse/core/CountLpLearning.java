@@ -56,14 +56,14 @@ final class CountLpLearning {
                 }
                 var helper = new CountLpLearning(budget, integerDomains);
                 if (projection != null) {
-                    if (projection.matches(rows, lower, upper, helper)) return resume();
+                    if (projection.matches(rows, lower, upper, budget)) return resume();
                     // Even if preparation of the new model fails, no old cold
                     // state may keep its owner waiting for a different scope.
                     numerical.close();
                     clearProjection();
                 }
                 if (!integerDomains) {
-                    if (structure != null && structure.matches(rows, lower.length, helper::check)) structureHits++;
+                    if (structure != null && structure.matches(rows, lower.length)) structureHits++;
                     else {
                         clearStructure();
                         structure = CountLpStructure.create(rows, lower.length, budget, helper::check);
@@ -199,14 +199,10 @@ final class CountLpLearning {
         }
 
         boolean matches(List<ExactLinearProgram.Constraint> next, BigInteger[] lower, BigInteger[] upper,
-                        CountLpLearning helper) {
-            if (next.size() != rows.size() || lower.length != low.length || upper.length != high.length) return false;
-            for (int r = 0; r < rows.size(); r++) {
-                helper.check();
-                if (rows.get(r) != next.get(r)) return false;
-            }
+                        PlanningBudget budget) {
+            if (!CountLpMatch.sources(rows, next, budget) || lower.length != low.length || upper.length != high.length) return false;
             for (int i = 0; i < low.length; i++) {
-                helper.check();
+                budget.cacheScan();
                 if (!low[i].equals(lower[i]) || !high[i].equals(upper[i])) return false;
             }
             return true;

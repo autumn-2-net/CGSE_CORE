@@ -39,7 +39,7 @@ public final class CountGrowingLpTest {
             costs[x] = BigInteger.valueOf(i == 0 && mutation == 3 ? 2 : 1);
             optimum[x] = grow ? 1 : 8;
             var use = new LinkedHashMap<Integer, BigInteger>();
-            if (i != 0 || mutation != 2) use.put(x, BigInteger.TWO);
+            if (i != 0 || mutation != 2) use.put(x, i == 0 && mutation == 6 ? BigInteger.valueOf(3) : BigInteger.TWO);
             if (grow) {
                 use.put(y, BigInteger.valueOf(a));
                 costs[y] = BigInteger.valueOf(p);
@@ -51,6 +51,11 @@ public final class CountGrowingLpTest {
         }
         if (mutation == 4) map[1] = map[0];
         if (mutation == 5) rows.add(rows.get(0));
+        if (mutation == 7) {
+            var terms = new LinkedHashMap<>(rows.get(0).terms());
+            terms.put(map[1], BigInteger.ONE);
+            rows.set(0, new ExactLinearProgram.Constraint(terms, rows.get(0).upper()));
+        }
         return new Projection(List.copyOf(rows), costs, map, optimum);
     }
 
@@ -84,14 +89,21 @@ public final class CountGrowingLpTest {
     }
 
     private static void staleScope() {
-        for (int changed = 1; changed <= 5; changed++) {
+        for (int changed = 1; changed <= 7; changed++) {
             var b = new PlanningBudget(0, 100_000, () -> false);
             try (var session = new CountNumericRelaxation.Session()) {
                 var old = projection(8, 5, false, 0);
                 var now = projection(8, 5, true, changed);
                 check(complete(session, old, b, false), old);
+                long before = b.threadTicks(), service = b.serviceTicks();
                 var got = complete(session, now, b, true);
+                long paid = b.threadTicks() - before;
+                long lookup = b.serviceTicks() - service - paid;
+                before = b.threadTicks();
                 var cold = CountNumericRelaxation.solve(now.costs.length, now.rows, now.costs, b);
+                if (paid != b.threadTicks() - before || lookup <= 0)
+                    throw new AssertionError("Mismatch " + changed + " consumed " + paid + " vs cold " +
+                            (b.threadTicks() - before) + " ticks, access " + lookup);
                 if (session.reused() != 0 || got == null || cold == null ||
                         !Arrays.equals(got.point(), cold.point()) || !Arrays.equals(got.dual(), cold.dual()))
                     throw new AssertionError("Stale basis " + changed);

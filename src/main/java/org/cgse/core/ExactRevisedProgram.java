@@ -196,42 +196,40 @@ final class ExactRevisedProgram implements AutoCloseable {
 
     private static boolean sameMatrix(List<ExactLinearProgram.Constraint> saved,
                                       List<ExactLinearProgram.Constraint> current, PlanningBudget budget) {
+        budget.cacheScan();
+        if (saved == current) return true;
         if (saved.size() != current.size()) return false;
         // A single parameter can move in either direction. A variable's
         // two original bound rows belong to the same parameter.
         Integer moved = null;
         for (int i = 0; i < saved.size(); i++) {
-            budget.operation(PlanningBudget.Operation.SCAN, 0);
+            budget.cacheScan();
             var old = saved.get(i).terms();
-            var next = current.get(i).terms();
             if (!saved.get(i).upper().equals(current.get(i).upper())) {
                 int id = old.size() == 1 ? old.keySet().iterator().next() : -1;
                 if (moved != null && (id < 0 || id != moved)) return false;
                 moved = id;
             }
-            if (old == next) continue;
-            if (old.size() != next.size()) return false;
-            for (var term : old.entrySet()) {
-                budget.operation(PlanningBudget.Operation.SCAN, 0);
-                if (!term.getValue().equals(next.get(term.getKey()))) return false;
-            }
+            if (!CountLpMatch.coefficients(saved.get(i), current.get(i), budget)) return false;
         }
         return true;
     }
 
     private void warm(ExactLinearProgram.Basis ancestor, Match match) {
         if (ancestor.revised == null || ancestor.variables != n || ancestor.constraints.size() > m ||
-                ancestor.revised.length != ancestor.constraints.size() || !Arrays.equals(objective, ancestor.objective)) return;
+                ancestor.revised.length != ancestor.constraints.size() ||
+                !CountLpMatch.objective(objective, ancestor.objective, budget)) return;
         if (ancestor.constraints.size() == m) {
             if (ancestor.constraints != rows && (match == null || match.ancestor != ancestor || match.rows != rows)) {
-                long before = budget.threadTicks();
-                try {
-                    if (!sameMatrix(ancestor.constraints, rows, budget)) return;
-                } finally {
-                    work += charges.add(budget, before);
-                }
+                if (!sameMatrix(ancestor.constraints, rows, budget)) return;
             }
-        } else for (int i = 0; i < ancestor.constraints.size(); i++) if (!rows.get(i).equals(ancestor.constraints.get(i))) return;
+        } else for (int i = 0; i < ancestor.constraints.size(); i++) {
+            budget.cacheScan();
+            var row = rows.get(i);
+            var old = ancestor.constraints.get(i);
+            if (!row.upper().equals(old.upper()) || !CountLpMatch.coefficients(old, row, budget)) return;
+        }
+        budget.cacheScans(ancestor.revised.length);
         int[] candidate = Arrays.copyOf(ancestor.revised, m);
         for (int r = ancestor.revised.length; r < m; r++) candidate[r] = n + r;
         for (int id : candidate) if (id < 0 || id >= n + m) return;

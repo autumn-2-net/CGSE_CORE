@@ -136,24 +136,20 @@ final class CountIntegerLpLearning implements AutoCloseable {
     }
 
     private boolean matches(List<ExactLinearProgram.Constraint> rows, BigInteger[] low, BigInteger[] high, int focus) {
-        if (projected.isEmpty() || variables != low.length || sources.size() != rows.size()) return false;
+        if (projected.isEmpty() || variables != low.length || !CountLpMatch.sources(sources, rows, budget)) return false;
         // A replaced row or a new finite bound can connect a previously
         // separate component, even when every retained row is unchanged.
-        if (sources != rows) for (int i = 0; i < sources.size(); i++) {
-            budget.check();
-            if (sources.get(i) != rows.get(i)) return false;
-        }
         for (int id = blocked.nextSetBit(0); id >= 0; id = blocked.nextSetBit(id + 1)) {
-            budget.check();
+            budget.cacheScan();
             if (bounded(low[id], high[id])) return false;
         }
         boolean focused = focus < 0 || focus >= rows.size();
         if (!focused) for (int id : rowIds) {
-            budget.check();
+            budget.cacheScan();
             if (id == focus) { focused = true; break; }
         }
         for (int id : columns) {
-            budget.check();
+            budget.cacheScan();
             if (!bounded(low[id], high[id])) return false;
         }
         return focused;

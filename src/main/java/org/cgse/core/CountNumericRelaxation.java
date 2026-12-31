@@ -121,7 +121,8 @@ final class CountNumericRelaxation {
                     } else {
                         growing = oldToNew != null && solver.coldPhase == 3 &&
                                 (solver.warmPhase == 0 || solver.warmPhase == 6) && variables > solver.variables &&
-                                oldToNew.length == solver.variables && rows.size() == solver.rowCount;
+                                oldToNew.length == solver.variables && rows.size() == solver.rowCount &&
+                                CountLpMatch.extension(matrix, objective, rows, costs, oldToNew, budget);
                         if (!growing) invalidated++;
                         // A monotone projection never returns to the old size.
                         if (oldToNew != null && !growing) clear();
@@ -205,22 +206,17 @@ final class CountNumericRelaxation {
         private boolean matches(CountNumericRelaxation solver, List<ExactLinearProgram.Constraint> matrix, BigInteger[] objective,
                                 int variables, List<ExactLinearProgram.Constraint> rows, BigInteger[] costs,
                                 boolean sameBounds) {
-            if (solver.variables != variables || matrix.size() != rows.size() || !Arrays.equals(objective, costs)) return false;
+            budget.cacheScan();
+            if (solver.variables != variables || matrix.size() != rows.size() ||
+                    !CountLpMatch.objective(objective, costs, budget)) return false;
             // matrix is an immutable List.copyOf snapshot of immutable rows.
             // An owned prepared projection can hand that very list back; no
             // repeated row scan is needed to prove an unchanged pending scope.
-            if (sameBounds && matrix == rows) return true;
+            if (matrix == rows) return true;
             for (int r = 0; r < rows.size(); r++) {
-                budget.operation(PlanningBudget.Operation.SCAN, 0);
+                budget.cacheScan();
                 if (sameBounds && !matrix.get(r).upper().equals(rows.get(r).upper())) return false;
-                var old = matrix.get(r).terms();
-                var next = rows.get(r).terms();
-                if (old == next) continue;
-                if (old.size() != next.size()) return false;
-                for (var term : old.entrySet()) {
-                    budget.operation(PlanningBudget.Operation.SCAN, 0);
-                    if (!term.getValue().equals(next.get(term.getKey()))) return false;
-                }
+                if (!CountLpMatch.coefficients(matrix.get(r), rows.get(r), budget)) return false;
             }
             return true;
         }
@@ -646,7 +642,7 @@ final class CountNumericRelaxation {
         long estimate = (rowCount + 1L) * (prior + 2L) + terms * PlanningBudget.Operation.SCAN.ticks +
                 2L * variables + rowCount + 1;
         for (int id : old.nonbasic) {
-            operation();
+            budget.cacheScan();
             if (id < prior) continue;
             int r = id - prior;
             int added = rows.get(r).terms().size() - saved.matrix().get(r).terms().size();
@@ -661,7 +657,6 @@ final class CountNumericRelaxation {
         for (int c = 0; c < variables; c++) {
             operation();
             if (copied < prior && oldToNew[copied] == c) {
-                if (!objective[c].equals(saved.objective()[copied])) throw new Stop();
                 pivotColumns[c] = copied++;
             } else {
                 if (next > variables) throw new Stop();
@@ -677,8 +672,7 @@ final class CountNumericRelaxation {
         double[] point = new double[prior];
         for (int r = 0; r < rowCount; r++) {
             operation();
-            if (!rows.get(r).upper().equals(saved.matrix().get(r).upper()) ||
-                    old.basic[r] < 0 || old.tableau[r][prior + 1] < -EPSILON) throw new Stop();
+            if (old.basic[r] < 0 || old.tableau[r][prior + 1] < -EPSILON) throw new Stop();
             rowScales[r] = old.rowScales[r];
             int id = old.basic[r];
             if (id >= prior) slack[id - prior] = r;
@@ -705,18 +699,14 @@ final class CountNumericRelaxation {
             tableau[rowCount][j] = -finite(objective[nonbasic[j]].doubleValue() / objectiveScale);
         }
         for (int r = 0; r < rowCount; r++) {
-            var before = saved.matrix().get(r).terms();
             double bound = finite(rows.get(r).upper().doubleValue() / rowScales[r]);
             double sum = 0, magnitude = 1 + Math.abs(bound);
-            int matched = 0;
             for (var term : rows.get(r).terms().entrySet()) {
                 for (int i = 0; i < PlanningBudget.Operation.SCAN.ticks; i++) operation();
                 int key = term.getKey();
                 if (key < 0 || key >= variables) throw new Stop();
                 int j = pivotColumns[key];
                 if (j < prior) {
-                    if (!term.getValue().equals(before.get(j))) throw new Stop();
-                    matched++;
                     if (point[j] != 0) {
                         double v = finite(term.getValue().doubleValue() / rowScales[r] * point[j]);
                         sum = finite(sum + v);
@@ -732,7 +722,7 @@ final class CountNumericRelaxation {
                     tableau[i][j] = finite(tableau[i][j] + tableau[i][~k] * a);
                 }
             }
-            if (matched != before.size() || sum > bound + EPSILON * magnitude) throw new Stop();
+            if (sum > bound + EPSILON * magnitude) throw new Stop();
         }
         coldPhase = 3;
         return true;

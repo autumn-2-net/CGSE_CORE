@@ -84,16 +84,8 @@ final class CountLpStructure implements AutoCloseable {
         }
     }
 
-    boolean matches(List<ExactLinearProgram.Constraint> next, int variables, Runnable check) {
-        if (this.variables != variables || rows.size() != next.size()) return false;
-        // Constraint and its coefficient map are immutable. Identity therefore
-        // checks RHS, coefficients, order and row provenance without rescanning
-        // every BigInteger on every trail update.
-        for (int r = 0; r < rows.size(); r++) {
-            check.run();
-            if (rows.get(r) != next.get(r)) return false;
-        }
-        return true;
+    boolean matches(List<ExactLinearProgram.Constraint> next, int variables) {
+        return this.variables == variables && CountLpMatch.sources(rows, next, budget);
     }
 
     @Override

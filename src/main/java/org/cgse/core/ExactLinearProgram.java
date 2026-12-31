@@ -394,7 +394,8 @@ final class ExactLinearProgram implements AutoCloseable {
         this.budget = budget;
         this.keepBasis = keepBasis;
         this.objective = objective.clone();
-        if (ancestor != null && (ancestor.variables != variables || !Arrays.equals(ancestor.objective, objective))) ancestor = null;
+        if (ancestor != null && (ancestor.variables != variables ||
+                !CountLpMatch.objective(ancestor.objective, objective, budget))) ancestor = null;
         // Only a revised index vector can survive a change to the RHS.
         // Keep the current b, including a loosening in a sibling.
         var match = ExactRevisedProgram.match(ancestor, constraints, budget);
@@ -508,7 +509,10 @@ final class ExactLinearProgram implements AutoCloseable {
         memory = bytes;
         try {
             table = new ExactRational[rows + 2][variables + 2];
-            for (ExactRational[] row : table) {
+            for (int i = 0; i < table.length; i++) {
+                // A warm basis fills these entire private arrays by transfer.
+                if (ancestor != null && (i < ancestor.constraints.size() || i == rows)) continue;
+                ExactRational[] row = table[i];
                 budget.wordOperations(0, row.length);
                 Arrays.fill(row, ExactRational.ZERO);
             }
@@ -575,11 +579,11 @@ final class ExactLinearProgram implements AutoCloseable {
     private static boolean retainsConstraints(List<Constraint> rows, List<Constraint> ancestor, PlanningBudget budget) {
         Map<RowKey, BigInteger> limits = new HashMap<>();
         for (var row : rows) {
-            budget.check();
+            budget.cacheScan();
             limits.merge(row.key(), row.upper(), BigInteger::min);
         }
         for (var row : ancestor) {
-            budget.check();
+            budget.cacheScan();
             if (row.terms().isEmpty() && row.upper().signum() >= 0) continue;
             BigInteger limit = limits.get(row.key());
             if (limit == null || limit.compareTo(row.upper()) > 0) return false;
@@ -589,18 +593,34 @@ final class ExactLinearProgram implements AutoCloseable {
 
     private void warm(Basis ancestor) {
         int oldRows = ancestor.constraints.size();
+        budget.cacheScans(nonbasic.length);
         System.arraycopy(ancestor.nonbasic, 0, nonbasic, 0, nonbasic.length);
+        budget.cacheScans(ancestor.basic.length);
         System.arraycopy(ancestor.basic, 0, basic, 0, ancestor.basic.length);
         for (int i = 0; i < oldRows; i++) {
-            charge();
+            budget.cacheScans(variables + 2);
             System.arraycopy(ancestor.table[i], 0, table[i], 0, variables + 2);
         }
+        budget.cacheScans(variables + 2);
         System.arraycopy(ancestor.table[oldRows], 0, table[rows], 0, variables + 2);
+        if (oldRows < rows) extendTable(oldRows);
+        hot = true;
+        phase = 4;
+        budget.note("count_lp_reuse", "ancestor_rows=" + oldRows + "; added_rows=" + (rows - oldRows));
+    }
+
+    private void extendTable(int oldRows) {
         int[] basicRow = new int[variables], nonbasicColumn = new int[variables];
         Arrays.fill(basicRow, -1);
         Arrays.fill(nonbasicColumn, -1);
-        for (int i = 0; i < oldRows; i++) if (basic[i] >= 0 && basic[i] < variables) basicRow[basic[i]] = i;
-        for (int j = 0; j <= variables; j++) if (nonbasic[j] >= 0 && nonbasic[j] < variables) nonbasicColumn[nonbasic[j]] = j;
+        for (int i = 0; i < oldRows; i++) {
+            budget.operation(PlanningBudget.Operation.SCAN, 0);
+            if (basic[i] >= 0 && basic[i] < variables) basicRow[basic[i]] = i;
+        }
+        for (int j = 0; j <= variables; j++) {
+            budget.operation(PlanningBudget.Operation.SCAN, 0);
+            if (nonbasic[j] >= 0 && nonbasic[j] < variables) nonbasicColumn[nonbasic[j]] = j;
+        }
         for (int i = oldRows; i < rows; i++) {
             basic[i] = variables + i;
             table[i][variables + 1] = ExactRational.of(constraints.get(i).upper());
@@ -611,12 +631,12 @@ final class ExactLinearProgram implements AutoCloseable {
                     charge();
                     table[i][j] = table[i][j].subtract(value.multiply(table[r][j]));
                 }
-                else table[i][nonbasicColumn[term.getKey()]] = table[i][nonbasicColumn[term.getKey()]].add(value);
+                else {
+                    charge();
+                    table[i][nonbasicColumn[term.getKey()]] = table[i][nonbasicColumn[term.getKey()]].add(value);
+                }
             }
         }
-        hot = true;
-        phase = 4;
-        budget.note("count_lp_reuse", "ancestor_rows=" + oldRows + "; added_rows=" + (rows - oldRows));
     }
 
     boolean step() {

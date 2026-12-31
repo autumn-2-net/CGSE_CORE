@@ -93,6 +93,12 @@ public final class ExactRevisedRhsTest {
             Collections.swap(reordered, 0, 1);
             var changed = new ArrayList<>(original);
             changed.set(3, new ExactLinearProgram.Constraint(Map.of(0, ONE, 1, TWO), valueOf(12)));
+            long before = budget.threadTicks(), service = budget.serviceTicks();
+            check(ExactRevisedProgram.match(prior, rows(1, 8), budget) != null &&
+                    ExactRevisedProgram.match(prior, changed, budget) == null &&
+                    ExactRevisedProgram.match(prior, reordered, budget) == null, "Basis scope misclassified");
+            check(budget.threadTicks() == before && budget.serviceTicks() > service && budget.cacheAccessWork() > 0,
+                    "Basis matching used solver work");
             for (var altered : List.of(reordered, changed))
                 try (var lp = new ExactRevisedProgram(2, altered, COST, budget, prior)) {
                     while (!lp.step()) {}
