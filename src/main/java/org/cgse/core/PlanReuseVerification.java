@@ -66,6 +66,7 @@ final class PlanReuseVerification<K> implements AutoCloseable {
     private Map<K, List<GraphRecipe<K>>> physical;
     private long probes;
     private PlanVerification<K> verification;
+    private PlanVerification.Fold<K> assembled;
     private ForceCraftProof<K> production;
     private SeedStartupGuard<K> startup;
     private long memory;
@@ -97,6 +98,24 @@ final class PlanReuseVerification<K> implements AutoCloseable {
         this.started = started;
     }
 
+    void attachReplan(ReplanProposal<K> suffix) {
+        if (phase != 0 || assembled != null || complete) throw new IllegalStateException("Replay already started");
+        assembled = suffix.takeFold(proposed, compiler, budget);
+    }
+
+    private void releaseFold() {
+        if (assembled != null) budget.release(assembled.bytes());
+        assembled = null;
+    }
+
+    private boolean admit(long bytes) {
+        if (assembled != null) {
+            if (budget.tryReserveSpare(bytes)) return true;
+            releaseFold();
+        }
+        return budget.tryReserve(bytes);
+    }
+
     // The first extra lookup or non-linear fold admits ordinary search.
     // Neither the index nor this scheduling signal validates a binding.
     boolean expanded() {
@@ -121,7 +140,7 @@ final class PlanReuseVerification<K> implements AutoCloseable {
                     // reuses immutable maps and does not retain a search cache.
                     long bytes = 512L + 128L * proposed.recipes().size() +
                             192L * (proposed.initialExact().size() + (long) proposed.seeds().size());
-                    if (!budget.tryReserve(bytes)) return reject("memory_admission");
+                    if (!admit(bytes)) return reject("memory_admission");
                     memory = bytes;
                     inputs = proposed.initialExact().entrySet().iterator();
                     seeds = requiredSeeds.entrySet().iterator();
@@ -153,7 +172,10 @@ final class PlanReuseVerification<K> implements AutoCloseable {
                     // Only an exact match for every requested binding authorizes replay.
                     if (matched.size() == proposed.recipes().size() &&
                             (selected != null || !producers.hasNext())) {
-                        verification = PlanVerification.delivery(proposed, budget, forceCraft);
+                        if (assembled == null) verification = PlanVerification.delivery(proposed, budget, forceCraft);
+                        else if (forceCraft) verification = assembled.verify(proposed, budget);
+                        else verification = PlanVerification.refillFolded(proposed, budget,
+                                assembled.word(), assembled.summary());
                         phase = 4;
                     } else if (producers != null && producers.hasNext()) {
                         probes++;
@@ -252,6 +274,7 @@ final class PlanReuseVerification<K> implements AutoCloseable {
         production = null;
         if (startup != null) startup.close();
         startup = null;
+        releaseFold();
         matched.clear();
         producers = selected = null;
         physical = null;

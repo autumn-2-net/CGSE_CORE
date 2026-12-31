@@ -401,11 +401,20 @@ public final class RequestPlanningWork<K> implements PlanningScheduler.Cursor<Gr
                 if (!suffix.step()) return TaskTransition.RUNNABLE;
                 reuseCandidate = suffix.result();
                 localRebind = reuseCandidate != null;
-                releaseSuffix();
+                if (!localRebind || capturedCatalog != null) releaseSuffix();
             }
             preparedSuffix = true;
         }
-        if (current == null) current = calculation(amount);
+        if (current == null) {
+            try {
+                current = calculation(amount);
+                // Install the trial owner before transferring any reservation.
+                if (suffix != null && current instanceof CatalystPlanningWork<K> trials)
+                    trials.attachReplan(suffix);
+            } finally {
+                releaseSuffix();
+            }
+        }
         var transition = current.resume(slice);
         if (!transition.finished()) return transition;
         GraphPlan<K> candidate = scopedPreview(current.result(), currentIncomplete);

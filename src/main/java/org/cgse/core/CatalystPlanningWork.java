@@ -62,6 +62,8 @@ public final class CatalystPlanningWork<K> implements PlanningScheduler.Cursor<G
 
     PlanningBudget ownerBudget() { return budget; }
 
+    void attachReplan(ReplanProposal<K> suffix) { current.attachReplan(suffix); }
+
     @Override
     public TaskTransition resume(PlanningScheduler.Slice slice) {
         if (result != null && display == null) return TaskTransition.FINISHED;

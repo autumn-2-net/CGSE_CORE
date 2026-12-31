@@ -149,6 +149,15 @@ the main search cursor exists. If the first attempt stops here, the
 request releases the partial proposal before starting ACYCLIC. The two
 attempts have independent work limits and share the host's memory pool.
 
+Rebinding uses physical outputs, so a returned configuration tool cannot
+hide its provider. A sparse saved word can name a dormant template that
+is absent from its execution counts. Only the bindings in that suffix are
+needed. The first fixed trial can take the freshly assembled prefix summary
+once when the compiler, budget and proposal are identical. It still checks
+the providers, stock, startup obligations and delivery. Under memory
+pressure replay can drop the summary and compute it again. A symbolic
+trial decodes its own bindings.
+
 When a machine returns an unexpected but permitted state, the runtime
 retires JIT analysis for the paused suffix. An inline receipt lets the
 current dispatch finish recording its payment first. Remaining physical
@@ -176,6 +185,9 @@ work even if the executor wraps them in a rejection.
 - `ReplanFallbackHandoffTest` checks interruption during rebinding on
   GRAPH and JIT, before and after restoring the job. It limits the pool
   to the measured recovery peak and checks the installed inventory.
+- `ReplanPhysicalBindingTest`, `ReplanDormantBindingTest` and
+  `ReplanFoldHandoffTest` cover provider order, renamed and retired
+  bindings, and ownership of prefix arithmetic under tight budgets.
 - `JitStateRetirementTest` follows a changed state through an outstanding
   return, reload and suffix replacement. `JitWrappedExitTest` checks the
   original signal and the workspace balance after a failed submission.

@@ -163,10 +163,27 @@ final class ReplanProposal<K> implements AutoCloseable {
 
     GraphPlan<K> result() { return result; }
 
+    /** Only the first trial on this exact compiler and ledger may take the
+     * arithmetic from our fresh assembly. A captured trial must decode anew. */
+    PlanVerification.Fold<K> takeFold(GraphPlan<K> proposal, GraphCompiler<K> model, PlanningBudget account) {
+        if (assembly == null || proposal == null || proposal != result || compiler == null ||
+                compiler != model || budget != account) return null;
+        var summary = assembly.completedSummary();
+        if (summary == null) return null;
+        // Exchange temporary binding and assembly storage for the immutable
+        // summary. A tight pool can decline the optimization without losing replay.
+        close();
+        var fold = new PlanVerification.Fold<>(result.steps(), result.recipes(), summary,
+                PlanVerification.Fold.bytesOf(summary));
+        return budget.tryReserveSpare(fold.bytes()) ? fold : null;
+    }
+
     @Override public void close() {
         releaseTraversal();
         if (rewrite != null) rewrite.close();
         if (assembly != null) assembly.close();
+        rewrite = null;
+        assembly = null;
         budget.release(memory);
         memory = 0;
     }

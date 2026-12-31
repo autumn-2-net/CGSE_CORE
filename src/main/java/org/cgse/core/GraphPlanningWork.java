@@ -178,6 +178,10 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
         return this;
     }
 
+    void attachReplan(ReplanProposal<K> suffix) {
+        if (reuseVerification != null) reuseVerification.attachReplan(suffix);
+    }
+
     public GraphPlanningWork<K> catalysts(CatalystPolicy policy) {
         requireConfigurable();
         catalystPolicy = graphMode == GraphMode.ACYCLIC ? CatalystPolicy.MINIMAL : policy;
