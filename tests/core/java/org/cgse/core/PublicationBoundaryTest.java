@@ -126,6 +126,13 @@ public final class PublicationBoundaryTest {
             delayed.publish(new CapturedCatalog.Result<>(stale, work.result().coverage()), CapturedBounds.Facts.empty());
             delayed.forward(owner, PlanChannel.Scope.EXACT);
             check(owner.latest().receipt().claims().equals(claims), "weaker callback replaced checked evidence");
+            // A restricted archive may update the same physical primary.
+            // Preserve the receiver's own proof, without sharing it with the options.
+            owner.selectArchive(stale.withAlternatives(List.of(stale)), false);
+            var updated = owner.latest();
+            check(!updated.plan().conditionalPreview() && updated.originalInfeasible() &&
+                    updated.receipt() == paid.receipt() && updated.plan().alternatives().get(0).conditionalPreview(),
+                    "same-word subset update demoted the original proof or promoted a sibling");
             var answer = owner.settle(stale);
             var latest = owner.latest();
             check(answer == latest.plan() && !answer.conditionalPreview() && latest.originalInfeasible() &&

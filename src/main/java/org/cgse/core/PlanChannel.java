@@ -206,9 +206,10 @@ final class PlanChannel<K> implements PlanningSnapshot.Source<K> {
                             candidate.searchNodes(), candidate.planningNanos());
                 else next = candidate;
                 next = PlanRetention.join(next, previous);
-                // A delayed copy of the same word can predate the stock
-                // proof. It carries no authority to reopen that question.
-                if (exact && old.originalInfeasible() && next.conditionalPreview() &&
+                // A restricted update can add checked siblings after this
+                // owner confirmed the primary. Keep the owner's status on
+                // that word only. The incoming archive cannot supply a proof.
+                if (old.originalInfeasible() && next.conditionalPreview() &&
                         PlanRetention.sameWitness(next, previous) && !previous.conditionalPreview())
                     next = next.reportedInDomain(previous.result(), next.searchNodes(), next.planningNanos());
                 adopted = true;
