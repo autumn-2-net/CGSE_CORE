@@ -195,7 +195,31 @@ public final class ProgramPortfolioTest {
             throw new AssertionError("Materialized recursive order at width " + width + ", cost " + budget.searchWork());
     }
 
+    private static void isolatedTransforms() {
+        for (var enabled : List.of(false, true)) {
+            var budget = new PlanningBudget(0, 100_000, 8L << 20, () -> false, System::nanoTime);
+            budget.enableAlgorithmMetrics();
+            budget.disableAlgorithms(enabled ? Set.of("graph.program.factor", "graph.program.order") :
+                    Set.of("graph.program.factor", "graph.program.order", "graph.program.trim"));
+            var work = new Work(budget, true);
+            try {
+                while (!work.programs.primary(null, false)) budget.checkCancellation();
+                var actual = work.result();
+                work.check(actual);
+                if (enabled) {
+                    if (!actual.feasible() || !"graph.program.trim".equals(budget.sourceOf(actual)))
+                        throw new AssertionError("Lost trim witness or attribution");
+                } else if (actual != work.original || actual.feasible())
+                    throw new AssertionError("Disabled optimization changed original witness");
+            } finally {
+                work.close();
+            }
+            if (budget.reservedBytes() != 0) throw new AssertionError("Transform leak");
+        }
+    }
+
     public static void main(String[] args) throws Exception {
+        isolatedTransforms();
         sharedOrder(15, false);
         sharedOrder(23, true);
         var serial = waves(1);

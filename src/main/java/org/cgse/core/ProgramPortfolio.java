@@ -15,7 +15,11 @@ import java.util.function.Supplier;
  * before a sibling hits the order limit.
  */
 final class ProgramPortfolio<K> implements AutoCloseable {
-    private enum Move { FACTOR, TRIM, ORDER }
+    private enum Move {
+        FACTOR("graph.program.factor"), TRIM("graph.program.trim"), ORDER("graph.program.order");
+        final String id;
+        Move(String id) { this.id = id; }
+    }
     private final PlanningBudget budget;
     private final GraphCompiler<K> compiler;
     private final PlanChannel<K> outcomes;
@@ -27,7 +31,8 @@ final class ProgramPortfolio<K> implements AutoCloseable {
     private final AnytimeQueue queue;
     private final AnytimeQueue.Ticket primary;
     private final EnumMap<Move, Trial> trials = new EnumMap<>(Move.class);
-    private final EnumSet<Move> applied = EnumSet.noneOf(Move.class);
+    private final EnumSet<Move> enabled = EnumSet.noneOf(Move.class);
+    private final EnumSet<Move> pending = EnumSet.noneOf(Move.class);
     private GraphPlan<K> root, parent;
     private volatile GraphPlan<K> best;
     private Move winner;
@@ -50,7 +55,11 @@ final class ProgramPortfolio<K> implements AutoCloseable {
         this.policy = policy;
         this.started = started;
         queue = new AnytimeQueue(budget);
-        primary = queue.add(this);
+        primary = queue.add(this, "graph.search");
+        for (var move : Move.values()) {
+            if (move == Move.ORDER && compiler.mode() != GraphMode.FULL) continue;
+            if (budget.algorithmEnabled(move.id)) enabled.add(move);
+        }
     }
 
     static boolean applicable(GraphPlan<?> plan) {
@@ -79,11 +88,13 @@ final class ProgramPortfolio<K> implements AutoCloseable {
 
     private GraphPlan<K> decorate(GraphPlan<K> plan, GraphPlan<K> source) {
         if (plan.feasible()) return plan;
+        var generated = plan;
         if (plan.missingExact().size() == source.missingExact().size()) plan = plan.withMissingSourcesFrom(source);
         if (!source.conditionalPreview() && outcomes.latest().originalInfeasible())
             plan = plan.reportedInDomain(source.result(), plan.searchNodes(), plan.planningNanos());
         if (!source.alternatives().isEmpty() && plan.alternatives() != source.alternatives())
             plan = plan.withAlternatives(source.alternatives());
+        if (generated != plan) budget.inherit(plan, generated);
         return plan;
     }
 
@@ -94,7 +105,8 @@ final class ProgramPortfolio<K> implements AutoCloseable {
         retireTrials();
         budget.release(retained);
         retained = 0;
-        applied.clear();
+        pending.clear();
+        pending.addAll(enabled);
         root = best = plan;
         beginGeneration();
     }
@@ -102,9 +114,9 @@ final class ProgramPortfolio<K> implements AutoCloseable {
     private void beginGeneration() {
         parent = best;
         winner = null;
-        if (!applicable(parent) || certified(parent)) return;
+        if (pending.isEmpty() || !applicable(parent) || certified(parent)) return;
         index = new ProgramIndex<>(parent, budget);
-        indexing = queue.add(index, PlanningBudget.WORK_SCALE, 0);
+        indexing = queue.add(index, "graph.program.index", PlanningBudget.WORK_SCALE, 0);
     }
 
     private void generate() {
@@ -113,14 +125,14 @@ final class ProgramPortfolio<K> implements AutoCloseable {
                 size = index.size();
                 if (index.trim()) add(Move.TRIM);
                 if (index.factor()) add(Move.FACTOR);
-                if (index.order() && compiler.mode() == GraphMode.FULL) add(Move.ORDER);
+                if (index.order()) add(Move.ORDER);
             } else if (!index.stopped()) return;
         }
         releaseIndex();
     }
 
     private void add(Move move) {
-        if (!applied.contains(move)) trials.put(move, new Trial(move));
+        if (pending.contains(move)) trials.put(move, new Trial(move));
     }
 
     private void releaseIndex() {
@@ -142,7 +154,7 @@ final class ProgramPortfolio<K> implements AutoCloseable {
         if (best != parent && trials.isEmpty()) {
             // A strict improvement supplies the next set of independent
             // siblings. Never cycle through inverse rewrites of one lineage.
-            applied.add(winner);
+            pending.remove(winner);
             beginGeneration();
         }
     }
@@ -213,7 +225,7 @@ final class ProgramPortfolio<K> implements AutoCloseable {
                         parent.seeds(), parent.preserveSeeds(), parent.knownPatternTimes(),
                         parent.feasible() ? size : Long.MAX_VALUE);
             };
-            ticket = queue.add(move, Math.max(PlanningBudget.WORK_SCALE, size), 0);
+            ticket = queue.add(move, move.id, Math.max(PlanningBudget.WORK_SCALE, size), 0);
         }
 
         boolean visit() {
@@ -313,6 +325,7 @@ final class ProgramPortfolio<K> implements AutoCloseable {
                 outcomes.latest().originalInfeasible() ? plan.result() : GraphPlan.Result.INCOMPLETE_MODEL;
         plan = plan.reportedInDomain(status, budget.nodes(), System.nanoTime() - started);
         plan = decorate(plan, parent);
+        budget.attribute(plan, trial.move.id);
         outcomes.selectArchive(plan, compiler.mode() == GraphMode.FULL);
         best = plan;
         retained += trial.memory;
