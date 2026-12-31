@@ -26,7 +26,9 @@ public final class GraphCompiler<K> {
     private final Map<CacheKey<K>, CachedGraph<K>> cache = new LinkedHashMap<>(16, 0.75f, true);
     private final Map<CountKey<K>, CountCatalog<K>> countCatalogs = new LinkedHashMap<>(16, 0.75f, true);
     private final Map<ClosureKey<K>, CountClosure<K>> countClosures = new LinkedHashMap<>(16, 0.75f, true);
-    private final Map<GraphTopology<K>, List<Region<K>>> topologies = new LinkedHashMap<>(16, 0.75f, true);
+    // LRU footprint in selected rows plus retained regions.
+    static final int TOPOLOGY_WEIGHT = 32768;
+    private final Map<GraphTopology.Key, TopologyDonor<K>> topologies = new LinkedHashMap<>(16, 0.75f, true);
     private long compiledWeight, topologyWeight;
     private long countClosureWeight;
     private long countCatalogWeight;
@@ -351,34 +353,34 @@ public final class GraphCompiler<K> {
         return catalog;
     }
 
-    synchronized List<Region<K>> topology(GraphTopology<K> key) {
-        return lookup("topology", topologies.get(key));
+    record TopologyDonor<K>(GraphTopology<K> topology, List<Region<K>> regions) {
+        long weight() { return (long) topology.recipes.size() + regions.size(); }
     }
 
-    record TopologyDonor<K>(GraphTopology<K> topology, List<Region<K>> regions) {}
-
-    /** One recent same-size donor, not a scan of every graph's ports under the
-     * compiler monitor. Matching and rebinding happen in the compilation. */
+    /** One donor only. No recipe or material traversal under the monitor. */
     synchronized TopologyDonor<K> topologyDonor(GraphTopology<K> key) {
-        TopologyDonor<K> donor = null;
-        for (var entry : topologies.entrySet()) if (entry.getKey().recipes.size() == key.recipes.size())
-            donor = new TopologyDonor<>(entry.getKey(), entry.getValue());
+        var donor = topologies.get(key.key);
+        if (donor != null) return donor;
+        for (var item : topologies.values())
+            if (item.topology().recipes.size() == key.recipes.size()) donor = item;
+        if (donor == null) lookup("topology", null);
         return donor;
     }
 
-    synchronized void topologyRebound(boolean reused) {
-        lookup("topology_ports", reused ? Boolean.TRUE : null);
+    synchronized void topologyChecked(boolean exact, boolean matched) {
+        lookup("topology", exact ? Boolean.TRUE : null);
+        if (!exact) lookup("topology_ports", matched ? Boolean.TRUE : null);
     }
 
     synchronized void rememberTopology(GraphTopology<K> key, List<Region<K>> regions) {
         if (key == null) return;
-        var previous = topologies.put(key, regions);
-        if (previous != null) topologyWeight -= key.recipes.size() + previous.size();
-        topologyWeight += key.recipes.size() + regions.size();
-        while (topologies.size() > 16 || topologyWeight > 32768) {
-            var first = evictOldest(topologies, "topology");
-            topologyWeight -= first.getKey().recipes.size() + first.getValue().size();
-        }
+        var current = new TopologyDonor<>(key, regions);
+        if (current.weight() > TOPOLOGY_WEIGHT) return;
+        var previous = topologies.put(key.key, current);
+        if (previous != null) topologyWeight -= previous.weight();
+        topologyWeight += current.weight();
+        while (topologies.size() > 16 || topologyWeight > TOPOLOGY_WEIGHT)
+            topologyWeight -= evictOldest(topologies, "topology").getValue().weight();
     }
 
     // Borrow existing catalog coordinates without requesting a new index

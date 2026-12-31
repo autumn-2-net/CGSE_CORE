@@ -15,6 +15,8 @@ public final class GraphTopologyReuseTest {
         changedPorts();
         collisions();
         boundaries();
+        staleDonor();
+        lateMiss();
         concurrent();
         System.out.println("Topology reuse: ordered SCCs, current semantics, stock boundaries, collisions, cancellation and four workers passed");
     }
@@ -65,8 +67,10 @@ public final class GraphTopologyReuseTest {
         check(rebound.equals(cold), "Changed ordered partition at seed " + seed);
         check(compiler.cacheMetrics().caches().get("topology_ports").hits() == 1, "Missing port reuse " + seed);
         oracle(rebound);
-        check(b.searchWork() == 0 && b.cachePreparationWork() == 0 && b.reservedBytes() == 0,
-                "Current graph compilation used search/retention work or leaked");
+        // Looking for a port match is speculative. Never spend the
+        // order's search allowance on either the probe or the actual bind.
+        check(b.searchWork() == 0 && b.cachePreparationWork() == 0 && b.cacheAccessWork() > 0 && b.reservedBytes() == 0,
+                "Unaccounted port probe, search charge or leaked reservation");
         // Selected-source and stock boundaries must be reconstructed, even if
         // their final physical partition happens to match a retained graph.
         var leaves = Set.of(keys[random.nextInt(n)]);
@@ -109,10 +113,11 @@ public final class GraphTopologyReuseTest {
         var expected = compile(new GraphCompiler<>(recipes), "p600/0", Set.of(), alternatives(recipes), Set.of(), Set.of(), cold);
         check(actual.equals(expected), "Dense ordered SCCs changed");
         check(compiler.cacheMetrics().caches().get("topology_ports").hits() == 1 &&
-                warm.compilationWork() < cold.compilationWork(), "Port reuse did not avoid graph traversal");
+                warm.compilationWork() + warm.cacheManagementWork() < cold.compilationWork(), "Port reuse did not avoid graph traversal");
         check(warm.reservedBytes() == 0 && cold.reservedBytes() == 0, "Dense reservation leaked");
         System.out.println("topology ring=" + ring + " cold_work=" + cold.compilationWork() +
-                " rebound_work=" + warm.compilationWork() + " cold_peak=" + cold.peakBytes() + " rebound_peak=" + warm.peakBytes());
+                " rebound_work=" + warm.compilationWork() + " probe=" + warm.cacheAccessWork() +
+                " cold_peak=" + cold.peakBytes() + " rebound_peak=" + warm.peakBytes());
     }
 
     private static void semantics() {
@@ -214,14 +219,84 @@ public final class GraphTopologyReuseTest {
             var fresh = compile(new GraphCompiler<>(recipes), "p32/0", Set.of(), choices, Set.of(), Set.of(), budget());
             check(fresh.equals(compile(compiler, "p32/0", Set.of(), choices, Set.of(), Set.of(), budget())), "Partial cache poisoned retry");
         }
-        // Enough workspace for ordinary compilation, but the optional donor
-        // mapping cannot take an eighth of the remaining memory.
+        // The cold traversal fits but the speculative scratch map does not.
         var compiler = new GraphCompiler<>(recipes);
         compile(compiler, "p32/0", Set.of(), Map.of(), Set.of(), Set.of(), budget());
-        var limited = new PlanningBudget(0, 40_000_000, 48_000, () -> false, System::nanoTime);
+        var cold = budget();
+        var expected = compile(new GraphCompiler<>(recipes), "p32/0", Set.of(), choices, Set.of(), Set.of(), cold);
+        var limited = new PlanningBudget(0, cold.compilationWork(), cold.peakBytes(), () -> false, System::nanoTime);
         var actual = compile(compiler, "p32/0", Set.of(), choices, Set.of(), Set.of(), limited);
-        check(actual.equals(compile(new GraphCompiler<>(recipes), "p32/0", Set.of(), choices, Set.of(), Set.of(), budget())), "Optional refusal changed graph");
+        check(actual.equals(expected), "Optional refusal changed graph");
         check(compiler.cacheMetrics().caches().get("topology_ports").hits() == 0 && limited.reservedBytes() == 0, "Optional memory refusal failed");
+    }
+
+    private static final class HostKey {
+        private final int value;
+        private RuntimeException fault;
+
+        HostKey(int value) { this.value = value; }
+
+        @Override public int hashCode() { return value; }
+        @Override public boolean equals(Object other) {
+            if (this == other) return true;
+            if (fault != null) throw fault;
+            return other instanceof HostKey key && value == key.value;
+        }
+    }
+
+    private static void staleDonor() {
+        for (var signal : List.of(new IllegalStateException("old network"),
+                new CancellationException("cancel"), new CompletionException(new LinkageError("fatal")))) {
+            var old = new HostKey(1);
+            var current = new HostKey(2);
+            var part = new HostKey(3);
+            var goal = new HostKey(4);
+            var first = new GraphRecipe<>("first", "first", List.of(new GraphRecipe.Slot<>(old, 1)), Map.of(part, 1L));
+            var replacement = new GraphRecipe<>("replacement", "replacement", List.of(new GraphRecipe.Slot<>(current, 1)), Map.of(part, 1L));
+            var consume = new GraphRecipe<>("goal", "goal", List.of(new GraphRecipe.Slot<>(part, 1)), Map.of(goal, 1L));
+            var compiler = new GraphCompiler<>(List.of(first, replacement, consume));
+            compiler.compile(goal, Map.of(), Set.of(), budget());
+            old.fault = signal;
+            var b = budget();
+            try {
+                var graph = compiler.compile(goal, Map.of(part, 1), Set.of(), b);
+                check(signal instanceof IllegalStateException && graph.selected().get(part) == replacement &&
+                        b.diagnostics().contains("discarded stale donor"), "Stale donor or swallowed signal");
+            } catch (CancellationException | LinkageError failure) {
+                check(failure == PlanRetention.cause(signal), "Lost cause");
+            }
+            check(b.reservedBytes() == 0, "Failed topology probe leaked memory");
+        }
+    }
+
+    private static void lateMiss() {
+        // Equal selected prefix and equal arity, but the last input is
+        // different. The cache miss must fit the exact cold compilation cap.
+        int n = 512;
+        var recipes = new ArrayList<GraphRecipe<Integer>>();
+        for (int i = 1; i <= n; i++)
+            recipes.add(new GraphRecipe<>("r" + i, "r", List.of(new GraphRecipe.Slot<>(i - 1, 1)), Map.of(i, 1L)));
+        recipes.add(new GraphRecipe<>("other", "other", List.of(new GraphRecipe.Slot<>(-1, 1)), Map.of(1, 1L)));
+        var choice = Map.of(1, 1);
+        var cold = budget();
+        var expected = new GraphCompiler<>(recipes).compile(n, choice, Set.of(), cold);
+        for (var probe : List.of(0L, 1L, 8_192L)) {
+            var compiler = new GraphCompiler<>(recipes);
+            compiler.compile(n, Map.of(), Set.of(), budget());
+            var b = new PlanningBudget(0, 1, cold.compilationWork(), probe, cold.peakBytes(), () -> false, System::nanoTime);
+            try (var work = compiler.begin(n, choice, Set.of(), b)) {
+                boolean done;
+                do {
+                    var paid = b.compilationWork();
+                    var cached = b.cacheManagementWork();
+                    done = work.step();
+                    check(b.compilationWork() - paid <= 1 && b.cacheManagementWork() - cached <= 1, "Unbounded probe");
+                } while (!done);
+                check(expected.equals(work.result()), "Late miss changed graph");
+            }
+            check(b.searchWork() == 0 && b.cachePreparationWork() <= probe && b.cacheAccessWork() > 0 && b.reservedBytes() == 0,
+                    "Optional probe stole account");
+        }
     }
 
     private static void concurrent() throws Exception {

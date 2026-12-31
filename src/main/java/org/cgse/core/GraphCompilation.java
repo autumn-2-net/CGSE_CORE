@@ -64,7 +64,7 @@ public final class GraphCompilation<K> implements PlanningScheduler.Cursor<Graph
     private Iterator<GraphRecipe<K>> candidates;
     private K currentKey;
     private int candidateIndex;
-    private Iterator<GraphRecipe<K>> registering;
+    private int topologyHash = 1;
     private Iterator<Map.Entry<K, List<Integer>>> sharedOutputs;
     private Iterator<K> edgeInputs;
     private Iterator<Integer> edgeProducers;
@@ -84,7 +84,6 @@ public final class GraphCompilation<K> implements PlanningScheduler.Cursor<Graph
     private List<GraphCompiler.Region<K>> sharedRegions;
     private boolean reboundTopology;
     private GraphTopology.Rebinding<K> rebinding;
-    private long rebindingMemory;
     private GraphCatalogIndex<K> catalogIndex;
     private GraphCatalogIndex.Builder<K> indexing;
     private int packedInput, packedEdge;
@@ -144,10 +143,10 @@ public final class GraphCompilation<K> implements PlanningScheduler.Cursor<Graph
     }
 
     private boolean stepMeasured(PlanningScheduler.Slice slice) {
-        if (!closed && parallelEdges == null && slice != null && phase == Phase.EDGES && nodes.size() >= 512 &&
-                slice.parallelism() > 1 && cursor < nodes.size() && cursor >= mergeEnd && edgeInputs == null &&
+        if (!closed && parallelEdges == null && slice != null && phase == Phase.EDGES && out.size() >= 512 &&
+                slice.parallelism() > 1 && cursor < out.size() && cursor >= mergeEnd && edgeInputs == null &&
                 edgeProducers == null && packedEdges == null && packedInput == 0) {
-            int width = slice.compilationWidth(1 + (nodes.size() - cursor - 1) / EDGE_BLOCK);
+            int width = slice.compilationWidth(1 + (out.size() - cursor - 1) / EDGE_BLOCK);
             if (width > 1) {
                 forkEdges(slice, width);
                 return false;
@@ -167,7 +166,7 @@ public final class GraphCompilation<K> implements PlanningScheduler.Cursor<Graph
         List<Supplier<Boolean>> partitions = new ArrayList<>(width);
         int next = cursor;
         for (int i = 0; i < width; i++) {
-            int start = next, end = start + Math.min(nodes.size() - start, EDGE_BLOCK);
+            int start = next, end = start + Math.min(out.size() - start, EDGE_BLOCK);
             int[] links = i == 0 ? stack : i == 1 ? nextEdge : extraLanes[i - 2];
             partitions.add(() -> collectEdges(start, end, links));
             next = end;
@@ -244,7 +243,7 @@ public final class GraphCompilation<K> implements PlanningScheduler.Cursor<Graph
             } while (discoveredInputs != null && budget.continueTurn());
             return false;
         }
-        budget.compilationCheck();
+        if (phase != Phase.REBIND) budget.compilationCheck();
         switch (phase) {
             case DISCOVER -> discover();
             case REBIND -> rebindTopology();
@@ -258,7 +257,14 @@ public final class GraphCompilation<K> implements PlanningScheduler.Cursor<Graph
                 var partition = sharedRegions == null ? List.copyOf(regions) : sharedRegions;
                 result = new GraphCompiler.Compiled<>(Collections.unmodifiableMap(recipes),
                         Collections.unmodifiableMap(selected), partition);
-                if (sharedRegions == null || reboundTopology) compiler.rememberTopology(topology, partition);
+                if (topology != null && (sharedRegions == null || reboundTopology)) {
+                    // Transfer an existing immutable view only. A failed
+                    // optional write cannot invalidate the selected graph.
+                    PlanRetention.optional(budget, "graph_topology", () -> {
+                        budget.cacheScan();
+                        compiler.rememberTopology(topology, partition);
+                    });
+                }
                 close();
             }
         }
@@ -277,6 +283,8 @@ public final class GraphCompilation<K> implements PlanningScheduler.Cursor<Graph
             selected.put(currentKey, recipe);
             if (recipes.putIfAbsent(recipe.id(), recipe) == null) {
                 reserve(384);
+                nodes.add(recipe);
+                topologyHash = 31 * topologyHash + System.identityHashCode(recipe);
                 if (!recipe.inputs().isEmpty()) discoveredInputs = recipe.inputs().keySet().iterator();
                 if (catalogIndex != null) {
                     var packed = catalogIndex.ports(recipe);
@@ -291,22 +299,17 @@ public final class GraphCompilation<K> implements PlanningScheduler.Cursor<Graph
             return;
         }
         if (pending.isEmpty()) {
-            // Equal selected recipe order has exactly the same edges and SCC
-            // traversal. Material/source choices remain private to this graph;
-            // stock boundaries can only reuse the immutable partition.
-            if (recipes.size() >= 2 && recipes.size() <= 16384) {
-                long bytes = 128L + 16L * recipes.size();
-                if (budget.tryReserve(bytes)) {
-                    memory += bytes;
-                    topology = new GraphTopology<>(recipes, budget);
-                    sharedRegions = compiler.topology(topology);
-                    if (sharedRegions != null) {
-                        budget.phase(PlanningBudget.Phase.ANALYSE);
-                        budget.note("graph_topology", "reused; recipes=" + recipes.size() + "; regions=" + sharedRegions.size());
-                        phase = Phase.PUBLISH;
-                        return;
-                    }
-                    if (beginRebinding()) return;
+            // A caller can reuse an ordered recipe partition, never the
+            // previous stock leaves or selections. Discovery has already
+            // accumulated the order and its cache fingerprint.
+            if (!nodes.isEmpty() && nodes.size() < GraphCompiler.TOPOLOGY_WEIGHT) {
+                topology = new GraphTopology<>(nodes, topologyHash);
+                budget.cacheScan();
+                var donor = compiler.topologyDonor(topology);
+                if (donor != null) {
+                    rebinding = new GraphTopology.Rebinding<>(topology, donor, budget);
+                    phase = Phase.REBIND;
+                    return;
                 }
             }
             prepareRegistration();
@@ -324,34 +327,21 @@ public final class GraphCompilation<K> implements PlanningScheduler.Cursor<Graph
         } else candidates = sources.iterator();
     }
 
-    private boolean beginRebinding() {
-        var donor = compiler.topologyDonor(topology);
-        if (donor == null) return false;
-        long bytes = 256L + 128L * recipes.size();
-        if (bytes > budget.availableBytes() / 8 || !budget.tryReserve(bytes)) return false;
-        memory += bytes;
-        rebindingMemory = bytes;
-        rebinding = topology.rebind(donor.topology(), donor.regions(), budget);
-        phase = Phase.REBIND;
-        return true;
-    }
-
     private void rebindTopology() {
         if (!rebinding.step()) return;
         sharedRegions = rebinding.result();
+        reboundTopology = sharedRegions != null && !rebinding.exact();
+        compiler.topologyChecked(rebinding.exact(), sharedRegions != null);
+        rebinding.close();
         rebinding = null;
-        reboundTopology = sharedRegions != null;
-        compiler.topologyRebound(reboundTopology);
-        if (reboundTopology) {
-            budget.phase(PlanningBudget.Phase.ANALYSE);
-            budget.note("graph_topology", "rebound_ports; recipes=" + recipes.size() + "; regions=" + sharedRegions.size());
-            phase = Phase.PUBLISH;
-        } else {
-            budget.release(rebindingMemory);
-            memory -= rebindingMemory;
+        if (sharedRegions == null) {
             prepareRegistration();
+            return;
         }
-        rebindingMemory = 0;
+        budget.phase(PlanningBudget.Phase.ANALYSE);
+        budget.note("graph_topology", (reboundTopology ? "rebound_ports" : "reused") +
+                "; recipes=" + recipes.size() + "; regions=" + sharedRegions.size());
+        phase = Phase.PUBLISH;
     }
 
     private void prepareRegistration() {
@@ -370,7 +360,6 @@ public final class GraphCompilation<K> implements PlanningScheduler.Cursor<Graph
                 }
             }
         }
-        registering = recipes.values().iterator();
         phase = Phase.REGISTER;
     }
 
@@ -379,26 +368,25 @@ public final class GraphCompilation<K> implements PlanningScheduler.Cursor<Graph
             K output = physicalOutputs.next();
             if (packedTargets == null) {
                 reserve(48);
-                outputIds.computeIfAbsent(output, ignored -> new ArrayList<>()).add(nodes.size() - 1);
+                outputIds.computeIfAbsent(output, ignored -> new ArrayList<>()).add(out.size() - 1);
             } else {
-                var key = ports.get(nodes.size() - 1).physicalOutputs()[physicalPort++];
-                if (firstProducers[key] == 0) firstProducers[key] = nodes.size();
+                var key = ports.get(out.size() - 1).physicalOutputs()[physicalPort++];
+                if (firstProducers[key] == 0) firstProducers[key] = out.size();
                 else {
                     if (packedOutputs[key] == null) {
                         packedOutputs[key] = new Ints();
                         packedOutputs[key].add(firstProducers[key] - 1);
                     }
-                    packedOutputs[key].add(nodes.size() - 1);
+                    packedOutputs[key].add(out.size() - 1);
                 }
                 // Match the cold path's key objects and computeIfAbsent.
                 // Both affect hub order for colliding keys and tree bins.
                 outputIds.computeIfAbsent(output, ignored -> List.of());
             }
             if (!physicalOutputs.hasNext()) physicalOutputs = null;
-        } else if (registering.hasNext()) {
-            GraphRecipe<K> recipe = registering.next();
+        } else if (out.size() < nodes.size()) {
+            GraphRecipe<K> recipe = nodes.get(out.size());
             edgeBound += recipe.inputs().size();
-            nodes.add(recipe);
             out.add(new Ints());
             in.add(new Ints());
             if (packedTargets != null) ports.add(catalogIndex.ports(recipe));
@@ -420,10 +408,8 @@ public final class GraphCompilation<K> implements PlanningScheduler.Cursor<Graph
             if (targets.length > 1) {
                 reserve(160);
                 edgeBound += targets.length;
-                int id = nodes.size();
+                int id = out.size();
                 packedHubs.put(id, targets);
-                nodes.add(null);
-                ports.add(null);
                 out.add(new Ints());
                 in.add(new Ints());
                 targets = new int[] { id };
@@ -438,19 +424,18 @@ public final class GraphCompilation<K> implements PlanningScheduler.Cursor<Graph
                 // material node instead of allocating a quadratic set of edges.
                 reserve(160);
                 edgeBound += output.getValue().size();
-                int id = nodes.size();
+                int id = out.size();
                 resourceHubs.put(id, output.getValue());
                 output.setValue(List.of(id));
-                nodes.add(null);
                 out.add(new Ints());
                 in.add(new Ints());
             }
         } else {
-            stack = new int[nodes.size()];
-            nextEdge = new int[nodes.size()];
-            visited = new byte[nodes.size()];
-            forward = new int[nodes.size()][];
-            reverse = new int[nodes.size()][];
+            stack = new int[out.size()];
+            nextEdge = new int[out.size()];
+            visited = new byte[out.size()];
+            forward = new int[out.size()][];
+            reverse = new int[out.size()][];
             phase = Phase.EDGES;
         }
     }
@@ -467,8 +452,8 @@ public final class GraphCompilation<K> implements PlanningScheduler.Cursor<Graph
             }
             return;
         }
-        if (extraLanes != null && nodes.size() - cursor <= 2 * EDGE_BLOCK) releaseLanes();
-        if (cursor >= nodes.size()) {
+        if (extraLanes != null && out.size() - cursor <= 2 * EDGE_BLOCK) releaseLanes();
+        if (cursor >= out.size()) {
             cursor = 0;
             phase = Phase.FREEZE;
             return;
@@ -477,7 +462,7 @@ public final class GraphCompilation<K> implements PlanningScheduler.Cursor<Graph
             packedEdges();
             return;
         }
-        if (nodes.get(cursor) == null && edgeProducers == null)
+        if (cursor >= nodes.size() && edgeProducers == null)
             edgeProducers = resourceHubs.get(cursor).iterator();
         if (edgeProducers != null) {
             if (edgeProducers.hasNext()) {
@@ -486,7 +471,7 @@ public final class GraphCompilation<K> implements PlanningScheduler.Cursor<Graph
                 return;
             }
             edgeProducers = null;
-            if (nodes.get(cursor) == null) {
+            if (cursor >= nodes.size()) {
                 cursor++;
                 return;
             }
@@ -511,12 +496,12 @@ public final class GraphCompilation<K> implements PlanningScheduler.Cursor<Graph
                 return;
             }
             packedEdges = null;
-            if (nodes.get(cursor) == null) {
+            if (cursor >= nodes.size()) {
                 cursor++;
                 return;
             }
         }
-        if (nodes.get(cursor) == null) packedEdges = packedHubs.get(cursor);
+        if (cursor >= nodes.size()) packedEdges = packedHubs.get(cursor);
         else {
             int[] inputs = ports.get(cursor).inputs();
             if (packedInput == inputs.length) {
@@ -536,13 +521,13 @@ public final class GraphCompilation<K> implements PlanningScheduler.Cursor<Graph
         extraLanes = NO_EXTRA_LANES;
         long free = budget.availableBytes();
         if (edgeBound > free / EDGE_BYTES) return;
-        long perLane = 24L + 4L * nodes.size();
+        long perLane = 24L + 4L * out.size();
         int extra = (int) Math.min(width - 2, (free - edgeBound * EDGE_BYTES - 24) / perLane);
         if (extra <= 0) return;
         long bytes = 24 + perLane * extra;
         if (budget.tryReserveSpare(bytes)) {
             laneBytes = bytes;
-            extraLanes = new int[extra][nodes.size()];
+            extraLanes = new int[extra][out.size()];
         }
     }
 
@@ -550,7 +535,7 @@ public final class GraphCompilation<K> implements PlanningScheduler.Cursor<Graph
         var row = new EdgeRow(links);
         for (int index = start; index < end; index++) {
             if (closed) return false;
-            if (nodes.get(index) == null) {
+            if (index >= nodes.size()) {
                 if (packedTargets != null) {
                     for (int producer : packedHubs.get(index)) {
                         if (closed) return false;
@@ -643,7 +628,7 @@ public final class GraphCompilation<K> implements PlanningScheduler.Cursor<Graph
     }
 
     private void freezeEdges() {
-        if (cursor == nodes.size()) {
+        if (cursor == out.size()) {
             cursor = 0;
             phase = Phase.ORDER;
             budget.phase(PlanningBudget.Phase.ANALYSE);
@@ -659,7 +644,7 @@ public final class GraphCompilation<K> implements PlanningScheduler.Cursor<Graph
 
     private void finishOrder() {
         if (depth == 0) {
-            if (root == nodes.size()) {
+            if (root == out.size()) {
                 finishRoot = finish.size - 1;
                 phase = Phase.COMPONENTS;
                 return;
@@ -724,7 +709,7 @@ public final class GraphCompilation<K> implements PlanningScheduler.Cursor<Graph
         nextEdge[id] = 0;
         stack[depth++] = id;
         componentSize++;
-        if (nodes.get(id) != null) members.add(nodes.get(id));
+        if (id < nodes.size()) members.add(nodes.get(id));
     }
 
     @Override
@@ -738,6 +723,7 @@ public final class GraphCompilation<K> implements PlanningScheduler.Cursor<Graph
         parallelEdges = null;
         if (indexing != null) indexing.close();
         indexing = null;
+        if (rebinding != null) rebinding.close();
         rebinding = null;
         releaseLanes();
         budget.release(indexedMemory + memory);
