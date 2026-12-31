@@ -360,7 +360,7 @@ public final class CapturedCatalog<K> {
             if (amount <= 0) throw new IllegalArgumentException("Non-positive order");
             this.target = Objects.requireNonNull(target);
             this.amount = amount;
-            this.outcomes = new PlanChannel<>(amount);
+            this.outcomes = new PlanChannel<>(amount, budget);
             this.stock = PlanningInventory.snapshot(stock);
             this.external = PlanningInventory.externalSnapshot(external, target);
             this.requiredSeeds = PlanningInventory.seeds(requiredSeeds);

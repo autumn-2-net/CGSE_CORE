@@ -46,7 +46,7 @@ public final class CatalystPlanningWork<K> implements PlanningScheduler.Work<Gra
         this.factory = factory;
         extra = policy.maxExtraCopies();
         current = trial(policy);
-        outcomes = new PlanChannel<>(current.latest().requestedAmount());
+        outcomes = new PlanChannel<>(current.latest().requestedAmount(), budget);
         attach();
     }
 

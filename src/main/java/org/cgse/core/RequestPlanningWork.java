@@ -167,7 +167,7 @@ public final class RequestPlanningWork<K> implements PlanningScheduler.Work<Grap
         if (catalog == null) firstMode = compiler.mode();
         this.target = target;
         this.amount = amount;
-        this.outcomes = new PlanChannel<>(amount);
+        this.outcomes = new PlanChannel<>(amount, budget);
         productionOrder = checkpoint != null && checkpoint.previous() != null && checkpoint.previous().producingTarget();
         if (productionOrder && emitable.contains(target)) {
             emitable = new java.util.LinkedHashSet<>(emitable);

@@ -25,6 +25,9 @@ final class PlanChannel<K> implements PlanningSnapshot.Source<K> {
     private Object author;
     private boolean retired;
     private CapturedProof.Subject<K> capture;
+    // A host may retain the read-only channel well beyond job disposal.
+    // Provenance must not keep workers, memory accounts or a clock alive.
+    private final java.lang.ref.WeakReference<PlanningBudget> tracing;
 
     synchronized void capture(CapturedProof.Subject<K> subject) {
         if (head.revision() != 0) throw new IllegalStateException("Capture already published");
@@ -40,6 +43,11 @@ final class PlanChannel<K> implements PlanningSnapshot.Source<K> {
     }
 
     PlanChannel(long amount) {
+        this(amount, null);
+    }
+
+    PlanChannel(long amount, PlanningBudget budget) {
+        tracing = budget != null && budget.tracingAlgorithms() ? new java.lang.ref.WeakReference<>(budget) : null;
         head = new PlanningSnapshot<>(0, amount, null, false);
     }
 
@@ -82,6 +90,7 @@ final class PlanChannel<K> implements PlanningSnapshot.Source<K> {
 
     private void offer(GraphPlan<K> plan, boolean completeDomain, boolean chosen) {
         if (!PlanRetention.usable(plan)) return;
+        GraphPlan<K> original = plan;
         if (!plan.alternatives().isEmpty()) plan = plan.withAlternatives(List.of());
         var snapshot = head;
         if (completeDomain) {
@@ -97,6 +106,10 @@ final class PlanChannel<K> implements PlanningSnapshot.Source<K> {
         if (chosen && old != null && !old.alternatives().isEmpty() &&
                 PlanRetention.sameWitness(old, plan))
             plan = plan.withAlternatives(old.alternatives());
+        if (plan != original && tracing != null) {
+            var budget = tracing.get();
+            if (budget != null) budget.inherit(plan, original);
+        }
         commit(plan, false, completeDomain, token, chosen);
     }
 
@@ -182,6 +195,15 @@ final class PlanChannel<K> implements PlanningSnapshot.Source<K> {
         if (blocked && next != null && next.feasible() && next.amount() == old.requestedAmount())
             throw new Conflict();
         if (adopted) author = source;
+        if (tracing != null && next != null && previous != next) {
+            var budget = tracing.get();
+            if (budget != null) {
+                String origin = budget.sourceOf(adopted ? candidate : previous);
+                if (origin == null && PlanRetention.sameWitness(previous, next)) origin = budget.sourceOf(previous);
+                if (origin == null) origin = budget.currentAlgorithmName();
+                budget.attribute(next, origin);
+            }
+        }
         head = new PlanningSnapshot<>(old.revision() + 1, old.requestedAmount(), next, blocked, receipt, shortage);
         if (parent != null) relay();
     }

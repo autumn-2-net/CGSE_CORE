@@ -93,11 +93,14 @@ public final class PlanningBudget {
     }
 
     void inherit(Object to, Object from) {
-        if (algorithmTrace != null) attribute(to, algorithmTrace.source(from));
+        if (algorithmTrace != null) attribute(to, sourceOf(from));
     }
 
     String sourceOf(Object candidate) {
-        return algorithmTrace == null ? null : algorithmTrace.source(candidate);
+        if (algorithmTrace == null) return null;
+        var source = algorithmTrace.source(candidate);
+        return source == null && candidate instanceof GraphPlan<?> plan
+                ? algorithmTrace.source(plan.steps()) : source;
     }
 
     AlgorithmTrace.Scope algorithm(String id) {
