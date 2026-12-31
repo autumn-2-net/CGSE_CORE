@@ -436,6 +436,17 @@ final class TaskGroup implements AutoCloseable {
             if (closed) return TaskState.FINISHED;
             var ticket = queue.select();
             if (ticket == null) {
+                // A blocked reader can pin an input needed by a smaller
+                // sibling. First retire waits that would still fail after
+                // releasing this account's entire balance. Their disposers
+                // may free space or close the last writer of another input.
+                boolean retired = false;
+                for (var cursor : deferred) {
+                    if (cursor.task == null || budget.shortage(cursor.space) <= budget.reservedBytes()) continue;
+                    cursor.finish();
+                    retired = true;
+                }
+                if (retired && live != 0 && !closed) return TaskState.RUNNABLE;
                 // No local work can publish or make space. Decline blocked
                 // hints instead of spinning or claiming infeasibility.
                 close();

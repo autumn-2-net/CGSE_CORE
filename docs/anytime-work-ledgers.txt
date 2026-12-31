@@ -189,6 +189,12 @@ its inputs until its visit exits and the group then retires all readers.
 TaskGroupTransitionTest covers cancellation, reentrant close, failed
 cleanup and an uninterrupted visit.
 
+At quiescence, a waiting reader can still pin shared input. Retire waits
+whose workspace shortfall exceeds the account's entire reservation first.
+Recheck surviving readers after that release and any end-of-stream
+notifications. TaskGroupWorkspaceTest covers local and global limits with
+both retained-input retries and suspended local work.
+
 Use AnytimeScopeTest and PlanChannelSeedJoinTest for scope changes,
 CountAnytimeParallelTest and ForeignPublicationTest for handoff authority,
 PlanningWorkClockTest and CountPackingMeterTest for suspension, and
