@@ -33,6 +33,7 @@ final class AnytimeQueue {
     private double forwardedThrough;
     private long sequence;
     private boolean finished;
+    private int activeTurns;
 
     AnytimeQueue(PlanningBudget budget) {
         this(budget, false);
@@ -91,9 +92,16 @@ final class AnytimeQueue {
     /** Retire a scope, including parked siblings. Active turns and late receipts
      * may still pay their actual cost, but can never restart a finished task. */
     synchronized void finish() {
+        if (finished) return;
         finished = true;
-        for (Ticket ticket : tasks) ticket.retire();
-        tasks.clear();
+        // Admission and monitoring stop immediately. An outstanding turn
+        // still owes a receipt against the competitors it ran alongside.
+        // Its own ticket may already have been removed individually.
+        for (Ticket ticket : tasks) {
+            ticket.settling = activeTurns != 0 && ticket.ready;
+            ticket.retire();
+        }
+        if (activeTurns == 0) tasks.clear();
     }
 
     synchronized int readyPeers() {
@@ -152,7 +160,7 @@ final class AnytimeQueue {
         private double deferred;
         private long order = sequence++, cost = 1, quantum;
         private volatile boolean ready;
-        private boolean leased, active, done, progress;
+        private boolean leased, active, done, progress, settling;
         private boolean hasPeer;
         // Last observed independent leaves, never the number of wrappers
         // or the number of workers executing the same continuation. An
@@ -239,7 +247,7 @@ final class AnytimeQueue {
                 if (receipt.lanes > 0) receipt.lanes += siblings;
                 double high = ticks;
                 boolean competing = false;
-                for (Ticket t : tasks) if (t != this && t.ready && !t.leased) {
+                for (Ticket t : tasks) if (t != this && (t.ready || t.settling) && !t.leased) {
                     advance = Math.min(advance, t.service - service);
                     high = Math.max(high, t.service - service);
                     competing = true;
@@ -259,7 +267,7 @@ final class AnytimeQueue {
                 // are independent: rotating to a view with a smaller spread
                 // must not erase service already paid by another active view.
                 deferred = receipt.spread;
-                for (Ticket t : tasks) if (t != this && t.ready) {
+                for (Ticket t : tasks) if (t != this && (t.ready || t.settling)) {
                     receipt.lanes = Math.max(receipt.lanes, t.lanes);
                     receipt.spread += t.deferred;
                 }
@@ -322,6 +330,7 @@ final class AnytimeQueue {
             synchronized (AnytimeQueue.this) {
                 if (active || !leased || done) throw new IllegalStateException("No continuation lease");
                 active = true;
+                activeTurns++;
                 if (probe != null) probe.pending(false, false);
             }
             return new Turn(this, quantum, null);
@@ -512,6 +521,7 @@ final class AnytimeQueue {
                 if (!variants || service > 0 || paid == 0) ticket.order = sequence++;
                 ticket.progress = progress && used > 0;
                 ticket.active = ticket.leased = false;
+                if (--activeTurns == 0 && finished) tasks.clear();
                 if (ticket.probe != null) ticket.probe.pending(!ticket.done, ticket.ready);
             }
         }

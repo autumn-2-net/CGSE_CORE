@@ -12,6 +12,11 @@ import java.util.concurrent.TimeUnit;
 public final class AlgorithmTraceTest {
     public static void main(String[] arguments) throws Exception {
         instances();
+        for (boolean own : new boolean[]{false, true}) {
+            double before = terminalService(own, true);
+            double after = terminalService(own, false);
+            if (before != after) throw new AssertionError("retirement changed last receipt " + before + "/" + after);
+        }
         dormant();
         retirement();
         divisions();
@@ -54,6 +59,29 @@ public final class AlgorithmTraceTest {
                 .findFirst().orElseThrow().id();
         if (owner == 0 || stats.changes().size() != 2 || stats.changes().stream().anyMatch(a -> a.instance() != owner))
             throw new AssertionError("Attribution changed during handoff " + stats.changes());
+    }
+
+    private static double terminalService(boolean retireSelf, boolean closeInside) {
+        var b = new PlanningBudget(0, 100, () -> false);
+        b.enableAlgorithmMetrics();
+        var group = new AnytimeQueue(b);
+        group.add("parent", "family");
+        var leaves = new AnytimeQueue(b);
+        var first = leaves.add("one", "one");
+        leaves.add("two", "two");
+        try (var owner = group.select().begin()) {
+            try (var step = leaves.select().begin()) {
+                b.charge(5);
+                if (retireSelf) first.finish();
+                if (closeInside) {
+                    leaves.finish();
+                    if (leaves.readyPeers() != 0 || leaves.select() != null) throw new AssertionError("still open");
+                }
+            }
+            if (!closeInside) leaves.finish();
+        }
+        if (b.searchWork() != 5) throw new AssertionError("changed actual work");
+        return b.algorithmMetrics().algorithms().get("family").serviceTicks();
     }
 
     private static void dormant() {
