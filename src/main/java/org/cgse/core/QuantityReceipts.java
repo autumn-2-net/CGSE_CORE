@@ -181,7 +181,7 @@ final class QuantityReceipts<K> {
         private long before = Long.MAX_VALUE;
         private Receipt<K> receipt;
         private int row, scope;
-        private boolean covered, relevant;
+        private boolean covered, relevant, stockSensitive;
         private Match result = Match.CONTINUE;
 
         Lookup(Set<String> excluded, Set<K> external, Function<K, BigInteger> stock,
@@ -193,7 +193,15 @@ final class QuantityReceipts<K> {
             this.budget = budget;
         }
 
-        Match step() {
+        Match step() { return step(true); }
+
+        // In a DFS the original production and seed obligations are fixed.
+        // Only the marking changes. An inapplicable goal can never become a
+        // covered receipt deeper in this prefix, irrespective of its prices.
+        Match coverage() { return step(false); }
+        boolean stockSensitive() { return stockSensitive; }
+
+        private Match step(boolean prices) {
             if (result != Match.CONTINUE) return result;
             try {
                 do {
@@ -219,11 +227,17 @@ final class QuantityReceipts<K> {
                         }
                         var needed = goal.apply(term.key);
                         relevant |= needed.signum() > 0;
-                        if (covered && (needed.compareTo(term.goal) < 0 ||
-                                stock.apply(term.key).compareTo(term.opening) > 0)) covered = false;
+                        if (needed.compareTo(term.goal) < 0) {
+                            if (!prices) {
+                                receipt = null;
+                                continue;
+                            }
+                            covered = false;
+                        } else if (covered && stock.apply(term.key).compareTo(term.opening) > 0) covered = false;
                         if (row == receipt.terms.size()) {
                             if (covered) return finish(true);
-                            if (relevant) return result = Match.PRICES;
+                            if (relevant && prices) return result = Match.PRICES;
+                            stockSensitive |= relevant;
                             receipt = null;
                         }
                     }

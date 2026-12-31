@@ -62,9 +62,10 @@ final class AllocationSearch<K> {
     private LinearMacroCompilation<K> macros;
     private boolean linearChain;
     private GraphPlan<K> result;
-    private ResourceCut resources;
+    private QuantityReceipts<K>.Lookup resources;
+    private long readingRevision;
     // Exclusions, goals and external sources are immutable in this DFS.
-    // A table with no intersecting price stays irrelevant until a write.
+    // A table with no compatible goal stays irrelevant until a write.
     private long unrelated;
     private final PlanningBudget.Meter service = new PlanningBudget.Meter();
     private OrderProofs<K> proofs;
@@ -218,8 +219,9 @@ final class AllocationSearch<K> {
         if (!frame.checkedGoal) {
             frame.checkedGoal = true;
             if (backjump()) return false;
-            long revision = compiler.quantityReceipts.version();
-            if (unrelated != revision) resources = new ResourceCut(revision);
+            readingRevision = compiler.quantityReceipts.version();
+            if (unrelated != readingRevision)
+                resources = compiler.quantityReceipts.new Lookup(excluded, external, this::available, this::required, budget);
             BigInteger goal = BigInteger.valueOf(amount);
             if (force) goal = goal.add(PlanningInventory.exactAmount(stock, target));
             if (held.getOrDefault(target, BigInteger.ZERO).compareTo(goal) >= 0) {
@@ -228,8 +230,12 @@ final class AllocationSearch<K> {
             }
         }
         if (resources != null) {
-            if (!resources.step()) return false;
-            if (resources.blocked) frame.recipe = recipes.size();
+            // Only containment is a cached cut. Repricing a different
+            // marking is real search, owned by the quantity analysis.
+            var coverage = resources.coverage();
+            if (coverage == QuantityReceipts.Match.CONTINUE) return false;
+            if (coverage == QuantityReceipts.Match.COVERED) frame.recipe = recipes.size();
+            else if (!resources.stockSensitive()) unrelated = readingRevision;
             resources = null;
         }
         // One maximal lot and its nearest smaller neighbor get first turn.
@@ -681,50 +687,18 @@ final class AllocationSearch<K> {
                 requiredSeeds, external, preserve, force, false, budget, started, compiler.mode()).startupCatalog(compiler.mode() == GraphMode.FULL ? compiler.verificationCatalog() : compiler.catalog(), excluded);
     }
 
-    // A verified prefix in this DFS has the same allowed source domain.
-    // Receipt containment is enough to stop it. A changed mix that only
-    // shares the price vector requires a fresh, paid prefix calculation.
-    private final class ResourceCut {
-        private final QuantityReceipts<K>.Lookup lookup = compiler.quantityReceipts.new Lookup(
-                excluded, external, this::available, this::required, budget);
-        private ResourceBalance<K> balance;
-        private boolean blocked;
-        private long emptyRevision;
+    private BigInteger available(K key) {
+        // A mandatory reserve outside this projected inventory stays
+        // at its original level. It was never debited by this search.
+        return items.containsKey(key) ? held.getOrDefault(key, BigInteger.ZERO)
+                : PlanningInventory.exactAmount(stock, key);
+    }
 
-        ResourceCut(long revision) { emptyRevision = revision; }
-
-        private BigInteger available(K key) {
-            // A mandatory reserve outside this projected inventory stays
-            // at its original level. It was never debited by this search.
-            return items.containsKey(key) ? held.getOrDefault(key, BigInteger.ZERO)
-                    : PlanningInventory.exactAmount(stock, key);
-        }
-
-        private BigInteger required(K key) {
-            BigInteger need = BigInteger.valueOf(requiredSeeds.getOrDefault(key, 0L));
-            if (!key.equals(target)) return need;
-            if (force) need = need.max(PlanningInventory.exactAmount(stock, key));
-            return need.add(BigInteger.valueOf(amount));
-        }
-
-        boolean step() {
-            do {
-                if (balance != null) {
-                    if (!balance.step()) return false;
-                    if (balance.blocked()) return blocked = true;
-                    balance = null;
-                } else switch (lookup.step()) {
-                    case CONTINUE -> { return false; }
-                    case COVERED -> { return blocked = true; }
-                    case PRICES -> {
-                        emptyRevision = 0;
-                        balance = new ResourceBalance<>(lookup.takePrices(), this::available, this::required, budget);
-                    }
-                    case MISS -> { unrelated = emptyRevision; return true; }
-                }
-            } while (budget.continueTurn());
-            return false;
-        }
+    private BigInteger required(K key) {
+        BigInteger need = BigInteger.valueOf(requiredSeeds.getOrDefault(key, 0L));
+        if (!key.equals(target)) return need;
+        if (force) need = need.max(PlanningInventory.exactAmount(stock, key));
+        return need.add(BigInteger.valueOf(amount));
     }
 
     private boolean backjump() {

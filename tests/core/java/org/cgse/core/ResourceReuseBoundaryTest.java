@@ -144,7 +144,49 @@ public final class ResourceReuseBoundaryTest {
         query(c, new Request("T", 1, 1, Set.of(), false), budget(1_000_000, 0));
     }
 
+    private static void direct(GraphCompiler<String> c, Request r, PlanningBudget b) {
+        // Force the allocation cursor itself to exercise the retained cut.
+        // The two cheap prefix strategies often finish before its first visit.
+        b.disableAlgorithms(Set.of("graph.allocation.stock", "graph.allocation.demand"));
+        var work = new AllocationSearch<>(c, "T", r.demand, r.stock(), Set.of(), Map.of(),
+                false, true, Set.of(), b, 0);
+        try {
+            while (!work.step()) {}
+            if (r.blocked) check(work.result() == null, "impossible delivery");
+            else {
+                var plan = work.result();
+                check(plan != null && plan.feasible(), "lost a stocked order");
+                PlanVerifier.verify(plan);
+                PlanVerifier.verifyRuntimeInventory(plan);
+            }
+        } finally {
+            work.discard();
+            check(b.reservedBytes() == 0, "allocation retained workspace");
+        }
+    }
+
+    private static void allocationBoundary() {
+        for (int i = 0; i < 8; i++) {
+            var rows = network(i);
+            var prior = new Request("T", 3, 1, Set.of(), true);
+            var c = new GraphCompiler<>(rows);
+            query(c, prior, budget(1_000_000, 1_000_000));
+            check(c.quantityReceipts.present(), "no reusable prices");
+            for (var request : List.of(new Request("T", 2, 1, Set.of(), false),
+                    new Request("T", 3, 2, Set.of(), false), prior)) {
+                var cold = budget(1_000_000, 0);
+                direct(new GraphCompiler<>(rows), request, cold);
+                var warm = budget(cold.searchWork(), 0);
+                direct(c, request, warm);
+                check(warm.cacheAccessWork() > 0 && warm.searchTicks() <= cold.searchTicks(),
+                        "miss repriced a changed marking or skipped the cache");
+                if (request.blocked) check(warm.searchTicks() < cold.searchTicks(), "covered cut unused");
+            }
+        }
+    }
+
     public static void main(String[] args) {
+        allocationBoundary();
         snapshot();
         scope();
         for (int seed = 0; seed < 16; seed++) orders(seed);
