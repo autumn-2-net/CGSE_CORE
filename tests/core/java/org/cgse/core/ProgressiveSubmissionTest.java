@@ -27,6 +27,7 @@ public final class ProgressiveSubmissionTest {
             }
         }
         metadata();
+        secondAttempt();
         limited();
     }
 
@@ -139,6 +140,26 @@ public final class ProgressiveSubmissionTest {
                     && before.equals(clock.snapshot()), "metadata masqueraded as an improvement");
         } finally {
             w.close();
+        }
+    }
+
+    private static void secondAttempt() {
+        var b = new PlanningBudget(0, 100_000, () -> false);
+        b.enableAlgorithmMetrics();
+        var w = order(b, true);
+        // Exhaust the primary compiler, leaving the independent graph domain runnable.
+        b.compilationCharge(b.remainingCompilationWork());
+        try (var scheduler = new PlanningScheduler(2, 2, 8, Long.MAX_VALUE)) {
+            var live = scheduler.submitProgressive(w, b);
+            var plan = live.join();
+            verify(plan, true);
+            var report = w.algorithms();
+            check(w.fallbackMode() && report.fallback() != null, "missing second attempt");
+            check(report.primary().changes().stream().noneMatch(AlgorithmMetrics.Adoption::deliverable),
+                    "recovery attributed to retired account " + report.primary().changes());
+            check(report.fallback().changes().stream().anyMatch(AlgorithmMetrics.Adoption::deliverable),
+                    "lost secondary producer " + report.fallback().changes());
+            check(w.algorithms().equals(report), "retired queue still accumulating wait");
         }
     }
 

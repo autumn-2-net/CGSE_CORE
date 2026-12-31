@@ -48,6 +48,9 @@ public final class RequestPlanningWork<K> implements PlanningScheduler.Work<Grap
     }
 
     /** Both solve accounts remain explicit; legacy field names preserve the host API. */
+    /** Operation-local instance identifiers and debits are scoped to each independent attempt. */
+    public record AlgorithmReport(AlgorithmMetrics primary, AlgorithmMetrics fallback) {}
+
     public record CostReport(PlanningBudget.Metrics primary, PlanningCostTrace.Snapshot primaryPipeline,
                              PlanningBudget.Metrics fallback, PlanningCostTrace.Snapshot fallbackPipeline) {
         public long totalSearchWork() { return primary.searchWork() + (fallback == null ? 0 : fallback.searchWork()); }
@@ -119,7 +122,7 @@ public final class RequestPlanningWork<K> implements PlanningScheduler.Work<Grap
     private boolean fallbackAttempted, fallbackMode;
     private PlanningScheduler.Work<GraphPlan<K>> fallbackWork;
     private BooleanSupplier fallbackStep;
-    private PlanningBudget fallbackBudget;
+    private volatile PlanningBudget fallbackBudget;
     private GraphMode firstMode = GraphMode.FULL;
     private AttemptReport firstReport, secondReport;
     private PlanningBudget.Limit firstLimit, secondLimit;
@@ -320,6 +323,12 @@ public final class RequestPlanningWork<K> implements PlanningScheduler.Work<Grap
     public GraphMode graphMode() { return firstMode; }
 
     public Attempts attempts() { return new Attempts(firstReport, secondReport); }
+
+    /** Request a live or final snapshot. Enable detailed collection on the primary account before submission. */
+    public AlgorithmReport algorithms() {
+        var other = fallbackBudget;
+        return new AlgorithmReport(budget.algorithmMetrics(), other == null ? null : other.algorithmMetrics());
+    }
 
     // A child may return a terminal limit as data instead of throwing it.
     // Do not promote a transient, recovered lastObservedLimit to an attempt stop.
@@ -823,8 +832,17 @@ public final class RequestPlanningWork<K> implements PlanningScheduler.Work<Grap
         try {
             if (retiring != null) closeAttempt(retiring);
         } finally {
-            if (firstReport == null) recordFirst(PlanningFailure.result(primaryFailure));
-            closeFallback();
+            try {
+                if (firstReport == null) recordFirst(PlanningFailure.result(primaryFailure));
+            } finally {
+                try { closeFallback(); }
+                finally {
+                    // The accounts share workspace. Only the scheduler may
+                    // close it, but the retired attempt has no more turns.
+                    var other = fallbackBudget;
+                    if (other != null && other.tracingAlgorithms()) other.traceAlgorithms().seal();
+                }
+            }
         }
     }
 

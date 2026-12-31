@@ -3,6 +3,7 @@
 
 package org.cgse.core;
 
+import java.lang.ref.WeakReference;
 import java.util.List;
 
 /**
@@ -29,7 +30,8 @@ final class PlanChannel<K> implements PlanningSnapshot.Source<K> {
     private CapturedProof.Subject<K> capture;
     // A host may retain the read-only channel well beyond job disposal.
     // Provenance must not keep workers, memory accounts or a clock alive.
-    private final java.lang.ref.WeakReference<PlanningBudget> tracing;
+    private final WeakReference<PlanningBudget> tracing;
+    private WeakReference<PlanningBudget> producer;
 
     synchronized void capture(CapturedProof.Subject<K> subject) {
         if (head.revision() != 0) throw new IllegalStateException("Capture already published");
@@ -41,7 +43,7 @@ final class PlanChannel<K> implements PlanningSnapshot.Source<K> {
         boolean blocked = facts.has(CapturedProof.Claim.ORIGINAL_INFEASIBLE);
         var evidence = capture == null ? null : new CapturedProof.Receipt<>(capture, result, facts);
         commit(PlanRetention.usable(word) ? word : null, blocked, true, token, true, evidence,
-                blocked && evidence != null && head.originalReceipt() == null ? evidence.inventory() : null, System.nanoTime());
+                blocked && evidence != null && head.originalReceipt() == null ? evidence.inventory() : null, System.nanoTime(), tracing);
     }
 
     PlanChannel(long amount) {
@@ -54,7 +56,7 @@ final class PlanChannel<K> implements PlanningSnapshot.Source<K> {
 
     PlanChannel(long amount, PlanningBudget budget, PlanningSubmission.Clock clock) {
         this.clock = clock;
-        tracing = budget != null && budget.tracingAlgorithms() ? new java.lang.ref.WeakReference<>(budget) : null;
+        tracing = budget != null && budget.tracingAlgorithms() ? new WeakReference<>(budget) : null;
         head = new PlanningSnapshot<>(0, amount, null, false);
     }
 
@@ -79,7 +81,8 @@ final class PlanChannel<K> implements PlanningSnapshot.Source<K> {
         boolean proof = exact && head.originalInfeasible() && head.requestedAmount() == parent.head.requestedAmount();
         var receipt = head.receipt();
         if (!exact && receipt != null && receipt.mode() != GraphMode.ACYCLIC) receipt = null;
-        parent.commit(plan, proof, exact, token, true, receipt, proof ? head.originalReceipt() : null, verifiedAt);
+        parent.commit(plan, proof, exact, token, true, receipt, proof ? head.originalReceipt() : null,
+                verifiedAt, producer == null ? tracing : producer);
     }
 
     void proveOriginal() { commit(null, true, true, token, false); }
@@ -150,12 +153,12 @@ final class PlanChannel<K> implements PlanningSnapshot.Source<K> {
     synchronized void retire() { retired = true; }
 
     private void commit(GraphPlan<K> candidate, boolean proof, boolean exact, Object source, boolean selected) {
-        commit(candidate, proof, exact, source, selected, null, null, System.nanoTime());
+        commit(candidate, proof, exact, source, selected, null, null, System.nanoTime(), tracing);
     }
 
     private synchronized void commit(GraphPlan<K> candidate, boolean proof, boolean exact, Object source, boolean selected,
                                      CapturedProof.Receipt<K> offered, CapturedProof.Receipt<K> original,
-                                     long checked) {
+                                     long checked, WeakReference<PlanningBudget> issuer) {
         if (retired && source != token) return;
         var old = head;
         var previous = old.plan();
@@ -203,14 +206,19 @@ final class PlanChannel<K> implements PlanningSnapshot.Source<K> {
         if (blocked && next != null && next.feasible() && next.amount() == old.requestedAmount())
             throw new Conflict();
         if (adopted) author = source;
-        var budget = tracing == null ? null : tracing.get();
+        // The root may outlive a solve account. Preserve which independent
+        // attempt actually supplied the result along the publication chain.
+        boolean changed = adopted && !PlanRetention.sameWitness(previous, next);
+        if (changed) producer = issuer;
+        var account = producer == null ? tracing : producer;
+        var budget = account == null ? null : account.get();
         if (budget != null && next != null && previous != next) {
             budget.inherit(next, adopted ? candidate : previous);
             if (budget.sourceOf(next) == null && PlanRetention.sameWitness(previous, next)) budget.inherit(next, previous);
             if (budget.sourceOf(next) == null) budget.attribute(next, budget.currentAlgorithmName());
         }
         var publication = new PlanningSnapshot<>(old.revision() + 1, old.requestedAmount(), next, blocked, receipt, shortage);
-        if (adopted && !PlanRetention.sameWitness(previous, next)) {
+        if (changed) {
             verifiedAt = checked;
             if (clock != null) clock.publish(verifiedAt, next.feasible());
         }
