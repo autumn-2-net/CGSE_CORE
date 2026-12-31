@@ -44,15 +44,15 @@ public final class PreparedCatalog<K> {
 
         @Override
         public TaskTransition resume(PlanningScheduler.Slice slice) {
+            // Admit first. A lookup can use up a one-step visit's remaining service.
+            if (slice != null && !slice.nextUncharged()) return TaskTransition.YIELDED;
+            budget.cacheScan();
             var ready = compiled;
             if (ready != null) {
-                budget.checkpoint();
-                if (slice != null && budget != slice.budget()) slice.budget().checkpoint();
                 result = ready;
                 return TaskTransition.FINISHED;
             }
             budget.phase(PlanningBudget.Phase.BUILD);
-            if (slice != null && !slice.nextUncharged()) return TaskTransition.YIELDED;
             for (int batch = 0; batch < 32; batch++) {
                 if (indexing == null) budget.compilationCheck();
                 if (cursor < recipes.size()) {
@@ -64,6 +64,8 @@ public final class PreparedCatalog<K> {
                     else if (groups.hasNext()) group = groups.next().iterator();
                     else indexing = new CatalogIndex<>(sorted);
                 } else if (indexing.step(budget)) {
+                    // Publish the completed index by reference, or borrow a concurrent winner.
+                    budget.cacheScan();
                     synchronized (PreparedCatalog.this) {
                         if (compiled == null) compiled = indexing.result();
                         result = compiled;
