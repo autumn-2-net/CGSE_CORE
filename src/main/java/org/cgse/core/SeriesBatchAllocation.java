@@ -332,7 +332,7 @@ final class SeriesBatchAllocation<K> implements AutoCloseable {
         var sink = heads.get(0);
         if (sink.inputs().size() < 2 || !sink.inputs().containsKey(current.key) ||
                 sink.outputs().size() != 1 || sink.hasInputReturns() ||
-                !sink.configurationInputs().isEmpty() || !sink.reusableInputs().isEmpty()) return false;
+                !sink.isOrdinary()) return false;
         var units = BigInteger.valueOf(amount);
         if (!force) {
             var held = PlanningInventory.exactAmount(stock, target);

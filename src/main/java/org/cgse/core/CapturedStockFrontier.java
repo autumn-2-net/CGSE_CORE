@@ -281,7 +281,7 @@ final class CapturedStockFrontier<K> implements AutoCloseable {
             for (var recipe : recipes) {
                 if (recipe.batchSensitiveInputs()) return null;
                 repeated |= recipe.outputs().getOrDefault(target, Long.MAX_VALUE) < amount;
-                complete &= recipe.configurationInputs().isEmpty() && recipe.reusableInputs().isEmpty();
+                complete &= recipe.isOrdinary();
                 row++;
                 boolean common = false;
                 for (int side = 0; side < 2; side++) {

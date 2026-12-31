@@ -274,6 +274,9 @@ public final class GraphRecipe<K> {
 
     boolean productiveReturn() { return productiveReturn; }
 
+    /** Only proportional debits. Reusable inputs are always configuration slots. */
+    boolean isOrdinary() { return configurationInputs.isEmpty(); }
+
     public Map<K, Long> configurationInputs() {
         return configurationInputs;
     }

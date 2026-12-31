@@ -121,7 +121,7 @@ final class CountRendezvous<K> implements CountShellCompilation.Proposal {
     private boolean inspect(int id) {
         if (shell.fixed(id) != null) return true;
         var recipe = model.recipes.get(id);
-        if (!recipe.configurationInputs().isEmpty() || !recipe.reusableInputs().isEmpty()) return false;
+        if (!recipe.isOrdinary()) return false;
         // An unproduced input paid at the same rate on every edge can be
         // replaced by an exact depth cap, including the reserved tail.
         boolean first = keys.isEmpty();
