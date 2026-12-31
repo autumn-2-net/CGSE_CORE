@@ -79,6 +79,13 @@ operation such as a frontier scan uses dispatch(units) and advances both
 clocks. Neither operation buys search work. A control-only transition
 returns the cursor to its owner. The next visit starts on a fresh mark.
 
+The current producer owns the work, candidate provenance and events of
+its parallel suppliers. A fork captures its identity even when a different
+ticket receives the virtual service. Each worker opens its own counters.
+Repeating the active instance's label continues the same visit and memory
+peak. Distinct tickets with the same name keep separate visits. See
+AlgorithmForkTraceTest and AlgorithmTraceTest.
+
 An independent group forwards the advance of its runnable minimum.
 Selecting a second lease earns no service. Each actual payment advances
 the admission floor for fresh arrivals and wakes, even when one large

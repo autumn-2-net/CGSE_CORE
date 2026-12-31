@@ -115,8 +115,18 @@ final class AlgorithmTrace {
                 report.originalInfeasible(), plan == null ? null : plan.result()));
     }
 
-    Scope enter(String name) { return new Scope(producer(name)); }
-    Scope enter(Probe probe) { return new Scope(probe); }
+    Probe currentProbe() {
+        var active = budget.currentAlgorithm();
+        return active == null ? null : active.owner;
+    }
+
+    Scope enter(String name) { return enter(producer(name)); }
+
+    Scope enter(Probe probe) {
+        // A second label for the running instance must preserve its visit
+        // peak and dispatch count. Distinct tickets can share a name.
+        return currentProbe() == probe ? null : new Scope(probe);
+    }
 
     void event(AlgorithmEvent event) {
         producer(null).event(event);

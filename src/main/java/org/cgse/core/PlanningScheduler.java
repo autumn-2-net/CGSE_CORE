@@ -360,8 +360,11 @@ public final class PlanningScheduler implements AutoCloseable {
                                                   Function<List<R>, T> project) {
             int size = partitions.size();
             if (size > workers) throw new IllegalArgumentException("Too many parallel partitions");
-            // Only immutable labels cross workers, never an active timing scope.
+            // Capture the producer independently of the ticket receiving
+            // service. The worker starts its own clock and workspace marks.
             var context = account.traceContext();
+            var algorithms = account.traceAlgorithms();
+            var producer = algorithms == null ? null : algorithms.currentProbe();
             long left = size == 0 ? 0 : donationTicks();
             var receipt = left < PlanningBudget.WORK_SCALE ? null : account.measuredWorker().visit.receipt();
             long grant = receipt == null ? (long) stepsPerSlice * PlanningBudget.WORK_SCALE : left;
@@ -406,7 +409,8 @@ public final class PlanningScheduler implements AutoCloseable {
                                 try (var timing = account.work(phase); var costs = account.trace(context);
                                      var visit = new WorkerVisit(stepsPerSlice, nanosPerSlice)
                                              .beginPartition(account, grant, receipt);
-                                     var service = route == null ? null : route.enter(grant)) {
+                                     var service = route == null ? null : route.enter(grant);
+                                     var origin = producer == null ? null : algorithms.enter(producer)) {
                                     checkOwner();
                                     account.checkPartition(phase);
                                     value = partition.get();
