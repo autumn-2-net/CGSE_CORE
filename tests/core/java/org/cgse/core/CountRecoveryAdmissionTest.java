@@ -48,6 +48,7 @@ public final class CountRecoveryAdmissionTest {
         var ref = new PlanningBudget[1];
         var budget = budget(() -> ref[0].searchWork() >= cut.get());
         ref[0] = budget;
+        budget.enableAlgorithmMetrics();
         try (var model = RecipeCountModel.create(new GraphCompiler<>(recipes), "G", 1, stock, Map.of(), external, Set.of(), false, budget);
              var execution = CountExecution.deferred(model, budget);
              var branch = new IntegerCountBranch<>(model, execution, "G", 1, stock, Map.of(), external,
@@ -60,6 +61,7 @@ public final class CountRecoveryAdmissionTest {
                 while (!recovery.step()) {}
                 var plan = recovery.witness();
                 if (plan == null) return false;
+                check(budget.sourceOf(plan) != null, "lost count producer at lifted execution");
                 var bindings = new LinkedHashMap<String, GraphRecipe<String>>();
                 for (var recipe : recipes) bindings.put(recipe.id(), recipe);
                 var proof = GraphFixtureRegression.summary(plan, bindings, new IdentityHashMap<>());

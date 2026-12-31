@@ -25,6 +25,8 @@ final class CountRecovery<K> implements AutoCloseable {
     private List<GraphRecipe<K>> interfaces;
     private boolean pricedFuel;
     private PlanStep witness;
+    private PlanStep production;
+    private PlanRewrite.Cursor lift;
     private long memory;
 
     private record Signature<K>(Map<K, Long> inputs, Map<K, Long> outputs) {}
@@ -303,6 +305,7 @@ final class CountRecovery<K> implements AutoCloseable {
     }
 
     boolean step() {
+        if (lift != null) return advanceLift();
         if (discovery != null) {
             if (!discovery.step()) return false;
             discovery = null;
@@ -333,14 +336,18 @@ final class CountRecovery<K> implements AutoCloseable {
             return next();
         }
 
-        if (!search.step()) return false;
-        if (search.terminalLimit() != null && budget.workRejected()) throw search.terminalLimit();
+        boolean done = search.step();
+        // A plain macro word can be lifted immediately. A fuel relaxation
+        // still needs the priced winner as the input to its allocation.
+        if (!done && (fuel != null || search.confirmedPlan() == null)) return false;
         var plan = search.result();
-        if (plan == null || !plan.feasible()) return next();
+        if (plan == null || !plan.feasible()) {
+            if (search.terminalLimit() != null && budget.workRejected()) throw search.terminalLimit();
+            return next();
+        }
         if (fuel == null) {
-            try (var costs = budget.trace(PlanningCostTrace.Stage.RESTORE)) {
-                return publish(plan.steps());
-            }
+            budget.inherit(plan.steps(), plan);
+            return publish(plan.steps());
         }
         allocation = fuel.fixed(plan, bytes -> memory += bytes);
         return false;
@@ -360,13 +367,39 @@ final class CountRecovery<K> implements AutoCloseable {
     }
 
     private boolean publish(PlanStep candidate) {
-        var body = PlanRewrite.batches(candidate, batch -> bodies.containsKey(batch.recipe()) ?
-                PlanStep.repeat(bodies.get(batch.recipe()), BigInteger.valueOf(batch.runs())) : batch, budget, bytes -> memory += bytes);
+        production = candidate;
+        if (bodies.isEmpty()) return complete(candidate);
+        // Replacing a macro is pure. Equal leaves can share the same
+        // expansion, including when a repeated word is used by two parents.
+        lift = new PlanRewrite.Cursor(candidate, batch -> {
+            var body = bodies.get(batch.recipe());
+            return body == null ? batch : PlanStep.repeat(body, BigInteger.valueOf(batch.runs()));
+        }, budget, true);
+        return false;
+    }
+
+    private boolean advanceLift() {
+        try (var costs = budget.trace(PlanningCostTrace.Stage.RESTORE)) {
+            do {
+                if (lift.step()) {
+                    var body = lift.take(bytes -> memory += bytes);
+                    lift.close();
+                    lift = null;
+                    return complete(body);
+                }
+            } while (budget.continueTurn());
+            return false;
+        }
+    }
+
+    private boolean complete(PlanStep body) {
         if (entryActive) {
             budget.reserve(128);
             memory += 128;
             body = new PlanStep.Sequence(List.of(entry.witness(), body));
         }
+        budget.inherit(body, production);
+        production = null;
         witness = body;
         budget.note("count_recovery", "lifted_witness; macros=" + bodies.size());
         search.close();
@@ -407,6 +440,8 @@ final class CountRecovery<K> implements AutoCloseable {
     public void close() {
         discovery = null;
         interfaces = null;
+        production = null;
+        if (lift != null) { lift.close(); lift = null; }
         if (allocation != null) { allocation.close(); allocation = null; }
         if (entry != null) { entry.close(); entry = null; }
         if (search != null) search.close();
