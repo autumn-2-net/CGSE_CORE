@@ -19,8 +19,12 @@ public final class HistoricalLossyRefillTest {
                 recipe("finish",Map.of(material,1L),Map.of("P",1L)));
         var b=new PlanningBudget(0,4_000_000,128L<<20,()->false,System::nanoTime);
         var w=new GraphPlanningWork<>(new GraphCompiler<>(recipes),"P",n,stock,preserve,true,b).catalysts(policy);
-        while(!w.step()){}
-        var p=w.result();
+        GraphPlan<String> p;
+        try {
+            while (!w.step()) {}
+            p = w.result();
+        } finally { w.close(); }
+        check(b.reservedBytes() == 0, "Conversion leaked workspace");
         if(p.feasible())PlanVerifier.verify(p);
         else {
             if(p.missingExact().isEmpty())throw new AssertionError("No missing preview: "+p.result()+" "+b.diagnostics());
@@ -83,5 +87,16 @@ public final class HistoricalLossyRefillTest {
         var topup=solve("gem",2,Map.of("gem",1L,"dust",3L),false);
         check(topup.feasible(),"Lost legitimate batch top-up");
         check(topup.patternTimesExact().containsKey("compress")&&topup.patternTimesExact().containsKey("grind"),"Expected necessary mixed conversion");
+        // No gems are held. Two spare gems from the first compression
+        // can be ground before the last one. Each additional compression
+        // would cost four dust and return at most three.
+        for (long n : new long[] {10, Long.MAX_VALUE}) {
+            var p = solve("gem", n, Map.of("dust", 4L), true);
+            var runs = BigInteger.valueOf(n).add(BigInteger.TWO).divide(BigInteger.valueOf(3));
+            var dust = runs.multiply(BigInteger.valueOf(4)).subtract(BigInteger.TWO);
+            check(p.missingExact().equals(Map.of("dust", dust.subtract(BigInteger.valueOf(4)))),
+                    "Did not reuse the full batch surplus " + p.missingExact());
+            check(p.initialExact().equals(Map.of("dust", dust)), "Borrowed gems to recover the surplus");
+        }
     }
 }

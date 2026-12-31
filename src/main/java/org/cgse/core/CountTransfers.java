@@ -13,7 +13,7 @@ import java.util.*;
  * All words go back through normal assembly and the request's payment book.
  */
 final class CountTransfers<K> implements AutoCloseable {
-    private enum Phase { ROOT, DISCOVER, INPUTS, OUTPUTS, CYCLES, SUPPLY, SEARCH, JOIN, ASSEMBLE, DONE }
+    private enum Phase { ROOT, DISCOVER, INPUTS, OUTPUTS, CYCLES, SUPPLY, SEARCH, JOIN, ASSEMBLE, SURPLUS, DONE }
     private final GraphCompiler<K> compiler;
     private final GraphPlan<K> base;
     private final RefillProducerOrder<K> order;
@@ -47,7 +47,7 @@ final class CountTransfers<K> implements AutoCloseable {
     private boolean offered, trading, suffixOfBase;
     private RefillRepeatSizing<K> sizing;
     private BackwardCoverability.Action<K> action;
-    private BigInteger endpoint, funded, interior;
+    private BigInteger endpoint, funded, recycled, interior;
     private int nextAction, corner;
     private long memory;
 
@@ -84,7 +84,18 @@ final class CountTransfers<K> implements AutoCloseable {
                     startBound();
                 } else stopRecovery();
             } else if (!searching.resumeAfterRejection()) stopRecovery();
+        } else if (corner == 1 && assembly.plan != null && funded.add(BigInteger.TWO).compareTo(endpoint) < 0) {
+            // Reuse the first quote's fold only after handing off the quote.
+            // The suffix may produce surplus that was absent at startup.
+            recycled = endpoint;
+            ports = action.summary().delta().keySet().iterator();
+            phase = Phase.SURPLUS;
+            return;
         }
+        releaseQuote();
+    }
+
+    private void releaseQuote() {
         assembly.close();
         assembly = null;
         phase = Phase.SEARCH;
@@ -251,6 +262,24 @@ final class CountTransfers<K> implements AutoCloseable {
                         return false;
                     }
                 }
+                case SURPLUS -> {
+                    if (!ports.hasNext() || recycled.compareTo(BigInteger.ONE) <= 0) {
+                        if (recycled.compareTo(funded.add(BigInteger.ONE)) <= 0 || recycled.equals(endpoint)) recycled = null;
+                        releaseQuote();
+                        return false;
+                    }
+                    K key = ports.next();
+                    var change = action.summary().delta(key);
+                    if (change.signum() >= 0 || external.contains(key)) break;
+                    var goal = BigInteger.valueOf(Math.max(mandatory.getOrDefault(key, 0L),
+                            base.seeds().getOrDefault(key, 0L)));
+                    if (key.equals(base.target())) goal = goal.add(BigInteger.valueOf(base.amount()));
+                    // The fold includes one exchange. Use the original bill,
+                    // not any loan the prefix needed to run before the suffix.
+                    var slack = available(key).add(base.missingExact().getOrDefault(key, BigInteger.ZERO))
+                            .add(assembly.summary.delta(key)).subtract(goal);
+                    recycled = recycled.min(BigInteger.ONE.add(slack.max(BigInteger.ZERO).divide(change.negate())));
+                }
                 default -> throw new IllegalStateException("Unexpected transfer state");
             }
         } while (budget.continueTurn());
@@ -273,7 +302,7 @@ final class CountTransfers<K> implements AutoCloseable {
 
     // For a repeated physical prefix the exact opening for each key is
     // piecewise affine. Quote first activation, full coverage and the
-    // current stock breakpoint before streaming interior repetitions.
+    // opening and final stock breakpoints before streaming interior repetitions.
     private void choose() {
         budget.check();
         if (action == null) {
@@ -293,6 +322,7 @@ final class CountTransfers<K> implements AutoCloseable {
             endpoint = CheckedAmounts.ceilDiv(gap, gain);
             sizing = new RefillRepeatSizing<>(summary, base, stock, external, force, false, budget);
             interior = BigInteger.ONE;
+            recycled = null;
             corner = 0;
             return;
         }
@@ -314,12 +344,17 @@ final class CountTransfers<K> implements AutoCloseable {
             // resource. The funded corner alone misses that trade.
             runs = funded.add(BigInteger.ONE);
             if (runs.compareTo(BigInteger.ONE) <= 0 || runs.compareTo(endpoint) >= 0) return;
+        } else if (corner == 4 && recycled != null) {
+            corner++;
+            // Only a count hint. A physical reordering still has to
+            // establish whether the surplus can be used in time.
+            runs = recycled;
         } else {
             if (!explore || (interior = interior.add(BigInteger.ONE)).compareTo(endpoint) >= 0) {
                 action = null;
                 return;
             }
-            if (interior.equals(funded) || interior.equals(funded.add(BigInteger.ONE))) return;
+            if (interior.equals(funded) || interior.equals(funded.add(BigInteger.ONE)) || interior.equals(recycled)) return;
             runs = interior;
         }
         join(PlanStep.repeat(action.program(), runs), true);
