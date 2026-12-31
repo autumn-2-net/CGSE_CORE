@@ -4,6 +4,7 @@
 package org.cgse.core;
 
 import java.math.BigInteger;
+import java.util.Map;
 
 /**
  * One proposed physical word and its verification receipt. No search, pricing
@@ -43,6 +44,12 @@ final class CountWitnessReplay<K> implements AutoCloseable {
 
     String service() { return verifying == null ? "count_assemble" : "count_verify"; }
     boolean folded() { return assembling != null && assembling.summary != null && verifying == null; }
+    // Pricing is advisory. Do not interrupt a verification already in
+    // progress, including a forced-production proof inside assembly.
+    SummaryComputation.Fold<K> priceBasis() {
+        return folded() && result == null && assembling.proposed == null ? assembling.priced : null;
+    }
+    Map<K, Long> requiredSeeds() { return assembling.requiredSeeds; }
     Result result() { return result; }
     GraphPlan<K> plan() { return result == Result.VERIFIED ? assembling.plan : null; }
     BigInteger executions() {

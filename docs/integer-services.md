@@ -94,6 +94,45 @@ one model accounted for most of the extra work.
   cut back to the count owner. A verified plan can be published while
   other guarded branches are still live.
 
+### Branch rows and physical replay costs
+
+`CountBranchRows` checks ordinary identity firings once per ordered model.
+The first paid column visit covers its header and the port scans that fit
+one work unit. Wider equal prefixes resume at the next port. Siblings can
+take over this cursor, and an overlapping visit yields without holding a
+monitor around material callbacks. Each accepted zero bound moves from
+branch workspace into the model allowance. Branches already open reconcile
+the overlap on their next visit.
+
+The propagation input joins a frozen material snapshot, global identity
+bounds and local guards in that order. The snapshot carries the exact
+coefficient count. A later material edit first detaches the row list.
+New cuts belong to the branch relaxation alone. The original material
+proof still requires matching premises in the source model.
+
+After a verified plan arrives the coordinator keeps only physical replays
+that already started. `count_improvement` compares their priced word folds
+with that incumbent before verification. No price is built on the path
+to a first witness or an arithmetic proof. A mandatory prefix bounds the
+opening from below. Seeds can increase it. Actual executions and net use
+come from the fold, and the same opening bounds the resulting peaks.
+Each sparse vector must cover every incumbent key before equality or
+dominance is established. An incomparable or incomplete comparison leaves
+the replay available. Changing the incumbent restarts the comparison.
+Disabling `count_improvement` skips only this optional early retirement.
+
+`CountBranchRowsTest` covers partial handoff, concurrent admission,
+material replacement and the proof boundary. `CountReplayBoundTest`
+includes 1,031 distinct inputs, one-work visits, cancellation, a work
+limit, changing incumbents and reversed objective comparisons.
+On the 2,304-column local admission case, a root and two children used
+8,966 total work versus 13,574 at `37ed51d3` with equal peak storage.
+On a separate 132-key press order, removing eager prices moved the first
+public shortage proof from 211,568 to 208,224 work versus `077c27cd`.
+Total work rose from 350,423 to 352,609. On a five-key count-only order
+with recovery disabled, extra schedule visits raised the work to the
+first proof from 7,014 to 7,269. The earlier limit leaves that run unresolved.
+
 ### Compiled domain admission
 
 `CountShapeScan` visits the final endpoints and row entries once.

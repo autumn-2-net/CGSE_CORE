@@ -837,31 +837,6 @@ final class CountReduction implements AutoCloseable {
         return result;
     }
 
-    /** Exact affine interval lower bound; correlations can only make it weaker. */
-    BigInteger minimum(BigInteger[] coefficients) {
-        Map<Integer, BigInteger> sparse = new LinkedHashMap<>();
-        for (int i = 0; i < coefficients.length; i++) if (coefficients[i].signum() != 0) sparse.put(i, coefficients[i]);
-        return minimum(sparse);
-    }
-
-    BigInteger minimum(Map<Integer, BigInteger> coefficients) {
-        BigInteger result = BigInteger.ZERO;
-        Map<Integer, BigInteger> projected = new HashMap<>();
-        for (var term : coefficients.entrySet()) {
-            budget.check();
-            int i = term.getKey();
-            result = result.add(term.getValue().multiply(offset[i]));
-            if (root[i] >= 0) projected.merge(Arrays.binarySearch(representatives, root[i]), term.getValue().multiply(factor[i]), BigInteger::add);
-        }
-        for (var term : projected.entrySet()) if (term.getValue().signum() != 0) {
-            int i = term.getKey();
-            BigInteger value = term.getValue().signum() > 0 ? lower[i] : upper[i];
-            if (value == null) return null;
-            result = result.add(term.getValue().multiply(value));
-        }
-        return result;
-    }
-
     boolean sameCoordinates(CountReduction other) {
         return other != null && Arrays.equals(root, other.root) && Arrays.equals(factor, other.factor) && Arrays.equals(offset, other.offset);
     }

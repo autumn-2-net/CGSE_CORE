@@ -137,8 +137,7 @@ final class CountBranchRows extends AbstractList<Constraint> implements RandomAc
                 // pays for each remaining port as it resumes.
                 budget.check();
                 var recipe = recipes.get(column);
-                if (!recipe.configurationInputs().isEmpty() || !recipe.reusableInputs().isEmpty() ||
-                        recipe.inputs().size() != recipe.outputs().size()) return true;
+                if (!recipe.isOrdinary() || recipe.inputs().size() != recipe.outputs().size()) return true;
                 inputs = recipe.inputs().entrySet().iterator();
                 outputs = recipe.outputs();
                 ports = PlanningBudget.WORK_SCALE / PlanningBudget.Operation.SCAN.ticks - 1;

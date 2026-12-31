@@ -53,70 +53,94 @@ final class PlanPreference<K> {
         return new PlanPreference<>(plan.missingExact(), consumed, plan.initialExact(), ExactAmounts.copy(plan.seeds()), peaks, executions);
     }
 
-    static <K> PlanPreference<K> lowerBound(RecipeCountModel<K> model, BigInteger[] lower, Map<K, Long> seeds,
-                                            BigInteger executions, PlanningBudget budget) {
-        Set<K> produced = new HashSet<>();
-        model.recipes.forEach(recipe -> produced.addAll(recipe.outputs().keySet()));
-        Map<K, BigInteger> consumed = new LinkedHashMap<>();
-        for (int i = 0; i < model.recipes.size(); i++) {
-            var recipe = model.recipes.get(i);
-            for (var input : recipe.inputs().entrySet()) {
-                budget.check();
-                if (!produced.contains(input.getKey()) && !recipe.configurationInputs().containsKey(input.getKey()))
-                    consumed.merge(input.getKey(), lower[i].multiply(BigInteger.valueOf(input.getValue())), BigInteger::add);
+    /** A paid physical fold is a lower bound on the opening inventory and
+     * the final peaks. Startup and delivery requirements can increase that
+     * opening. The actual word supplies the net use and execution count.
+     * Never infer them from the vector that proposed this word. */
+    final class ReplayBound {
+        private final SummaryComputation.Fold<K> fold;
+        private final Iterator<K> keys;
+        private final Iterator<Map.Entry<K, Long>> reserves;
+        private final Coverage opening = new Coverage(), seed = new Coverage();
+        private final Coverage use = new Coverage(), peak = new Coverage();
+        private boolean complete, dominated;
+
+        ReplayBound(SummaryComputation.Fold<K> fold, Map<K, Long> requiredSeeds) {
+            this.fold = fold;
+            keys = fold.summary().delta().keySet().iterator();
+            reserves = requiredSeeds.entrySet().iterator();
+            // Only a fully priced, funded incumbent can exclude a replay.
+            complete = !materials.get(0).isEmpty() || details == null;
+        }
+
+        boolean complete() { return complete; }
+        boolean dominated() { return dominated; }
+
+        void advance(PlanningBudget budget) {
+            if (complete) return;
+            try {
+                scan(budget);
+            } catch (RuntimeException failure) {
+                // A throwing key may have consumed a cursor position. Retire
+                // this optional comparison and leave verification intact.
+                complete = true;
+                PlanRetention.checkStop(failure);
+                budget.note("count_improvement", "price_skipped; failure=" + failure.getClass().getName());
             }
         }
-        Map<K, BigInteger> required = new LinkedHashMap<>(consumed);
-        // Final reserves may be produced during the program; they are not a
-        // lower bound on initial inventory.
-        return new PlanPreference<>(Map.of(), consumed, required, ExactAmounts.copy(seeds), required, executions);
+
+        private void scan(PlanningBudget budget) {
+            do {
+                if (keys.hasNext()) {
+                    budget.check();
+                    K key = keys.next();
+                    var summary = fold.summary();
+                    var base = summary.required(key);
+                    if (!opening.cover(base, materials.get(1).get(key))) {
+                        complete = true;
+                        return;
+                    }
+                    use.cover(summary.delta(key).negate().max(BigInteger.ZERO), details.consumed().get(key));
+                    peak.cover(base.add(summary.peak(key)), details.peaks().get(key));
+                    if (keys.hasNext() || reserves.hasNext() && opening.compare(materials.get(1)) == 0) continue;
+                } else if (reserves.hasNext()) {
+                    budget.operation(PlanningBudget.Operation.SCAN, 0);
+                    var entry = reserves.next();
+                    seed.cover(BigInteger.valueOf(entry.getValue()), materials.get(2).get(entry.getKey()));
+                    if (reserves.hasNext()) continue;
+                }
+                int comparison = opening.compare(materials.get(1));
+                if (comparison == 0) comparison = seed.compare(materials.get(2));
+                if (comparison == 0) comparison = fold.executions().compareTo(details.executions());
+                if (comparison == 0) comparison = use.compare(details.consumed());
+                if (comparison == 0) comparison = peak.compare(details.peaks());
+                dominated = comparison >= 0;
+                complete = true;
+                return;
+            } while (!budget.yieldRequested());
+        }
     }
 
-    static <K> PlanPreference<K> compiledLowerBound(RecipeCountModel<K> model, CountReduction reduction,
-                                                    BigInteger[] lower, Map<K, Long> seeds, PlanningBudget budget) {
-        if (model.keys.size() > 1024 || model.recipes.stream().anyMatch(recipe -> !recipe.configurationInputs().isEmpty() || !recipe.reusableInputs().isEmpty())) return null;
-        Map<K, Map<Integer, BigInteger>> net = new LinkedHashMap<>();
-        Map<K, BigInteger> peaks = new LinkedHashMap<>(), consumed = new LinkedHashMap<>();
-        int n = model.recipes.size();
-        for (int i = 0; i < n; i++) {
-            var recipe = model.recipes.get(i);
-            Set<K> keys = new LinkedHashSet<>(recipe.inputs().keySet());
-            keys.addAll(recipe.outputs().keySet());
-            for (K key : keys) {
-                budget.check();
-                Map<Integer, BigInteger> costs = net.computeIfAbsent(key, unused -> new LinkedHashMap<>());
-                costs.put(i, BigInteger.valueOf(recipe.inputs().getOrDefault(key, 0L)).subtract(BigInteger.valueOf(recipe.outputs().getOrDefault(key, 0L))));
-                // Any mandatory firing must hold its inputs and subsequently its outputs.
-                if (lower[i].signum() > 0) peaks.merge(key, BigInteger.valueOf(Math.max(recipe.inputs().getOrDefault(key, 0L),
-                        recipe.outputs().getOrDefault(key, 0L))), BigInteger::max);
+    /** Each sparse key occurs once. A larger amount on another material
+     * cannot pay for an absent or smaller entry of the incumbent. */
+    private static final class Coverage {
+        private int covered;
+        private boolean larger;
+
+        boolean cover(BigInteger lower, BigInteger saved) {
+            if (saved == null) larger |= lower.signum() > 0;
+            else {
+                int result = lower.compareTo(saved);
+                if (result < 0) return false;
+                larger |= result > 0;
+                covered++;
             }
+            return true;
         }
-        net.forEach((key, coefficients) -> {
-            BigInteger minimum = reduction.minimum(coefficients);
-            if (minimum != null && minimum.signum() > 0) consumed.put(key, minimum);
-        });
-        consumed.forEach((key, value) -> peaks.merge(key, value, BigInteger::max));
-        BigInteger[] work = new BigInteger[n];
-        Arrays.fill(work, BigInteger.ONE);
-        BigInteger operations = reduction.minimum(work);
-        return operations == null ? null : new PlanPreference<>(Map.of(), consumed, consumed, ExactAmounts.copy(seeds), peaks, operations);
-    }
 
-    /** Used only for proven componentwise lower bounds, never for heuristic scores. */
-    boolean cannotImprove(PlanPreference<K> incumbent) {
-        for (int i = 0; i < materials.size(); i++) {
-            int comparison = compare(materials.get(i), incumbent.materials.get(i));
-            if (comparison == 2 || comparison < 0) return false;
-            if (comparison > 0) return true;
+        int compare(Map<?, ?> incumbent) {
+            return covered != incumbent.size() ? -1 : larger ? 1 : 0;
         }
-        Details<K> left = details(), right = incumbent.details();
-        int work = left.executions().compareTo(right.executions());
-        if (work != 0) return work > 0;
-        int use = compare(left.consumed(), right.consumed());
-        if (use == 2 || use < 0) return false;
-        if (use > 0) return true;
-        int peak = compare(left.peaks(), right.peaks());
-        return peak == 0 || peak == 1;
     }
 
     static <K> PlanPreference<K> of(RegionSelection.Choice<K> choice, Set<K> produced, Map<K, BigInteger> demand,

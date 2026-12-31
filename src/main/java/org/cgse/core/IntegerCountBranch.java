@@ -132,7 +132,8 @@ final class IntegerCountBranch<K> implements AutoCloseable {
     CountWitnessReplay<K> replay;
     BigInteger[] counts, lower, upper;
     GraphPlan<K> plan;
-    PlanPreference<K> preference, lowerCost;
+    PlanPreference<K> preference;
+    private PlanPreference<K>.ReplayBound comparison;
     BigInteger witnessExecutions;
     State state = State.OPEN;
     PlanningBudget.Exhausted limit;
@@ -295,6 +296,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
                 state = State.PRUNED;
                 return;
             }
+            if (feedbackIncumbent != incumbent) comparison = null;
             feedbackIncumbent = incumbent;
             // Learned clauses describe pruning progress, not a change in what
             // this task is seeking. Only the caller's explicit goal may select
@@ -338,10 +340,6 @@ final class IntegerCountBranch<K> implements AutoCloseable {
                 long visit = budget.turnTicks();
                 if (visit != turn && stopped.getAsBoolean()) return;
                 budget.checkpoint();
-                if (incumbent != null && lowerCost != null && lowerCost.cannotImprove(incumbent)) {
-                    state = State.PRUNED;
-                    return;
-                }
                 if (budget.metricsEnabled() || budget.tracingAlgorithms()) measuredAdvance(stopped);
                 else advance(stopped);
                 // Leave the productive first pass attached. Once a schedule
@@ -466,6 +464,13 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             return;
         }
         if (replay != null) {
+            if (pricingReplay()) {
+                if (comparison == null)
+                    comparison = feedbackIncumbent.new ReplayBound(replay.priceBasis(), replay.requiredSeeds());
+                comparison.advance(budget);
+                if (comparison.dominated()) state = State.PRUNED;
+                return;
+            }
             if (replay.advance() != TaskState.FINISHED) return;
             switch (replay.result()) {
                 case VERIFIED -> {
@@ -578,7 +583,6 @@ final class IntegerCountBranch<K> implements AutoCloseable {
                 // It is checked against the immutable order, not accepted as a
                 // solution of this branch's incidental count assumptions.
                 counts = supportSearch.counts();
-                lowerCost = null;
                 beginAssembly(supportSearch.witness());
             } else if (status == CountSupportSearch.Result.CLOSED) {
                 var cut = supportSearch.cut();
@@ -837,7 +841,6 @@ final class IntegerCountBranch<K> implements AutoCloseable {
                 return;
             }
             compiled = true;
-            if (!role.proofOnly()) lowerCost = PlanPreference.compiledLowerBound(model, reduction, lower, seeds, budget);
             if (role.proofOnly()) {
                 modelViews = CountModelViews.create(linearConstraints, lower, upper, budget);
                 if (modelViews == null) {
@@ -917,9 +920,16 @@ final class IntegerCountBranch<K> implements AutoCloseable {
         useRelaxation(point);
     }
 
+    // The coordinator retains only pending physical replays after a
+    // verified winner. Arithmetic branches never need an eager price.
+    private boolean pricingReplay() {
+        return feedbackIncumbent != null && (comparison == null || !comparison.complete()) &&
+                replay.priceBasis() != null && budget.algorithmEnabled("count_improvement");
+    }
+
     private String activeStrategy() {
         // Match the dispatch precedence in advance(), including parked tools.
-        if (replay != null) return replay.service();
+        if (replay != null) return pricingReplay() ? "count_improvement" : replay.service();
         if (program != null) return "count_program";
         if (startup != null) return "count_startup";
         if (scheduleLookup != null) return scheduleLookup.service();
@@ -945,9 +955,6 @@ final class IntegerCountBranch<K> implements AutoCloseable {
     }
 
     private void useRelaxation(ExactRational[] point) {
-        ExactRational operations = ExactRational.ZERO;
-        for (ExactRational value : point) operations = operations.add(value);
-        lowerCost = PlanPreference.lowerBound(model, lower, seeds, operations.ceil(), budget);
         if (refineMaterials(point)) {
             state = State.SPLIT;
             return;
@@ -1685,6 +1692,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
     }
 
     private void closeReplay() {
+        comparison = null;
         if (replay != null) replay.close();
         replay = null;
     }
