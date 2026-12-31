@@ -48,8 +48,33 @@ public final class CapturedStateSupportTest {
             compare(entries, "material:" + random.nextInt(count), seeds);
             models++;
         }
+        lookup();
         limits();
         System.out.println("CapturedStateSupportTest: models=" + models + "; assertions=" + checks);
+    }
+
+    private static void lookup() {
+        var entries = CapturedIndexReuseTest.entries(1, true);
+        var producers = index(entries);
+        var retained = new CapturedStateProducers<String>();
+        for (int pass = 0; pass < 2; pass++) {
+            var b = budget(100_000, 1L << 20);
+            try (var work = CapturedStateSupport.create(entries, producers, "part", Set.of(), b, retained)) {
+                while (true) {
+                    long before = b.compilationWork();
+                    var old = retained.metrics();
+                    if (work.step()) break;
+                    var next = retained.metrics();
+                    if (next.hits() != old.hits() || next.misses() != old.misses())
+                        check(b.compilationWork() == before && b.cacheAccessWork() > 0,
+                                "probing a saved rule used compilation");
+                }
+                check(work.result().size() == 1 && b.compilationWork() > 0,
+                        "current support closure escaped compilation");
+            }
+            check(b.reservedBytes() == 0, "held support workspace");
+        }
+        check(retained.metrics().hits() == 1 && retained.metrics().misses() == 1, "missing rule probe");
     }
 
     private static void compare(List<CapturedCatalog.Entry<String>> entries, String target, Set<String> seeds) {

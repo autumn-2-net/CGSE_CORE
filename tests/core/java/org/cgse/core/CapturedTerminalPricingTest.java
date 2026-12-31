@@ -199,8 +199,8 @@ public final class CapturedTerminalPricingTest {
 
     // Two isomorphic components use different key names and enumeration
     // orders. The third has identical stocks but requires another copy.
-    private static void aliases(boolean interrupt) {
-        var b = budget(32_000);
+    private static void aliases(boolean interrupt, long writes) {
+        var b = new PlanningBudget(0, 32_000, 32_000, writes, 4L << 20, () -> false, System::nanoTime);
         var balance = new HashMap<Integer, BigInteger>();
         try (var match = new CapturedStackMatching<>(balance, b)) {
             for (int part = 0; part < 3; part++) {
@@ -219,6 +219,8 @@ public final class CapturedTerminalPricingTest {
             if (!interrupt) {
                 while (!done) done = match.step();
                 if (match.declined() != null) throw new AssertionError(match.declined());
+                if (writes > 0 && b.cacheAccessWork() == 0 || b.searchWork() == 0 || b.compilationWork() == 0)
+                    throw new AssertionError("component matching and physical debits shared an account");
                 for (int key = 0; key < 4; key++)
                     if (balance.get(key).signum() != 0) throw new AssertionError(balance);
                 if (!balance.get(4).equals(valueOf(-3)) || balance.get(5).signum() != 0)
@@ -231,8 +233,9 @@ public final class CapturedTerminalPricingTest {
     public static void main(String[] args) {
         parallelStocks(false);
         parallelStocks(true);
-        aliases(true);
-        aliases(false);
+        aliases(true, 8192);
+        aliases(false, 8192);
+        aliases(false, 0);
         stockFirst();
         for (var mode : GraphMode.values()) for (boolean reverse : List.of(false, true)) {
             for (int missing = 0; missing <= 2; missing++) order(mode, reverse, missing, false);

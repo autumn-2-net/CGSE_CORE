@@ -113,6 +113,16 @@ stock box. The LP asks this question once. An admitted integer row
 trace for that box can serve both claims with distinct scope labels.
 Replay checks each label against its own obligation.
 
+Captured producer, fixed binding and state hint probes share the request's
+cache access counter. Exact key matching and transfers between equivalent
+stock components use the same counter. Optional writes, including the
+discardable demand table, consume the preparation allowance. The worker
+observes all of this service even with search and compilation fully spent.
+Constructing a missing binding, projecting current stock, recomputing a
+component's deficit and restoring its assignment remain ordinary work.
+An old key that fails to compare can cause a miss. Cancellation, conflicting
+evidence and exhausted resources still follow the owning request's stop path.
+
 ## Fixed proposals and publication
 
 `PlanFunding` computes the opening of a fixed program component by component.
@@ -183,6 +193,12 @@ the providers, stock, startup obligations and delivery. Under memory
 pressure replay can drop the summary and compute it again. A symbolic
 trial decodes its own bindings.
 
+JIT handoff probes the selected plan's execution graph and, on a miss,
+its saved firing counts. A hit uses cache access work even when writes
+are disabled. Preparing a graph uses the remaining cache preparation
+allowance. Deadline expiry leaves the accepted plan available. Cancellation
+still stops handoff. Runtime template reuse uses the executor's own account.
+
 When a machine returns an unexpected but permitted state, the runtime
 retires JIT analysis for the paused suffix. An inline receipt lets the
 current dispatch finish recording its payment first. Remaining physical
@@ -213,6 +229,10 @@ work even if the executor wraps them in a rejection.
 - `CapturedSupportArchiveTest` and `PublicationBoundaryTest` check early
   alternatives, recovered binding coverage and proof scope across
   deadlines, resource cuts, cancellation and delayed updates.
+- `CapturedSupportCacheTest`, `CapturedIndexReuseTest` and
+  `CapturedCacheFailureTest` check spent ledgers, stale host keys and the
+  cost of recomputation. `JitExecutionGraphTest` covers first preparation,
+  a warm lookup with no write allowance, deadline expiry and cancellation.
 - `ReplanFallbackHandoffTest` checks interruption during rebinding on
   GRAPH and JIT, before and after restoring the job. It limits the pool
   to the measured recovery peak and checks the installed inventory.

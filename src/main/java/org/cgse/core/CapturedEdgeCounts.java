@@ -115,48 +115,64 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
     // Candidate aliases come from opening stocks. Only bijective matches with
     // identical pooled rows can transport the previous optimum.
     private boolean replay(CapturedEdgeCounts<K> old, Map<Map<K, BigInteger>, Group<K>> pooled) {
+        // Match and read a completed component through its stock aliases.
+        // The deficit and restoration below still replay the current rows.
+        budget.cacheScan();
         if (old.groups.size() != groups.size() || old.edges != edges ||
                 old.available.size() != available.size() || old.commonUnit != commonUnit) return false;
         long bytes = 512L + 256L * available.size() + 96L * edges;
         if (!budget.tryReserve(bytes)) return false;
         try {
-            var candidates = new HashMap<BigInteger, ArrayDeque<K>>();
-            for (var e : available.entrySet()) {
-                budget.check();
-                candidates.computeIfAbsent(e.getValue(), k -> new ArrayDeque<>()).add(e.getKey());
+            BigInteger[] values;
+            try {
+                values = match(old, pooled);
+            } catch (RuntimeException failure) {
+                budget.failedLookup("stack_assignment", failure);
+                return false;
             }
-            var aliases = new HashMap<K, K>();
-            for (var e : old.available.entrySet()) {
-                budget.check();
-                var bucket = candidates.get(e.getValue());
-                if (bucket == null || bucket.isEmpty()) return false;
-                aliases.put(e.getKey(), bucket.removeFirst());
-            }
-            var values = new BigInteger[edges];
-            for (var source : old.groups) {
-                var price = new HashMap<K, BigInteger>();
-                var spent = new HashMap<K, BigInteger>();
-                int i = source.offset;
-                for (var e : source.prices.entrySet()) {
-                    budget.check();
-                    K key = aliases.get(e.getKey());
-                    price.put(key, e.getValue());
-                    spent.put(key, old.best[i++]);
-                }
-                var group = pooled.get(price);
-                if (group == null || !group.need.equals(source.need)) return false;
-                i = group.offset;
-                for (var key : group.prices.keySet()) {
-                    budget.check();
-                    values[i++] = spent.get(key);
-                }
-            }
+            if (values == null) return false;
             best = values;
             lower = upper = deficit(values);
             if (!upper.equals(old.upper)) throw new IllegalStateException("Inconsistent component cost");
             budget.note("stack_assignment", "reused=" + groups.size());
             return true;
         } finally { budget.release(bytes); }
+    }
+
+    private BigInteger[] match(CapturedEdgeCounts<K> old, Map<Map<K, BigInteger>, Group<K>> pooled) {
+        var candidates = new HashMap<BigInteger, ArrayDeque<K>>();
+        for (var e : available.entrySet()) {
+            budget.cacheScan();
+            candidates.computeIfAbsent(e.getValue(), k -> new ArrayDeque<>()).add(e.getKey());
+        }
+        var aliases = new HashMap<K, K>();
+        for (var e : old.available.entrySet()) {
+            budget.cacheScan();
+            var bucket = candidates.get(e.getValue());
+            if (bucket == null || bucket.isEmpty()) return null;
+            aliases.put(e.getKey(), bucket.removeFirst());
+        }
+        var values = new BigInteger[edges];
+        for (var source : old.groups) {
+            var price = new HashMap<K, BigInteger>();
+            var spent = new HashMap<K, BigInteger>();
+            int i = source.offset;
+            for (var e : source.prices.entrySet()) {
+                budget.cacheScan();
+                K key = aliases.get(e.getKey());
+                price.put(key, e.getValue());
+                spent.put(key, old.best[i++]);
+            }
+            budget.cacheScan();
+            var group = pooled.get(price);
+            if (group == null || !group.need.equals(source.need)) return null;
+            i = group.offset;
+            for (var key : group.prices.keySet()) {
+                budget.cacheScan();
+                values[i++] = spent.get(key);
+            }
+        }
+        return values;
     }
 
     private boolean prepare(CapturedEdgeCounts<K> previous) {

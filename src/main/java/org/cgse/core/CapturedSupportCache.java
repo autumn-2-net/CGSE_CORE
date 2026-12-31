@@ -28,21 +28,32 @@ final class CapturedSupportCache<K> {
     }
 
     Hint<K> select(K target, Set<K> seeds, PlanningBudget budget) {
-        if (seeds.size() <= MAX_SEEDS) for (var hint : saved.get().hints) {
-            budget.compilationScan();
-            if (!hint.target.equals(target) || hint.seeds.size() != seeds.size()) continue;
-            boolean same = true;
-            for (K seed : seeds) {
-                budget.compilationScan();
-                if (!hint.seeds.contains(seed)) { same = false; break; }
+        // Probe the snapshot even when it is empty or the key is too large.
+        budget.cacheScan();
+        try {
+            if (seeds.size() <= MAX_SEEDS) for (var hint : saved.get().hints) {
+                if (matches(hint, target, seeds, budget)) {
+                    hits.updateAndGet(x -> x == Long.MAX_VALUE ? x : x + 1);
+                    return hint;
+                }
             }
-            if (same) {
-                hits.updateAndGet(x -> x == Long.MAX_VALUE ? x : x + 1);
-                return hint;
-            }
+        } catch (RuntimeException failure) {
+            // A key retained by an older request can fail to compare.
+            // Rebuild positive support from this request's own keys.
+            budget.failedLookup("candidate_state_support", failure);
         }
         misses.updateAndGet(x -> x == Long.MAX_VALUE ? x : x + 1);
         return null;
+    }
+
+    private boolean matches(Hint<K> hint, K target, Set<K> seeds, PlanningBudget budget) {
+        budget.cacheScan();
+        if (!hint.target.equals(target) || hint.seeds.size() != seeds.size()) return false;
+        for (K seed : seeds) {
+            budget.cacheScan();
+            if (!hint.seeds.contains(seed)) return false;
+        }
+        return true;
     }
 
     void retain(K target, Set<K> seeds, List<CapturedCatalog.Entry<K>> sources, PlanningBudget budget) {
@@ -59,27 +70,20 @@ final class CapturedSupportCache<K> {
         if (sources == null || sources.isEmpty() || sources.size() > 128 || seeds.size() > MAX_SEEDS) return;
         var before = saved.get();
         // Copying the bounded scope and publishing references is optional work.
-        // Lookup and all current-request deductions remain compilation/search.
-        if (!budget.tryCacheCharge(1L + seeds.size() + sources.size() + before.hints.size())) return;
+        // A hit still needs a fresh stock projection and physical validation.
         Hint<K> replaced = null;
         for (var hint : before.hints) {
-            if (!budget.tryCacheScan(1)) return;
-            if (!hint.target.equals(target) || hint.seeds.size() != seeds.size()) continue;
-            boolean same = true;
-            for (K seed : seeds) {
-                if (!budget.tryCacheScan(1)) return;
-                if (!hint.seeds.contains(seed)) { same = false; break; }
-            }
-            if (!same) continue;
+            if (!matches(hint, target, seeds, budget)) continue;
             if (!expand || sources.size() <= hint.sources.size()) return;
             int matched = 0;
             for (var source : sources) {
-                if (!budget.tryCacheScan(1)) return;
+                budget.cacheScan();
                 if (matched < hint.sources.size() && source == hint.sources.get(matched)) matched++;
             }
             if (matched != hint.sources.size()) return;
             replaced = hint; break;
         }
+        if (!budget.tryCacheCharge(1L + seeds.size() + sources.size() + before.hints.size())) return;
         long bytes = 192L + 48L * seeds.size() + 16L * sources.size();
         var hints = new ArrayList<Hint<K>>();
         hints.add(new Hint<>(target, Set.copyOf(seeds), List.copyOf(sources), null, bytes));
@@ -107,15 +111,8 @@ final class CapturedSupportCache<K> {
         var before = saved.get();
         Hint<K> matched = null;
         for (var hint : before.hints) {
-            if (!budget.tryCacheScan(1)) return;
-            if (!hint.target.equals(target) || hint.seeds.size() != seeds.size()) continue;
-            boolean same = true;
-            for (K seed : seeds) {
-                if (!budget.tryCacheScan(1)) return;
-                if (!hint.seeds.contains(seed)) { same = false; break; }
-            }
-            if (!same) continue;
-            if (!budget.tryCacheCharge(sources.size())) return;
+            if (!matches(hint, target, seeds, budget)) continue;
+            budget.cacheScans(sources.size());
             if (!hint.sources.equals(sources)) return;
             matched = hint; break;
         }

@@ -75,9 +75,12 @@ public final class GraphPlan<K> {
 
     /** Prepare only the selected plan. A cache miss cannot discard a verified answer. */
     void prepareExecutionGraph(PlanningBudget budget) {
-        if (jitGraph != null || !feasible()) return;
+        if (!feasible()) return;
         long reserved = 0;
         try {
+            budget.cacheScan();
+            if (jitGraph != null) return;
+            budget.cacheScan();
             if (exactTimes == null) {
                 var counts = new PlanCountComputation(steps);
                 do {

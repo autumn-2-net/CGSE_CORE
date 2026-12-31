@@ -52,6 +52,22 @@ public final class JitExecutionGraphTest {
             var probe = budget(8192);
             plan.prepareExecutionGraph(probe);
             check((probe.cachePreparationWork() == 0) == (cache != 0), "unexpected cache handoff");
+            check(probe.cacheAccessWork() > 0 && probe.searchWork() == 0 && probe.compilationWork() == 0,
+                    "JIT lookup charged planning");
+            var hot = budget(0);
+            plan.prepareExecutionGraph(hot);
+            check(hot.cacheAccessWork() > 0 && hot.cachePreparationWork() == 0 &&
+                    hot.searchWork() == 0 && hot.compilationWork() == 0, "hot graph preparation repeated");
+            var time = new java.util.concurrent.atomic.AtomicLong();
+            var expired = new PlanningBudget(1, 1, 1, 0, 4096, () -> false, time::get);
+            expired.start();
+            time.set(1_000_001L);
+            plan.prepareExecutionGraph(expired);
+            check(expired.cacheAccessWork() == 0, "deadline ignored on hot graph");
+            try {
+                plan.prepareExecutionGraph(new PlanningBudget(0, 1, 1, 0, 4096, () -> true, () -> 0L));
+                throw new AssertionError("cancelled hot graph lookup ran");
+            } catch (java.util.concurrent.CancellationException expected) {}
             check(probe.reservedBytes() == 0 && budget.reservedBytes() == 0, "retained graph scratch");
             var graph = plan.executionGraph();
             check(plan.restrictedChoice().executionGraph() == graph, "annotation lost compiled graph");

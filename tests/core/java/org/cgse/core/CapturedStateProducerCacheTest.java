@@ -45,7 +45,8 @@ public final class CapturedStateProducerCacheTest {
         check(cache.get(rule, changed, b) == null, "New producer silently inherited old coverage");
         var empty = new Rule(3); retain(cache, empty, index, List.of(), b);
         check(cache.get(empty, index, b).isEmpty(), "Complete empty projection confused with absent entry");
-        check(b.searchWork() == 0 && b.reservedBytes() == 0 && b.cachePreparationWork() > 0,
+        check(b.searchWork() == 0 && b.compilationWork() == 0 && b.cacheAccessWork() > 0 &&
+                        b.reservedBytes() == 0 && b.cachePreparationWork() > 0,
                 "Retention borrowed search work/memory");
         bounds(cache);
     }

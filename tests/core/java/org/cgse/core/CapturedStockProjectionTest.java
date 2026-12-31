@@ -96,6 +96,7 @@ public final class CapturedStockProjectionTest {
                 var view = work.result();
                 check((view != null) == (memory >= 544), "Partial memory admission published stock");
                 if (view != null) {
+                    check(b.compilationWork() == keys.size(), "current inventory reads escaped compilation");
                     check(view.equals(Map.of(new Key(7), 107L, new Key(8), 108L, new Key(9), 109L)), "Projection reused old amounts");
                     try { view.clear(); throw new AssertionError("Mutable projection view"); } catch (UnsupportedOperationException expected) {}
                 }

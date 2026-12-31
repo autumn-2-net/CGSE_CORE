@@ -57,9 +57,19 @@ public final class CapturedStockReuseTest {
             stock.put("product", 3L); stock.put("gold", 2L);
             warm(catalog, stock, Map.of("token", 1L));
             for (boolean preserve : List.of(false, true)) for (boolean force : List.of(false, true)) for (long seed : new long[]{1, 2}) {
+                var before = catalog.stateSupportMetrics();
+                long retained = catalog.retainedCacheBytes();
                 var run = solve(catalog, stock, Set.of(), 8, Map.of("token", seed), preserve, force, 60_000);
                 check(run.projected && run.plan.feasible(), "Changed amount/seed/preservation/force lost projected witness: " + run.budget.diagnostics());
-                check(run.budget.cachePreparationWork() == 0, "Projected success rebuilt a future cache");
+                var after = catalog.stateSupportMetrics();
+                check(after.hits() == before.hits() + 1 && after.misses() == before.misses() &&
+                        after.entries() == before.entries() && catalog.retainedCacheBytes() == retained &&
+                        run.budget.cacheAccessWork() > 0, "projected success replaced the saved stock scope");
+                // With three products in stock the preserving residual order
+                // also transfers its new startup index. Only that one scan
+                // can spend preparation work on these warmed requests.
+                long startup = preserve && !force ? PlanningBudget.units(PlanningBudget.Operation.SCAN.ticks) : 0;
+                check(run.budget.cachePreparationWork() == startup, "unexpected preparation on projected success");
             }
             var emitted = stock(20, 1, 0);
             var run = solve(catalog, emitted, Set.of("raw"), 7, Map.of(), false, false, 200_000);

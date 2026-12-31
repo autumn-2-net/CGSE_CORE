@@ -85,13 +85,27 @@ final class CapturedStateSupport<K> implements AutoCloseable {
     boolean step() {
         if (done) return true;
         try (var costs = budget.trace(PlanningCostTrace.Origin.ALLOCATION, PlanningCostTrace.Stage.PREPARE)) {
-            budget.compilationCheck(); budget.phase(PlanningBudget.Phase.BUILD);
-            if (seeds.hasNext()) require(seeds.next());
-            else if (scanning >= 0) scanSource();
-            else if (provider < providers.size()) select(providers.get(provider++));
-            else if (!pending.isEmpty()) { scanning = pending.removeFirst(); output = input = candidate = 0; }
-            else if (!keys.isEmpty()) { providers = producers.getOrDefault(keys.removeFirst(), List.of()); provider = 0; }
-            else if (producerKeys != null && producerKeys.hasNext()) {
+            budget.phase(PlanningBudget.Phase.BUILD);
+            if (seeds.hasNext()) {
+                budget.compilationCheck();
+                require(seeds.next());
+            } else if (scanning >= 0) {
+                budget.compilationCheck();
+                scanSource();
+            } else if (provider < providers.size()) {
+                budget.compilationCheck();
+                select(providers.get(provider++));
+            } else if (!pending.isEmpty()) {
+                budget.compilationCheck();
+                scanning = pending.removeFirst();
+                output = input = candidate = 0;
+            } else if (!keys.isEmpty()) {
+                budget.compilationCheck();
+                providers = producers.getOrDefault(keys.removeFirst(), List.of());
+                provider = 0;
+            } else if (producerKeys != null && producerKeys.hasNext()) {
+                // A retained projection still has to enter this order's closure.
+                budget.compilationCheck();
                 K key = producerKeys.next();
                 if (projected || scanningRule.accepts(key) && scanningRule.capacity(key) > 0) {
                     require(key);
@@ -100,14 +114,20 @@ final class CapturedStateSupport<K> implements AutoCloseable {
             } else {
                 if (capturing != null) { capturing.complete(); capturing = null; }
                 if (!pendingRules.isEmpty()) {
+                    // Probing a rule only selects the iterator. Consumption
+                    // and any fresh family tests are charged above.
+                    if (retained == null) budget.checkpoint();
+                    var keys = retained == null ? null : retained.get(pendingRules.getFirst(), producers, budget);
                     scanningRule = pendingRules.removeFirst();
-                    var keys = retained == null ? null : retained.get(scanningRule, producers, budget);
                     projected = keys != null;
                     producerKeys = (projected ? keys : producers.keySet()).iterator();
                     if (projected) budget.note("candidate_state_producers", "reused; keys=" + keys.size() + "; catalog_keys=" + producers.size());
                     else if (retained != null) capturing = retained.begin(scanningRule, producers, budget);
-                } else if (recover) recoverSource();
-                else finish();
+                } else {
+                    budget.compilationCheck();
+                    if (recover) recoverSource();
+                    else finish();
+                }
             }
             return done;
         } catch (PlanningBudget.Exhausted limit) {

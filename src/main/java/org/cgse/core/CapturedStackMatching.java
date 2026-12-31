@@ -153,7 +153,7 @@ final class CapturedStackMatching<K> implements AutoCloseable {
             declined = counts.declined();
             stockUnresolved |= counts.stockUnresolved();
             memory += counts.transferAssignments();
-            if (declined == null && !components.isEmpty() && counts.settled()) {
+            if (declined == null && !components.isEmpty() && counts.settled() && budget.tryCacheScan(1)) {
                 previous = counts;
             } else counts.close();
             counts = null;

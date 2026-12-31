@@ -22,7 +22,7 @@ final class CapturedStateSources<K> {
     private final AtomicLong hits = new AtomicLong();
 
     List<Integer> get(List<CapturedCatalog.Entry<K>> scope, PlanningBudget budget) {
-        budget.compilationScan();
+        budget.cacheScan();
         var value = saved.get();
         if (value == null || value.scope != scope) return null;
         hits.updateAndGet(n -> n == Long.MAX_VALUE ? n : n + 1);

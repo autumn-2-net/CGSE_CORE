@@ -637,7 +637,8 @@ public final class CapturedCatalog<K> {
                 stateSourceIndices = sharedProducers ? stateSupport.retainedIndices() : null;
                 boolean probe = stateHintTrial || stateSupport.unindexed();
                 var selected = stateSupport.result(); stateSupport.close(); stateSupport = null;
-                if (selected != null && sharedProducers) stateSupports.retain(target, requiredSeeds.keySet(), selected, budget);
+                if (selected != null && sharedProducers) budget.prepareCache("candidate_state_support",
+                        () -> stateSupports.retain(target, requiredSeeds.keySet(), selected, budget));
                 if (selected == null && probe && beginStateRecovery()) return;
                 beginStatePlanning(selected == null ? entries : selected);
             }
@@ -739,15 +740,18 @@ public final class CapturedCatalog<K> {
         }
 
         private void indexPotentialProducer() {
-            budget.compilationCheck();
             if (!producerLookup) {
-                producerLookup = true;
+                budget.cacheScan();
                 var cached = cachedProducers();
+                producerLookup = true;
                 if (cached != null) {
                     producers = cached.view; sharedProducers = true; entry = entries.size();
                     budget.note("candidate_index", "hit; keys=" + producers.size() + "; references=" + cached.references);
                 }
             }
+            // An immutable index hit skips construction. The calls to
+            // discover below still charge the new request's actual roots.
+            if (!sharedProducers) budget.compilationCheck();
             if (entry == entries.size()) {
                 if (!sharedProducers) {
                     var saved = retainProducers(producers, producerMemory, producerReferences, budget);
@@ -926,10 +930,12 @@ public final class CapturedCatalog<K> {
         }
 
         private void expandOrDiscover() {
-            budget.compilationCheck();
             if (expanding != null) {
                 if (expanding.discoverEdges()) expanding = null;
-            } else if (!pendingDomains.isEmpty()) {
+                return;
+            }
+            budget.compilationCheck();
+            if (!pendingDomains.isEmpty()) {
                 expanding = pendingDomains.removeFirst();
             } else if (provider < providers.size()) {
                 int index = providers.get(provider++);
@@ -2657,8 +2663,10 @@ public final class CapturedCatalog<K> {
                     // State projections already own an independent reusable
                     // producer index. Do not pin a second concrete projection.
                     boolean cache = sharedProducers && !stateFamilies;
+                    if (cache) budget.cacheScan();
                     GraphRecipe<K> recipe = cache ? cachedBinding(index) : null;
                     if (recipe == null) {
+                        budget.compilationCheck();
                         var entry = entries.get(index);
                         recipe = domain.bind(BigInteger.ZERO, entry.id() + "#0", entry.binding());
                         if (cache) cacheBinding(index, recipe, 144L + 2L * entry.id().length() +
@@ -2669,6 +2677,7 @@ public final class CapturedCatalog<K> {
                     for (var input : recipe.slots()) discover(input.key());
                     return true;
                 }
+                budget.compilationCheck();
                 if (slot == source.inputs().size()) return true;
                 var row = source.inputs().get(slot).candidates();
                 if (option == row.size()) {

@@ -410,7 +410,7 @@ final class CapturedDemandClosure<K> implements AutoCloseable, PlanningBudget.Pa
         int t = lanes.get(target);
         long goal = (1 + (amount - 1) / unit[t]) << (t * laneBits);
         if (!scratch(8)) return false;
-        if (budget.tryReserveSpare(SEEN_BYTES)) {
+        if (budget.tryCacheScan(1) && budget.tryReserveSpare(SEEN_BYTES)) {
             totalMemory += SEEN_BYTES;
             seen = new long[1024];
         }
@@ -626,9 +626,10 @@ final class CapturedDemandClosure<K> implements AutoCloseable, PlanningBudget.Pa
         // Equality hits remain safe even if that state was later subsumed.
         // Collisions only evict entries. Never compare by hash alone.
         if (seen != null) {
+            budget.cacheScan();
             int bucket = (int) ((demand * 0x9e3779b97f4a7c15L) >>> 54);
             if (seen[bucket] == demand) return;
-            seen[bucket] = demand;
+            if (budget.tryCacheScan(1)) seen[bucket] = demand;
         }
         if (aboveBound(demand)) return;
         long missing = nonzero(gap);

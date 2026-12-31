@@ -26,8 +26,9 @@ final class CapturedStateProducers<K> {
     private final AtomicLong hits = new AtomicLong(), misses = new AtomicLong();
 
     List<K> get(StateFamily<K> family, Map<K, List<Integer>> scope, PlanningBudget budget) {
+        budget.cacheScan();
         for (var entry : saved.get().entries) {
-            budget.compilationScan();
+            budget.cacheScan();
             if (entry.family == family && entry.scope == scope) {
                 hits.updateAndGet(n -> n == Long.MAX_VALUE ? n : n + 1);
                 return entry.keys;

@@ -41,7 +41,8 @@ public final class CapturedStateSourceCacheTest {
         check(cache.get(entries, b) == saved && cache.get(replacement, b) == null, "Foreign publication changed capture scope");
         cache.retain(entries, List.of(5, 4), budget());
         check(cache.get(entries, b) == saved, "Unchanged hint rebuilt its snapshot");
-        check(b.searchWork() == 0 && b.compilationWork() > 0, "Lookup escaped compiler accounting");
+        check(b.searchWork() == 0 && b.compilationWork() == 0 && b.cacheAccessWork() > 0,
+                "Lookup escaped cache accounting");
     }
 
     private static void limits() {

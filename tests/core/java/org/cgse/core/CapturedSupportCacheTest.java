@@ -14,7 +14,7 @@ public final class CapturedSupportCacheTest {
     private record Key(int id) { @Override public int hashCode() { return 1; } }
 
     public static void main(String[] args) throws Exception {
-        scope(); expanded(); limits(); cancellation(); concurrent();
+        scope(); spent(); expanded(); limits(); cancellation(); concurrent();
         System.out.println("CapturedSupportCacheTest: assertions=" + checks.get());
     }
 
@@ -61,11 +61,34 @@ public final class CapturedSupportCacheTest {
         cache.retain(new Key(0), Set.of(new Key(7), new Key(8)), List.of(first), b);
         check(cache.metrics().entries() == 1 && cache.get(new Key(0), Set.of(new Key(7), new Key(8)), b).get(0) == second,
                 "Duplicate replaced immutable capture's original priority");
-        check(b.searchWork() == 0 && b.compilationWork() > 0 && b.reservedBytes() == 0, "Lookup costs or ownership escaped their account");
+        check(b.searchWork() == 0 && b.compilationWork() == 0 && b.cacheAccessWork() > 0 &&
+                b.reservedBytes() == 0, "Lookup costs or ownership escaped their account");
         var next = budget(); check(next.tryCacheCharge(PlanningBudget.CACHE_PREPARATION_WORK), "Cannot exhaust optional account");
         check(cache.get(new Key(0), Set.of(new Key(7), new Key(8)), next) != null, "Full retention account blocked an existing lookup");
         cache.retain(new Key(99), Set.of(), List.of(first), next);
         check(cache.metrics().entries() == 1 && next.searchWork() == 0, "Refused retention changed the cache or search allowance");
+    }
+
+    private static void spent() {
+        var cache = new CapturedSupportCache<Key>();
+        var order = new Key(0);
+        var keys = new LinkedHashSet<Key>();
+        for (int i = 1; i <= 49; i++) keys.add(new Key(i));
+        var b = new PlanningBudget(0, 1, 1, 0, 4096, () -> false, () -> 0L);
+        b.check();
+        b.compilationCheck();
+        check(cache.select(order, keys, b) == null && b.cacheAccessWork() > 0, "unmetered empty probe");
+        cache.retain(order, keys, List.of(entry(1)), budget());
+        long empty = b.cacheAccessWork();
+        check(cache.select(order, keys, b) != null && b.cacheAccessWork() > empty, "missed hit");
+        long hit = b.cacheAccessWork();
+        // Every key collides. A mismatch at the last key must still be
+        // observable when both work ledgers and the write allowance are full.
+        keys.remove(new Key(49));
+        keys.add(new Key(77));
+        check(cache.select(order, keys, b) == null && b.cacheAccessWork() > hit, "missed key comparison");
+        check(b.compilationWork() == 1 && b.searchWork() == 1 && b.cachePreparationWork() == 0 &&
+                b.cacheManagementWork() == b.cacheAccessWork(), "cache probe borrowed request work");
     }
 
     private static void limits() {

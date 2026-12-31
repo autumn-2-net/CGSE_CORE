@@ -137,10 +137,18 @@ original state path with the remainder of its original allowance.
 
 This optional cache has separate limits of 32 hints and 64 KiB of estimated
 containers. Hints contain at most 128 original source references and 64 seed
-keys, preserving source identity and priority. Retention uses the independent
-cache-preparation account; current-request lookup remains compilation work.
-Immutable snapshots publish with one nonblocking attempt; competing publication
-may skip a hint, never a request. stateSupportMetrics() exposes hits, misses,
+keys, preserving source identity and priority. Preparing new entries uses
+cachePreparationWork(). Probing an empty or populated index, comparing exact
+target and seed keys and borrowing existing entries use cacheAccessWork().
+cacheManagementWork() combines both costs before rounding. Hits and misses
+remain available with no write allowance. These operations observe cancellation
+and deadlines and contribute service time on their owning worker.
+
+Current inventory amounts, a new support closure and fresh singleton decoding
+still cost compilation work. A reused assignment must pass the current stock
+and physical checks. A stale host key can cause a cache miss. The ordinary
+path then pays for the new computation in the same request. Immutable snapshots
+publish with one nonblocking attempt. stateSupportMetrics() exposes hits, misses,
 entry count and estimated retained bytes. As with the producer index, this is
 catalog-lifetime memory, excluded from request peaks, not a JVM RSS bound.
 

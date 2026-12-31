@@ -21,8 +21,27 @@ public final class CapturedIndexReuseTest {
     }
 
     public static void main(String[] args) throws Exception {
-        lowBudgets(); scopesAndReturns(); wornStock(); priorityOracle(); refusals(); concurrent();
+        hotRoot(); lowBudgets(); scopesAndReturns(); wornStock(); priorityOracle(); refusals(); concurrent();
         System.out.println("CapturedIndexReuseTest: positives=" + positives + "; assertions=" + checks.get());
+    }
+
+    private static void hotRoot() {
+        var capture = new CapturedCatalog<>(entries(0, false));
+        var stock = Map.of("raw", 1L);
+        for (int i = 0; i < 2; i++) solve(capture, "product", 1, stock, budget());
+        var b = new PlanningBudget(0, 100, 1, 0, 65536, () -> false, () -> 0L);
+        try (var work = capture.begin("product", 1, stock, false, true, b)) {
+            // Only the new root consumes this one compilation unit.
+            check(!work.step() && b.compilationWork() == 1 && b.searchWork() == 0 &&
+                    b.cacheAccessWork() > 0 && b.cachePreparationWork() == 0, "charged for an index hit");
+            try {
+                while (!work.step()) {}
+                throw new AssertionError("new domain discovery escaped compilation");
+            } catch (PlanningBudget.Exhausted stop) {
+                check(stop.limit() == PlanningBudget.Limit.SEARCH_LIMIT, "unexpected stop");
+            }
+        }
+        check(b.reservedBytes() == 0 && capture.producerIndexMetrics().hits() == 1, "lost hot index");
     }
 
     private static void lowBudgets() {
