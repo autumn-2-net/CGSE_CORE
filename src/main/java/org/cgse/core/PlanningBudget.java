@@ -11,7 +11,6 @@ import java.util.EnumMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.CancellationException;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicLongArray;
@@ -151,62 +150,10 @@ public final class PlanningBudget {
     static final long CACHE_PREPARATION_WORK = 8192;
     private long cachePreparationTicks;
     private final AtomicLong refillVisits = new AtomicLong();
-    // The common case is a slice running repeatedly on one worker. Workers
-    // sharing a request have distinct clocks even when continuations migrate.
-    // No idle scheduler thread retains a completed request.
-    private volatile WorkerWork primaryWorker;
-    private final Map<Thread, WorkerWork> workers = new ConcurrentHashMap<>();
+    private final WorkerWork.Registry workers = new WorkerWork.Registry();
     private volatile boolean countThreadWork;
 
-    private static final class WorkerWork {
-        final Thread thread;
-        // Each component is bounded by its request ledger. Annotations contribute
-        // to slice fairness only, never to a search or compilation allowance.
-        long searchTicks, compilationTicks, annotations, auxiliaryTicks, relayTicks;
-
-        void advance(long ticks, boolean compilation) {
-            if (compilation) compilationTicks += ticks;
-            else searchTicks += ticks;
-        }
-
-        WorkScope scope;
-        AnytimeQueue.Turn turn;
-        AlgorithmTrace.Scope algorithm;
-        Visit visit;
-        WorkerWork priorAccount;
-        long visitStart;
-
-        long turnTicks() {
-            return searchTicks + compilationTicks + annotations * WORK_SCALE + auxiliaryTicks;
-        }
-
-        long serviceTicks() { return turnTicks() + relayTicks; }
-
-        boolean yielded(AnytimeQueue.Turn turn) {
-            return turn != null && turn.spent(turnTicks()) || visit != null && visit.spent();
-        }
-
-        Parked parked;
-        Retained retained;
-        int projections;
-        final PlanningCostTrace.Stack trace = new PlanningCostTrace.Stack();
-
-        WorkerWork(Thread thread) { this.thread = thread; }
-    }
-
-    private WorkerWork workerWork() {
-        WorkerWork worker = primaryWorker;
-        Thread thread = Thread.currentThread();
-        if (worker != null && worker.thread == thread) return worker;
-        return workerFor(thread);
-    }
-
-    private WorkerWork workerFor(Thread thread) {
-        WorkerWork worker = workers.get(thread);
-        if (worker == null) worker = workers.computeIfAbsent(thread, WorkerWork::new);
-        if (primaryWorker == null) primaryWorker = worker;
-        return worker;
-    }
+    private WorkerWork workerWork() { return workers.current(); }
 
     private final AtomicBoolean cancelRequested = new AtomicBoolean();
     private volatile Runnable cancelListener;
@@ -616,7 +563,7 @@ public final class PlanningBudget {
         }
     }
 
-    private WorkerWork measuredWorker() {
+    WorkerWork measuredWorker() {
         if (!countThreadWork) countThreadWork = true;
         return workerWork();
     }
@@ -643,96 +590,6 @@ public final class PlanningBudget {
         if (countThreadWork) workerWork().relayTicks += WORK_SCALE;
     }
 
-    /**
-     * One logical FIFO slice, possibly dispatched several times. Switching
-     * accounts keeps service, never search work or resource limits. Only
-     * integer service deltas survive a suspension, never a worker mark.
-     */
-    static final class Visit implements AutoCloseable {
-        private final int limit;
-        private final long nanos;
-        private long deadline, carried;
-        private WorkerWork accounts;
-        private int steps, startSteps;
-
-        Visit(int limit, long nanos) {
-            this.limit = limit;
-            this.nanos = nanos;
-        }
-
-        private boolean partition;
-
-        Visit beginPartition(PlanningBudget account) {
-            partition = true;
-            return begin(account);
-        }
-
-        Visit begin(PlanningBudget initial) {
-            if (accounts != null) throw new IllegalStateException("Overlapping worker visits");
-            startSteps = steps;
-            deadline = System.nanoTime() + nanos;
-            link(initial.measuredWorker());
-            return this;
-        }
-
-        void attach(PlanningBudget budget) {
-            if (accounts == null || accounts.thread != Thread.currentThread())
-                throw new IllegalStateException("Changing account outside a scheduler visit");
-            link(budget.measuredWorker());
-        }
-
-        private void link(WorkerWork worker) {
-            if (worker.visit == this) return;
-            if (worker.visit != null) throw new IllegalStateException("Nested scheduler visit");
-            worker.visit = this;
-            worker.visitStart = worker.serviceTicks();
-            worker.priorAccount = accounts;
-            accounts = worker;
-        }
-
-        private boolean spent() {
-            return !hasRoom(1);
-        }
-
-        private boolean hasRoom(int units) {
-            // Sum unrounded deltas before applying the existing ceil rule.
-            long remaining = (limit - (long) units) * WORK_SCALE - carried;
-            if (remaining < 0) return false;
-            for (var w = accounts; w != null; w = w.priorAccount) {
-                long used = w.serviceTicks() - w.visitStart;
-                if (Long.compareUnsigned(used, remaining) > 0) return false;
-                remaining -= used;
-            }
-            return true;
-        }
-
-        boolean finished() {
-            // Wall time gates outer dispatches, not the search trajectory
-            // inside a ticket. Even the shortest visit gets a first dispatch.
-            return steps >= limit || spent() || steps != startSteps && System.nanoTime() - deadline >= 0;
-        }
-        int admissions() { return steps; }
-        void admitted() { steps++; }
-
-        @Override public void close() {
-            // Only service paid by this request crosses a wall-clock preemption.
-            // A fresh credit on each resume changes which peer is selected next.
-            boolean complete = steps >= limit || spent();
-            while (accounts != null) {
-                var w = accounts;
-                if (!complete) carried += w.serviceTicks() - w.visitStart;
-                accounts = w.priorAccount;
-                w.visitStart = 0;
-                w.priorAccount = null;
-                w.visit = null;
-            }
-            if (complete) {
-                carried = 0;
-                steps = 0;
-            }
-        }
-    }
-
     long serviceSince(long mark) { return combinedUnits(serviceTicks() - mark, 0); }
 
     // A turn lives only on its executing worker. Continuations move between
@@ -753,8 +610,7 @@ public final class PlanningBudget {
     boolean canTransfer() {
         var worker = workerWork();
         var visit = worker.visit;
-        if (visit == null || !visit.partition || !visit.hasRoom(2) ||
-                System.nanoTime() - visit.deadline >= 0) return false;
+        if (visit == null || !visit.canTransfer()) return false;
         var turn = worker.turn;
         long now = worker.turnTicks();
         return turn == null || !turn.spent(now) && turn.forkRoom(now) >= 2L * WORK_SCALE;
@@ -786,7 +642,7 @@ public final class PlanningBudget {
     /** A standalone step has no owner to schedule its next operation. */
     boolean continueTurn() {
         var worker = workerWork();
-        return (worker.turn != null || worker.visit != null && worker.visit.partition) && !worker.yielded(worker.turn);
+        return (worker.turn != null || worker.visit != null && worker.visit.partition()) && !worker.yielded(worker.turn);
     }
 
     /** Cumulative display units. Do not subtract two rounded readings. */
@@ -1023,7 +879,7 @@ public final class PlanningBudget {
 
     private boolean reclaim(long bytes, Reclaim mode) {
         if (bytes > memoryLimitBytes() || bytes == 0) return false;
-        WorkerWork worker = workers.get(Thread.currentThread());
+        WorkerWork worker = workers.peek();
         if (worker == null) return false;
         var current = worker.retained;
         if (current != null && current.trimming) return false;
@@ -1290,16 +1146,14 @@ public final class PlanningBudget {
         WorkScope scope = new WorkScope(worker, initial, account);
         worker.scope = scope;
         long active = activeWorkers.incrementAndGet();
-        // A server-thread snapshot may have warmed the account before
-        // handing the search to a worker. Follow single-worker handoffs.
-        if (active == 1 && primaryWorker != worker) primaryWorker = worker;
+        if (active == 1) workers.follow(worker);
         peakWorkers.accumulateAndGet(active, Math::max);
         return scope;
     }
 
     /** Active wall sums across workers. CPU time excludes waiting and is -1 when unavailable. */
     public Metrics metrics() {
-        var current = measuring ? workers.get(Thread.currentThread()) : null;
+        var current = measuring ? workers.peek() : null;
         WorkScope scope = current == null ? null : current.scope;
         if (scope != null) scope.flush();
         Map<Phase, Long> wall = new EnumMap<>(Phase.class), cpu = new EnumMap<>(Phase.class);

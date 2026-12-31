@@ -1,0 +1,72 @@
+// Copyright (c) 2026 autumn
+// SPDX-License-Identifier: MPL-2.0
+
+package org.cgse.core;
+
+import static org.cgse.core.PlanningBudget.WORK_SCALE;
+
+import java.util.concurrent.ConcurrentHashMap;
+
+import org.cgse.core.PlanningBudget.Parked;
+import org.cgse.core.PlanningBudget.Retained;
+import org.cgse.core.PlanningBudget.WorkScope;
+
+/** Worker-local clocks and synchronous borrows. The request owns their lifetime. */
+final class WorkerWork {
+    final Thread thread;
+    // Each component is bounded by its request ledger. Annotations contribute
+    // to slice fairness only, never to a search or compilation allowance.
+    long searchTicks, compilationTicks, annotations, auxiliaryTicks, relayTicks;
+
+    void advance(long ticks, boolean compilation) {
+        if (compilation) compilationTicks += ticks;
+        else searchTicks += ticks;
+    }
+
+    WorkScope scope;
+    AnytimeQueue.Turn turn;
+    AlgorithmTrace.Scope algorithm;
+    WorkerVisit visit;
+    WorkerWork priorAccount;
+    long visitStart;
+
+    long turnTicks() {
+        return searchTicks + compilationTicks + annotations * WORK_SCALE + auxiliaryTicks;
+    }
+
+    long serviceTicks() { return turnTicks() + relayTicks; }
+
+    boolean yielded(AnytimeQueue.Turn turn) {
+        return turn != null && turn.spent(turnTicks()) || visit != null && visit.spent();
+    }
+
+    Parked parked;
+    Retained retained;
+    int projections;
+    final PlanningCostTrace.Stack trace = new PlanningCostTrace.Stack();
+
+    WorkerWork(Thread thread) { this.thread = thread; }
+
+    /** Never keep a completed request on a pool ThreadLocal. */
+    static final class Registry {
+        private final ConcurrentHashMap<Thread, WorkerWork> registered = new ConcurrentHashMap<>();
+        private volatile WorkerWork primary;
+
+        WorkerWork current() {
+            var thread = Thread.currentThread();
+            var worker = primary;
+            if (worker != null && worker.thread == thread) return worker;
+            worker = registered.get(thread);
+            if (worker == null) worker = registered.computeIfAbsent(thread, WorkerWork::new);
+            if (primary == null) primary = worker;
+            return worker;
+        }
+
+        WorkerWork peek() { return registered.get(Thread.currentThread()); }
+
+        // A server-thread snapshot may have warmed the account before a handoff.
+        void follow(WorkerWork worker) {
+            if (primary != worker) primary = worker;
+        }
+    }
+}

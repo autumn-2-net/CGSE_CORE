@@ -32,7 +32,7 @@ public final class AnytimeMixedCostTest {
         children.add(expensiveFirst ? 0 : 1);
         var wrapper = new AnytimeQueue(b);
         wrapper.add("wrapper");
-        var visit = new PlanningBudget.Visit(quantum, Long.MAX_VALUE);
+        var visit = new WorkerVisit(quantum, Long.MAX_VALUE);
         int[] spent = new int[3];
         int total = 0;
         while (total < SERVICE) {
