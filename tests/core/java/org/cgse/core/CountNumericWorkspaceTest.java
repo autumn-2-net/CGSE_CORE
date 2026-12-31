@@ -33,9 +33,43 @@ public final class CountNumericWorkspaceTest {
 
     public static void main(String[] args) {
         uninterruptedAndSliced();
+        preserveParkedFrontier();
         replacement();
         cancellation();
         projected();
+    }
+
+    private static void preserveParkedFrontier() {
+        long retained = CountNumericRelaxation.retainedBytes(N, N, N);
+        // A sibling owns all bytes beyond what the simplex itself requires.
+        // Exercise both an empty session and a second, incompatible basis.
+        for (boolean previous : new boolean[]{false, true}) {
+            long parked = retained - TABLE;
+            var b = budget(previous ? retained + parked : retained);
+            var rows = box();
+            var cost = filled(ONE);
+            try (var session = new CountNumericRelaxation.Session()) {
+                if (previous) {
+                    if (session.solve(N, rows, cost, b) == null || b.reservedBytes() != retained)
+                        throw new AssertionError("unfunded first basis");
+                    rows.set(0, new ExactLinearProgram.Constraint(Map.of(0, TWO), TEN));
+                }
+                b.reserve(parked);
+                var prior = b.parked(shortage -> {
+                    throw new AssertionError("optional snapshot requested " + shortage + " parked bytes");
+                });
+                try {
+                    var result = session.solve(N, rows, cost, b);
+                    if (result == null || result.point()[0] != (previous ? 5 : 10) ||
+                            b.reservedBytes() != parked + (previous ? retained : 0))
+                        throw new AssertionError("failed to fit the required tableau");
+                } finally {
+                    b.parked(prior);
+                    b.release(parked);
+                }
+            }
+            if (b.reservedBytes() != 0) throw new AssertionError("leaked reservation");
+        }
     }
 
     private static void uninterruptedAndSliced() {

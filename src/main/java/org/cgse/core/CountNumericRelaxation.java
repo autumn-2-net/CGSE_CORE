@@ -141,11 +141,13 @@ final class CountNumericRelaxation {
                 // A lift reads the caller's projection. Retain the new snapshot
                 // only after the previous snapshot and tableau are unlinked.
                 long extra = growing && previous != null ? Math.max(workspace, bytes - previous.memory()) : bytes;
-                boolean reserved = bytes != Long.MAX_VALUE && budget.tryReserve(extra);
+                // Retention is optional. First release our own inactive basis,
+                // then let only a required workspace compete with parked work.
+                boolean reserved = bytes != Long.MAX_VALUE && budget.tryReserveSpare(extra);
                 if (!reserved && previous != null) {
                     clearPrevious();
                     extra = bytes;
-                    reserved = bytes != Long.MAX_VALUE && budget.tryReserve(bytes);
+                    reserved = bytes != Long.MAX_VALUE && budget.tryReserveSpare(bytes);
                 }
                 if (!reserved) {
                     // The caller still owns the projection while pending. The
