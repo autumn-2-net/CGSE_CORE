@@ -435,16 +435,35 @@ final class ExactLinearProgram implements AutoCloseable {
         if (count > Integer.MAX_VALUE - 8L || !budget.tryReserveSpare(scratch)) return null;
         try {
             if (!retainsConstraints(rows, ancestor.constraints, budget)) return null;
-            var union = new ArrayList<>(ancestor.constraints);
-            var known = new HashSet<>(ancestor.constraints);
-            for (var row : rows) {
-                budget.wordOperations(0, row.terms().size());
-                if (known.add(row)) union.add(row);
+            // A tighter bound can imply an old row without replacing its
+            // position in the parent tableau. Check the resulting dimensions
+            // before charging for a matrix that cannot be installed.
+            var known = new HashSet<Constraint>();
+            long entries = 0;
+            for (var old : ancestor.constraints) {
+                budget.cacheScan();
+                known.add(old);
+                entries += old.terms().size();
             }
-            var model = matrix(union, budget, false);
-            long bytes = ancestor.revised == null ? denseBytes(ancestor.variables, model.rows.size()) :
-                    ExactRevisedProgram.workspace(ancestor.variables, model.rows.size(), model.entries);
-            return bytes != Long.MAX_VALUE && bytes - scratch <= budget.availableBytes() ? model : null;
+            var additions = new ArrayList<Constraint>();
+            for (var row : rows) {
+                budget.cacheScan();
+                if (!known.add(row)) continue;
+                additions.add(row);
+                entries += row.terms().size();
+            }
+            int size = ancestor.constraints.size() + additions.size();
+            long bytes = ancestor.revised == null ? denseBytes(ancestor.variables, size) :
+                    ExactRevisedProgram.workspace(ancestor.variables, size, entries);
+            if (bytes == Long.MAX_VALUE || bytes - scratch > budget.availableBytes()) return null;
+            if (additions.isEmpty()) return matrix(ancestor.constraints, budget, false);
+            var union = new ArrayList<Constraint>(size);
+            union.addAll(ancestor.constraints);
+            for (var row : additions) {
+                budget.wordOperations(0, row.terms().size());
+                union.add(row);
+            }
+            return matrix(union, budget, false);
         } finally {
             budget.release(scratch);
         }
