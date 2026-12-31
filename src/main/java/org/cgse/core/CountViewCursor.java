@@ -29,11 +29,18 @@ class CountViewCursor {
         PRICED_TABLE,
         TIGHT_FACE,
         RELAXATION_NEIGHBORHOOD,
-        PACKING_CORE,
-        POPULATION,
+        PACKING_CORE("count_packing_core"),
+        POPULATION("count_packing_population"),
         EQUALITY_SUPPORT,
         EQUALITY_DOMAINS,
         EQUALITY_MESSAGE;
+
+        final String id;
+
+        Engine() { id = "count_view_" + name().toLowerCase(Locale.ROOT); }
+        Engine(String id) { this.id = id; }
+
+        boolean enabled(PlanningBudget budget) { return budget.algorithmEnabled(id); }
 
         boolean provesInfeasibility() {
             return this == LCG || this == INTEGER_LP || this == PB || this == LOCKS || this == RESOURCE_FLOW ||

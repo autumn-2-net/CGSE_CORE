@@ -138,7 +138,7 @@ final class IntegerCountSearch<K> implements AutoCloseable {
             lanes = new AnytimeQueue(budget);
             // Start with one pass over the coordinates. Subsequent service
             // follows measured visits, including every donated partition.
-            tree = lanes.add("tree", model == null ? 0 :
+            tree = lanes.add("tree", "count_tree", model == null ? 0 :
                     ((long) model.keys.size() + model.recipes.size()) * PlanningBudget.WORK_SCALE, 0);
             try {
                 execution = model == null ? null : CountExecution.deferred(model, budget);
@@ -446,7 +446,7 @@ final class IntegerCountSearch<K> implements AutoCloseable {
             branch.publisher = IntegerCountSearch.this;
             branch.incumbentCounts = counts;
             branch.run(materials, support, choices, incumbent,
-                    branch.proofTask ? CountPortfolioPolicy.Mode.PROOF :
+                    branch.role.proofOnly() ? CountPortfolioPolicy.Mode.PROOF :
                     incumbent == null ? CountPortfolioPolicy.Mode.FIRST_WITNESS : CountPortfolioPolicy.Mode.IMPROVEMENT,
                     stopped::get);
         }
@@ -735,7 +735,7 @@ final class IntegerCountSearch<K> implements AutoCloseable {
                     !branch.partitioned && branch.scheduling == null && branch.assembling == null &&
                     branch.verifying == null && branch.lower != null && branch.upper != null) {
                 shellPrepared = true;
-                shellLane = lanes.add("suffix", (model.incidences + model.recipes.size()) * PlanningBudget.WORK_SCALE, 0);
+                shellLane = lanes.add("suffix", "count_suffix", (model.incidences + model.recipes.size()) * PlanningBudget.WORK_SCALE, 0);
             }
             // A stalled speculative ordering may send a local neighborhood
             // into a long repair without ever closing a physical branch.
@@ -765,7 +765,7 @@ final class IntegerCountSearch<K> implements AutoCloseable {
             // requires support branching. Keep the primary search responsible
             // for those domains; otherwise a bounded optional task could spawn
             // an unbounded ordinary frontier outside its own allowance.
-            boolean handedOff = !branch.children.isEmpty() && !branch.proofTask;
+            boolean handedOff = !branch.children.isEmpty() && !branch.role.proofOnly();
             if (handedOff && branch.ownsPartition && branch.current.isEmpty() &&
                     branch.state == IntegerCountBranch.State.SPLIT) {
                 // Only start independent root variants for a genuine optimization split.
@@ -781,7 +781,7 @@ final class IntegerCountSearch<K> implements AutoCloseable {
             if (handedOff && (branch.state == IntegerCountBranch.State.SPLIT || branch.cursorClosed))
                 closePartition(branch);
             if (duplicateAuxiliary(branch)) {
-                budget.note("count_portfolio_reuse", "identical_rows_domains_and_recipe_mapping; retired_mode=" + branch.auxiliaryMode);
+                budget.note("count_portfolio_reuse", "identical_rows_domains_and_recipe_mapping; retired_mode=" + branch.role.id);
                 branch.close();
                 continue;
             }
@@ -838,7 +838,7 @@ final class IntegerCountSearch<K> implements AutoCloseable {
     }
 
     private boolean duplicateAuxiliary(IntegerCountBranch<K> branch) {
-        if (branch.auxiliaryMode < 2 || branch.auxiliaryLcg == null || !branch.auxiliaryLive || branch.auxiliaryCompared ||
+        if (!branch.role.lcg() || branch.auxiliaryLcg == null || !branch.auxiliaryLive || branch.auxiliaryCompared ||
                 branch.state != IntegerCountBranch.State.OPEN && branch.state != IntegerCountBranch.State.UNRESOLVED)
             return false;
         branch.auxiliaryCompared = true;
@@ -1024,7 +1024,7 @@ final class IntegerCountSearch<K> implements AutoCloseable {
             reachability = CountReachability.create(model);
             if (reachability != null) {
                 long setup = budget.turnTicks() - service;
-                originalState = lanes.add(reachability, setup, setup);
+                originalState = lanes.add(reachability, "count_reachability", setup, setup);
             }
         } finally {
             accountReachability(before);
@@ -1106,20 +1106,16 @@ final class IntegerCountSearch<K> implements AutoCloseable {
         // A split or unresolved root is the signal for independent searches.
         // Queue descriptors only. Workspace is acquired when a branch runs.
         int offered = 0;
-        for (int mode = 1; mode <= 4; mode++) {
+        for (var role : CountBranchRole.COMPANIONS) {
+            if (!budget.algorithmEnabled(role.id)) continue;
             var branch = new IntegerCountBranch<>(model, execution, target, amount, stock, seeds, external,
                     preserve, force, budget, started, List.of()).shareSchedules(scheduleContinuations);
             if (branch.state != IntegerCountBranch.State.OPEN) {
                 branch.close();
                 continue;
             }
-            branch.auxiliaryMode = mode;
-            branch.partitioned = true;
-            if (mode == 3) {
-                // The strengthened root shares the ordinary continuation queue.
-                branch.proveRoot();
-                budget.note("count_proof_task", "scope=full_root");
-            }
+            branch.prepareCompanion(role);
+            if (role.proofOnly()) budget.note("count_proof_task", "scope=full_root");
             // Distinct algorithms, same explicit root scope. Their certified
             // conflicts and checked witnesses use the existing merge protocol;
             // a local cutoff cannot close the primary search's pending space.
@@ -1311,8 +1307,7 @@ final class IntegerCountSearch<K> implements AutoCloseable {
         if (complete || stopped.get() || released.get() || running != null ||
                 pending.size() + deferred.size() != 1) return null;
         var branch = pending.isEmpty() ? deferred.peekFirst() : pending.peekFirst();
-        if (branch.state != IntegerCountBranch.State.OPEN || branch.proofTask ||
-                branch.auxiliaryMode != 0 || branch.viewSearch == null) return null;
+        if (branch.state != IntegerCountBranch.State.OPEN || !branch.role.primary() || branch.viewSearch == null) return null;
         return branch.viewSearch.paymentSource();
     }
 }

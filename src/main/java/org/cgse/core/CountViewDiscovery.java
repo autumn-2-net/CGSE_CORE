@@ -42,11 +42,20 @@ final class CountViewDiscovery {
         this.models = models;
         this.budget = budget;
         this.registry = registry;
+        integerLpAttempted = !Engine.INTEGER_LP_HINT.enabled(budget);
+        packingCoreAttempted = !Engine.PACKING_CORE.enabled(budget);
+        relaxationNeighborhoodAttempted = !Engine.RELAXATION_NEIGHBORHOOD.enabled(budget);
+        integerJumpAttempted = !Engine.JUMP.enabled(budget);
+        equalitySupportAttempted = !Engine.EQUALITY_SUPPORT.enabled(budget);
+        equalityDomainsAttempted = !Engine.EQUALITY_DOMAINS.enabled(budget);
+        equalityMessageAttempted = !Engine.EQUALITY_MESSAGE.enabled(budget);
     }
 
     boolean priced(boolean table, BitSet tight, BitSet mirrored) {
         var view = models.original();
         var shape = view.shape();
+        table &= Engine.PRICED_TABLE.enabled(budget);
+        if (!Engine.TIGHT_FACE.enabled(budget)) tight = null;
         if (!table && tight == null) return false;
         var domains = models.domains(view);
         CountContinuation frontier = table ? CountCarrierProjection.create(view.rows(),
@@ -73,12 +82,13 @@ final class CountViewDiscovery {
         // support can compete with face elimination on the same box
         // before reduction. A successful offer keeps its one family
         // ticket when normalized and substituted views arrive.
-        if (engine == Engine.TIGHT_FACE && shape.messageRows() && budget.proofJournal() == null)
+        if (engine == Engine.TIGHT_FACE && Engine.EQUALITY_MESSAGE.enabled(budget) && shape.messageRows() && budget.proofJournal() == null)
             tryEquality(view, Engine.EQUALITY_MESSAGE);
         return true;
     }
 
     boolean groupedPartition(boolean proving) {
+        if (!Engine.GROUPED_PARTITION.enabled(budget)) return false;
         if (groupedPartitionAttempted || proving) return groupedPartitionAttempted;
         for (var view : models.available()) {
             // Capacity groups are often clearer before substitution. Keep
@@ -150,7 +160,7 @@ final class CountViewDiscovery {
         else if (CountMeetInMiddle.supports(stride.rows(), stride.lower(), stride.upper(), budget) &&
                 !CountMeetInMiddle.supports(reduced.rows(), reduced.lower(), reduced.upper(), budget))
             engine = Engine.MITM;
-        if (engine != null) {
+        if (engine != null && engine.enabled(budget)) {
             registry.register(stride, engine);
             budget.note("count_stride_scout", "new_domain_admission; engine=" + engine.name().toLowerCase(Locale.ROOT) + "; bounded_equivalent_domain");
         }
@@ -175,8 +185,9 @@ final class CountViewDiscovery {
 
     boolean canDiscover(boolean proving) {
         if (!models.compiledAlternatives()) return false;
-        if (pendingLp()) return true;
-        return !proving && (
+        // The scout is a proposal producer. A proof-only visit may consume
+        // existing verified cuts, but should not allocate a dormant scout.
+        return !proving && (pendingLp() ||
                 !packingCoreAttempted || packingCanRetry() || !relaxationNeighborhoodAttempted ||
                 !integerJumpAttempted || budget.proofJournal() == null && (
                 !equalitySupportAttempted || !equalityDomainsAttempted ||
@@ -184,7 +195,7 @@ final class CountViewDiscovery {
     }
 
     void discover(boolean proving) {
-        if (addIntegerLp() || proving) return;
+        if (proving || addIntegerLp()) return;
         if (!packingCoreAttempted || packingCanRetry()) {
             packingCoreAttempted = true;
             packingRetryBytes = 0;

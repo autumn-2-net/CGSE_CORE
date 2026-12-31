@@ -14,8 +14,8 @@ public final class CountConflictPublicationTest {
 
     public static void main(String[] args) {
         transferWithGuards();
-        for (int mode : new int[]{0, 2}) for (boolean refuse : new boolean[]{false, true})
-            repeatedYields(mode, refuse);
+        for (var role : List.of(CountBranchRole.PRIMARY, CountBranchRole.LCG))
+            for (boolean refuse : new boolean[]{false, true}) repeatedYields(role, refuse);
     }
 
     private static void transferWithGuards() {
@@ -53,7 +53,7 @@ public final class CountConflictPublicationTest {
         budget.release(held);
     }
 
-    private static void repeatedYields(int mode, boolean refuse) {
+    private static void repeatedYields(CountBranchRole role, boolean refuse) {
         var cancel = new AtomicBoolean();
         var budget = new PlanningBudget(0, 20_000_000, 64L << 20, cancel::get, System::nanoTime);
         var recipes = new ArrayList<GraphRecipe<String>>();
@@ -72,7 +72,7 @@ public final class CountConflictPublicationTest {
              var branch = new IntegerCountBranch<>(model, execution, "goal", 1,
                      stock, Map.of(), Set.of(), false, true, budget, 0, List.of());
              var pool = new CountConflictPool(budget)) {
-            branch.auxiliaryMode = mode;
+            if (!role.primary()) branch.prepareCompanion(role);
             branch.learnedChoices.addAll(batch);
             cancel.set(true);
             try {
@@ -84,7 +84,7 @@ public final class CountConflictPublicationTest {
             budget.reserve(held);
             try { branch.publishChoices(pool); }
             finally { budget.release(held); }
-            if (mode == 0 && !refuse) {
+            if (role.primary() && !refuse) {
                 check(pool.snapshot().equals(batch), "independent facts missing");
                 long need = budget.availableBytes() + 1;
                 try (var pressure = budget.retained(pool)) { budget.reserve(need); }
@@ -97,7 +97,7 @@ public final class CountConflictPublicationTest {
             check(revision == pool.revision() && budget.searchWork() == paid && pool.snapshot().equals(previous),
                     "unchanged publication repeated work or reinserted discarded facts");
             check(branch.learnedChoices.isEmpty(), "stale outbox");
-            if (mode == 0) {
+            if (role.primary()) {
                 var next = batch.stream().filter(c -> !previous.contains(c)).findFirst().orElseThrow();
                 branch.learnedChoices.add(next);
                 branch.publishChoices(pool);

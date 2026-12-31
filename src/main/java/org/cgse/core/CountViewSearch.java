@@ -18,6 +18,9 @@ final class CountViewSearch implements AutoCloseable, PlanningBudget.Reclaimable
     private final CountModelViews models;
     private final PlanningBudget budget;
     private final List<Search> searches = new ArrayList<>();
+    // Preparing a view and offering an LCG cursor are different operations.
+    // Otherwise disabling LCG makes an exhausted view appear ready forever.
+    private final List<CountModelViews.View> prepared = new ArrayList<>();
     private final CountViewDiscovery discovery;
     private final AnytimeQueue queue;
     private AnytimeQueue.Ticket discoveries;
@@ -80,7 +83,7 @@ final class CountViewSearch implements AutoCloseable, PlanningBudget.Reclaimable
         commonWork = work > Long.MAX_VALUE - commonWork ? Long.MAX_VALUE : commonWork + work;
     }
 
-    record CandidateOrigin(long id, String view, String engine) {}
+    record CandidateOrigin(long id, String view, String engine, String algorithm) {}
 
     enum CandidateOutcome {
         SCHEDULE_WITNESS,
@@ -92,7 +95,7 @@ final class CountViewSearch implements AutoCloseable, PlanningBudget.Reclaimable
     }
 
     private boolean eligible(Engine engine) {
-        return mode != CountPortfolioPolicy.Mode.PROOF || engine.provesInfeasibility();
+        return engine.enabled(budget) && (mode != CountPortfolioPolicy.Mode.PROOF || engine.provesInfeasibility());
     }
 
     private final class Search extends CountViewCursor {
@@ -115,7 +118,7 @@ final class CountViewSearch implements AutoCloseable, PlanningBudget.Reclaimable
             // A shared LP is input, not a shared cursor. Only alternative
             // coordinates of the same engine compete as one family.
             family = families.computeIfAbsent(engine, key -> new Family(key, estimate));
-            ticket = family.variants.add(this, estimate, 0);
+            ticket = family.variants.add(this, engine.id, estimate, 0);
             if (family.live++ == 0) family.ticket.ready(eligible());
         }
 
@@ -152,7 +155,7 @@ final class CountViewSearch implements AutoCloseable, PlanningBudget.Reclaimable
     /** Start the original resource relaxation without waiting for reduction. */
     boolean startResourceFlow() {
         var view = models.original();
-        if (budget.proofJournal() != null || !view.shape().singleResource()) return false;
+        if (!Engine.RESOURCE_FLOW.enabled(budget) || budget.proofJournal() != null || !view.shape().singleResource()) return false;
         addSearch(view, Engine.RESOURCE_FLOW);
         return true;
     }
@@ -161,7 +164,8 @@ final class CountViewSearch implements AutoCloseable, PlanningBudget.Reclaimable
      * All visits use the normal portfolio service and parent deadline. */
     boolean startTransport() {
         var view = models.original();
-        if (!searches.isEmpty() || !view.shape().transport() || budget.proofJournal() != null ||
+        if (!Engine.TRANSPORT.enabled(budget) || !searches.isEmpty() || !view.shape().transport() ||
+                budget.proofJournal() != null ||
                 mode != CountPortfolioPolicy.Mode.FIRST_WITNESS) return false;
         addSearch(view, Engine.TRANSPORT);
         return true;
@@ -210,7 +214,8 @@ final class CountViewSearch implements AutoCloseable, PlanningBudget.Reclaimable
     private void prepareViews() {
         models.resumeInitialBounds();
         if (parameters != null) {
-            register(models.original(), Engine.RATIO_PARAMETERS).attach(parameters);
+            if (Engine.RATIO_PARAMETERS.enabled(budget)) register(models.original(), Engine.RATIO_PARAMETERS).attach(parameters);
+            else parameters.close();
             parameters = null;
         }
         // An adopted specialist must not suppress the proving engines' first
@@ -229,6 +234,7 @@ final class CountViewSearch implements AutoCloseable, PlanningBudget.Reclaimable
                 addSearch(view, Engine.LOCKS);
                 if (mode != CountPortfolioPolicy.Mode.PROOF) addSearch(view, Engine.JUMP);
             }
+            prepared.add(view);
         }
         if (mode != CountPortfolioPolicy.Mode.PROOF) {
             discovery.addStrideScout();
@@ -243,7 +249,7 @@ final class CountViewSearch implements AutoCloseable, PlanningBudget.Reclaimable
                 scout.probe.solve(view.rows(), domains.lower(), domains.upper(), scout.lpFocus, budget)) {
             if (result == null) return !scout.probe.pending();
             if (mode != CountPortfolioPolicy.Mode.PROOF) {
-                var point = scout.assessPoint(result.integerPoint, budget, jumpStart == null && !offered(Engine.JUMP));
+                var point = scout.assessPoint(result.integerPoint, budget, Engine.JUMP.enabled(budget) && jumpStart == null && !offered(Engine.JUMP));
                 if (point != null) {
                     if (point.satisfiesRows()) {
                         scout.proposal = point;
@@ -254,8 +260,8 @@ final class CountViewSearch implements AutoCloseable, PlanningBudget.Reclaimable
                 }
             }
             if (result.cut != null && !view.rows().contains(result.cut.row())) {
-                var search = register(view, Engine.INTEGER_LP);
-                search.lpFocus = scout.lpFocus;
+                if (Engine.INTEGER_LP.enabled(budget)) register(view, Engine.INTEGER_LP).lpFocus = scout.lpFocus;
+                budget.algorithmEvent(AlgorithmEvent.CONSTRAINT);
                 models.publishCuts(view, List.of(result.cut), 0, this);
             }
             return true;
@@ -266,6 +272,7 @@ final class CountViewSearch implements AutoCloseable, PlanningBudget.Reclaimable
      * family. An owned continuation retains both paid service and
      * its proof scope. Never rebase it onto a different projected box. */
     boolean adopt(CountReduction reduction, CountContinuation.WithProof frontier) {
+        if (!Engine.FINITE.enabled(budget)) return false;
         var view = models.reduced();
         if (view == null) {
             models.addReduced(reduction);
@@ -290,12 +297,13 @@ final class CountViewSearch implements AutoCloseable, PlanningBudget.Reclaimable
     }
 
     private void addSearch(CountModelViews.View view, Engine engine) {
-        if (searches.stream().noneMatch(search -> search.view == view && search.engine == engine))
+        if (engine.enabled(budget) && searches.stream().noneMatch(search -> search.view == view && search.engine == engine))
             register(view, engine);
     }
 
     @Override
     public Search register(CountModelViews.View view, Engine engine) {
+        if (!engine.enabled(budget)) throw new IllegalStateException("Disabled engine " + engine.id);
         var cursor = new Search(view, engine);
         searches.add(cursor);
         return cursor;
@@ -323,12 +331,15 @@ final class CountViewSearch implements AutoCloseable, PlanningBudget.Reclaimable
 
     /** One safe service visit. The only outer handoff is the owning
      * branch's turn. No time mark or lease follows a worker migration. */
-    boolean step() {
-        if (counts != null || infeasible) return true;
-        if (discoveries == null) discoveries = queue.add(CountViewSearch.class);
+    boolean step() { return advance() != TaskState.RUNNABLE; }
+
+    TaskState advance() {
+        if (candidateSource != null) return TaskState.WAITING;
+        if (infeasible || counts != null) return TaskState.FINISHED;
+        if (discoveries == null) discoveries = queue.add(CountViewSearch.class, "count_view_discovery");
         discoveries.ready(discovery.canDiscover(mode == CountPortfolioPolicy.Mode.PROOF));
         var ticket = queue.select();
-        if (ticket == null) return true;
+        if (ticket == null) return TaskState.FINISHED;
         long before = budget.threadTicks();
         Search search = null;
         try (var outer = ticket.begin(); var scores = budget.retained(this)) {
@@ -341,7 +352,9 @@ final class CountViewSearch implements AutoCloseable, PlanningBudget.Reclaimable
                 }
             } else if (ticket == packingCompile) {
                 outer.focus();
-                discovery.compilePacking();
+                try (var leaf = budget.algorithm("count_packing_compile")) {
+                    discovery.compilePacking();
+                }
                 if (!discovery.compiling()) {
                     if (families.get(Engine.PACKING_CORE).live == 0) packingCompile.ready(false);
                     packingCompile = null;
@@ -377,7 +390,9 @@ final class CountViewSearch implements AutoCloseable, PlanningBudget.Reclaimable
         // Yield the worker as usual, but keep the first allocation pass
         // live instead of immediately starting an unrelated reduction.
         boolean initial = search != null && search.cursor() instanceof CountVectorPartition vector && vector.initial();
-        return counts != null || infeasible || budget.yieldRequested() && !initial;
+        if (candidateSource != null) return TaskState.WAITING;
+        if (infeasible) return TaskState.FINISHED;
+        return budget.yieldRequested() && !initial ? TaskState.YIELDED : TaskState.RUNNABLE;
     }
 
     private void serve(Search search, AnytimeQueue.Turn turn) {
@@ -394,7 +409,8 @@ final class CountViewSearch implements AutoCloseable, PlanningBudget.Reclaimable
         search.progress = progress;
         if (finished) {
             BigInteger[] candidate = search.counts();
-            infeasible = search.infeasible() && search.view.semantics().transfersProof();
+            infeasible = candidate == null && search.infeasible() && search.view.semantics().transfersProof();
+            if (infeasible) budget.algorithmEvent(AlgorithmEvent.PROOF);
             if (candidate != null) {
                 long start = budget.threadTicks();
                 counts = models.restoreAndCheck(search.view, candidate);
@@ -402,14 +418,17 @@ final class CountViewSearch implements AutoCloseable, PlanningBudget.Reclaimable
                 if (counts != null) {
                     candidateMode = mode;
                     candidateSource = search;
+                    String origin = search.cursor() == null ? null : search.cursor().candidateOrigin();
                     candidateOrigin = new CandidateOrigin(++candidateSequence, search.view.name(),
-                            search.engine.name().toLowerCase(Locale.ROOT));
+                            search.engine.name().toLowerCase(Locale.ROOT), origin == null ? search.engine.id : origin);
+                    budget.algorithmEvent(AlgorithmEvent.CANDIDATE);
                     search.candidates++;
                 }
             }
         }
         if (counts == null && !infeasible) search.publish(models);
-        if (counts == null && search.cursor() instanceof CountPackingCore packing &&
+        if (counts == null && !infeasible && Engine.POPULATION.enabled(budget) &&
+                search.cursor() instanceof CountPackingCore packing &&
                 mode != CountPortfolioPolicy.Mode.PROOF) {
             var frontier = packing.continuedPopulation();
             if (frontier != null) {
@@ -452,7 +471,7 @@ final class CountViewSearch implements AutoCloseable, PlanningBudget.Reclaimable
         // lifetime total by successive candidate ids counted it harmonically.
         long sharedCost = terminal ? takeCommonWork() : 0;
         budget.note("count_candidate", "id=" + origin.id() + "; view=" + origin.view() + "; engine=" + origin.engine() +
-                "; outcome=" + outcome + "; solver_work=" + source.work + "; downstream_work=" + downstreamWork +
+                "; algorithm=" + origin.algorithm() + "; outcome=" + outcome + "; solver_work=" + source.work + "; downstream_work=" + downstreamWork +
                 "; candidates=" + source.candidates + "; verified=" + source.verified + "; dead=" + source.dead +
                 "; unknown=" + source.unknown + "; total_downstream_work=" + source.downstreamWork +
                 "; improved=" + improved);
@@ -479,7 +498,8 @@ final class CountViewSearch implements AutoCloseable, PlanningBudget.Reclaimable
 
     /** Completing an early optional arm does not consume the primary visit. */
     private boolean unprepared(CountModelViews.View view) {
-        return searches.stream().noneMatch(search -> search.view == view && search.engine == Engine.LCG);
+        for (var existing : prepared) if (existing == view) return false;
+        return true;
     }
 
     boolean retained() {
@@ -497,6 +517,7 @@ final class CountViewSearch implements AutoCloseable, PlanningBudget.Reclaimable
         parameters = null;
         for (var search : searches) search.close();
         searches.clear();
+        prepared.clear();
         families.clear();
         discovery.clear();
         dropJumpStart();

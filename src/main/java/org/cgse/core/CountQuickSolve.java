@@ -22,13 +22,12 @@ final class CountQuickSolve implements AutoCloseable {
     private ExactLinearProgram linear;
     private CountRepairPortfolio repair;
     private CountCongruence congruence;
-    private boolean congruenceAttempted;
     private AnytimeQueue portfolio;
     private AnytimeQueue.Ticket ordinary;
     private final List<CountCursor.Binding> active = new ArrayList<>();
-    private boolean ordinaryStarted, originalBoolean;
+    private boolean originalBoolean;
     private BigInteger[] counts;
-    private enum Phase { BOUNDS, REDUCE, NETWORK, OBJECTIVE, LINEAR, DOMAINS, DIAGRAM }
+    private enum Phase { BOUNDS, REDUCE, CONGRUENCE, FACTORS, NETWORK, LINEAR, DOMAINS, DIAGRAM }
     private Phase phase = Phase.BOUNDS;
     private boolean complete, infeasible;
     private boolean trial;
@@ -223,158 +222,224 @@ final class CountQuickSolve implements AutoCloseable {
         }
     }
 
-    private void register(CountCursor.Binding task) {
+    private void register(CountAlgorithm algorithm, CountCursor.Binding task) {
         active.add(task);
-        portfolio.add(task);
+        portfolio.add(task, algorithm.quickId);
     }
 
-    private void reduced(CountCursor cursor) {
-        register(CountCursor.Binding.reduced(cursor, reduction));
+    private void reduced(CountAlgorithm algorithm, CountCursor cursor) {
+        register(algorithm, CountCursor.Binding.reduced(cursor, reduction));
     }
 
-    boolean step() {
-        if (complete) return true;
+    boolean step() { return advance() == TaskState.FINISHED; }
+
+    TaskState advance() {
+        if (complete) return TaskState.FINISHED;
         budget.relay();
         if (portfolio == null) {
             portfolio = new AnytimeQueue(budget);
-            ordinary = portfolio.add(CountQuickSolve.class);
-            originalBoolean = CountBoolean.preferred(rows, initialLower, initialUpper, budget);
-            if (originalBoolean) register(CountCursor.Binding.original(
+            ordinary = portfolio.add(CountQuickSolve.class, "count_quick");
+            originalBoolean = CountAlgorithm.BOOLEAN.quick(budget) &&
+                    CountBoolean.preferred(rows, initialLower, initialUpper, budget);
+            if (originalBoolean) register(CountAlgorithm.BOOLEAN, CountCursor.Binding.original(
                     new CountBoolean(rows, initialLower, initialUpper, budget)));
         }
         var ticket = portfolio.select();
-        if (ticket == null) return complete = true;
+        if (ticket == null) {
+            complete = true;
+            return TaskState.FINISHED;
+        }
         try (var turn = ticket.begin(); var facts = budget.retained(learned);
              var retained = repair == null ? null : budget.retained(repair)) {
-            if (ticket == ordinary) return advance();
-            var task = (CountCursor.Binding) ticket.key();
-            if (!task.cursor().step()) return false;
-            var point = task.counts();
-            boolean impossible = task.infeasible();
-            var source = task.reducedConflicts();
-            // A saturated trial only proposes points. Never lift its
-            // conflicts into the original, less constrained domain.
-            if (point == null && !trial && !impossible && source != null &&
-                    !learned.collect(source, source::learnedConflicts, this::pullback)) return false;
-            ticket.finish();
-            task.close();
-            active.remove(task);
-            if (task.cursor() == matching) matching = null;
-            if (task.cursor() == repair) repair = null;
-            if (point == null && !impossible) return false;
-            counts = point;
-            infeasible = impossible && !trial;
-            return complete = true;
+            if (ticket == ordinary) advanceModel();
+            else {
+                var task = (CountCursor.Binding) ticket.key();
+                var state = task.advance(budget);
+                if (state != TaskState.FINISHED) return state;
+                var source = task.reducedConflicts();
+                // A saturated trial only proposes points. Neither the
+                // contradiction nor its clauses belong to the parent box.
+                if (!trial && task.counts() == null && !task.infeasible() && source != null &&
+                        !learned.collect(source, source::learnedConflicts, this::pullback))
+                    return TaskState.YIELDED;
+                ticket.finish();
+                task.close();
+                active.remove(task);
+                if (task.cursor() == matching) matching = null;
+                if (task.cursor() == repair) repair = null;
+                counts = task.counts();
+                infeasible = task.infeasible() && !trial;
+                complete = counts != null || task.infeasible();
+            }
+            if (complete) return TaskState.FINISHED;
+            return budget.yieldRequested() ? TaskState.YIELDED : TaskState.RUNNABLE;
         }
     }
 
-    private boolean advance() {
+    private void advanceModel() {
         if (phase == Phase.BOUNDS) {
-            if (bounds == null) bounds = CountBounds.propagateInto(initialLower, initialUpper, rows, budget);
-            if (!bounds.step()) return false;
-            if (bounds.blocked()) return finish(null, true);
-            reduction = new CountReduction(rows, initialLower, initialUpper, budget);
-            initialLower = initialUpper = null;
-            bounds.close();
-            bounds = null;
-            phase = Phase.REDUCE;
+            try (var leaf = budget.algorithm("count_quick_bounds")) {
+                if (bounds == null) bounds = CountBounds.propagateInto(initialLower, initialUpper, rows, budget);
+                if (!bounds.step()) return;
+                if (bounds.blocked()) {
+                    finish(null, true);
+                    return;
+                }
+                reduction = new CountReduction(rows, initialLower, initialUpper, budget);
+                initialLower = initialUpper = null;
+                bounds.close();
+                bounds = null;
+                phase = Phase.REDUCE;
+            }
         }
         if (phase == Phase.REDUCE) {
-            if (!reduction.step()) return false;
-            if (reduction.infeasible()) return finish(null, true);
-            if (!congruenceAttempted) {
-                if (congruence == null) congruence = new CountCongruence(reduction.rows(), reduction.variables(), budget);
-                if (!congruence.step()) return false;
-                boolean impossible = congruence.infeasible();
-                congruence.close();
-                congruence = null;
-                congruenceAttempted = true;
-                if (impossible) return finish(null, true);
+            try (var leaf = budget.algorithm("count_quick_reduce")) {
+                if (!reduction.step()) return;
+                if (reduction.infeasible()) {
+                    finish(null, true);
+                    return;
+                }
             }
-            if (!ordinaryStarted) {
-                ordinaryStarted = true;
-                var lp = CountLpSearch.create(reduction, variables, budget);
-                if (lp != null) register(CountCursor.Binding.original(lp));
-                reduced(new CountDiophantine(reduction.rows(), reduction.lower(), reduction.upper(), budget));
-                var choices = CountStructureSearch.choices(reduction.rows(), reduction.lower(), reduction.upper(), budget);
-                if (choices.cardinality() != null) reduced(choices.cardinality());
-                if (choices.packing() != null) reduced(choices.packing());
-                return false;
+            phase = Phase.CONGRUENCE;
+        }
+        if (phase == Phase.CONGRUENCE) {
+            if (budget.algorithmEnabled("count_quick_congruence")) {
+                try (var leaf = budget.algorithm("count_quick_congruence")) {
+                    if (congruence == null) congruence = new CountCongruence(reduction.rows(), reduction.variables(), budget);
+                    if (!congruence.step()) return;
+                    boolean impossible = congruence.infeasible();
+                    congruence.close();
+                    congruence = null;
+                    if (impossible) {
+                        finish(null, true);
+                        return;
+                    }
+                }
             }
-            if (factor) reduced(new CountComponents(reduction.rows(), reduction.lower(), reduction.upper(), budget));
-            if (CountBoolean.admits(reduction.lower(), reduction.upper(), budget)) {
-                if (!originalBoolean) reduced(new CountBoolean(reduction.rows(), reduction.lower(), reduction.upper(), budget));
-                reduced(new CountPartition(reduction.rows(), reduction.lower(), reduction.upper(), budget));
-            }
-            reduced(new CountSeparator(reduction.rows(), reduction.lower(), reduction.upper(), budget));
-            network = new CountNetwork(reduction.rows(), reduction.lower(), reduction.upper(), budget);
+            registerBasic();
+            phase = Phase.FACTORS;
+            return;
+        }
+        if (phase == Phase.FACTORS) {
+            registerFactored();
             phase = Phase.NETWORK;
         }
         if (phase == Phase.NETWORK) {
-            if (!network.step()) return false;
-            var value = network.counts();
-            boolean impossible = network.infeasible();
-            network.close();
-            network = null;
-            if (value != null || impossible) return finish(value, impossible);
-            boolean weighted = reduction.rows().stream().flatMap(row -> row.terms().values().stream()).anyMatch(v -> v.abs().compareTo(BigInteger.ONE) > 0);
-            if (weighted) {
-                matching = new CountMeetInMiddle(reduction.rows(), reduction.lower(), reduction.upper(), budget);
-                reduced(matching);
+            if (CountAlgorithm.NETWORK.quick(budget)) {
+                try (var leaf = budget.algorithm(CountAlgorithm.NETWORK.quickId)) {
+                    if (network == null)
+                        network = new CountNetwork(reduction.rows(), reduction.lower(), reduction.upper(), budget);
+                    if (!network.step()) return;
+                    var value = network.counts();
+                    boolean impossible = network.infeasible();
+                    network.close();
+                    network = null;
+                    if (value != null || impossible) {
+                        finish(value, impossible);
+                        return;
+                    }
+                }
             }
-            phase = Phase.OBJECTIVE;
-            return false;
-        }
-        if (phase == Phase.OBJECTIVE) {
-            BigInteger[] objective = new BigInteger[reduction.variables()];
-            Arrays.fill(objective, BigInteger.ONE.negate());
-            linear = new ExactLinearProgram(objective.length, reduction.rows(), objective, budget);
-            phase = Phase.LINEAR;
+            if (CountAlgorithm.JOIN.quick(budget) && reduction.rows().stream()
+                    .flatMap(row -> row.terms().values().stream()).anyMatch(v -> v.abs().compareTo(BigInteger.ONE) > 0)) {
+                matching = new CountMeetInMiddle(reduction.rows(), reduction.lower(), reduction.upper(), budget);
+                reduced(CountAlgorithm.JOIN, matching);
+            }
+            phase = CountAlgorithm.EXACT.quick(budget) ? Phase.LINEAR : Phase.DOMAINS;
+            return;
         }
         if (phase == Phase.LINEAR) {
-            if (!linear.step()) return false;
-            var status = linear.result();
-            var point = linear.point();
-            linear.close();
-            linear = null;
-            if (status == ExactLinearProgram.Result.INFEASIBLE) return finish(null, true);
-            if (status != ExactLinearProgram.Result.OPTIMAL) {
+            try (var leaf = budget.algorithm(CountAlgorithm.EXACT.quickId)) {
+                if (linear == null) {
+                    BigInteger[] objective = new BigInteger[reduction.variables()];
+                    Arrays.fill(objective, BigInteger.ONE.negate());
+                    linear = new ExactLinearProgram(objective.length, reduction.rows(), objective, budget);
+                }
+                if (!linear.step()) return;
+                var status = linear.result();
+                var point = linear.point();
+                linear.close();
+                linear = null;
                 phase = Phase.DOMAINS;
-                return false;
+                if (status == ExactLinearProgram.Result.INFEASIBLE) finish(null, true);
+                if (status != ExactLinearProgram.Result.OPTIMAL) return;
+                var integral = ExactLinearProgram.integralPoint(point);
+                if (integral != null) {
+                    finish(integral, false);
+                    return;
+                }
+                if (CountAlgorithm.ROUNDING.quick(budget)) {
+                    repair = new CountRepairPortfolio(reduction.rows(), reduction.lower(), reduction.upper(), point, null, budget);
+                    reduced(CountAlgorithm.ROUNDING, repair);
+                }
             }
-            var integral = ExactLinearProgram.integralPoint(point);
-            if (integral != null) return finish(integral, false);
-            repair = new CountRepairPortfolio(reduction.rows(), reduction.lower(), reduction.upper(), point, null, budget);
-            reduced(repair);
-            phase = Phase.DOMAINS;
         }
         if (phase == Phase.DOMAINS) {
-            reduced(new CountDomainSearch(reduction.rows(), reduction.lower(), reduction.upper(), budget));
-            diagram = new CountDecisionDiagram(reduction.rows(), reduction.lower(), reduction.upper(), budget);
-            phase = Phase.DIAGRAM;
-            return false;
+            if (CountAlgorithm.DOMAINS.quick(budget))
+                reduced(CountAlgorithm.DOMAINS, new CountDomainSearch(reduction.rows(), reduction.lower(), reduction.upper(), budget));
+            if (CountAlgorithm.DIAGRAM.quick(budget)) {
+                diagram = new CountDecisionDiagram(reduction.rows(), reduction.lower(), reduction.upper(), budget);
+                phase = Phase.DIAGRAM;
+            } else ordinary.finish();
+            return;
         }
         if (phase == Phase.DIAGRAM) {
-            if (!diagram.step()) return false;
-            var value = diagram.counts();
-            boolean impossible = diagram.infeasible();
-            diagram.close();
-            diagram = null;
-            ordinary.finish();
-            return (value != null || impossible) && finish(value, impossible);
+            try (var leaf = budget.algorithm(CountAlgorithm.DIAGRAM.quickId)) {
+                if (!diagram.step()) return;
+                var value = diagram.counts();
+                boolean impossible = diagram.infeasible();
+                diagram.close();
+                diagram = null;
+                ordinary.finish();
+                if (value != null || impossible) finish(value, impossible);
+            }
+            return;
         }
         throw new IllegalStateException("Unknown quick count phase");
+    }
+
+    private void registerBasic() {
+        var rows = reduction.rows();
+        var low = reduction.lower();
+        var high = reduction.upper();
+        if (CountAlgorithm.LP.quick(budget)) {
+            var lp = CountLpSearch.create(reduction, variables, budget);
+            if (lp != null) register(CountAlgorithm.LP, CountCursor.Binding.original(lp));
+        }
+        if (CountAlgorithm.EQUATION.quick(budget))
+            reduced(CountAlgorithm.EQUATION, new CountDiophantine(rows, low, high, budget));
+        var choices = CountStructureSearch.choices(rows, low, high, budget);
+        if (choices.cardinality() != null && CountAlgorithm.CARDINALITY.quick(budget))
+            reduced(CountAlgorithm.CARDINALITY, choices.cardinality());
+        if (choices.packing() != null && CountAlgorithm.BINS.quick(budget))
+            reduced(CountAlgorithm.BINS, choices.packing());
+    }
+
+    private void registerFactored() {
+        var rows = reduction.rows();
+        var low = reduction.lower();
+        var high = reduction.upper();
+        if (factor && CountAlgorithm.COMPONENTS.quick(budget))
+            reduced(CountAlgorithm.COMPONENTS, new CountComponents(rows, low, high, budget));
+        if (CountBoolean.admits(low, high, budget)) {
+            if (!originalBoolean && CountAlgorithm.BOOLEAN.quick(budget))
+                reduced(CountAlgorithm.BOOLEAN, new CountBoolean(rows, low, high, budget));
+            if (CountAlgorithm.PARTITION.quick(budget))
+                reduced(CountAlgorithm.PARTITION, new CountPartition(rows, low, high, budget));
+        }
+        if (CountAlgorithm.SEPARATOR.quick(budget))
+            reduced(CountAlgorithm.SEPARATOR, new CountSeparator(rows, low, high, budget));
     }
 
     private CountMapping pullback() {
         return CountMapping.representatives(reduction.representatives());
     }
 
-    private boolean finish(BigInteger[] value, boolean impossible) {
+    private void finish(BigInteger[] value, boolean impossible) {
         counts = value == null ? null : reduction.expand(value);
         infeasible = impossible && !trial;
         complete = true;
-        return true;
+        budget.algorithmEvent(impossible ? AlgorithmEvent.PROOF : AlgorithmEvent.CANDIDATE);
     }
 
     BigInteger[] counts() {
