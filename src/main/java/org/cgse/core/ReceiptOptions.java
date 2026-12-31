@@ -18,6 +18,10 @@ final class ReceiptOptions<K> extends AbstractList<GraphPlan<K>> implements Rand
     private static final ReceiptOptions<?> EMPTY = new ReceiptOptions<>();
 
     private final ReceiptOptions<K> left, right;
+    // A word edit can clear the last deficit on the final work unit. Keep
+    // the already executable siblings accessible without scanning the rope.
+    // Uniform subtrees share themselves or EMPTY, including restricted views.
+    private final ReceiptOptions<K> deliveries;
     private final GraphPlan<K> value;
     private final int count, height;
     private final long bytes, largest, sample, minimum, tie, repeatedSupports;
@@ -38,6 +42,7 @@ final class ReceiptOptions<K> extends AbstractList<GraphPlan<K>> implements Rand
 
     private ReceiptOptions() {
         left = right = null;
+        deliveries = this;
         value = null;
         payload = minimum = tie = repeatedSupports = bytes = largest = sample = count = height = 0;
         uniformTotal = null;
@@ -53,6 +58,7 @@ final class ReceiptOptions<K> extends AbstractList<GraphPlan<K>> implements Rand
         if (!option.alternatives().isEmpty()) throw new IllegalArgumentException("Nested refill frontier");
         left = right = null;
         value = option;
+        deliveries = option.feasible() ? this : empty();
         count = height = 1;
         // A result shell and index nodes, material maps and immutable binding
         // table. Recipes themselves belong to the shared catalogue.
@@ -90,6 +96,8 @@ final class ReceiptOptions<K> extends AbstractList<GraphPlan<K>> implements Rand
         minimum = cheapest.minimum;
         tie = cheapest.tie;
         exposure = Exposure.ORIGINAL;
+        deliveries = first.deliveries == first && second.deliveries == second
+                ? this : first.deliveries.concat(second.deliveries);
     }
 
     private ReceiptOptions(ReceiptOptions<K> original, Exposure scope) {
@@ -110,7 +118,10 @@ final class ReceiptOptions<K> extends AbstractList<GraphPlan<K>> implements Rand
         tie = original.tie;
         repeatedSupports = original.repeatedSupports;
         exposure = scope;
+        deliveries = original.deliveries == original ? this : original.deliveries.expose(scope);
     }
+
+    ReceiptOptions<K> deliveries() { return deliveries; }
 
     @SuppressWarnings("unchecked")
     static <K> ReceiptOptions<K> empty() { return (ReceiptOptions<K>) EMPTY; }

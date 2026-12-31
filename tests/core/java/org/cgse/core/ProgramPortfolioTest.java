@@ -218,7 +218,73 @@ public final class ProgramPortfolioTest {
         }
     }
 
+    // Removing a useless circulation from one route does not dominate a
+    // different raw material. A sibling can arrive after the edit was queued.
+    private static void archiveAfterTrim(Map<String, Long> stock, boolean late) {
+        var budget = new PlanningBudget(0, 100_000, 8L << 20, () -> false, System::nanoTime);
+        boolean funded = stock.containsKey("ore");
+        boolean clearsDeficit = funded && !stock.containsKey("a");
+        var catalog = new ArrayList<>(rules);
+        var opening = Map.of("a", 1L, "ore", 1L);
+        var bill = clearsDeficit ? Map.of("a", 1L) : funded ? Map.<String, Long>of() : opening;
+        var original = new GraphPlan<>("goal", 1, false, new PlanStep.Sequence(List.of(
+                new PlanStep.Batch("a", 1), new PlanStep.Batch("b", 1), new PlanStep.Batch("ore", 1))),
+                recipes, opening, Map.of(), bill,
+                bill.isEmpty() ? GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL : GraphPlan.Result.INCOMPLETE_MODEL, 0, 0);
+        PlanVerifier.verify(original.fundedForVerification());
+        var options = new ArrayList<GraphPlan<String>>();
+        for (String material : List.of("alt", "extra")) {
+            var other = convert(material, "goal");
+            catalog.add(other);
+            boolean ready = stock.containsKey(material);
+            var choice = new GraphPlan<>("goal", 1, false, new PlanStep.Batch(material, 1), Map.of(material, other),
+                    other.inputs(), Map.of(), ready ? Map.of() : other.inputs(),
+                    ready ? GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL : GraphPlan.Result.INCOMPLETE_MODEL, 0, 0);
+            PlanVerifier.verify(choice.fundedForVerification());
+            options.add(choice.withSeedOptimality(new GraphPlan.SeedOptimality(0, 0, true, true, !ready)));
+        }
+        var channel = new PlanChannel<String>(1);
+        // A projected choice may be retained but cannot regain its old proof.
+        var initial = original.comparedAlternatives(clearsDeficit ? ReceiptOptions.restricted(options)
+                : ReceiptOptions.copy(List.of(options.get(0))));
+        var updated = late ? original.withAlternatives(List.of(options.get(1))) : initial.withLimitedAlternatives();
+        channel.select(initial);
+        try (var trials = new ProgramPortfolio<>(budget, new GraphCompiler<>(catalog), channel,
+                stock, Set.of(), Map.of(), true, CatalystPolicy.MINIMAL, System.nanoTime())) {
+            trials.observe(initial);
+            channel.select(updated);
+            trials.observe(updated);
+            while (!trials.primary(null, false)) budget.checkCancellation();
+            var visible = channel.latest().plan();
+            long work = budget.searchWork();
+            var result = channel.settle(trials.retained(updated));
+            if (work != budget.searchWork()) throw new AssertionError("Settlement restarted search");
+            for (var plan : List.of(visible, result)) {
+                if (!plan.initial().equals(Map.of("ore", 1L)) || plan.feasible() != funded ||
+                        plan.seedOptimality() != null || plan.alternativesLimited() != updated.alternativesLimited() ||
+                        plan.alternativesCompared() || plan.alternatives().size() != (late ? 2 : 1))
+                    throw new AssertionError("Lost archive after trim: " + plan.initial() + ", options=" +
+                            plan.alternatives().size() + ", limited=" + plan.alternativesLimited());
+                PlanVerifier.verifyRuntimeInventory(plan.fundedForVerification());
+                var seen = new HashSet<String>();
+                for (var option : plan.alternatives()) {
+                    if (option.feasible() != funded || (option.seedOptimality() == null) != clearsDeficit ||
+                            !seen.add(option.initial().keySet().iterator().next()))
+                        throw new AssertionError("Wrong archive member");
+                    PlanVerifier.verifyRuntimeInventory(option.fundedForVerification());
+                }
+                if (!seen.equals(late ? Set.of("alt", "extra") : Set.of("alt"))) throw new AssertionError(seen);
+            }
+        }
+        if (budget.reservedBytes() != 0) throw new AssertionError("Archive workspace leak");
+    }
+
     public static void main(String[] args) throws Exception {
+        for (boolean late : List.of(false, true)) {
+            archiveAfterTrim(Map.of("a", 1L, "ore", 1L, "alt", 1L, "extra", 1L), late);
+            archiveAfterTrim(Map.of(), late);
+        }
+        archiveAfterTrim(Map.of("ore", 1L, "alt", 1L), false);
         isolatedTransforms();
         sharedOrder(15, false);
         sharedOrder(23, true);

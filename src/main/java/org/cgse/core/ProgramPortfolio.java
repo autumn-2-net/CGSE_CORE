@@ -35,6 +35,8 @@ final class ProgramPortfolio<K> implements AutoCloseable {
     private final EnumSet<Move> pending = EnumSet.noneOf(Move.class);
     private GraphPlan<K> root, parent;
     private volatile GraphPlan<K> best;
+    private ReceiptOptions<K> options, lastOptions;
+    private boolean limited;
     private Move winner;
     private ProgramIndex<K> index;
     private AnytimeQueue.Ticket indexing;
@@ -79,35 +81,62 @@ final class ProgramPortfolio<K> implements AutoCloseable {
     }
 
     GraphPlan<K> retained(GraphPlan<K> plan) {
-        if (best == null || best == root || plan == null || PlanRetention.sameWitness(plan, best)) return plan;
-        if (best.feasible() && !plan.feasible()) return best;
-        if (plan == best || certified(plan) ||
-                !PlanRetention.sameWitness(plan, root) && !PlanRetention.sameWitness(plan, parent)) return plan;
-        return decorate(best, plan);
+        if (best == null || best == root || plan == null) return plan;
+        boolean incumbent = PlanRetention.sameWitness(plan, best);
+        boolean predecessor = PlanRetention.sameWitness(plan, root) || PlanRetention.sameWitness(plan, parent);
+        if (incumbent || predecessor) remember(plan);
+        if (incumbent) return withOptions(plan);
+        if (best.feasible() && !plan.feasible()) return withOptions(best);
+        return predecessor && !certified(plan) ? decorate(best, plan) : plan;
+    }
+
+    // An owner may publish more verified siblings without changing the word.
+    // Merge only within this lineage. A pressure-trimmed revision supersedes
+    // the old list, so we never resurrect an intentionally evicted payload.
+    private void remember(GraphPlan<K> revision) {
+        if (revision == best || revision == root || revision == parent) return;
+        var incoming = ReceiptOptions.copy(revision.alternatives());
+        if (incoming != lastOptions && incoming != options) {
+            options = revision.alternativesLimited() ? incoming : options.overlay(incoming, budget);
+            lastOptions = incoming;
+        }
+        limited |= revision.alternativesLimited();
+    }
+
+    private GraphPlan<K> withOptions(GraphPlan<K> plan) {
+        var siblings = plan.feasible() ? options.deliveries() : options;
+        var kept = siblings == plan.alternatives() ? plan : plan.withAlternatives(siblings);
+        if (limited) kept = kept.withLimitedAlternatives();
+        if (kept != plan) budget.inherit(kept, plan);
+        return kept;
     }
 
     private GraphPlan<K> decorate(GraphPlan<K> plan, GraphPlan<K> source) {
-        if (plan.feasible()) return plan;
+        if (plan.feasible()) return withOptions(plan);
         var generated = plan;
         if (plan.missingExact().size() == source.missingExact().size()) plan = plan.withMissingSourcesFrom(source);
         if (!source.conditionalPreview() && outcomes.latest().originalInfeasible())
             plan = plan.reportedInDomain(source.result(), plan.searchNodes(), plan.planningNanos());
-        if (!source.alternatives().isEmpty() && plan.alternatives() != source.alternatives())
-            plan = plan.withAlternatives(source.alternatives());
         if (generated != plan) budget.inherit(plan, generated);
-        return plan;
+        return withOptions(plan);
     }
 
     /** Only call on a coordinator turn, after joining a previous wave. */
     void observe(GraphPlan<K> plan) {
-        if (plan == null || plan == parent || plan == best || PlanRetention.sameWitness(best, plan)) return;
-        if (PlanRetention.sameWitness(plan, root) && !certified(plan)) return;
+        if (plan == null || plan == parent || plan == best) return;
+        if (PlanRetention.sameWitness(best, plan) || !certified(plan) &&
+                (PlanRetention.sameWitness(plan, root) || PlanRetention.sameWitness(plan, parent))) {
+            remember(plan);
+            return;
+        }
         retireTrials();
         budget.release(retained);
         retained = 0;
         pending.clear();
         pending.addAll(enabled);
         root = best = plan;
+        options = lastOptions = ReceiptOptions.copy(plan.alternatives());
+        limited = plan.alternativesLimited();
         beginGeneration();
     }
 
