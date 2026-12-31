@@ -11,7 +11,10 @@ import static java.math.BigInteger.*;
 public final class CountFarkasBoundaryTest {
     static final int N = 16;
     static PlanningBudget make(long amount) {
-        var b = new PlanningBudget(0,amount,amount,0,16L<<20, () -> false, System::nanoTime);
+        return make(amount, 0);
+    }
+    static PlanningBudget make(long amount, long writes) {
+        var b = new PlanningBudget(0,amount,amount,writes,16L<<20, () -> false, System::nanoTime);
         b.proofJournal(new CountProof.Journal(1L<<20));
         return b;
     }
@@ -19,7 +22,10 @@ public final class CountFarkasBoundaryTest {
         var r = new BigInteger[size]; Arrays.fill(r,ZERO); return r;
     }
     static long lp(boolean warm, int count, long available, boolean shortByOne) {
-        var b = make(available);
+        // The warm fixture publishes one N-column, N-row snapshot. The
+        // child receives the same zero remaining writes as a cold start.
+        long writes = warm ? PlanningBudget.units((N + 3L * N) * PlanningBudget.Operation.SCAN.ticks) : 0;
+        var b = make(available, writes);
         var rows=new ArrayList<ExactLinearProgram.Constraint>();
         var objective=zeros(N);
         ExactLinearProgram.Basis snapshot=null;
@@ -36,6 +42,8 @@ public final class CountFarkasBoundaryTest {
         } else {
             for (int i=1; i<=count; i++) rows.add(new ExactLinearProgram.Constraint(Map.of((i-1)%N,ONE),valueOf(-i)));
         }
+        if (b.cachePreparationWork() != writes || b.remainingCachePreparationWork() != 0)
+            throw new AssertionError("incorrect parent snapshot admission");
         int m=rows.size();
         try (var ancestor=snapshot; var child=new ExactRevisedProgram(N,rows,objective,b,ancestor)) {
             while (!child.step()) {}
