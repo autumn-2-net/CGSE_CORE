@@ -704,7 +704,12 @@ final class CountViewSearch implements AutoCloseable, PlanningBudget.Reclaimable
                 search = (Search) variant.key();
                 long previous = search.progress;
                 try (var turn = variant.begin()) {
-                    if (search.specialist instanceof CountPackingPopulation population)
+                    // A live proof on the whole domain can retire every
+                    // competing proposal for this view. Include its scope
+                    // once, only after the cursor has made actual progress.
+                    if (search.covering && search.progress > 0 && search.view.semantics().transfersProof())
+                        turn.focus(search.view.lower().length);
+                    else if (search.specialist instanceof CountPackingPopulation population)
                         population.prioritize(turn);
                     else if (search.specialist instanceof CountPackingCore core && core.pricing()) turn.focus();
                     else if (search.engine == Engine.GROUPED_PARTITION) turn.focus(search.view.lower().length);

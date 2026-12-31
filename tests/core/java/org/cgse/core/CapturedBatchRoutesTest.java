@@ -335,12 +335,16 @@ public final class CapturedBatchRoutesTest {
                 rule("XY", List.of(take("Y", 1)), "X", 1));
         for (long fuel : new long[]{2, 3}) {
             var stock = Map.of("A", 3L, "B", 1L, "C", 3L, "D", 1L, "fuel", fuel);
-            var memory = new PlanningMemory(40L << 10);
-            var b = new PlanningBudget(0, 48_000, 48_000, 8192, 1L << 20, () -> false, System::nanoTime)
-                    .memory(memory);
-            check(entries, stock, 3, fuel < 3 ? Map.of("fuel", BigInteger.ONE) : Map.of(), b);
-            if (memory.used() != 0) throw new AssertionError("binding owner leak");
-            b.closeMemory();
+            // Either cap may be the limiting resource while the optional
+            // closure is live. Both must preserve the same verified bill.
+            for (boolean shared : new boolean[]{true, false}) {
+                var memory = new PlanningMemory(shared ? 40L << 10 : 1L << 20);
+                var b = new PlanningBudget(0, 48_000, 48_000, 8192, shared ? 1L << 20 : 40L << 10,
+                        () -> false, System::nanoTime).memory(memory);
+                check(entries, stock, 3, fuel < 3 ? Map.of("fuel", BigInteger.ONE) : Map.of(), b);
+                if (memory.used() != 0 || b.reservedBytes() != 0) throw new AssertionError("binding owner leak");
+                b.closeMemory();
+            }
         }
     }
 

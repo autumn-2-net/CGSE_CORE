@@ -44,7 +44,12 @@ public final class SchedulerWaitHandleTest {
         var compiler = new GraphCompiler<>(recipes);
         var gate = new Gate();
         var b = new PlanningBudget(0,2_000_000,2_000_000,0,128L << 20,gate,System::nanoTime);
-        var counts = count ? CountAnytimeTest.press(b, false, 3) : null;
+        // A small order may finish before the first split. Submit two real
+        // proposals to force an observable join. Only the blank is funded.
+        boolean natural = mode.equals("countOrder");
+        var wave = count && !natural ? CountAnytimeParallelTest.competing(b,
+                i -> switch (i) { case 0 -> "plate"; case 1 -> "blank"; default -> "other"; }, false, false) : null;
+        var counts = natural ? CountAnytimeTest.press(b, false, 3) : wave == null ? null : wave.owner;
         var graph = count || request ? null : compiler.begin(target,Map.of(),Set.of(),b);
         var main = !request ? null : new GraphPlanningWork<>(compiler,target,1,Map.of("m0",1L),false,true,b);
         var closes = new AtomicInteger();
@@ -56,7 +61,8 @@ public final class SchedulerWaitHandleTest {
             @Override public boolean advance(PlanningScheduler.Slice slice) {
                 if (observed == null) gate.coordinator = Thread.currentThread();
                 else if (!observed.isDone()) throw new AssertionError("Resumed before barrier completed");
-                boolean done = request ? main.advance(slice) : count ? counts.step(slice) : graph.step(slice);
+                boolean done = request ? main.advance(slice) : natural ? counts.step(slice)
+                        : count ? wave.advance(slice) : graph.step(slice);
                 var signal = waitingFor();
                 if (signal == null) gate.coordinator = null;
                 if (!done && observed == null && signal != null) {
@@ -73,7 +79,8 @@ public final class SchedulerWaitHandleTest {
                 return done;
             }
             @Override public Boolean result() {
-                if (observed == null || !observed.isDone()) throw new AssertionError("No completed owner barrier");
+                if (observed == null ? !natural : !observed.isDone())
+                    throw new AssertionError("No completed owner barrier: " + mode);
                 if (!count && !request) return graph.result()!=null;
                 var plan = request ? main.result() : counts.result();
                 if (plan==null || !plan.feasible() || count && counts.infeasible()) return false;
@@ -83,7 +90,10 @@ public final class SchedulerWaitHandleTest {
                 return plan.patternTimesExact().size() == length;
             }
             @Override public void close() {
-                if (request) main.close(); else if (count) counts.close(); else graph.close();
+                if (request) main.close();
+                else if (natural) counts.close();
+                else if (count) wave.close();
+                else graph.close();
                 closes.incrementAndGet();
             }
         };
@@ -97,7 +107,7 @@ public final class SchedulerWaitHandleTest {
 
     public static void main(String[] args) throws Exception {
         if (args.length==0) args = ("compileCancel compileComplete compileNormal " +
-                "countCancel countComplete countNormal requestCancel requestComplete requestNormal").split(" ");
+                "countCancel countComplete countNormal countOrder requestCancel requestComplete requestNormal").split(" ");
         for (String mode : args) run(mode);
     }
 }

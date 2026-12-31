@@ -90,7 +90,17 @@ final class QuantityAnalysis<K> {
         // Resuming one after a ticket ends does not repeat the analysis.
         budget.checkpoint();
         if (phase == 7) {
-            if (!startup.step()) return false;
+            // The optimistic closure is optional. A partial closure proves
+            // nothing and must not consume the workspace of a live search.
+            // Release it and continue any independent conservation proof.
+            String prior = budget.failureDetail();
+            try {
+                if (!startup.step()) return false;
+            } catch (PlanningBudget.Exhausted failure) {
+                if (failure.limit() != PlanningBudget.Limit.MEMORY_LIMIT) throw failure;
+                budget.failureDetail(prior);
+                return finishBounds();
+            }
             if (startup.blocked()) return finish(true);
             if (model == null) {
                 model = RecipeCountModel.forBounds(compiler, target, amount, stock, goals, external, excluded, budget);
