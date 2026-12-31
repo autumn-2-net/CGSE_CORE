@@ -427,14 +427,6 @@ final class GraphSourceRanking<K> implements AutoCloseable {
         }
     }
 
-    Score score(K key, GraphRecipe<K> recipe, boolean byCost, long needed, boolean batches) {
-        var scoring = new Scoring<K>();
-        scoring.start(key, recipe, byCost, needed, batches);
-        Score result;
-        do { result = scoring.step(this); } while (result == null);
-        return result;
-    }
-
     long retainedBytes() { return memory + scratch; }
 
     @Override public void close() {
