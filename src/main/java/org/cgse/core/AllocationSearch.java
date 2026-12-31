@@ -53,12 +53,12 @@ final class AllocationSearch<K> {
     private final Map<K, Item> items = new HashMap<>();
     private Iterator<GraphRecipe<K>> discovering;
     private K discoveringKey;
-    private int phase, index;
+    private enum Stage { DISCOVER, COMPILE, INDEX, PREFIX, SEARCH, FINISHED }
+    private Stage stage = Stage.DISCOVER;
+    private int index;
     private long hash1, hash2, memory;
     private Candidate<K> checking;
-    private CapturedStockFrontier<K> walk;
-    private boolean lastWasWalk;
-    private DemandExpansion<K> expansion;
+    private Prefixes prefixes;
     private LinearMacroCompilation<K> macros;
     private boolean linearChain;
     private GraphPlan<K> result;
@@ -99,6 +99,14 @@ final class AllocationSearch<K> {
             return advance();
         } catch (PlanningBudget.Exhausted failure) {
             if (failure.limit() != PlanningBudget.Limit.MEMORY_LIMIT) throw failure;
+            if (stage == Stage.PREFIX && prefixes != null && prefixes.active != null) {
+                // Only the active proposal is speculative. A failed allocation
+                // of its workspace cannot invalidate the other prefix or DFS.
+                if (checking != null) { checking.close(); checking = null; }
+                prefixes.retire(null);
+                budget.failureDetail(previousFailure);
+                return false;
+            }
             // This is an optional executable-prefix strategy, not the owner
             // of the order. Release its retained closure and summaries before
             // handing back to source/count search. No failure proof is learned.
@@ -125,14 +133,17 @@ final class AllocationSearch<K> {
     }
 
     private boolean advance() {
-        if (lots.scanning()) budget.checkpoint();
+        // Prefix and replay cursors pay their own search operations. This
+        // wrapper contributes dispatch service only, even for short turns.
+        if (stage == Stage.PREFIX || checking != null) budget.relay();
+        else if (lots.scanning()) budget.checkpoint();
         else budget.check();
         budget.phase(PlanningBudget.Phase.SOLVE);
-        if (phase == 0) {
+        if (stage == Stage.DISCOVER) {
             discover();
             return false;
         }
-        if (phase == 1) {
+        if (stage == Stage.INDEX) {
             if (index < recipes.size()) {
                 var recipe = recipes.get(index++);
                 summaries.add(SequenceSummary.recipe(recipe));
@@ -155,22 +166,15 @@ final class AllocationSearch<K> {
                     partialOrder = new PartialOrder<>(summaries, budget);
                 push(0, 0, new BitSet());
                 visit(new BitSet());
-                Map<K, BigInteger> required = new LinkedHashMap<>();
                 BigInteger reserve = BigInteger.valueOf(requiredSeeds.getOrDefault(target, 0L));
                 BigInteger targetGoal = BigInteger.valueOf(amount).add(force ? reserve.max(PlanningInventory.exactAmount(stock, target)) : reserve);
-                required.put(target, targetGoal);
                 goals.merge(target, targetGoal, BigInteger::max);
-                requiredSeeds.forEach((key, count) -> required.merge(key, BigInteger.valueOf(count), BigInteger::max));
-                expansion = new DemandExpansion<>(macros == null ? relevant : macros.recipes(),
-                        held, required, external, budget);
-                phase = 4;
-                if (compiler.mode() == GraphMode.FULL)
-                    walk = CapturedStockFrontier.fixed(recipes, items.keySet(), key -> Math.max(1L, items.get(key).unit),
-                            target, amount, stock, external, requiredSeeds, force, budget);
+                prefixes = new Prefixes();
+                prefixes.open(targetGoal);
             }
             return false;
         }
-        if (phase == 5) {
+        if (stage == Stage.COMPILE) {
             if (!macros.step()) return false;
             // The physical verifier keeps the original catalog. Synthetic
             // actions are only visible to the prefix and allocation searches.
@@ -179,22 +183,28 @@ final class AllocationSearch<K> {
                 macros = null;
             }
             recipes.addAll(macros == null ? relevant.values() : macros.recipes().values());
-            phase = 1;
+            stage = Stage.INDEX;
             return false;
         }
-        if (phase == 3) return true;
+        if (stage == Stage.FINISHED) return true;
         if (checking != null) {
-            if (!checking.step()) return false;
+            try (var scope = budget.algorithm("graph.allocation.verify")) {
+                if (!checking.step()) return false;
+            }
             result = checking.plan;
             checking.close();
             checking = null;
-            if (phase == 4) retirePrefix();
+            if (stage == Stage.PREFIX) prefixes.retire(result);
             if (result != null) {
                 finish();
                 return true;
             }
+            return false;
         }
-        if (phase == 4) return proposePrefix();
+        if (stage == Stage.PREFIX) {
+            prefixes.advance();
+            return false;
+        }
         if (stack.isEmpty()) {
             finish();
             return true;
@@ -324,10 +334,10 @@ final class AllocationSearch<K> {
         if (pending.isEmpty()) {
             if (linearChain) {
                 macros = new LinearMacroCompilation<>(relevant, target, requiredSeeds.keySet(), budget);
-                phase = 5;
+                stage = Stage.COMPILE;
             } else {
                 recipes.addAll(relevant.values());
-                phase = 1;
+                stage = Stage.INDEX;
             }
             return;
         }
@@ -448,43 +458,100 @@ final class AllocationSearch<K> {
         memory += bytes;
     }
 
-    // Alternate complete slices. Keep the other continuation alive through
-    // physical verification: rejecting one proposal says nothing about it.
-    private boolean proposePrefix() {
-        lastWasWalk = walk != null && (expansion == null || !lastWasWalk || walk.assembling());
-        PlanStep steps;
-        if (lastWasWalk) {
-            if (!walk.step()) return false;
-            steps = walk.steps();
-        } else {
-            if (!expansion.step()) return false;
-            steps = expansion.result();
-        }
-        if (steps == null) retirePrefix();
-        else checking = candidate(steps);
-        return false;
-    }
+    /** Independent prefix proposals on the same immutable catalog. Only
+     * replay of the selected program may settle this positive search. */
+    private final class Prefixes implements AutoCloseable {
+        private static final String STOCK = "graph.allocation.stock";
+        private static final String DEMAND = "graph.allocation.demand";
+        private final AnytimeQueue queue = new AnytimeQueue(budget);
+        private CapturedStockFrontier<K> walk;
+        private DemandExpansion<K> expansion;
+        private AnytimeQueue.Ticket demand, active;
 
-    private void retirePrefix() {
-        if (lastWasWalk) {
-            walk.close();
-            walk = null;
-        } else {
-            expansion.close();
-            expansion = null;
+        void open(BigInteger goal) {
+            if (budget.algorithmEnabled(DEMAND)) {
+                Map<K, BigInteger> required = new LinkedHashMap<>();
+                required.put(target, goal);
+                requiredSeeds.forEach((key, count) -> required.merge(key, BigInteger.valueOf(count), BigInteger::max));
+                String previous = budget.failureDetail();
+                try {
+                    expansion = new DemandExpansion<>(macros == null ? relevant : macros.recipes(),
+                            held, required, external, budget);
+                } catch (PlanningBudget.Exhausted ex) {
+                    if (ex.limit() != PlanningBudget.Limit.MEMORY_LIMIT) throw ex;
+                    budget.failureDetail(previous);
+                }
+            }
+            if (compiler.mode() == GraphMode.FULL && budget.algorithmEnabled(STOCK)) {
+                walk = CapturedStockFrontier.fixed(recipes, items.keySet(), key -> Math.max(1L, items.get(key).unit),
+                        target, amount, stock, external, requiredSeeds, force, budget);
+                if (walk != null) queue.add(walk, STOCK);
+            }
+            if (expansion != null) demand = queue.add(expansion, DEMAND);
+            settled();
         }
-        if (walk == null && expansion == null) phase = 2;
+
+        boolean assembling() { return walk != null && walk.assembling(); }
+
+        void advance() {
+            // winning is a complete physical path. Finish extracting it before
+            // competing for another path. It still needs request-level replay.
+            if (demand != null) demand.ready(!assembling());
+            active = queue.select();
+            try (var turn = active.begin()) {
+                PlanStep word;
+                if (active == demand) {
+                    if (!expansion.step()) return;
+                    word = expansion.result();
+                } else {
+                    if (!walk.step()) return;
+                    word = walk.steps();
+                }
+                if (word == null) retire(null);
+                else {
+                    checking = candidate(word);
+                    active.ready(false);
+                }
+            }
+        }
+
+        void retire(GraphPlan<K> plan) {
+            if (plan != null) budget.attribute(plan, active);
+            active.finish();
+            if (active == demand) {
+                expansion.close();
+                expansion = null;
+                demand = null;
+            } else {
+                walk.close();
+                walk = null;
+            }
+            active = null;
+            settled();
+        }
+
+        private void settled() {
+            if (walk == null && expansion == null) {
+                queue.finish();
+                prefixes = null;
+                stage = Stage.SEARCH;
+            } else stage = Stage.PREFIX;
+        }
+
+        @Override public void close() {
+            queue.finish();
+            if (walk != null) walk.close();
+            if (expansion != null) expansion.close();
+        }
     }
 
     private void finish() {
-        if (phase != 3 && orderedAway > 0) budget.note("allocation_partial_order", "sleep_pruned=" + orderedAway);
-        phase = 3;
+        if (stage != Stage.FINISHED && orderedAway > 0) budget.note("allocation_partial_order", "sleep_pruned=" + orderedAway);
+        stage = Stage.FINISHED;
         if (checking != null) checking.close();
         checking = null;
-        if (walk != null) walk.close();
-        walk = null;
-        if (expansion != null) expansion.close();
-        expansion = null;
+        if (prefixes != null) prefixes.close();
+        prefixes = null;
         if (partialOrder != null) partialOrder.close();
         partialOrder = null;
         if (macros != null) macros.close();
@@ -495,17 +562,17 @@ final class AllocationSearch<K> {
 
     // Let an in-flight witness reach physical verification before a local
     // handoff. The global order budget and cancellation still apply.
-    boolean verifying() { return (checking != null || walk != null && walk.assembling()); }
+    boolean verifying() { return checking != null || prefixes != null && prefixes.assembling(); }
 
     /** Retain the compiled frontier while another bounded strategy tries its counts. */
-    boolean readyForCountSearch() { return phase == 2 && checking == null; }
+    boolean readyForCountSearch() { return stage == Stage.SEARCH && checking == null; }
 
     void discard() { finish(); }
 
     GraphPlan<K> verifiedResult() { return result; }
 
     GraphPlan<K> result() {
-        if (phase != 3) throw new IllegalStateException("Allocation search incomplete");
+        if (stage != Stage.FINISHED) throw new IllegalStateException("Allocation search incomplete");
         return result;
     }
 

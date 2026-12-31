@@ -26,7 +26,7 @@ final class DemandExpansion<K> implements AutoCloseable {
     private final Map<K, Object> observed = new HashMap<>();
     private final Revisit roots = new Revisit();
     private long memory;
-    private int phase;
+    private boolean indexed;
     private boolean failed;
     private boolean protectFinalGoals, unrolling;
     private final Set<K> external;
@@ -58,7 +58,7 @@ final class DemandExpansion<K> implements AutoCloseable {
         budget.check();
         unrolling = false;
         if (failed || result != null) return true;
-        if (phase == 0) {
+        if (!indexed) {
             if (indexing.hasNext()) {
                 GraphRecipe<K> recipe = indexing.next();
                 for (K key : recipe.inputs().keySet()) observe(key);
@@ -70,7 +70,7 @@ final class DemandExpansion<K> implements AutoCloseable {
                 return false;
             }
             for (K key : goals.keySet()) observe(key);
-            phase = 1;
+            indexed = true;
         }
         if (satisfiedAncestor != null) {
             Frame satisfied = satisfiedAncestor;

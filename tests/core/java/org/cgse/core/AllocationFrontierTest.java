@@ -96,7 +96,49 @@ public final class AllocationFrontierTest {
         }
     }
 
+    private static void prefixes() {
+        String stock = "graph.allocation.stock", demand = "graph.allocation.demand";
+        var inputs = Map.of("ore", 1L);
+        var recipes = List.of(row("finish", "part", "T"), row("make", "ore", "part"));
+        for (var disabled : List.of(Set.<String>of(), Set.of(stock), Set.of(demand), Set.of(stock, demand))) {
+            var bill = budget(1L << 20).disableAlgorithms(disabled);
+            bill.enableAlgorithmMetrics();
+            var plan = allocate(recipes, inputs, bill, 1);
+            verify(plan, inputs, Map.of());
+            var report = bill.algorithmMetrics();
+            for (var id : disabled) if (report.algorithms().containsKey(id))
+                throw new AssertionError("Disabled prefix was scheduled " + id);
+            if (disabled.size() < 2) {
+                String origin = bill.sourceOf(plan);
+                if (!Set.of(stock, demand).contains(origin) || disabled.contains(origin))
+                    throw new AssertionError("Verified prefix lost its owner " + origin);
+            }
+            if (!report.instances().equals(bill.algorithmMetrics().instances()))
+                throw new AssertionError("Allocation ticket outlived result");
+        }
+
+        // One raw unit is split across P and Q by the joint producer.
+        // Every operating policy must reject spending that unit twice.
+        var joint = new GraphRecipe<>("joint", "joint", List.of(new GraphRecipe.Slot<>("ore", 1)),
+                Map.of("P", 1L, "Q", 1L));
+        var finish = new GraphRecipe<>("finish", "finish", List.of(new GraphRecipe.Slot<>("P", 1),
+                new GraphRecipe.Slot<>("Q", 1)), Map.of("T", 1L));
+        var left = row("p", "ore", "P");
+        var right = row("q", "ore", "Q");
+        for (var catalog : List.of(List.of(joint, left, right, finish), List.of(finish, right, left, joint))) {
+            var complete = budget(1L << 20);
+            verify(allocate(catalog, inputs, complete, 0), inputs, Map.of());
+            for (long bytes : new long[]{512, 1024, 2048, 4096, 8192, 16384}) {
+                var tight = budget(bytes);
+                var answer = allocate(catalog, inputs, tight, 0);
+                if (answer != null) verify(answer, inputs, Map.of());
+                if (tight.peakBytes() > bytes) throw new AssertionError("Workspace exceeded the order limit");
+            }
+        }
+    }
+
     public static void main(String[] args) {
+        prefixes();
         deep();
         for (long n : new long[]{31, 32, 33, Long.MAX_VALUE}) {
             alternatives(n, 1, 1, 17);

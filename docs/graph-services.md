@@ -44,6 +44,7 @@ Use the `graph.` prefix for these services.
 | `GraphOpening`, `first_supply`, `stock_supply`, `opening.first`, `opening.price`, `opening.metered` | First production and physical payments over selected sources in a complete catalog. | Return a proposed order, a priced bill, a replayed period or a covered opening cut. Exhaustion without coverage stays inconclusive. |
 | `GraphSolve` through `regions`, optional `bootstrap`, `series`, `return_series`, `coproducts` | A selected graph, its components, startup obligations, possible returns or shared outputs. | Resolve each demand in its own stock image. `GraphBootstrap` credits an accepted prefix to its tail and retains the original catalyst stock. `GraphCoproducts` jointly funds a DAG. Neither projection can reject the order. |
 | `GraphStockViewPortfolio` through `stock_view`, `stock.support`, `output_view` | A stock view can defer an assignment until actual shortage. The joint support search and output projection can propose other assignments. | One external ranking share, distinct from joint support. Retain cheaper restart state on pressure. Consumer forks borrow the immutable compiled graph. A local dead end retires only that view. |
+| `AllocationSearch` via `allocation.stock`, `allocation.demand`, `allocation.verify` | The stock walk (FULL only) and demand expansion compete by measured service on the same indexed graph. | A finished word pauses its proposer for mandatory replay. Rejection or workspace pressure retires only that proposer. With both disabled or exhausted the indexed DFS remains available. Local exhaustion proves nothing. |
 | `counts`, `count_proposals`, `allocation`, `quantity`, `balance` | Integer amounts, activation constraints, material balances, trial allocations. See [integer services](integer-services.md). | Reconstruct and replay in original coordinates. Only full-domain bounds or independently verified closures can reject original stock. A balance solution alone cannot certify delivery. |
 | `terminal_prices`, `positive_refill`, `receipt_exchange` | A payable terminal quote, a shortage, or an approved receipt with alternative payments. | Compare actual opening and missing quantities. Improvements require verification. A positive witness or an exchange that fails to improve never proves a minimum. |
 | `PlanReuseVerification` through `replay` | A previous order or remainder with exact source bindings. | Reprice and replay against current stock. Drop rejected bindings or retire an idle replay on pressure. Scope of any prior bound is checked separately. |
@@ -103,6 +104,8 @@ converts local exhaustion into a global proof.
 
 ## Targeted checks
 
+- `AllocationFrontierTest` checks independent prefix ablation, cancellation,
+  memory pressure, replay and algorithm attribution.
 - `GraphServiceIsolationTest` and `CapturedServiceIsolationTest` compare
   one-at-a-time and combined ablations, replay deliveries and check proof scopes.
 - `GraphDeliveryReviewTest`, `FixedProgramAssemblyTest` and
