@@ -16,7 +16,8 @@ import java.util.function.Function;
 final class CountProposals<K> implements AutoCloseable {
     private final AnytimeQueue queue;
     private final PlanningBudget budget;
-    private final AnytimeQueue.Ticket demand;
+    private final AnytimeQueue.Ticket demand, cycle;
+    private long demandSpace, cycleSpace;
     private CountModelCompilation<K> compile;
     private RecipeCountModel<K> rows;
     private AnytimeQueue.Ticket tree;
@@ -40,8 +41,9 @@ final class CountProposals<K> implements AutoCloseable {
                     preserve, force, budget, started);
             if (physical != null) amounts.terminalBoundary(physical);
         }
-        if (cyclic && compiler.mode() == GraphMode.FULL &&
-                queue.optional(CountCyclicStockSearch.class, "count_proposal_cycle") != null) {
+        cycle = cyclic && compiler.mode() == GraphMode.FULL ?
+                queue.optional(CountCyclicStockSearch.class, "count_proposal_cycle") : null;
+        if (cycle != null) {
             cycles = new CountCyclicStockSearch<>(compiler, target, amount, stock, supplied, seeds, excluded,
                     preserve, force, budget, started);
             if (physical != null) cycles.terminalBoundary(physical, null);
@@ -70,12 +72,32 @@ final class CountProposals<K> implements AutoCloseable {
             return false;
         }
         if (result != null || rows == null) return true;
+        // A sibling can occupy the workspace for the entire visit.
+        // Only wake a parked ticket when its actual reservation fits.
+        // If all siblings are parked or retired, select() ends this scope.
+        if (demandSpace != 0 || cycleSpace != 0) {
+            budget.checkpoint();
+            long room = budget.availableBytes();
+            if (demandSpace != 0 && room >= demandSpace) {
+                demandSpace = 0;
+                demand.ready(true);
+            }
+            if (cycleSpace != 0 && room >= cycleSpace) {
+                cycleSpace = 0;
+                cycle.ready(true);
+            }
+        }
         var lane = queue.select();
-        if (lane == null) return true;
+        if (lane == null) {
+            // Nobody can release space or make progress in this scope.
+            // Drop the private views without closing any proof domain.
+            close();
+            return true;
+        }
         try (var turn = lane.begin()) {
             budget.relay();
             if (lane == demand) {
-                if (!amounts.step()) return false;
+                if (!amounts.step(this::waitForDemand)) return false;
                 result = amounts.result();
                 if (result != null) assembly = amounts.assembly();
                 else { amounts.close(); amounts = null; }
@@ -90,10 +112,9 @@ final class CountProposals<K> implements AutoCloseable {
                 // A proved contradiction closes this purchase box only.
                 // An exhausted search leaves both other lanes available.
                 if (result == null && counts.confirmedInfeasible()) return true;
-                if (result == null) { counts.close(); counts = null; }
-                tree = null;
+                if (result == null) { counts.close(); counts = null; tree = null; }
             } else {
-                if (!cycles.step()) return false;
+                if (!cycles.step(this::waitForCycle)) return false;
                 result = cycles.result();
                 if (result != null) assembly = cycles.assembly();
                 else {
@@ -101,6 +122,7 @@ final class CountProposals<K> implements AutoCloseable {
                         // Only this shared domain is exhausted. No physical word
                         // can satisfy the other projection in this box either.
                         demand.finish();
+                        demandSpace = 0;
                         amounts.close();
                         amounts = null;
                     }
@@ -109,7 +131,26 @@ final class CountProposals<K> implements AutoCloseable {
             }
             lane.finish();
         }
+        if (result != null) {
+            // The caller still has to acquire the checked word. Release
+            // unsuccessful siblings before it asks for that reservation.
+            queue.finish();
+            if (lane != demand && amounts != null) { amounts.close(); amounts = null; }
+            if (lane != cycle && cycles != null) { cycles.close(); cycles = null; }
+            if (lane != tree && counts != null) { counts.close(); counts = null; }
+            open = null;
+        }
         return result != null || amounts == null && cycles == null && tree == null;
+    }
+
+    private void waitForDemand(long bytes) {
+        demandSpace = bytes;
+        demand.ready(false);
+    }
+
+    private void waitForCycle(long bytes) {
+        cycleSpace = bytes;
+        cycle.ready(false);
     }
 
     boolean reordering() { return amounts != null && amounts.reordering() && cycles == null; }

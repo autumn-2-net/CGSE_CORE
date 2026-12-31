@@ -424,18 +424,28 @@ final class RecipeCountModel<K> extends CountScheduleInput<K> {
      * lists and goal table can change. The originals stay with the owner. */
     final class TerminalView implements Preparation<K> {
         private final Set<K> supply;
+        private final java.util.function.LongConsumer await;
         private Iterator<Map.Entry<K, BigInteger>> required;
         private RecipeCountModel<K> result;
         private int row;
         private boolean done;
 
-        TerminalView(Set<K> supply) { this.supply = supply; }
+        TerminalView(Set<K> supply) { this(supply, null); }
+
+        TerminalView(Set<K> supply, java.util.function.LongConsumer await) {
+            this.supply = supply;
+            this.await = await;
+        }
 
         @Override public boolean step() {
             if (done) return true;
             if (result == null) {
                 long bytes = 512L + 32L * constraints.size() + 128L * (goals.size() + productionGoals.size());
-                if (!budget.tryReserve(bytes)) return done = true;
+                if (!budget.tryReserve(bytes)) {
+                    if (await == null) return done = true;
+                    await.accept(bytes);
+                    return false;
+                }
                 try {
                     result = new RecipeCountModel<>(RecipeCountModel.this, supply);
                     result.memory = bytes;

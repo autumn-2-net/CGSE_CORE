@@ -4,6 +4,7 @@ package org.cgse.core;
 
 import java.math.BigInteger;
 import java.util.*;
+import java.util.function.LongConsumer;
 
 /** Positive-only count proposal retaining funded cyclic stock while arranging
  * shared inputs. Optional terminal goals are never missing-material or UNSAT
@@ -105,7 +106,9 @@ final class CountCyclicStockSearch<K> implements AutoCloseable {
 
     AllocationSearch.Candidate<K> assembly() { return candidate; }
 
-    boolean step() {
+    boolean step() { return step(null); }
+
+    boolean step(LongConsumer await) {
         if (done) return true;
         long before = budget.threadTicks();
         String detail = budget.failureDetail();
@@ -113,7 +116,7 @@ final class CountCyclicStockSearch<K> implements AutoCloseable {
             budget.checkpoint();
             if (phase == 0) {
                 if (model == null) {
-                    if (preparing == null) preparing = parent != null ? parent.new TerminalView(external) :
+                    if (preparing == null) preparing = parent != null ? parent.new TerminalView(external, await) :
                             new CountModelCompilation<>(compiler, target, amount, stock, seeds, external, excluded,
                                     force, false, budget);
                     if (!preparing.step()) return false;
@@ -121,9 +124,15 @@ final class CountCyclicStockSearch<K> implements AutoCloseable {
                     preparing.close();
                     preparing = null;
                     if (model == null) return finish();
+                }
+                if (memory == 0) {
                     // Only physical startup loans and actually tightened rows need copies.
                     long bytes = 4096L + 768L * model.recipes.size();
-                    if (!budget.tryReserve(bytes)) return finish();
+                    if (!budget.tryReserve(bytes)) {
+                        if (await == null) return finish();
+                        await.accept(bytes);
+                        return false;
+                    }
                     memory = bytes;
                     if (budget.yieldRequested()) return false;
                 }

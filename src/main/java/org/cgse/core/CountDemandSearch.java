@@ -4,6 +4,7 @@ package org.cgse.core;
 
 import java.math.BigInteger;
 import java.util.*;
+import java.util.function.LongConsumer;
 
 /** Sparse deficit propagation proposes counts; only a checked execution is returned.
  * A failed producer choice, open cycle or local limit is never an infeasibility proof. */
@@ -86,12 +87,14 @@ final class CountDemandSearch<K> implements AutoCloseable {
         return this;
     }
 
-    boolean step() {
+    boolean step() { return step(null); }
+
+    boolean step(LongConsumer await) {
         if (done) return true;
         String previous = budget.failureDetail();
         try (var turn = service.enter(budget)) {
             budget.checkpoint();
-            if (phase == Phase.PREPARE) return prepare();
+            if (phase == Phase.PREPARE) return prepare(await);
             if (phase == Phase.RESET) return resetDeficits();
             if (split != null) {
                 if (!split.step()) return false;
@@ -231,11 +234,11 @@ final class CountDemandSearch<K> implements AutoCloseable {
         omittedConversion = conversion.id();
     }
 
-    private boolean prepare() {
+    private boolean prepare(LongConsumer await) {
         if (model == null) {
             if (preparing == null) {
                 var source = sharedRows != null ? sharedRows : parent;
-                preparing = source != null ? source.new TerminalView(external) :
+                preparing = source != null ? source.new TerminalView(external, await) :
                         new CountModelCompilation<>(compiler, target, amount, stock, seeds, external, excluded,
                                 force, physicalSupply != null, budget);
             }
@@ -247,7 +250,7 @@ final class CountDemandSearch<K> implements AutoCloseable {
             index = new CountDemandIndex<>(compiler, model, target, force, structuralOnly, omittedConversion);
             if (budget.yieldRequested()) return false;
         }
-        if (!index.step()) return false;
+        if (!index.step(await)) return false;
         if (!index.ready()) return finish();
         if (structuralOnly) {
             phase = Phase.SEARCH;

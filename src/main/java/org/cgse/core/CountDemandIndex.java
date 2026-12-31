@@ -5,6 +5,7 @@ package org.cgse.core;
 
 import java.math.BigInteger;
 import java.util.*;
+import java.util.function.LongConsumer;
 
 /** A private proposal index. Until construction finishes no partially
  * populated producer list can be used for demand allocation. */
@@ -49,10 +50,18 @@ final class CountDemandIndex<K> implements AutoCloseable {
         gain = model.constraints.size() == gross + 2 ? gross + 1 : -1;
     }
 
-    boolean step() {
+    boolean step() { return step(null); }
+
+    boolean step(LongConsumer await) {
         do {
             switch (stage) {
-                case MEASURE -> measure();
+                case MEASURE -> {
+                    long request = measure();
+                    if (request != 0) {
+                        if (await == null) stage = Stage.DECLINED;
+                        else { await.accept(request); return false; }
+                    }
+                }
                 case COLUMNS -> column();
                 case OMIT -> omit();
                 case ROWS -> row();
@@ -64,24 +73,25 @@ final class CountDemandIndex<K> implements AutoCloseable {
 
     boolean ready() { return stage == Stage.READY; }
 
-    private void measure() {
+    private long measure() {
         if (row < model.constraints.size()) {
             budget.check();
             var constraint = model.constraints.get(row++);
             entries += constraint.terms().size();
             if (constraint.upper().bitLength() > 1024) stage = Stage.DECLINED;
-            return;
+            return 0;
         }
         // Includes 1024-bit counts, 2048-bit deficits and incidence tables.
         long bytes = 4096L + 512L * ((long) model.recipes.size() + model.constraints.size());
         if (!structuralOnly) {
-            if (entries > (Long.MAX_VALUE - bytes) / 640L) { stage = Stage.DECLINED; return; }
+            if (entries > (Long.MAX_VALUE - bytes) / 640L) { stage = Stage.DECLINED; return 0; }
             bytes += 640L * entries;
         }
-        if (!budget.tryReserve(bytes)) { stage = Stage.DECLINED; return; }
+        if (!budget.tryReserve(bytes)) return bytes;
         memory = bytes;
         row = 0;
         stage = structuralOnly && omittedConversion == null ? Stage.READY : Stage.COLUMNS;
+        return 0;
     }
 
     private void column() {
