@@ -215,6 +215,7 @@ final class CountShellCompilation<K> implements AutoCloseable {
             budget.check();
             if (fixed[i] == null) residual[next++] = prefix[i] == null ? BigInteger.ZERO : prefix[i];
         }
+        budget.inherit(residual, prefix);
         return restoreAndCheck(source, residual);
     }
 
@@ -235,6 +236,7 @@ final class CountShellCompilation<K> implements AutoCloseable {
             }
             if (total.compareTo(row.upper()) > 0) return null;
         }
+        budget.inherit(result, candidate);
         return result;
     }
 

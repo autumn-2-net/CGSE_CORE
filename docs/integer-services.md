@@ -54,6 +54,17 @@ one model accounted for most of the extra work.
   can retire before adoption. See `CountProducerTransferTest` for equal
   vectors on separate tickets and `CountQueueRetirementTest` for interrupted
   branches and unselected repairs.
+- `CountShellSearch` retires the inner quick search before restoring the
+  original coordinates. A spent visit leaves its result pending. The
+  vector stays private until the residual schedule yields a word. Closing
+  that schedule and its model leaves the owned word and count origin
+  available to the next branch. Cancellation discards the pending lift.
+  In `CountShellTransferTest` and its 16-case comparison, every inverse
+  kept the sole producing event. Previously all 16 lost its identity.
+  Direct work rose from 108,846 to 108,886 with the new handoffs. Against
+  the concurrent review snapshot, 48 main-counts cases at each of 16,384
+  and 131,072 units kept identical outcomes, aggregate work and peaks.
+  Six cases still exhausted the smaller budget.
 - `CountCursor.Binding` binds a cursor to its inverse coordinates. Deferred
   factories receive the box on their first paid visit. An idle binding can
   be retired without opening it. A completed binding retains the lifted

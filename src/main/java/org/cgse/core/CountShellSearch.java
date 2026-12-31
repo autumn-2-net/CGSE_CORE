@@ -16,7 +16,7 @@ final class CountShellSearch<K> implements CountShellCompilation.Proposal {
     private RecipeCountModel<K> residual;
     private CountQuickSolve search;
     private CountSchedule<K> scheduling;
-    private BigInteger[] counts;
+    private BigInteger[] candidate, counts;
     private PlanStep witness;
     private boolean complete;
 
@@ -50,36 +50,55 @@ final class CountShellSearch<K> implements CountShellCompilation.Proposal {
             // leave the original search available, just like a missing witness.
             counts = null;
             witness = null;
-            return complete = true;
+            return finish();
+        } catch (RuntimeException | Error failure) {
+            close();
+            throw failure;
         }
     }
 
     private boolean advance() {
         budget.check();
         if (search != null) {
-            if (!search.step()) return false;
-            BigInteger[] candidate = search.counts();
-            counts = compilation.restoreAndCheck(original, candidate);
+            if (search.advance() != TaskState.FINISHED) return false;
+            candidate = search.counts();
             search.close();
             search = null;
-            if (counts == null) return complete = true;
+            if (candidate == null) return finish();
+            if (budget.yieldRequested()) return false;
+        }
+        if (candidate != null) {
+            if (counts == null) {
+                counts = compilation.restoreAndCheck(original, candidate);
+                if (counts == null) return finish();
+                if (budget.yieldRequested()) return false;
+            }
             if (candidate.length == 0) {
                 witness = compilation.lift(original, new PlanStep.Sequence(List.of()));
-                return complete = true;
+                return finish();
             }
             scheduling = new CountSchedule<>(residual, candidate, budget);
+            candidate = null;
             return false;
         }
-        if (!scheduling.step()) return false;
+        if (scheduling.result() == null) {
+            if (!scheduling.step()) return false;
+            if (scheduling.result() == CountSchedule.Result.WITNESS && budget.yieldRequested()) return false;
+        }
         if (scheduling.result() == CountSchedule.Result.WITNESS)
             witness = compilation.lift(original, scheduling.witness());
-        scheduling.close();
-        scheduling = null;
-        return complete = true;
+        return finish();
+    }
+
+    private boolean finish() {
+        // The checked full vector and word belong to the shell owner. Its
+        // next branch needs neither the residual model nor the search arena.
+        close();
+        return true;
     }
 
     @Override public BigInteger[] counts() {
-        return counts;
+        return witness == null ? null : counts;
     }
 
     @Override public PlanStep witness() {
@@ -88,6 +107,9 @@ final class CountShellSearch<K> implements CountShellCompilation.Proposal {
 
     @Override
     public void close() {
+        complete = true;
+        candidate = null;
+        if (witness == null) counts = null;
         if (search != null) search.close();
         search = null;
         if (scheduling != null) scheduling.close();
