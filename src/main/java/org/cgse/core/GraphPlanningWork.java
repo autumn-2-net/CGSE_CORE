@@ -400,7 +400,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
                     if (programs == null) programs = new ProgramPortfolio<>(budget, compiler, outcomes, stock, external,
                             requiredSeeds, forceCraft, catalystPolicy, started);
                     programs.observe(paid);
-                    if (searchDone) outcomes.selectArchive(programs.retained(publishDomainResult(paid)), true);
+                    if (searchDone) selectArchive(publishDomainResult(paid), true);
                 }
             }
             if (!searchDone || programs != null && !programs.idle()) return false;
@@ -1434,7 +1434,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
             retainPositiveRefill(plan.feasible() ? plan : terminalBill(plan));
             // A second paid witness cannot replace the first on its own.
             // The original physical check and strict box improvement authorize it.
-            if (!plan.feasible()) outcomes.improve(positiveRefillVerified, completeDomain());
+            if (!plan.feasible()) improvePrimary(positiveRefillVerified);
         }
         closeExchange();
         return result != null && finishResult();
@@ -1974,7 +1974,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
         if (PlanRetention.sameArchive(bill, positiveRefillVerified)) return;
         alternativesVerified = bill;
         retainPositiveRefill(bill);
-        outcomes.selectArchive(positiveRefillVerified, completeDomain());
+        selectArchive(positiveRefillVerified, completeDomain());
     }
 
     private void stepSeries() {
@@ -2076,7 +2076,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
         if (PlanRetention.sameWitness(seedReceipt, winner) &&
                 PlanRetention.strongerSeedEvidence(winner, refillChoice)) {
             refillChoice = winner.alternatives().isEmpty() ? winner : metadata(winner, winner.withAlternatives(List.of()));
-            outcomes.improve(refillChoice, completeDomain());
+            improvePrimary(refillChoice);
         }
         // A seed improvement may add a nondominated alternative while
         // leaving the primary untouched. Preserve this entire checked prefix
@@ -2084,7 +2084,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
         if (seedEntryApproved && !winner.alternatives().isEmpty() && publishable(winner) &&
                 winner.alternatives().stream().allMatch(this::publishable)) {
             var status = winner.feasible() ? PlanRetention.interruptedStatus(winner) : GraphPlan.Result.INCOMPLETE_MODEL;
-            outcomes.selectArchive(metadata(winner, winner.reportedInDomain(status,
+            selectArchive(metadata(winner, winner.reportedInDomain(status,
                     winner.searchNodes(), winner.planningNanos())), completeDomain());
         } else publishImprovement(winner);
     }
@@ -2104,6 +2104,18 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
         if (publishable(plan)) publishTrial(plan);
     }
 
+    // A coordinator can receive a later revision of an execution word
+    // already improved by a parallel order trial. Apply that checked
+    // replacement to the live channel as well as the terminal handoff.
+    private void selectArchive(GraphPlan<K> plan, boolean exact) {
+        outcomes.selectArchive(programs == null ? plan : programs.retained(plan), exact);
+    }
+
+    // Never import unverified options from a primary-only notification.
+    private void improvePrimary(GraphPlan<K> plan) {
+        if (programs == null || !programs.superseded(plan)) outcomes.improve(plan, completeDomain());
+    }
+
     // A local improvement need not beat the request's incumbent. Only
     // the primary of a trial has been checked here. Preserve incomparable
     // choices until the owning frontier finishes its metered comparison.
@@ -2111,7 +2123,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
         var previous = latest().plan();
         if (plan.feasible() || !PlanRetention.preview(refillChoice) ||
                 !PlanRetention.preview(previous) || PlanRetention.sameWitness(previous, plan)) {
-            outcomes.improve(plan, completeDomain());
+            improvePrimary(plan);
             return;
         }
         if (!plan.alternatives().isEmpty()) plan = metadata(plan, plan.withAlternatives(List.of()));
@@ -2119,7 +2131,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
             plan = metadata(plan, plan.reportedInDomain(GraphPlan.Result.INCOMPLETE_MODEL, plan.searchNodes(), plan.planningNanos()));
         // The producing search owns comparison. A handoff never starts a
         // second unresumable comparison on the last work unit.
-        outcomes.selectArchive(combineBills(previous, plan), completeDomain());
+        selectArchive(combineBills(previous, plan), completeDomain());
     }
 
     private GraphPlan<K> combineBills(GraphPlan<K> saved, GraphPlan<K> next) {
@@ -2201,7 +2213,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
                 PlanRetention.sameWitness(refillChoice, plan) || PlanRetention.sameWitness(latest().plan(), plan))) {
             // A primary-only notification would erase an already checked
             // option when the parent is interrupted before final selection.
-            outcomes.selectArchive(plan, completeDomain() && originalProofComplete());
+            selectArchive(plan, completeDomain() && originalProofComplete());
             return;
         }
         if (plan.feasible() || missingPreview && PlanRetention.preview(plan)) publishTrial(plan);
@@ -2260,7 +2272,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
             if (proposal.feasible() && !original.feasible()) approve(proposal);
             else if (!proposal.feasible() && publishable(proposal)) {
                 retainVerifiedSupply(proposal);
-                if (refillChoice != null) outcomes.selectArchive(refillChoice, false);
+                if (refillChoice != null) selectArchive(refillChoice, false);
             }
         }
         if (state != TaskState.FINISHED) return false;
@@ -2318,7 +2330,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
         if (!missingPreview || !PlanRetention.preview(plan)) return;
         if (!plan.alternatives().isEmpty() && alternativesApproved(plan) &&
                 (latest().plan() == null || PlanRetention.sameWitness(latest().plan(), plan))) {
-            outcomes.selectArchive(plan, false);
+            selectArchive(plan, false);
         } else outcomes.witness(plan, completeDomain());
     }
 
@@ -2383,7 +2395,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
         var selected = settled.result();
         if (selected != result) {
             result = approve(alternativesVerified = selected);
-            outcomes.selectArchive(result, false);
+            selectArchive(result, false);
         }
     }
 
@@ -2421,7 +2433,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
         var committed = refillPublication.result();
         if (refillChoice != committed) {
             refillChoice = committed;
-            if (committed.feasible() || missingPreview) outcomes.selectArchive(committed, false);
+        if (committed.feasible() || missingPreview) selectArchive(committed, false);
         }
         if (!complete) return false;
         alternativesVerified = refillChoice;
@@ -2455,7 +2467,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
             // own receipt immediately, even if the next option is interrupted.
             if (!PlanRetention.sameWitness(previous, reviewed)) admitBill(approve(reviewed));
             else if ((reviewed.feasible() || missingPreview) && refillBoundaryReady(verified))
-                outcomes.selectArchive(reviewed, false);
+                selectArchive(reviewed, false);
         }
         if (state != TaskState.FINISHED) return false;
 

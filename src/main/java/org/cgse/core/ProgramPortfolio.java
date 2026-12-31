@@ -80,14 +80,21 @@ final class ProgramPortfolio<K> implements AutoCloseable {
         return plan.seedOptimality() != null || plan.refillOptimality() != null;
     }
 
+    // The comparison and physical replay paid for exactly this replacement.
+    // A different plan, even one with a similar bill, needs its own comparison.
+    boolean superseded(GraphPlan<K> plan) {
+        return plan != null && best != root && !PlanRetention.sameWitness(plan, best) && !certified(plan) &&
+                (PlanRetention.sameWitness(plan, root) || PlanRetention.sameWitness(plan, parent));
+    }
+
     GraphPlan<K> retained(GraphPlan<K> plan) {
         if (best == null || best == root || plan == null) return plan;
         boolean incumbent = PlanRetention.sameWitness(plan, best);
-        boolean predecessor = PlanRetention.sameWitness(plan, root) || PlanRetention.sameWitness(plan, parent);
+        boolean predecessor = superseded(plan);
         if (incumbent || predecessor) remember(plan);
         if (incumbent) return withOptions(plan);
         if (best.feasible() && !plan.feasible()) return withOptions(best);
-        return predecessor && !certified(plan) ? decorate(best, plan) : plan;
+        return predecessor ? decorate(best, plan) : plan;
     }
 
     // An owner may publish more verified siblings without changing the word.
@@ -124,8 +131,7 @@ final class ProgramPortfolio<K> implements AutoCloseable {
     /** Only call on a coordinator turn, after joining a previous wave. */
     void observe(GraphPlan<K> plan) {
         if (plan == null || plan == parent || plan == best) return;
-        if (PlanRetention.sameWitness(best, plan) || !certified(plan) &&
-                (PlanRetention.sameWitness(plan, root) || PlanRetention.sameWitness(plan, parent))) {
+        if (PlanRetention.sameWitness(best, plan) || superseded(plan)) {
             remember(plan);
             return;
         }

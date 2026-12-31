@@ -279,7 +279,56 @@ public final class ProgramPortfolioTest {
         if (budget.reservedBytes() != 0) throw new AssertionError("Archive workspace leak");
     }
 
+    private static GraphRecipe<Integer> route(String id, Map<Integer, Long> outputs, int... inputs) {
+        var slots = new ArrayList<GraphRecipe.Slot<Integer>>();
+        for (int i = 0; i < inputs.length; i += 2) slots.add(new GraphRecipe.Slot<>(inputs[i], inputs[i + 1]));
+        return new GraphRecipe<>(id, id, slots, outputs);
+    }
+
+    private static boolean noMore(Map<Integer, ? extends Number> a, Map<Integer, ? extends Number> b) {
+        return a.entrySet().stream().allMatch(e -> b.containsKey(e.getKey()) &&
+                e.getValue().longValue() <= b.get(e.getKey()).longValue());
+    }
+
+    // A late expansion may have new siblings but an obsolete main schedule.
+    // The already verified ordering saves opening stock on the same purchases.
+    private static void liveInvoices() {
+        var routes = List.of(
+                route("finish", Map.of(1, 3L), 2, 1),
+                route("direct", Map.of(1, 3L), 0, 5),
+                route("cycle", Map.of(2, 8L, 1, 3L), 2, 5, 0, 3),
+                route("mix", Map.of(2, 3L, 1, 3L), 0, 5, 3, 3),
+                route("cycle2", Map.of(0, 5L, 1, 3L), 2, 3, 3, 3),
+                route("alt", Map.of(1, 1L), 0, 1),
+                route("return", Map.of(2, 2L), 1, 3),
+                route("craft", Map.of(2, 3L), 0, 3));
+        for (int limit : List.of(40_000, 60_000)) {
+            var budget = new PlanningBudget(0, limit, 32L << 20, () -> false, () -> 0L);
+            var work = new GraphPlanner<>(new GraphCompiler<>(routes)).begin(1, 18, Map.of(0, 2L), false, true, budget);
+            try {
+                GraphPlan<Integer> prior = null;
+                boolean done;
+                do {
+                    done = work.step();
+                    var plan = done ? work.result() : work.latest().plan();
+                    if (prior == plan) continue;
+                    PlanVerifier.verify(plan.fundedForVerification());
+                    if (prior != null && !prior.missingExact().equals(plan.missingExact()) &&
+                            noMore(prior.missingExact(), plan.missingExact()) && noMore(prior.initialExact(), plan.initialExact()) &&
+                            noMore(prior.seeds(), plan.seeds()))
+                        throw new AssertionError("Superseded invoice " + prior.missingExact() + " -> " + plan.missingExact());
+                    prior = plan;
+                } while (!done);
+                if (!PlanRetention.usable(prior) || prior != work.latest().plan()) throw new AssertionError("No final invoice");
+            } finally {
+                work.close();
+                budget.closeMemory();
+            }
+        }
+    }
+
     public static void main(String[] args) throws Exception {
+        liveInvoices();
         for (boolean late : List.of(false, true)) {
             archiveAfterTrim(Map.of("a", 1L, "ore", 1L, "alt", 1L, "extra", 1L), late);
             archiveAfterTrim(Map.of(), late);
