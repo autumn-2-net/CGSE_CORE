@@ -65,6 +65,8 @@ final class ForwardCoverability<K> implements AutoCloseable {
     private long work, memory, omitted, cycleExpansions;
     private CoverabilityBoundary<K> checking;
     private BackwardCoverability.Result result;
+    private Frame previous;
+    private List<PlanStep> path;
     private PlanStep witness;
 
     ForwardCoverability(List<GraphRecipe<K>> recipes, List<K> keys, List<BigInteger> initial, List<BigInteger> goal,
@@ -116,14 +118,7 @@ final class ForwardCoverability<K> implements AutoCloseable {
                 frame.goalCoordinate++;
                 if (budget.yieldRequested()) return false;
             }
-            if (!frame.belowGoal) {
-                var path = new ArrayList<PlanStep>();
-                for (Frame next = frame; next != null; next = next.parent)
-                    if (next.edge != null) path.add(next.edge);
-                Collections.reverse(path);
-                witness = new PlanStep.Sequence(path);
-                return finish(BackwardCoverability.Result.WITNESS);
-            }
+            if (!frame.belowGoal) return trace(frame);
             if (frame.todo == null) {
                 if (frame.action >= 0 && !enabled(frame)) return false;
                 frame.todo = !reduce || frame.enabled.cardinality() < 2 ? frame.enabled : persistent(frame);
@@ -177,6 +172,24 @@ final class ForwardCoverability<K> implements AutoCloseable {
         } finally {
             work += charges.add(budget, before);
         }
+    }
+
+    private boolean trace(Frame frame) {
+        if (path == null) {
+            previous = frame;
+            path = new ArrayList<>();
+        }
+        while (previous.edge != null) {
+            charge();
+            path.add(previous.edge);
+            previous = previous.parent;
+            if (budget.yieldRequested()) return false;
+        }
+        // Keep the original sequence root even for a single firing.
+        witness = path.size() == 1 ? FrozenPlanSteps.owned(path) : FrozenPlanSteps.ownedReverse(path);
+        path = null;
+        previous = null;
+        return finish(BackwardCoverability.Result.WITNESS);
     }
 
     private boolean indexRequirements() {
@@ -385,6 +398,8 @@ final class ForwardCoverability<K> implements AutoCloseable {
         proposed = null;
         checking = null;
         actions = null;
+        previous = null;
+        path = null;
         requiredCoordinates = null;
         positions = null;
         entries = null;

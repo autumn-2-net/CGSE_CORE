@@ -14,6 +14,7 @@ public final class ForwardContinuationTest {
         check(replay(true) == coldWork, "turns restarted already completed traversal or checking");
         check(word(false, false) == word(true, false), "word transfer repeated work");
         word(true, true);
+        trace();
         limits();
         checker();
         sparseCertificates();
@@ -100,6 +101,40 @@ public final class ForwardContinuationTest {
             check(budget.reservedBytes() == 0, "detached word leaked");
         }
         return budget.searchTicks();
+    }
+
+    /** Only the goal check and tracing remain after inserting the last
+     * marking. A one-unit grant cannot reconstruct the whole path. */
+    private static void trace() {
+        var budget = budget();
+        var grow = recipe("grow", Map.of("A", 1L), Map.of("A", 2L));
+        var action = new BackwardCoverability.Action<>(new PlanStep.Batch("grow", 1), SequenceSummary.recipe(grow));
+        int edges = 32;
+        try (var search = new ForwardCoverability<>(List.of(grow), List.of("A"), List.of(BigInteger.ONE),
+                List.of(BigInteger.valueOf(edges + 1)), List.of(action), budget, false)) {
+            long held = budget.reservedBytes();
+            long after = budget.searchTicks();
+            int visits = 0;
+            while (!CountFrontierChecks.visit(budget, 1, search::step)) {
+                check(search.witness() == null && search.result() == null, "partial traceback escaped");
+                visits++;
+                if (budget.reservedBytes() > held) {
+                    held = budget.reservedBytes();
+                    after = budget.searchTicks();
+                    visits = 0;
+                }
+            }
+            check(visits > 1 && budget.searchTicks() - after >= edges * PlanningBudget.WORK_SCALE,
+                    "path assembly bypassed the owner or search budget");
+            var program = search.takeWitness();
+            try {
+                check(program.program() instanceof PlanStep.Sequence seq && seq.children().size() == edges,
+                        "incomplete traceback");
+                try { search.takeWitness(); throw new AssertionError("double transfer"); }
+                catch (IllegalStateException expected) { /* exactly one owner */ }
+            } finally { budget.release(program.bytes()); }
+        }
+        check(budget.reservedBytes() == 0, "forward path leaked");
     }
 
     private static void limits() {
