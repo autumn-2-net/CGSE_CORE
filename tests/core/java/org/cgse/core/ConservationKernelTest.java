@@ -14,6 +14,7 @@ public final class ConservationKernelTest {
     public static void main(String[] args) throws Exception {
         reuse();
         dimensionsAndReturns();
+        reorderedBases();
         ownershipAndCaps();
         limits();
         randomAndConcurrent();
@@ -57,8 +58,8 @@ public final class ConservationKernelTest {
         check(compiler.cacheMetrics().caches().get("conservation_overlap").hits() > 0, "No donor hit");
         var feasibleOther = run(compiler, "K2", 4, stock, Set.of(), Map.of(), Set.of(), budget());
         var coldFeasible = run(new GraphCompiler<>(recipes), "K2", 4, stock, Set.of(), Map.of(), Set.of(), budget());
-        check(!feasibleOther.blocked && !coldFeasible.blocked && feasibleOther.work >= coldFeasible.work,
-                "Unsuccessful donor replaced original search");
+        check(!feasibleOther.blocked && !coldFeasible.blocked && feasibleOther.work <= coldFeasible.work,
+                "Feasible donor caused a second elimination");
         for (int variant = 0; variant < 5; variant++) {
             var currentStock = variant == 0 ? Map.of("K0", 8L) : stock;
             var external = variant == 1 ? Set.of("K3") : Set.<String>of();
@@ -129,6 +130,32 @@ public final class ConservationKernelTest {
         }
     }
 
+    private static void reorderedBases() throws Exception {
+        // A -> B + C conserves A+B and A+C. With A first, both rows
+        // are nonnegative but overlap at A. Swapping the target changes
+        // the free columns and the independent donor must remain complete.
+        var pair = new LinkedHashMap<String, Long>();
+        pair.put("B", 1L);
+        pair.put("C", 1L);
+        var rows = List.of(
+                new GraphRecipe<>("split", "split", List.of(new GraphRecipe.Slot<>("A", 1)), pair),
+                new GraphRecipe<>("join", "join", List.of(new GraphRecipe.Slot<>("B", 1),
+                        new GraphRecipe.Slot<>("C", 1)), Map.of("A", 1L)));
+        for (String warm : List.of("A", "B")) for (int have = 0; have <= 3; ++have)
+            for (String target : List.of("B", "C")) for (int demand = 1; demand <= 4; ++demand) {
+                var compiler = new GraphCompiler<>(rows);
+                for (int i = 0; i < 2; i++)
+                    run(compiler, warm, 1, Map.of("A", 2L), Set.of(), Map.of(), Set.of(), budget());
+                var stock = Map.of("A", (long) have);
+                var cold = run(new GraphCompiler<>(rows), target, demand, stock, Set.of(), Map.of(), Set.of(), budget());
+                var limit = new PlanningBudget(0, cold.work, 4_000_000, 0, 64L << 20, () -> false, System::nanoTime);
+                var hot = run(compiler, target, demand, stock, Set.of(), Map.of(), Set.of(), limit);
+                check(cold.blocked == (demand > have) && hot.blocked == cold.blocked, "Reordered columns changed a proof");
+                check(limit.cacheAccessWork() > 0 && limit.cachePreparationWork() == 0 &&
+                        hot.work > 0 && hot.work <= cold.work, "The donor consumed the cold budget");
+            }
+    }
+
     private static void ownershipAndCaps() {
         var keys = new ArrayList<>(List.of("A", "B"));
         var vector = new BigInteger[]{BigInteger.ONE, BigInteger.TWO};
@@ -136,11 +163,11 @@ public final class ConservationKernelTest {
         var b = budget(); var kernel = ConservationKernel.capture(keys, source, b);
         check(kernel != null && b.reservedBytes() == 0, "Kernel preparation leaked");
         vector[0] = BigInteger.TEN; keys.clear(); source.clear();
-        var restored = new ArrayList<BigInteger[]>(); kernel.restore(restored, Map.of("A", 0, "B", 1), false, b);
-        check(restored.get(0)[0].equals(BigInteger.ONE), "Capture borrowed mutable vector");
-        restored.get(0)[0] = BigInteger.ZERO; restored.clear();
-        kernel.restore(restored, Map.of("A", 1, "B", 0), true, b);
-        check(Arrays.equals(restored.get(0), new BigInteger[]{BigInteger.TWO, BigInteger.ONE}), "Restore exposed cache or lost coordinates");
+        check(kernel.rows() == 1 && kernel.columns() == 2 && kernel.key(0).equals("A") &&
+                kernel.value(0, 0).equals(BigInteger.ONE) && kernel.value(0, 1).equals(BigInteger.TWO),
+                "Capture borrowed a mutable vector or key list");
+        // A caller can borrow scalar values but can no longer modify a shared row.
+        check(kernel.value(0, 0).add(BigInteger.ONE).equals(kernel.value(0, 1)), "Lost column coordinates");
         var manyKeys = new ArrayList<String>(); for (int i = 0; i < 192; i++) manyKeys.add("K" + i);
         var vectors = new ArrayList<BigInteger[]>();
         for (int i = 0; i < 12; i++) {

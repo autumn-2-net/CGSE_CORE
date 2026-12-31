@@ -10,16 +10,20 @@ final class ConservationKernel<K> {
     static final long MAX_BYTES = 256L << 10;
     private final List<K> keys;
     private final BigInteger[][] vectors;
-    private final int[] positiveSigns;
     final long bytes, weight;
-    private final int rays;
+    // Each elimination vector has a private positive free coordinate.
+    // If all coefficients are nonnegative, these vectors generate the
+    // entire nonnegative nullspace cone in any column order.
+    // Indeed the coefficient of each ray is fixed by its own free
+    // coordinate. A positive deficit of a nonnegative combination implies
+    // a positive deficit of at least one ray, also with external keys.
+    private final boolean portable;
 
-    private ConservationKernel(List<K> keys, BigInteger[][] vectors, int[] signs, long bytes, int rays) {
+    private ConservationKernel(List<K> keys, BigInteger[][] vectors, long bytes, boolean portable) {
         this.keys = List.copyOf(keys);
         this.vectors = vectors;
-        positiveSigns = signs;
         this.bytes = bytes;
-        this.rays = rays;
+        this.portable = portable;
         weight = keys.size() * (1L + vectors.length);
     }
 
@@ -36,45 +40,21 @@ final class ConservationKernel<K> {
             if (bytes > MAX_BYTES) return null;
         }
         var vectors = new BigInteger[source.size()][];
-        var signs = new int[source.size()];
-        int rays = 0;
+        boolean portable = true;
         for (int i = 0; i < source.size(); i++) {
             if (!budget.tryCacheScan(n)) return null;
             vectors[i] = source.get(i).clone();
-            boolean positive = false, negative = false;
-            for (var value : vectors[i]) {
-                positive |= value.signum() > 0;
-                negative |= value.signum() < 0;
-            }
-            if (positive != negative) { signs[i] = positive ? 1 : -1; rays++; }
+            for (var value : vectors[i]) portable &= value.signum() >= 0;
         }
         if (!budget.tryCacheScan(n)) return null;
-        return new ConservationKernel<>(keys, vectors, signs, bytes, rays);
+        return new ConservationKernel<>(keys, vectors, bytes, portable);
     }
 
-    boolean sameOrder(List<K> current, PlanningBudget budget) {
-        if (keys.size() != current.size()) return false;
-        budget.operations(PlanningBudget.Operation.SCAN, 0, keys.size());
-        return keys.equals(current);
-    }
+    int rows() { return vectors.length; }
+    int columns() { return keys.size(); }
+    boolean portable() { return portable; }
+    K key(int column) { return keys.get(column); }
 
-    /** Different targets may borrow only globally nonnegative rays as hints.
-     * Mixed-sign bases depend on the free-column order and must be recomputed. */
-    boolean canProbe(Map<K, Integer> current, PlanningBudget budget) {
-        if (rays == 0 || current.size() != keys.size()) return false;
-        budget.operations(PlanningBudget.Operation.SCAN, 0, keys.size());
-        return keys.stream().allMatch(current::containsKey);
-    }
-
-    void restore(List<BigInteger[]> destination, Map<K, Integer> current, boolean positiveOnly, PlanningBudget budget) {
-        for (int i = 0; i < vectors.length; i++) {
-            if (positiveOnly && positiveSigns[i] == 0) continue;
-            budget.operations(PlanningBudget.Operation.SCAN, 0, keys.size());
-            var copy = new BigInteger[keys.size()];
-            if (!positiveOnly) System.arraycopy(vectors[i], 0, copy, 0, copy.length);
-            else for (int j = 0; j < keys.size(); j++)
-                copy[current.get(keys.get(j))] = positiveSigns[i] > 0 ? vectors[i][j] : vectors[i][j].negate();
-            destination.add(copy);
-        }
-    }
+    // No caller can mutate a row shared with a second search or another order.
+    BigInteger value(int row, int column) { return vectors[row][column]; }
 }

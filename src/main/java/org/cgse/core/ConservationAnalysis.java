@@ -27,17 +27,22 @@ final class ConservationAnalysis<K> implements AutoCloseable {
     private List<BigInteger[]> basis;
     private List<K> keys;
     private final int[] waiting;
-    private BigInteger[][] matrix, positive;
+    private BigInteger[][] matrix;
+    private int[] positive, remap;
+    private ConservationKernel<K> cached;
+    private enum Phase { INDEX, SUPPLY, MATCH, MATRIX, REDUCE, SIGNS, SUPPORT, COPY, VALIDATE, DONE }
+    private Phase phase = Phase.INDEX;
     private ConservationElimination elimination;
-    private BigInteger[] vector, ray;
+    private BigInteger[] vector;
+    private int ray;
     private BigInteger copies, deficit;
-    private int phase, index, coordinate, entry, balanceAt, recipeAt;
+    private int index, coordinate, entry, balanceAt, recipeAt;
     private long growth, scratch;
     private boolean blocked, coproduct;
     private BigInteger largestOutput = BigInteger.ZERO;
 
-    private boolean probing;
-    private long memory, probeMemory, matrixPorts;
+    private boolean negate;
+    private long memory, matchBytes, matrixPorts;
 
     /** A stock view can select only one sole-output producer per key.
      * This is local to those views. A mixture can still fund the request. */
@@ -72,10 +77,10 @@ final class ConservationAnalysis<K> implements AutoCloseable {
     }
 
     boolean step() {
-        if (phase == 6) return true;
-        if (phase < 3) budget.check();
+        if (phase == Phase.DONE) return true;
+        if (phase == Phase.INDEX || phase == Phase.SUPPLY || phase == Phase.MATRIX) budget.check();
         else budget.checkpoint();
-        if (phase == 0) {
+        if (phase == Phase.INDEX) {
             if (index < recipes.size()) {
                 int id = index++;
                 GraphRecipe<K> recipe = recipes.get(id);
@@ -112,10 +117,10 @@ final class ConservationAnalysis<K> implements AutoCloseable {
                     activated = new ArrayList<>();
                 }
             }
-            phase = 1;
+            phase = Phase.SUPPLY;
             return false;
         }
-        if (phase == 1) {
+        if (phase == Phase.SUPPLY) {
             if (!ready.isEmpty()) {
                 if (activated != null && remaining == 0) {
                     remaining = ready.size();
@@ -151,13 +156,10 @@ final class ConservationAnalysis<K> implements AutoCloseable {
                 return false;
             }
             releaseSources();
-            var kernel = compiler.conservationBasis(target, excluded);
-            if (kernel != null && kernel.sameOrder(keys, budget)) return restore(kernel, false);
-            var donor = compiler.conservationDonor(excluded);
-            if (donor != null && donor.canProbe(ids, budget)) return restore(donor, true);
-            return beginElimination();
+            return borrowBasis();
         }
-        if (phase == 2) {
+        if (phase == Phase.MATCH) return matchBasis();
+        if (phase == Phase.MATRIX) {
             if (matrix == null) {
                 if (workspaceBytes() > budget.availableBytes() || !tryWorkspace(fixedBytes())) return finish(false);
                 matrix = new BigInteger[recipes.size()][];
@@ -180,40 +182,84 @@ final class ConservationAnalysis<K> implements AutoCloseable {
                 return false;
             }
             elimination = new ConservationElimination(matrix, keys.size(), budget);
-            phase = 3;
+            phase = Phase.REDUCE;
         }
-        if (phase == 3) {
+        if (phase == Phase.REDUCE) {
             if (!elimination.step()) return false;
             basis = elimination.basis();
             if (basis == null) return finish(false);
-            compiler.rememberConservationBasis(target, excluded, keys, basis, budget);
+            budget.prepareCache("conservation_basis",
+                    () -> compiler.rememberConservationBasis(target, excluded, keys, basis, budget));
             beginValidation();
         }
-        if (phase == 4) {
-            // Index each nonnegative ray once, preserving original basis order.
-            if (index < basis.size()) {
-                BigInteger[] candidate = basis.get(index++);
-                budget.operations(PlanningBudget.Operation.SCAN, 0, candidate.length);
-                for (BigInteger value : candidate) if (value.signum() < 0) return false;
-                budget.operations(PlanningBudget.Operation.SCAN, 0, candidate.length);
-                for (int i = 0; i < candidate.length; i++)
-                    if (positive[i] == null && candidate[i].signum() > 0) positive[i] = candidate;
-                return false;
-            }
-            phase = 5;
-            index = 0;
-        }
+        if (phase == Phase.SIGNS || phase == Phase.SUPPORT) return indexRays();
         return validate();
     }
 
+    private boolean borrowBasis() {
+        try {
+            budget.cacheScan();
+            cached = compiler.conservationBasis(target, excluded);
+            if (cached == null) {
+                // A mixed basis can rely on the target's position. Trying just
+                // its positive rows first would spend real work before a miss.
+                budget.cacheScan();
+                cached = compiler.conservationDonor(excluded);
+                if (cached == null || !cached.portable()) return beginElimination();
+                if (cached.columns() != keys.size()) return beginElimination();
+                long bytes = 16L + 4L * keys.size();
+                if (!tryWorkspace(bytes)) return beginElimination();
+                matchBytes = bytes;
+                remap = new int[keys.size()];
+            } else if (cached.columns() != keys.size()) return beginElimination();
+            index = 0;
+            phase = Phase.MATCH;
+            return false;
+        } catch (RuntimeException failure) {
+            budget.failedLookup("conservation_basis", failure);
+            return beginElimination();
+        }
+    }
+
+    private boolean matchBasis() {
+        try {
+            while (index < keys.size()) {
+                budget.cacheScan();
+                K key = cached.key(index);
+                if (remap == null) {
+                    if (!Objects.equals(keys.get(index), key)) return beginElimination();
+                } else {
+                    Integer current = ids.get(key);
+                    if (current == null) return beginElimination();
+                    remap[current] = index;
+                }
+                index++;
+                if (budget.yieldRequested()) return false;
+            }
+        } catch (RuntimeException failure) {
+            budget.failedLookup("conservation_basis", failure);
+            return beginElimination();
+        }
+        // Rows remain owned by the compiler. Only the live validation vector,
+        // the positive-row index and an optional permutation are order-local.
+        if (!tryWorkspace(validationBytes())) return beginElimination();
+        beginValidation();
+        return false;
+    }
+
     private boolean beginElimination() {
+        cached = null;
+        remap = null;
+        budget.release(matchBytes);
+        memory -= matchBytes;
+        matchBytes = 0;
         index = 0;
-        phase = 2;
+        phase = Phase.MATRIX;
         return false;
     }
 
     private long validationBytes() {
-        return 32L + 8L * keys.size() + ConservationElimination.vectorBytes(keys.size());
+        return 32L + 4L * keys.size() + ConservationElimination.vectorBytes(keys.size());
     }
 
     private long fixedBytes() {
@@ -242,54 +288,73 @@ final class ConservationAnalysis<K> implements AutoCloseable {
         return true;
     }
 
-    private boolean restore(ConservationKernel<K> kernel, boolean probe) {
-        long bytes = kernel.bytes + validationBytes();
-        if (!budget.tryReserveSpare(bytes)) return beginElimination();
-        memory += bytes;
-        probeMemory = probe ? bytes : 0;
-        basis = new ArrayList<>();
-        kernel.restore(basis, ids, probe, budget);
-        probing = probe;
-        beginValidation();
-        return false;
+    private int rows() { return cached == null ? basis.size() : cached.rows(); }
+
+    private BigInteger value(int row, int column) {
+        if (cached == null) return basis.get(row)[column];
+        return cached.value(row, remap == null ? column : remap[column]);
     }
 
     private void beginValidation() {
-        positive = new BigInteger[keys.size()][];
-        phase = 4;
-        index = 0;
+        positive = new int[keys.size()];
+        phase = Phase.SIGNS;
+        index = entry = 0;
+    }
+
+    private boolean indexRays() {
+        if (index == rows()) {
+            index = 0;
+            phase = Phase.COPY;
+            return false;
+        }
+        while (entry < keys.size()) {
+            budget.operation(PlanningBudget.Operation.SCAN, 0);
+            int sign = value(index, entry).signum();
+            if (phase == Phase.SIGNS) {
+                if (sign < 0) {
+                    index++;
+                    entry = 0;
+                    return false;
+                }
+            } else if (sign > 0 && positive[entry] == 0) positive[entry] = index + 1;
+            entry++;
+            if (budget.yieldRequested()) return false;
+        }
+        if (phase == Phase.SIGNS) phase = Phase.SUPPORT;
+        else {
+            phase = Phase.SIGNS;
+            index++;
+        }
+        entry = 0;
+        return false;
     }
 
     private boolean validate() {
-        if (vector == null) {
-            if (index == basis.size()) {
-                if (!probing) return finish(false);
-                // A donor can only prove a deficit. An unsuccessful probe
-                // must still allow elimination in the current column order.
-                basis = null;
-                positive = null;
-                budget.release(probeMemory);
-                memory -= probeMemory;
-                probeMemory = 0;
-                probing = false;
-                return beginElimination();
+        if (phase == Phase.COPY) {
+            if (vector == null) {
+                if (index == rows()) return finish(false);
+                vector = new BigInteger[keys.size()];
+                negate = value(index, ids.get(target)).signum() < 0;
+                growth = 0;
+                entry = 0;
             }
-            budget.operations(PlanningBudget.Operation.SCAN, 0, keys.size());
-            vector = basis.get(index++).clone();
-            boolean negate = vector[ids.get(target)].signum() < 0;
-            growth = 0;
-            for (int i = 0; i < vector.length; i++) {
-                if (negate) vector[i] = vector[i].negate();
-                growth += ConservationElimination.extra(vector[i]);
+            while (entry < vector.length) {
+                budget.operation(PlanningBudget.Operation.SCAN, 0);
+                var weight = value(index, entry);
+                vector[entry] = negate ? weight.negate() : weight;
+                growth += ConservationElimination.extra(vector[entry++]);
+                if (budget.yieldRequested()) return false;
             }
+            index++;
             if (!fitVector()) return skip();
+            phase = Phase.VALIDATE;
             coordinate = entry = balanceAt = recipeAt = 0;
             deficit = BigInteger.ZERO;
         }
         // Once a coordinate is nonnegative, no nonnegative repair can
         // decrease it. The complete deficit is evaluated after all repairs.
         while (coordinate < vector.length) {
-            if (ray == null) {
+            if (ray == 0) {
                 budget.operation(PlanningBudget.Operation.SCAN, 0);
                 if (vector[coordinate].signum() >= 0) {
                     coordinate++;
@@ -297,20 +362,20 @@ final class ConservationAnalysis<K> implements AutoCloseable {
                     continue;
                 }
                 ray = positive[coordinate];
-                if (ray == null) return skip();
-                copies = CheckedAmounts.ceilDiv(vector[coordinate].negate(), ray[coordinate]);
+                if (ray == 0) return skip();
+                copies = CheckedAmounts.ceilDiv(vector[coordinate].negate(), value(ray - 1, coordinate));
                 entry = 0;
             }
             while (entry < vector.length) {
-                budget.operation(PlanningBudget.Operation.INTEGER, Math.max(copies.bitLength(), ray[entry].bitLength()));
+                budget.operation(PlanningBudget.Operation.INTEGER, Math.max(copies.bitLength(), value(ray - 1, entry).bitLength()));
                 BigInteger old = vector[entry];
-                BigInteger value = old.add(ray[entry].multiply(copies));
+                BigInteger value = old.add(value(ray - 1, entry).multiply(copies));
                 growth += ConservationElimination.extra(value) - ConservationElimination.extra(old);
                 if (!fitVector()) return skip();
                 vector[entry++] = value;
                 if (budget.yieldRequested()) return false;
             }
-            ray = null;
+            ray = 0;
             coordinate++;
         }
         while (balanceAt < vector.length) {
@@ -361,7 +426,9 @@ final class ConservationAnalysis<K> implements AutoCloseable {
     }
 
     private boolean skip() {
-        vector = ray = null;
+        ray = 0;
+        vector = null;
+        phase = Phase.COPY;
         return false;
     }
 
@@ -380,7 +447,7 @@ final class ConservationAnalysis<K> implements AutoCloseable {
     }
 
     SupplySchedule<K> takeProposal(boolean forceCraft) {
-        if (activated == null || phase != 1 || !ready.isEmpty() || activated.isEmpty()) return null;
+        if (activated == null || phase != Phase.SUPPLY || !ready.isEmpty() || activated.isEmpty()) return null;
         // A finite prefix can feed a terminal whose other producers
         // remain unbounded. This is a candidate, never a proof of capacity.
         List<GraphRecipe<K>> exits = upper.containsKey(target) || produced.containsKey(target)
@@ -409,7 +476,7 @@ final class ConservationAnalysis<K> implements AutoCloseable {
 
     private boolean finish(boolean value) {
         blocked = value;
-        phase = 6;
+        phase = Phase.DONE;
         close();
         return true;
     }
@@ -419,9 +486,11 @@ final class ConservationAnalysis<K> implements AutoCloseable {
         releaseSources();
         if (elimination != null) elimination.close();
         elimination = null;
-        matrix = positive = null;
+        matrix = null;
+        positive = remap = null;
+        cached = null;
         basis = null;
-        vector = ray = null;
+        vector = null;
         budget.release(memory);
         memory = 0;
     }
@@ -429,11 +498,11 @@ final class ConservationAnalysis<K> implements AutoCloseable {
     boolean eliminating() {
         // A deferred elimination cannot hold back the sparse bounds.
         // Wake a competing search only once this pass entered the matrix.
-        return phase == 2 && matrix != null || phase == 3;
+        return phase == Phase.MATRIX && matrix != null || phase == Phase.REDUCE;
     }
 
     boolean readyForElimination() {
-        return phase == 1 && ready.isEmpty();
+        return phase == Phase.SUPPLY && ready.isEmpty();
     }
 
     // A finite target bound gets its normal priority. More reactions than
@@ -442,13 +511,13 @@ final class ConservationAnalysis<K> implements AutoCloseable {
     // activation bounded some inputs but left the target open. If no
     // finite input bound propagated, keep conservation first.
     boolean deferForCountBounds() {
-        return phase == 2 && matrix == null && !external.contains(target) &&
+        return phase == Phase.MATRIX && matrix == null && !external.contains(target) &&
                 !upper.isEmpty() && !upper.containsKey(target) && recipes.size() > keys.size() &&
                 budget.availableBytes() - RecipeCountModel.BASE_WORKSPACE >= workspaceBytes();
     }
 
     boolean blocked() {
-        if (phase != 6) throw new IllegalStateException("Quantity analysis is incomplete");
+        if (phase != Phase.DONE) throw new IllegalStateException("Quantity analysis is incomplete");
         return blocked;
     }
 }

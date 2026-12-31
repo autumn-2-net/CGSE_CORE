@@ -4,16 +4,18 @@ package org.cgse.core;
 
 import java.util.*;
 
-/** Structural cache preparation is separate. All restored rays and unsuccessful
- * donors pay actual order work, including the fallback to the target basis. */
+/** Matching a basis is cache work. Current stock validation still consumes
+ * search work. A nonportable donor cannot shorten the cold proof's budget. */
 public final class ConservationKernelQuotaTest {
     private record Result(boolean blocked, long ticks) {}
 
     public static void main(String[] args) {
         var rows = recipes();
+        long cold = solve(start(rows, false), "C", 4_000_000, 0, false).ticks;
         for (boolean withDonor : new boolean[]{false, true}) {
             var full = solve(start(rows, withDonor), "C", 4_000_000, 0, false);
             check(full.blocked, "Missing exact A+C conservation proof");
+            check(full.ticks == cold, "A partial basis was searched ahead of the complete target proof");
             long units = (full.ticks + PlanningBudget.WORK_SCALE - 1) / PlanningBudget.WORK_SCALE;
             for (long cache : new long[]{0, 4_000_000}) {
                 var compiler = start(rows, withDonor);
