@@ -14,8 +14,6 @@ import java.util.function.UnaryOperator;
  * and seed verification still happen separately on the original recipes.
  */
 final class CountModelViews implements AutoCloseable {
-    private static final BigInteger MINUS_ONE = BigInteger.ONE.negate();
-
     /** Count coverage only. Every positive candidate still needs original execution validation. */
     enum Semantics {
 
@@ -218,7 +216,7 @@ final class CountModelViews implements AutoCloseable {
         return reduced;
     }
 
-    boolean compiledAlternatives() { return lightAttempted || reduced != null; }
+    boolean compiledAlternatives() { return lightAttempted && light == null || reduced != null; }
 
     /** Demand-driven auxiliary analysis; scoped to the immutable declared view.
      * Learned bounds need not reshape a candidate neighborhood on every handoff.
@@ -232,38 +230,82 @@ final class CountModelViews implements AutoCloseable {
         return packingOffer(view).resolve(view, new Domains(view.lower, view.upper, 0), budget);
     }
 
+    private LightCompilation light;
+
     /** Integer-equivalent row simplification without changing variable coordinates. */
-    void compileLight() {
-        if (lightAttempted) return;
-        lightAttempted = true;
-        long bytes = 1024L + 256L * original.rows.size() + 192L * original.shape.terms;
-        if (!budget.tryReserve(bytes)) return;
-        memory += bytes;
-        Map<ExactLinearProgram.RowKey, ExactLinearProgram.Constraint> unique = new LinkedHashMap<>();
-        for (var row : original.rows) {
-            var normalized = simplify(row);
-            if (normalized == null) continue;
-            var key = normalized.key();
-            var previous = unique.get(key);
-            if (previous == null || normalized.upper().compareTo(previous.upper()) < 0) unique.put(key, normalized);
+    void compileLight() { compileLight(false); }
+
+    boolean advanceLight() { return compileLight(true); }
+
+    private boolean compileLight(boolean resumable) {
+        if (!lightAttempted) {
+            lightAttempted = true;
+            long bytes = 1024L + 256L * original.rows.size() + 192L * original.shape.terms;
+            if (!budget.tryReserve(bytes)) return true;
+            memory += bytes;
+            light = new LightCompilation(bytes);
         }
-        var rows = List.copyOf(unique.values());
-        if (!rows.equals(original.rows)) {
-            views.add(new View("normalized", rows, original.lower, original.upper, shape(rows, original.lower, original.upper, budget), null, Semantics.EQUIVALENT, null));
-            budget.note("count_light_compile", "rows=" + original.rows.size() + "->" + rows.size() +
-                    "; terms=" + original.shape.terms + "->" + views.get(views.size() - 1).shape.terms);
-        } else {
-            budget.release(bytes);
-            memory -= bytes;
-        }
-        try (var compiler = new CountRowSparsifier(rows, budget)) {
-            var sparse = compiler.compile();
-            if (sparse == rows) return;
-            long retained = 512L + 192L * sparse.size() + 192L * sparse.stream().mapToLong(row -> row.terms().size()).sum();
-            if (!budget.tryReserve(retained)) return;
-            memory += retained;
-            views.add(new View("sparse_equalities", sparse, original.lower, original.upper,
-                    shape(sparse, original.lower, original.upper, budget), null, Semantics.EQUIVALENT, null));
+        if (light == null) return true;
+        budget.checkpoint();
+        if (!light.step(resumable)) return false;
+        light = null;
+        return true;
+    }
+
+    private final class LightCompilation {
+        private final long bytes;
+        private int next;
+        private Map<ExactLinearProgram.RowKey, ExactLinearProgram.Constraint> unique = new LinkedHashMap<>();
+        private List<ExactLinearProgram.Constraint> rows;
+        private CountShapeScan normalized, sparse;
+
+        LightCompilation(long bytes) { this.bytes = bytes; }
+
+        boolean step(boolean resumable) {
+            while (next < original.rows.size()) {
+                var row = simplify(original.rows.get(next++));
+                if (row != null) {
+                    var key = row.key();
+                    var previous = unique.get(key);
+                    if (previous == null || row.upper().compareTo(previous.upper()) < 0) unique.put(key, row);
+                }
+                if (resumable && budget.yieldRequested()) return false;
+            }
+            if (unique != null) {
+                rows = List.copyOf(unique.values());
+                unique = null;
+                if (!rows.equals(original.rows))
+                    normalized = new CountShapeScan(rows, original.lower, original.upper, false);
+                else {
+                    rows = original.rows;
+                    budget.release(bytes);
+                    memory -= bytes;
+                }
+            }
+            if (normalized != null) {
+                if (!normalized.step(budget, resumable)) return false;
+                views.add(new View("normalized", rows, original.lower, original.upper,
+                        normalized.result(), null, Semantics.EQUIVALENT, null));
+                budget.note("count_light_compile", "rows=" + original.rows.size() + "->" + rows.size() +
+                        "; terms=" + original.shape.terms + "->" + normalized.result().terms);
+                normalized = null;
+            }
+            if (sparse == null) {
+                try (var compiler = new CountRowSparsifier(rows, budget)) {
+                    var reduced = compiler.compile();
+                    if (reduced == rows) return true;
+                    long retained = 512L + 192L * reduced.size() + 192L * reduced.stream().mapToLong(row -> row.terms().size()).sum();
+                    if (!budget.tryReserve(retained)) return true;
+                    memory += retained;
+                    rows = reduced;
+                    sparse = new CountShapeScan(rows, original.lower, original.upper, false);
+                }
+                if (resumable && budget.yieldRequested()) return false;
+            }
+            if (!sparse.step(budget, resumable)) return false;
+            views.add(new View("sparse_equalities", rows, original.lower, original.upper,
+                    sparse.result(), null, Semantics.EQUIVALENT, null));
+            return true;
         }
     }
 
@@ -349,7 +391,9 @@ final class CountModelViews implements AutoCloseable {
             return;
         }
         memory += bytes;
-        var view = new View("reduced", rows, low, high, shape(rows, low, high, budget), reduction::expand, Semantics.EQUIVALENT, reduction.substitution());
+        var shape = reduction.compiledShape();
+        if (shape == null) shape = shape(rows, low, high, budget);
+        var view = new View("reduced", rows, low, high, shape, reduction::expand, Semantics.EQUIVALENT, reduction.substitution());
         views.add(view);
         reduced = view;
         initialReduced = new InitialBounds(view);
@@ -755,81 +799,9 @@ final class CountModelViews implements AutoCloseable {
     }
 
     private static Shape shape(List<ExactLinearProgram.Constraint> rows, BigInteger[] low, BigInteger[] high, PlanningBudget budget) {
-        long terms = 0, unitTerms = 0, demand = 0, supply = 0, unitDemand = 0, unitSupply = 0;
-        int bits = 1, unfixed = 0, possibleGroups = 0;
-        int index = 0, resourceRow = -1, widest = 0, unitRows = 0, weightedRows = 0;
-        int weightedSizes = 0, violations = 0;
-        boolean uniformRows = true, weightedPair = false, coupledRow = false, weighted = false, binary = true;
-        for (var row : rows) {
-            int signs = 0, freeTerms = 0;
-            BigInteger first = null;
-            boolean equal = true, unit = true;
-            for (var term : row.terms().entrySet()) {
-                budget.check();
-                terms++;
-                var coefficient = term.getValue();
-                bits = Math.max(bits, coefficient.bitLength());
-                if (coefficient.signum() != 0 && !low[term.getKey()].equals(high[term.getKey()])) {
-                    signs |= coefficient.signum() > 0 ? 1 : 2;
-                    freeTerms++;
-                    if (unit) unit = coefficient.equals(BigInteger.ONE) || coefficient.equals(MINUS_ONE);
-                    if (first == null) first = coefficient;
-                    else equal &= first.equals(coefficient);
-                }
-            }
-            // Opposite raw faces have equal arity and both include a
-            // non-unit term. Fixed terms are still in the declared row.
-            int size = row.terms().size();
-            if (row.upper().signum() < 0) violations++;
-            if (size >= 2 && size <= CountEqualitySupport.MAX_TERMS && (!unit || freeTerms != size)) {
-                int bit = 1 << size;
-                weightedPair |= (weightedSizes & bit) != 0;
-                weightedSizes |= bit;
-            }
-            // The message compiler checks all rows, including singletons.
-            coupledRow |= size >= 2;
-            weighted |= !unit || freeTerms != size;
-            uniformRows &= signs != 3;
-            if (freeTerms >= 2) {
-                if (signs == 1) supply += freeTerms;
-                if (signs == 2) demand += freeTerms;
-            }
-            if (signs == 1 && equal && freeTerms >= 2) possibleGroups++;
-            if (unit && freeTerms >= 2) {
-                unitRows++;
-                unitTerms += freeTerms;
-                if (signs == 1) unitSupply += freeTerms;
-                if (signs == 2) unitDemand += freeTerms;
-            }
-            if (!unit && freeTerms >= 2) weightedRows++;
-            if (!equal && signs == 1 && freeTerms > widest) {
-                resourceRow = index;
-                widest = freeTerms;
-            }
-            index++;
-        }
-        for (int i = 0; i < low.length; i++) {
-            budget.operation(PlanningBudget.Operation.SCAN, 0);
-            if (!low[i].equals(high[i])) {
-                unfixed++;
-                if (binary) binary = IntegerBounds.consecutive(low[i], high[i]);
-            }
-            if (low[i].signum() != 0) violations = 0;
-        }
-        // Two disjoint capacity groups of at least two coordinates are needed.
-        // Counting possible rows only rejects impossible shapes; overlap and
-        // exact capacities remain the specialist's admission responsibility.
-        // Price only a broad capacity backed by enough unit incidences
-        // to cover its variables. A small unrelated incidence subgraph
-        // gives a weak relaxation of a dense packing problem.
-        boolean price = unitRows >= 2 && unitTerms >= widest && (long) widest * widest > terms;
-        // A priority signal only. Prefer the flow engine on ordinary
-        // unit networks. A table needs signed groups and a plausible
-        // cover of the unfixed coordinates.
-        boolean priced = demand != 0 && supply != 0 && demand + supply >= unfixed && weightedRows > 0;
-        return new Shape(low.length, terms, bits, unfixed, uniformRows && possibleGroups >= 2 && unfixed >= 4,
-                price ? resourceRow : -1, price && weightedRows == 1, weightedPair, weighted && coupledRow, violations,
-                priced, unfixed > 0 && unitSupply >= unfixed && unitDemand >= unfixed, binary);
+        var scan = new CountShapeScan(rows, low, high, false);
+        scan.step(budget, false);
+        return scan.result();
     }
 
     void trimReceipts(long request) {
@@ -851,6 +823,7 @@ final class CountModelViews implements AutoCloseable {
         sharedLower = sharedUpper = null;
         boundSides = null;
         directSnapshot = null;
+        light = null;
         initialStride = initialReduced = null;
         waitingView = null;
         updated = null;

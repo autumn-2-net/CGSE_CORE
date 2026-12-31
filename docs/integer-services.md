@@ -91,6 +91,34 @@ one model accounted for most of the extra work.
   cut back to the count owner. A verified plan can be published while
   other guarded branches are still live.
 
+### Compiled domain admission
+
+`CountShapeScan` visits the final endpoints and row entries once.
+It retains the row iterator across grants. Matching admission accumulates
+the exact maximum of each row on this same pass. Fixed coefficients enter
+the maximum, but only free non-unit terms qualify the row. The reduced
+view reuses the finished shape. Shifted Boolean preference and a necessary
+test for the weighted LP use the same scan. The LP still checks its own
+overlap and numeric conditions before opening.
+
+`CountBranchPortfolio` registers each strategy once. An expired grant
+after reduction leaves the compiled stage pending, so an already prepared
+view may run first. Both primary and proof-only branches resume light
+normalization between rows and resume shape classification between terms.
+`CountShapeScanTest` covers a shifted signed box, fixed weights, missing
+endpoints, different row orders, short grants, cancellation and reuse of
+the reduced shape by identity.
+
+In a recovery fan with one entry and 512 alternatives, the largest
+observed step fell from 17,676 to 6,915 work units. At 2,048 alternatives
+it fell from 70,668 to 27,651. All twelve fan, chain and duplicate-output
+trials yielded checked words. At 131,072 work the 48 small branch trials
+retained 30 witnesses and 18 proofs, with total work down from 302,452
+to 298,607. At 16,384 work the same trials gained one witness, with
+five unresolved. Peak reservation at that allowance rose from 1,059,313
+to 1,221,357 bytes. One normalization row and optional equation
+sparsification can still span a grant.
+
 ## Parallel dispatch
 
 The coordinator publishes pending count cuts before selecting a wave.

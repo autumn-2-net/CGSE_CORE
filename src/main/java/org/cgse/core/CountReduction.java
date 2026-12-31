@@ -38,6 +38,7 @@ final class CountReduction implements AutoCloseable {
     private CountHermite hermite;
     private CountHall hall;
     private CountBounds finalBounds;
+    private CountShapeScan shape;
     private boolean compiled, hermiteDone, hallDone, residuesDone, capacityStrengthening;
     private final boolean strengthening;
 
@@ -865,6 +866,18 @@ final class CountReduction implements AutoCloseable {
         return rows;
     }
 
+    // Read the final private arrays without cloning them for each
+    // admission test. Later model registration owns its own snapshot.
+    CountShapeScan scanShape(boolean matching) {
+        if (!complete) throw new IllegalStateException("Unfinished reduction");
+        if (shape == null) shape = new CountShapeScan(rows, lower, upper, matching);
+        return shape;
+    }
+
+    CountModelViews.Shape compiledShape() { return shape == null ? null : shape.result(); }
+
+    boolean preferredBoolean() { return shape.preferredBoolean(); }
+
     BigInteger[] lower() {
         return lower.clone();
     }
@@ -893,6 +906,7 @@ final class CountReduction implements AutoCloseable {
 
     @Override
     public void close() {
+        shape = null;
         if (stride != null) stride.close();
         stride = null;
         if (residues != null) residues.close();

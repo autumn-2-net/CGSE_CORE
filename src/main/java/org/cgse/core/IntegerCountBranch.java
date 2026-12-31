@@ -12,6 +12,7 @@ import java.util.function.Supplier;
 
 /** One owned, resumable subtree. No mutable solver state is shared between workers. */
 final class IntegerCountBranch<K> implements AutoCloseable {
+    static final long DESCRIPTOR_BYTES = 512L;
 
     enum State {
         OPEN,
@@ -58,6 +59,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
     private CountParameterSearch finiteParameters;
     private int ratioRow;
     boolean compiled, reducedLinear;
+    private boolean preparingPortfolio;
     private CountRecovery<K> recovery;
     boolean splitWitness;
     boolean companionsOnly;
@@ -211,7 +213,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
         scheduleContinuations = sharedSchedules ? pool : new CountScheduleContinuations<>(model, budget);
         this.started = started;
         this.current = List.copyOf(current);
-        long bytes = 512L + current.stream().mapToLong(row -> 192L + 48L * row.terms().size()).sum();
+        long bytes = DESCRIPTOR_BYTES + current.stream().mapToLong(row -> 192L + 48L * row.terms().size()).sum();
         if (budget.tryReserve(bytes)) memory = bytes;
         else state = State.UNRESOLVED;
     }
@@ -627,6 +629,10 @@ final class IntegerCountBranch<K> implements AutoCloseable {
     }
 
     private void advancePrimary(BooleanSupplier stopped) {
+        if (preparingPortfolio) {
+            advanceCompiledPortfolio();
+            return;
+        }
         if (congruence != null) {
             if (!congruence.step()) return;
             boolean impossible = congruence.infeasible();
@@ -802,16 +808,8 @@ final class IntegerCountBranch<K> implements AutoCloseable {
                     state = State.UNRESOLVED;
                     return;
                 }
-                modelViews.compileLight();
                 modelViews.retainTemplates(model);
-                modelViews.addReduced(reduction);
-                viewSearch = new CountViewSearch(modelViews, budget);
-                viewSearch.mode(CountPortfolioPolicy.Mode.PROOF);
-                // This task owns its root propagation/reduction; charge that
-                // cost once rather than recharging order-wide compilation.
-                viewSearch.commonWork(measuredWork());
-                viewSearch.resume();
-                viewStage = AfterView.YIELD;
+                beginCompiledPortfolio();
             } else if (!role.primary()) beginAuxiliary();
             else beginCompiledPortfolio();
             return;
@@ -1172,27 +1170,60 @@ final class IntegerCountBranch<K> implements AutoCloseable {
     }
 
     private void beginCompiledPortfolio() {
-        if (current.isEmpty()) peers().startCompiled();
+        // Already prepared views can spend the next grant while the
+        // compiled domain waits for its own first visit.
+        if (current.isEmpty() && role.primary()) peers();
+        preparingPortfolio = true;
+        if (!budget.yieldRequested()) advanceCompiledPortfolio();
+    }
+
+    private boolean preferReducedBoolean() {
+        if (reduction.compiledShape() != null)
+            return CountAlgorithm.BOOLEAN.enabled(budget) && reduction.preferredBoolean();
+        return preferBoolean(reduction.rows(), reduction.lower(), reduction.upper(), budget);
+    }
+
+    private void advanceCompiledPortfolio() {
+        if (role.proofOnly()) {
+            if (!modelViews.advanceLight() || !reduction.scanShape(false).step(budget, true)) return;
+            modelViews.addReduced(reduction);
+            preparingPortfolio = false;
+            viewSearch = new CountViewSearch(modelViews, budget);
+            viewSearch.mode(CountPortfolioPolicy.Mode.PROOF);
+            // This task owns its root propagation and reduction.
+            viewSearch.commonWork(measuredWork());
+            viewSearch.resume();
+            viewStage = AfterView.YIELD;
+            return;
+        }
+        if (current.isEmpty() && !peers().startCompiled()) return;
         if (!sampled && current.isEmpty() && !probed) {
             sampled = true;
             // Before the large portfolio, try an integral vertex or a
             // separator. Fractional solutions feed the regular LP turn.
             if (startProbe()) {
+                preparingPortfolio = false;
                 sampling = true;
                 return;
             }
+            if (budget.yieldRequested()) return;
         }
         if (modelViews != null) {
             long compilationStarted = budget.threadTicks();
-            modelViews.compileLight();
-            modelViews.addReduced(reduction);
-            viewSearch.commonSince(compilationStarted);
-            if (!preferBoolean(reduction.rows(), reduction.lower(), reduction.upper(), budget)) {
+            try {
+                if (!modelViews.advanceLight()) return;
+                modelViews.addReduced(reduction);
+            } finally {
+                viewSearch.commonSince(compilationStarted);
+            }
+            if (!preferReducedBoolean()) {
+                preparingPortfolio = false;
                 viewSearch.resume();
                 viewStage = AfterView.CONGRUENCE;
                 return;
             }
         }
+        preparingPortfolio = false;
         beginCongruence();
     }
 
@@ -1208,7 +1239,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
     }
 
     private void dispatchCompiledStrategies() {
-        if (current.isEmpty() && !triedBinary && preferBoolean(reduction.rows(), reduction.lower(), reduction.upper(), budget)) {
+        if (current.isEmpty() && !triedBinary && preferReducedBoolean()) {
             earlyBinary = true;
             beginBoolean();
             budget.note("count_dispatch", "unit_boolean_first; variables=" + reduction.variables());
@@ -1219,7 +1250,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
         // Preserve the canonical Boolean search on its preferred unit rows.
         // Only probe after that cheap attempt fails: valid domain deductions can
         // otherwise change its branching order before it sees an easy witness.
-        if (!probed && (triedBinary || !preferBoolean(reduction.rows(), reduction.lower(), reduction.upper(), budget))) beginProbing();
+        if (!probed && (triedBinary || !preferReducedBoolean())) beginProbing();
         else dispatchCompiledStrategies();
     }
 
@@ -1732,6 +1763,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
     }
 
     private void closeCompanions() {
+        preparingPortfolio = false;
         closeSeparation();
         if (peers != null) peers.retire(reducedTransfers);
         peers = null;

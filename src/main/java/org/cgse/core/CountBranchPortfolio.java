@@ -115,16 +115,24 @@ final class CountBranchPortfolio {
         offer(CountAlgorithm.DOMAINS, CountDomainSearch::new);
     }
 
-    void startCompiled() {
-        if (compiled) return;
-        compiled = true;
+    boolean startCompiled() {
+        if (compiled) return true;
         var r = branch.reduction;
-        if (CountAlgorithm.JOIN.enabled(budget) && CountMeetInMiddle.supports(r.rows(), r.lower(), r.upper(), budget))
-            reduced(CountAlgorithm.JOIN, new CountMeetInMiddle(r.rows(), r.lower(), r.upper(), budget));
-
-        // All three structural cursors read the same immutable box.
+        // Shape and matching admission consume the same immutable rows.
+        // Register peers only after the final endpoint and row are known.
+        boolean join = CountAlgorithm.JOIN.enabled(budget);
+        var scan = branch.modelViews != null || join ? r.scanShape(join) : null;
+        if (scan != null) {
+            long started = budget.threadTicks();
+            boolean done = scan.step(budget, true);
+            if (branch.viewSearch != null) branch.viewSearch.commonSince(started);
+            if (!done) return false;
+        }
+        compiled = true;
         var low = r.lower();
         var high = r.upper();
+        if (scan != null && scan.matching())
+            reduced(CountAlgorithm.JOIN, new CountMeetInMiddle(r.rows(), low, high, budget));
         var choices = CountStructureSearch.choices(r.rows(), low, high, budget);
         if (choices.cardinality() != null && CountAlgorithm.CARDINALITY.enabled(budget))
             reduced(CountAlgorithm.CARDINALITY, choices.cardinality());
@@ -133,12 +141,13 @@ final class CountBranchPortfolio {
         var repair = choices.repair();
         if (budget.proofJournal() == null && repair != null && repair.enabled(budget))
             reduced(repair, CountStructureSearch.repair(repair, r.rows(), low, high, budget));
-        if (!CountAlgorithm.LP.enabled(budget)) return;
+        if (!CountAlgorithm.LP.enabled(budget) || scan != null && !scan.mayUseWeightedLp()) return !budget.yieldRequested();
         var lp = CountLpSearch.create(r, branch.model.recipes.size(), budget);
         if (lp != null) {
             register(CountAlgorithm.LP, CountCursor.Binding.original(lp));
             if (branch.modelViews != null) lp.shareRows();
         }
+        return !budget.yieldRequested();
     }
 
     void startStructural() {

@@ -154,6 +154,26 @@ final class CountMeetInMiddle implements CountContinuation.WithProof {
         return 320 + 14 * left;
     }
 
+    /** Accumulate row maxima in the owner's scan. Only weighted free
+     * columns distinguish a matching candidate from plain unit flow. */
+    static final class Admission {
+        private BigInteger maximum = BigInteger.ZERO;
+        private boolean supported;
+
+        void add(BigInteger coefficient, BigInteger low, BigInteger high) {
+            if (supported) return;
+            var endpoint = coefficient.signum() > 0 ? high : low;
+            if (endpoint.signum() != 0) maximum = maximum.add(coefficient.multiply(endpoint));
+        }
+
+        void finishRow(boolean weighted, BigInteger upper) {
+            if (weighted && maximum.compareTo(upper) > 0) supported = true;
+            maximum = BigInteger.ZERO;
+        }
+
+        boolean supported() { return supported; }
+    }
+
     // Scalar search can only index a bounded box. Group compression happens once,
     // during initialization: a large product of raw widths cannot rule it out.
     static boolean supports(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower,
@@ -164,17 +184,18 @@ final class CountMeetInMiddle implements CountContinuation.WithProof {
         }
         // A weighted live row distinguishes the matching scout from unit flow.
         // This is a choice of peer, never an infeasibility test.
+        var admission = new Admission();
         for (var row : rows) {
             boolean weighted = false;
-            BigInteger maximum = BigInteger.ZERO;
             for (var term : row.terms().entrySet()) {
                 budget.check();
                 int id = term.getKey();
                 BigInteger value = term.getValue();
-                maximum = maximum.add(value.multiply(value.signum() > 0 ? upper[id] : lower[id]));
+                admission.add(value, lower[id], upper[id]);
                 weighted |= value.abs().bitLength() > 1 && !lower[id].equals(upper[id]);
             }
-            if (weighted && maximum.compareTo(row.upper()) > 0) return true;
+            admission.finishRow(weighted, row.upper());
+            if (admission.supported()) return true;
         }
         return false;
     }
