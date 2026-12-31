@@ -379,7 +379,8 @@ public final class RequestPlanningWork<K> implements PlanningScheduler.Work<Grap
 
     private boolean advancePrimary(PlanningScheduler.Slice slice) {
         if (!preparedSuffix) {
-            if (checkpoint != null && checkpoint.previous() != null && reuseCandidate == null && firstMode == GraphMode.FULL) {
+            if (checkpoint != null && checkpoint.previous() != null && reuseCandidate == null &&
+                    firstMode == GraphMode.FULL && budget.algorithmEnabled(PlanReuseVerification.ID)) {
                 if (suffix == null) suffix = new ReplanProposal<>(checkpoint, capturedCatalog == null ? compiler : null,
                         available, emitable, catalysts, budget);
                 do {
