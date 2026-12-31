@@ -1,0 +1,117 @@
+# Graph planning services
+
+`GraphPlanningWork` owns one request, its immutable inventory and the
+selected production domain. The compiler, source search, integer model and
+physical ordering pass proposals in both directions. A failed replay can
+change a binding or add a proved count restriction. There is no requirement to
+compile every binding before delivering a plan. Captured slots use
+`CapturedCatalog.Work` and share the same physical checks and plan channel.
+
+## Scheduling and measurement
+
+The graph's `SearchDispatch` uses `AnytimeQueue`. A `SourceStep` resumes a
+single source cursor. It does not add a competitor each time it changes
+stage. First activation starts the optional service clock. A parked proposal retains
+its owner, current cursor and paid service until feedback. Closing the scope
+also retires inactive tickets. An arriving worker can still pay for work
+already done. It cannot restart a retired task.
+
+Configure optional services with full IDs before creating work. To compare the same request with and without local rankings, configure a
+fresh budget per run.
+
+```java
+budget.disableAlgorithms(Set.of("graph.stock.local", "graph.stock.local_cost"));
+budget.enableAlgorithmMetrics();
+// Run the order against the unchanged catalog and inventory.
+var usage = budget.algorithmMetrics();
+```
+
+The tables give ID suffixes. A metric on a required operation is an
+accounting label. It cannot turn off a correctness check. Measured search,
+compilation, queue service credit and elapsed waiting have separate units.
+Transferring verification cost to the proposing ticket affects fairness only.
+Candidate ancestry uses identity and follows the selected word through
+restoration. It does not retain the graph or the queue.
+
+## Concrete graph
+
+Use the `graph.` prefix for these services.
+
+| Entry and IDs | Input and applicability | Output, stopping rule and proof scope |
+| --- | --- | --- |
+| `GraphDomainCompilation` with `unit_flow`, `orientation` | An ACYCLIC request with ports needing orientation. Unit transfers additionally require the host's unit and flow contract. | The compiler accepts strict input-before-output bindings only. If neither optional ordering applies, structural ordering still filters all bindings. `AcyclicFlowReview` checks the concrete word and bill. Restricted failure never closes FULL. |
+| `GraphSourceFrontier` through `source`, optional `source_scout`, `conflict` | Sparse deviations from default producers in the current domain. A scout can suggest opening a complete count search. | Try pending assignments once. A failed order is local. Only a proven source conflict can exclude all assignments containing it. |
+| `GraphOpening`, `first_supply`, `stock_supply`, `opening.first`, `opening.price`, `opening.metered` | First production and physical payments over selected sources in a complete catalog. | Return a proposed order, a priced bill, a replayed period or a covered opening cut. Exhaustion without coverage stays inconclusive. |
+| `GraphSolve` through `regions`, optional `bootstrap`, `series`, `return_series`, `coproducts` | A selected graph, its components, startup obligations, possible returns or shared outputs. | Resolve each demand in its own stock image. `GraphBootstrap` credits an accepted prefix to its tail and retains the original catalyst stock. `GraphCoproducts` jointly funds a DAG. Neither projection can reject the order. |
+| `GraphStockViewPortfolio` through `stock_view`, `stock.support`, `output_view` | A stock view can defer an assignment until actual shortage. The joint support search and output projection can propose other assignments. | One external ranking share, distinct from joint support. Retain cheaper restart state on pressure. Consumer forks borrow the immutable compiled graph. A local dead end retires only that view. |
+| `counts`, `count_proposals`, `allocation`, `quantity`, `balance` | Integer amounts, activation constraints, material balances, trial allocations. See [integer services](integer-services.md). | Reconstruct and replay in original coordinates. Only full-domain bounds or independently verified closures can reject original stock. A balance solution alone cannot certify delivery. |
+| `terminal_prices`, `positive_refill`, `receipt_exchange` | A payable terminal quote, a shortage, or an approved receipt with alternative payments. | Compare actual opening and missing quantities. Improvements require verification. A positive witness or an exchange that fails to improve never proves a minimum. |
+| `PlanReuseVerification` through `replay` | A previous order or remainder with exact source bindings. | Reprice and replay against current stock. Drop rejected bindings or retire an idle replay on pressure. Scope of any prior bound is checked separately. |
+| `ProgramPortfolio` through `program.trim`, `program.order`, `program.factor` | An approved word with removable runs, ordering opportunities or repetition. | Resumable proposals compete against search. Required assembly and replay check the changed word. Choosing a different leader in the same archive does not schedule the whole archive again. |
+
+The separately switchable ranking IDs start with `graph.stock.`. They are
+`canonical`, `local_cost`, `local`, `batches`, `cost`, `ranked`, `quantity`
+and `entry_cost`. The first enabled ranking checks whether source ranking
+can matter. A consumer repair can then produce `consumer_cost` or
+`consumer`. These rankings share immutable indexes. Declining a ranking
+neither denies its siblings a turn nor removes a producer from the domain.
+
+## Startup and feedback
+
+| Entry | Choices and eligibility | Termination and authority |
+| --- | --- | --- |
+| `RegionSelection` | `graph.region.order` steps through selected rotations. Cyclic components can also try `graph.region.period` and `graph.region.counts`. | A known funded start can be used directly. A proposal with upstream debt goes back to its enclosing graph. Exact period failure only retires the period cursor. |
+| `RegionCounts` | `graph.region.integer` and optional `graph.region.separator` operate on the selected balance rows. A connected ratio problem may try `graph.region.turnover` along with `graph.region.schedule`. | Separator evidence is local to those rows and goals. Repricing seed debt changes the model. Keep the previous word available while refining. |
+| `RegionBootstrap` | `graph.region.reorder` uses the chosen firing counts. `graph.region.prefix` can add a missing start using the region's recipes. | Both need actual stock and a replayed tail. These trials do not shrink a deliberate parallel catalyst request. |
+| `SeedPortfolio` under `graph.seeds` | Optional `graph.seeds.reschedule`, `graph.seeds.direct`, `graph.seeds.flexible` generate alternate payments and schedules. `graph.seeds.rotation` changes a selected period. | A proposal awaits physical feedback. An archived alternate cannot certify that all other choices are worse. |
+| `SeedOptimization` | `graph.seeds.reorder` uses retained counts while general coverability considers other counts. `graph.seeds.pricing` prices proved support cuts when the disjoint packing bound may be loose. | Unknown attempts cannot raise a certified lower bound. One or two necessary supports already have an exact packing bound. A restricted witness is useful, its rejection resumes general search. |
+| `BackwardCoverability` | `cover.backward` is the basic cursor. Eligible actions may also use `cover.forward`, `cover.pdr`, `cover.induction`. | Each closing arm owns its own proof over original arcs. A child closure cannot certify an unfinished parent antichain. A proof for one stock or startup box stays within that box. |
+
+## Captured slots
+
+Use the `capture.` prefix. The capture's symbolic domain retains the
+admissible alternatives and the key transformation back to the physical
+catalog. Exhausting a subset of bindings supplies no full-model negative
+claim.
+
+| Entry and IDs | Input and applicability | Exit and validation |
+| --- | --- | --- |
+| `CapturedCatalog.Work` via `demand`, `balance`, `forward`, `counts` | A symbolic order with frozen candidate slots. The stock-forward cursor uses reachable firings. Integer counts retain the demand and allocation equations. | Restore candidate slot assignments and order. A binding failure only feeds the cursor that produced it. A proved cut retains its own catalog and inventory scope. |
+| `CapturedFlowAllocation` via `stock_frontier` | Actual supported physical payments can proceed alongside count search. | Park a paid walk when counts arrive. Rejection may resume that walk. A payment projection can close stock only with complete coverage. |
+| `startup_probe`, `support`, `terminal`, `exchange`, `provisional_price`, `recovery` | Missing startup ingredients, terminal supplies, a provisional verified bill or a recovered physical state. | Keep the verified word during refinement. A saved price check resumes at its own cursor. Proof-producing work checks the original coverage separately. |
+| `CapturedStateExpansion` via `state.forward`, `state.finite` | A state family can release a registered physical remainder. Probe reachable prefixes or freeze one finite candidate catalog. | Restore the original binding and replay physical state transitions. Only a verified positive result escapes this restricted view. |
+
+## Fixed proposals and publication
+
+`PlanFunding` computes the opening of a fixed program component by component.
+With prefix deficit `p`, net change `d` and delivery plus final reserve
+`g`, the opening is `max(p, g - d)` for nonsupplied keys. A reusable loan
+can have zero net change and a positive prefix deficit. The value applies only
+to the current order of operations. Other orderings can start with less.
+`WordBindings` visits a compressed program without expanding repeats.
+`PlanVerification` independently replays the selected word. It does not
+search for alternative recipes or change any run count.
+
+`GraphProposalReview` owns the proposal, physical replay, manufacturing
+check and feedback. `GraphDeliveryReview` preserves an already verified
+prefix of the alternatives while checking the next one. `RefillFrontier`
+uses componentwise comparisons for dominance and separately chooses a
+display preference. An admitted alternative requires no automatic search
+restart. Only replayed candidates are handed to `PlanChannel`. A preview
+and a proof about the original stock can coexist. Stopping the task never
+converts local exhaustion into a global proof.
+
+## Targeted checks
+
+- `GraphServiceIsolationTest` and `CapturedServiceIsolationTest` compare
+  one-at-a-time and combined ablations, replay deliveries and check proof scopes.
+- `GraphDeliveryReviewTest`, `FixedProgramAssemblyTest` and
+  `GraphBootstrapInventoryTest` cover interruption, sparse funding,
+  beyond-long amounts, startup loans and forced production.
+- `StockViewFeedbackTest`, `RegionBootstrapTest`,
+  `CapturedStateRecoveryPipelineTest` and `SeedOrderContinuationTest` check
+  rejected witnesses, state changes, deferred activation, retained siblings,
+  resource release and stable queue clocks after close.
+- `SourceBoundaryTest`, `AcyclicUnitFlowTest`, `CapturedPlanReuseTest` and
+  `ProgramPortfolioTest` cover scoped source exclusions, restricted replay,
+  stale bindings and optional improvements.
