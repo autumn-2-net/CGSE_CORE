@@ -37,9 +37,17 @@ public final class SummaryComputation<K> implements AutoCloseable {
                 sequence.children().size() > recipes.size();
     }
 
-    /** Live fold depth for the owning candidate's workspace estimate. */
-    int activeFrames() {
-        return stack.size();
+    // The parent maps do not change while a child is active. Debit their
+    // actual width once at descent, including material keys with net zero.
+    private long suspendedKeys;
+
+    long suspendedBytes() {
+        return 768L * stack.size() + 512L * suspendedKeys;
+    }
+
+    private void descend(Frame parent, PlanStep child) {
+        suspendedKeys += parent.change.size();
+        stack.push(new Frame(child));
     }
 
     JitExecutionGraph.Shape executionShape() {
@@ -191,13 +199,13 @@ public final class SummaryComputation<K> implements AutoCloseable {
                 // with the existing prefix. Keep the unscaled body shareable.
                 flat = null;
                 frame.use(child, body(child));
-                stack.push(new Frame(frame.source));
+                descend(frame, frame.source);
                 return false;
             }
         } else if (frame.child == 0) {
             frame.child++;
             flat = null;
-            stack.push(new Frame(((PlanStep.Repeat) frame.step).body()));
+            descend(frame, ((PlanStep.Repeat) frame.step).body());
             return false;
         }
         if (frame.step instanceof PlanStep.Batch batch) {
@@ -388,6 +396,7 @@ public final class SummaryComputation<K> implements AutoCloseable {
                 remember(finished.original, complete, bytes);
             }
             Frame parent = stack.peek();
+            suspendedKeys -= parent.change.size();
             parent.pending = complete;
             parent.keys = complete.delta().keySet().iterator();
         }

@@ -459,7 +459,10 @@ public final class GraphCompiler<K> {
                     }
                 }
             }
-            var result = new CountClosure<>(List.copyOf(found.values()), List.copyOf(keys), incidences);
+            // Transfer the exact ID index as well as the immutable column
+            // order. The search, terminal overlays and replay all borrow it.
+            var result = new CountClosure<>(List.copyOf(found.values()), List.copyOf(keys), incidences,
+                    Collections.unmodifiableMap(found), supplied.size());
             long weight = result.weight();
             if (cacheable && weight <= 32_768) synchronized (this) {
                 var previous = countClosures.put(scope, result);
@@ -474,7 +477,8 @@ public final class GraphCompiler<K> {
         }
     }
 
-    record CountClosure<K>(List<GraphRecipe<K>> recipes, List<K> keys, long incidences) {
+    record CountClosure<K>(List<GraphRecipe<K>> recipes, List<K> keys, long incidences,
+                           Map<String, GraphRecipe<K>> bindings, int suppliedKeys) {
 
         long weight() {
             return incidences + recipes.size() + keys.size();

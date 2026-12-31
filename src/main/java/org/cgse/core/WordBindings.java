@@ -24,6 +24,7 @@ final class WordBindings {
 
     boolean hasNext() { return next != null; }
     int nodes() { return seen.size(); }
+    PlanStep.Batch nextBatch() { return next instanceof PlanStep.Batch batch ? batch : null; }
 
     private long outgoing() {
         if (next == null || next instanceof PlanStep.Batch || seen.contains(next)) return 0;

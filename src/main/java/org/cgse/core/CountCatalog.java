@@ -22,6 +22,7 @@ final class CountCatalog<K> {
     final Set<K> external;
     final long incidences;
     private final Map<GraphRecipe<K>, Integer> columns;
+    private final GraphCompiler.CountClosure<K> closure;
 
     static <K> CountCatalog<K> snapshot(RecipeCountModel<K> model, long entries, PlanningBudget budget) {
         // Only the optional immutable snapshot uses the cache account. Looking
@@ -33,8 +34,9 @@ final class CountCatalog<K> {
     }
 
     private CountCatalog(RecipeCountModel<K> model, long entries, PlanningBudget budget) {
-        recipes = List.copyOf(model.recipes);
-        keys = List.copyOf(model.keys);
+        closure = model.closure;
+        recipes = closure.recipes();
+        keys = closure.keys();
         ids = model.ids;
         external = Set.copyOf(model.external);
         var rows = new ArrayList<Map<Integer, BigInteger>>(Collections.nCopies(keys.size(), Map.of()));
@@ -60,7 +62,7 @@ final class CountCatalog<K> {
     }
 
     GraphCompiler.CountClosure<K> closure() {
-        return new GraphCompiler.CountClosure<>(recipes, keys, incidences);
+        return closure;
     }
 
     /**

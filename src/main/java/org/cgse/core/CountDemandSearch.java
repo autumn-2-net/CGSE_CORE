@@ -18,7 +18,6 @@ final class CountDemandSearch<K> implements AutoCloseable {
     private final Set<String> excluded;
     private final boolean preserve, force;
     private final PlanningBudget budget;
-    private final Map<String, GraphRecipe<K>> recipes = new LinkedHashMap<>();
     private final List<List<Incidence>> columns = new ArrayList<>();
     private final List<int[]> producers = new ArrayList<>();
     private final ArrayDeque<Integer> pending = new ArrayDeque<>();
@@ -241,7 +240,7 @@ final class CountDemandSearch<K> implements AutoCloseable {
     }
 
     private AllocationSearch.Candidate<K> assemble(PlanStep word) {
-        return new AllocationSearch.Candidate<>(word, recipes, target, amount, stock, activeSeeds(),
+        return new AllocationSearch.Candidate<>(word, model.closure.bindings(), target, amount, stock, activeSeeds(),
                 physicalSupply == null ? external : physicalSupply, preserve, force, physicalSupply != null,
                 budget, started, compiler.mode()).countContract(compiler, excluded, seeds, external);
     }
@@ -279,10 +278,10 @@ final class CountDemandSearch<K> implements AutoCloseable {
         }
         if (!budget.tryReserve(bytes)) return false;
         memory = bytes;
+        if (structuralOnly && omittedConversion == null) return true;
         var ids = new HashMap<String, Integer>();
         for (int i = 0; i < model.recipes.size(); i++) {
             budget.check(); var recipe = model.recipes.get(i);
-            recipes.put(recipe.id(), recipe);
             if (recipe.id().equals(omittedConversion) && !omitColumn(i)) return false;
             if (!structuralOnly) { ids.put(recipe.id(), i); columns.add(new ArrayList<>()); }
         }

@@ -928,6 +928,11 @@ final class AllocationSearch<K> {
 
         // Count replay can reserve space for the next binding visit without
         // owning or peeking inside the mutable traversal stack.
+        GraphRecipe<K> nextNewBinding() {
+            var batch = bindings.nextBatch();
+            return batch == null || used.containsKey(batch.recipe()) ? null : relevant.get(batch.recipe());
+        }
+
         long pendingNodes() { return bindings.pendingNodes(); }
         long pendingEdges() { return bindings.pendingEdges(); }
         long pendingLeaves() { return bindings.pendingLeaves(); }
@@ -939,6 +944,9 @@ final class AllocationSearch<K> {
                     if (batch == null) return false;
                     String id = batch.recipe();
                     GraphRecipe<K> recipe = relevant.get(id);
+                    // An invalid lifted binding rejects this word alone. The
+                    // wider seed-verification catalog cannot authorize it.
+                    if (recipe == null) return true;
                     boolean first = used.putIfAbsent(id, recipe) == null;
                     if (first && scheduleFold != null && scheduleFold.bindings().get(id) != recipe) releaseFold();
                     if (preserve && mode == GraphMode.FULL) {

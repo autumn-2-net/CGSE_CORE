@@ -27,16 +27,14 @@ final class CountBranchWorkspace {
     // The binding cursor prices the actual word before each visit, starting
     // with the root at handoff. The count vector bounds production, not the
     // size of its encoding. In particular Repeat uses one edge to its body.
-    static long additional(RecipeCountModel<?> model, int seeds, long nodes, long edges,
-                           long pending, int frames) {
+    static long additional(AllocationSearch.Candidate<?> candidate, int columns, long materials) {
         // An identity-shared child occupies a slot at each occurrence.
-        // Include the pending deque and room for leaves not collected yet.
-        long word = 192L * nodes + 16L * edges + 64L * pending;
-        long bindings = 512L * model.recipes.size() + 1024L * (model.keys.size() + (long) seeds);
-        // At most one new frame can be pushed by the next fold step. A
-        // suspended parent can keep three material maps (need, delta, peak).
-        // The active frame itself is covered by the material allowance above.
-        long fold = frames * (768L + 512L * model.keys.size());
+        long word = 192L * candidate.pendingNodes() + 16L * candidate.pendingEdges() +
+                64L * candidate.pendingLeaves();
+        // The closure already owns the full index. Only selected bindings
+        // and the active material maps belong to this replay.
+        long bindings = 512L * columns + 1024L * materials;
+        long fold = candidate.computation == null ? 0 : candidate.computation.suspendedBytes();
         long bytes = (16L << 10) + word + bindings + fold;
         return Math.max(0L, pages(bytes) - (64L << 10));
     }

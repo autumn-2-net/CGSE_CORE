@@ -20,7 +20,6 @@ final class CountCyclicStockSearch<K> implements AutoCloseable {
     private final Set<String> excluded;
     private final boolean preserve, force;
     private final PlanningBudget budget;
-    private final Map<String, GraphRecipe<K>> recipes = new LinkedHashMap<>();
     private final Map<Integer, ExactLinearProgram.Constraint> originalRows = new LinkedHashMap<>();
     private final Map<K, BigInteger> originalGoals = new LinkedHashMap<>();
     private final BitSet recipeComponents = new BitSet();
@@ -91,7 +90,7 @@ final class CountCyclicStockSearch<K> implements AutoCloseable {
     boolean exactDebitRow() { return pricedInput != null; }
 
     private AllocationSearch.Candidate<K> assemble(PlanStep word) {
-        return new AllocationSearch.Candidate<>(word, recipes, target, amount, stock, activeSeeds(),
+        return new AllocationSearch.Candidate<>(word, model.closure.bindings(), target, amount, stock, activeSeeds(),
                 physicalSupply == null ? external : physicalSupply, preserve, force, physicalSupply != null,
                 budget, started, compiler.mode()).countContract(compiler, excluded, seeds, external);
     }
@@ -119,12 +118,13 @@ final class CountCyclicStockSearch<K> implements AutoCloseable {
                 long bytes = 4096L + 768L * model.recipes.size();
                 if (!budget.tryReserve(bytes)) return finish();
                 memory = bytes;
-                for (var recipe : model.recipes) {
+                // The relaxed count row can omit a per-push debit entirely.
+                if (pricedInput != null) for (var recipe : model.recipes) {
                     budget.check();
-                    recipes.put(recipe.id(), recipe);
-                    // The relaxed count row can omit a per-push debit entirely.
-                    if (pricedInput != null && recipe.configurationInputs().containsKey(pricedInput))
+                    if (recipe.configurationInputs().containsKey(pricedInput)) {
                         pricedInput = null;
+                        break;
+                    }
                 }
                 // Try to complete the parent's firing vector before building
                 // a second reachability index. The terminal view preserves

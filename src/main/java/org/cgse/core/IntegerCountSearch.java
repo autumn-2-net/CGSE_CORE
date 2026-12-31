@@ -217,22 +217,17 @@ final class IntegerCountSearch<K> implements AutoCloseable {
                 }
             }
         }
-        // The closure accounts for its own traversal. Only the temporary
-        // identity set and the two immutable lists are needed for handoff.
-        long workspace = 512L + 80L * model.recipes.size() + 16L * model.keys.size();
+        // Account for the destination's immutable closure during handoff.
+        // The source index already belongs to this order.
+        long workspace = 512L + 96L * model.recipes.size() + 16L * model.keys.size();
         if (!budget.tryReserve(workspace)) return Handoff.DECLINED;
         boolean sameOrder;
         try {
             var closure = destination.countClosure(target, seeds.keySet(), excluded, budget);
             if (closure == null || closure.recipes().size() != model.recipes.size()) return Handoff.DECLINED;
-            Set<GraphRecipe<K>> available = Collections.newSetFromMap(new IdentityHashMap<>());
-            for (var recipe : model.recipes) {
-                budget.compilationCheck();
-                available.add(recipe);
-            }
             for (var recipe : closure.recipes()) {
                 budget.compilationCheck();
-                if (!available.contains(recipe)) return Handoff.DECLINED;
+                if (model.closure.bindings().get(recipe.id()) != recipe) return Handoff.DECLINED;
             }
             sameOrder = closure.recipes().equals(model.recipes) && closure.keys().equals(model.keys);
         } finally {

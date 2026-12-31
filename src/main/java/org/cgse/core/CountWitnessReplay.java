@@ -3,8 +3,6 @@
 
 package org.cgse.core;
 
-import java.util.LinkedHashMap;
-
 /**
  * One proposed physical word and its verification receipt. No search, pricing
  * or domain closure takes place here. The owner can retry a different word for
@@ -20,6 +18,7 @@ final class CountWitnessReplay<K> implements AutoCloseable {
     private AllocationSearch.Candidate<K> assembling;
     private PlanVerification<K> verifying;
     private long assemblyMemory;
+    private long ports, extraOutputs;
     private Result result;
 
     CountWitnessReplay(IntegerCountBranch<K> branch) {
@@ -29,11 +28,9 @@ final class CountWitnessReplay<K> implements AutoCloseable {
     }
 
     // The owner attaches this cursor before calling open. An interruption
-    // while constructing the catalog or acquiring fold storage remains owned.
+    // while borrowing bindings or acquiring fold storage remains owned.
     void open(IntegerCountBranch<K> branch, PlanStep witness, CountProgramSummaries<K> programs) {
-        var recipes = new LinkedHashMap<String, GraphRecipe<K>>();
-        for (var recipe : model.recipes) recipes.put(recipe.id(), recipe);
-        assembling = new AllocationSearch.Candidate<>(witness, recipes, branch.target, branch.amount,
+        assembling = new AllocationSearch.Candidate<>(witness, model.closure.bindings(), branch.target, branch.amount,
                 branch.stock, branch.seeds, branch.external, branch.preserve, branch.force,
                 false, budget, branch.started, model.graphMode);
         if (model.verificationRecipes != null)
@@ -80,9 +77,18 @@ final class CountWitnessReplay<K> implements AutoCloseable {
     // Counts include unvisited edges, even when represented by one index.
     private void prepareAssemblyStep() {
         if (assembling.summary != null) return;
-        int frames = assembling.computation == null ? 0 : assembling.computation.activeFrames();
-        cover(CountBranchWorkspace.additional(model, seedCount, assembling.pendingNodes(),
-                assembling.pendingEdges(), assembling.pendingLeaves(), frames));
+        int columns = assembling.used.size();
+        var next = assembling.nextNewBinding();
+        if (next != null) {
+            columns++;
+            int outputs = next.executionOutputs().size();
+            ports += next.inputs().size() + (long) outputs;
+            // At least the producer port by which this recipe was discovered
+            // belongs to the closure. Other credits can be outside its rows.
+            extraOutputs += Math.max(0, outputs - 1);
+        }
+        long domain = extraOutputs + model.keys.size() + model.closure.suppliedKeys();
+        cover(CountBranchWorkspace.additional(assembling, columns, seedCount + Math.min(ports, domain)));
     }
 
     // Collection and replay share a single growing reservation.

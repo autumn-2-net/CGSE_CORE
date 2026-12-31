@@ -15,6 +15,9 @@ final class RecipeCountModel<K> extends CountScheduleInput<K> {
     // Producer ordinals belong to this exact ordered source catalog. A
     // terminal, regional or funded projection has no authority to export them.
     List<GraphRecipe<K>> sourceCatalog;
+    // Only graph-derived models own the complete binding domain. Pure row
+    // relaxations (Region and forShell) never authorize physical replay.
+    GraphCompiler.CountClosure<K> closure;
     List<GraphRecipe<K>> verificationRecipes;
     Set<String> verificationExcluded = Set.of();
     final Map<K, Integer> ids;
@@ -89,7 +92,8 @@ final class RecipeCountModel<K> extends CountScheduleInput<K> {
             // Reserve the complete sparse model even if some immutable rows
             // are shared. A concurrent cache eviction must not shrink the
             // active request's memory charge or change its admission.
-            long fixed = BASE_WORKSPACE + 96L * (1L + seeds.size()) + 24L * recipes.size() + 384L * keys.size();
+            // Include the ordered binding index transferred by countClosure.
+            long fixed = BASE_WORKSPACE + 96L * (1L + seeds.size() + recipes.size()) + 384L * keys.size();
             if (closure.incidences() > (Long.MAX_VALUE - fixed) / 128L) return null;
             long sparseBytes = fixed + 128L * closure.incidences();
             if (force) {
@@ -108,6 +112,7 @@ final class RecipeCountModel<K> extends CountScheduleInput<K> {
             var model = cached != null ? new RecipeCountModel<>(cached, stock, external, budget, goals) :
                     new RecipeCountModel<>(recipes, keys, stock, external, budget, goals, closure.incidences(),
                             compiler.catalogIndex(), !terminal && compiler.reuseCountCatalogs() ? compiler : null);
+            model.closure = closure;
             model.attach(compiler, excluded);
             if (!terminal) model.sourceCatalog = compiler.catalog();
             if (force) model.requireProduction(target, amount);
@@ -456,6 +461,7 @@ final class RecipeCountModel<K> extends CountScheduleInput<K> {
     private RecipeCountModel(RecipeCountModel<K> source, Set<K> relaxed) {
         super(source.recipes, source.keys, source.stock, relaxed, source.budget, source.goals);
         ids = source.ids;
+        closure = source.closure;
         incidences = source.incidences;
         graphMode = source.graphMode;
         verificationRecipes = source.verificationRecipes;
