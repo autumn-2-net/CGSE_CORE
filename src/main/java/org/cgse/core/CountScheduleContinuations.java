@@ -71,7 +71,7 @@ final class CountScheduleContinuations<K> implements AutoCloseable, PlanningBudg
                 }
             }
         } catch (RuntimeException failure) {
-            programs.storage.failedLookup(REUSE, failure);
+            budget.failedLookup(REUSE, failure);
         }
         // Allocation can ask a parent scope to reclaim memory. Never hold
         // the shared lease lock across that callback.
@@ -154,7 +154,7 @@ final class CountScheduleContinuations<K> implements AutoCloseable, PlanningBudg
             budget.note(REUSE, "positive_program; same_request_model; assembly_and_verification_required");
             return result.word.root;
         } catch (RuntimeException failure) {
-            programs.storage.failedLookup(REUSE, failure);
+            budget.failedLookup(REUSE, failure);
             return null;
         }
     }

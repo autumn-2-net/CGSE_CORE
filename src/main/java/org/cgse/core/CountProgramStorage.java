@@ -33,15 +33,6 @@ final class CountProgramStorage {
         this.budget = budget;
     }
 
-    // Only an optional lookup can become a miss. The recipient still
-    // runs its normal folding, scheduling and physical checks.
-    void failedLookup(String stage, RuntimeException failure) {
-        PlanRetention.checkSignal(failure);
-        var limit = PlanRetention.exhaustion(failure);
-        if (limit != null) throw limit;
-        budget.note(stage, "declined_cache_read; failure=" + failure.getClass().getName());
-    }
-
     synchronized Word retain(PlanStep root, boolean summary, long room) {
         var existing = words.get(root);
         if (existing != null) {

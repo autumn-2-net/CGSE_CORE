@@ -338,11 +338,21 @@ public final class PlanningBudget {
         try {
             write.run();
         } catch (RuntimeException failure) {
-            PlanRetention.checkSignal(failure);
-            var limit = PlanRetention.exhaustion(failure);
-            if (limit != null) throw limit;
-            note(stage, "declined_cache_write; failure=" + failure.getClass().getName());
+            cacheFailure(stage, "declined_cache_write", failure);
         }
+    }
+
+    // Only the optional lookup can turn into a miss. Stops and invalid
+    // outcome signals must still reach the owner of the running order.
+    void failedLookup(String stage, RuntimeException failure) {
+        cacheFailure(stage, "declined_cache_read", failure);
+    }
+
+    private void cacheFailure(String stage, String event, RuntimeException failure) {
+        PlanRetention.checkSignal(failure);
+        var limit = PlanRetention.exhaustion(failure);
+        if (limit != null) throw limit;
+        note(stage, event + "; failure=" + failure.getClass().getName());
     }
 
     private boolean tryCacheTicks(long ticks) {

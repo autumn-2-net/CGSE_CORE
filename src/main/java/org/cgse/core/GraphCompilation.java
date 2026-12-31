@@ -113,7 +113,7 @@ public final class GraphCompilation<K> implements PlanningScheduler.Cursor<Graph
     GraphCompilation(GraphCompiler<K> compiler, K target, Set<K> additional, Map<K, Integer> choices,
                      Set<String> excluded, java.util.function.Predicate<K> stockLeaf, PlanningBudget budget) {
         this.compiler = compiler;
-        this.choices = Map.copyOf(choices);
+        this.choices = GraphSourceChoices.freeze(choices);
         this.excluded = Set.copyOf(excluded);
         this.stockLeaf = stockLeaf;
         this.budget = budget;

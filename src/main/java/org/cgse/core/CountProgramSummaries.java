@@ -52,7 +52,7 @@ final class CountProgramSummaries<K> implements AutoCloseable {
             budget.note(REUSE, "exact_order_and_batch_boundaries; same_request_recipes");
             return entry.fold;
         } catch (RuntimeException failure) {
-            storage.failedLookup(REUSE, failure);
+            budget.failedLookup(REUSE, failure);
             return null;
         }
     }

@@ -51,7 +51,7 @@ final class GraphDemandProgram<K> {
             while (ports.size() < topology.size()) {
                 var region = topology.get(ports.size());
                 if (active == null) {
-                    if (!budget.tryCacheScan(1)) return null;
+                    if (budget.yieldRequested() || !budget.tryCacheScan(1)) return null;
                     if (region.cyclic() || region.recipes().size() != 1 || region.recipes().get(0).hasInputReturns()) {
                         ports.add(null);
                         continue;
@@ -74,7 +74,7 @@ final class GraphDemandProgram<K> {
                 var amounts = active.amounts();
                 while (cursor.hasNext()) {
                     // Charge the key and the exact amount before advancing the cursor.
-                    if (!budget.tryCacheScan(2)) return null;
+                    if (budget.yieldRequested() || !budget.tryCacheScan(2)) return null;
                     var entry = cursor.next();
                     // Reserve the full per-recipe workspace before starting it.
                     // A canonical unit needs neither an integer nor its magnitude

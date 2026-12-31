@@ -41,6 +41,18 @@ final class GraphSourceChoices<K> extends AbstractMap<K, Integer> {
         depth = parent.depth + 1;
     }
 
+    static <K> Map<K, Integer> freeze(Map<K, Integer> source) {
+        return source instanceof GraphSourceChoices<K> ? source : Map.copyOf(source);
+    }
+
+    // A compiled graph can outlive the frontier that originally held the
+    // parent chain. Include overwritten and removed decisions in its weight.
+    long storedDecisions() {
+        GraphSourceChoices<K> root = this;
+        while (root.parent != null) root = root.parent;
+        return (long) root.size + depth;
+    }
+
     static <K> GraphSourceChoices<K> retain(Map<K, Integer> source) {
         return source instanceof GraphSourceChoices<K> shared ? shared : new GraphSourceChoices<>(source);
     }
