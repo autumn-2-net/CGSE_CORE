@@ -26,7 +26,10 @@ final class RecipeCountModel<K> extends CountScheduleInput<K> {
     // Count both sides of a returned input, even when its net row cancels.
     // The closure already paid for this pass. Branches must not rescan it.
     final long incidences;
-    final List<ExactLinearProgram.Constraint> constraints = new ArrayList<>();
+    final CountBranchRows.Materials materials = new CountBranchRows.Materials();
+    final List<ExactLinearProgram.Constraint> constraints = materials;
+    final CountBranchRows.Identities<K> identities = new CountBranchRows.Identities<>();
+    volatile long identityBytes;
     final List<K> rowKeys = new ArrayList<>();
     CountRecoveryTemplates<K> recoveryTemplates;
     CountRowTemplates rowTemplates;

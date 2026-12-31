@@ -213,7 +213,15 @@ final class CountBounds implements AutoCloseable {
                         int assumptionStart, Seed seed, boolean combine, BigInteger[] low, BigInteger[] high) {
         if (seed == null) budget.checkpoint();
         this.rows = new ArrayList<>(rows.size());
-        originalRows = List.copyOf(rows);
+        if (rows instanceof CountBranchRows initial) {
+            originalRows = initial;
+            originalEntries = initial.entries;
+        } else {
+            originalRows = List.copyOf(rows);
+            long entries = 0;
+            for (var row : originalRows) entries += row.terms().size();
+            originalEntries = entries;
+        }
         this.assumptionStart = assumptionStart;
         this.budget = budget;
         combined = !combine;
@@ -225,10 +233,7 @@ final class CountBounds implements AutoCloseable {
         upperReasons = explain ? new BitSet[variables] : null;
         if (low == null) Arrays.fill(lower, BigInteger.ZERO);
         long bytes = 128L + 128L * variables + 64L * rows.size();
-        long incidences = 0;
-        for (var row : rows) incidences += row.terms().size();
-        originalEntries = incidences;
-        bytes += 128L * incidences + 64L * rows.size();
+        bytes += 128L * originalEntries + 64L * rows.size();
         if (explain) bytes += (rows.size() + 2L * variables) * (32L + 8L * ((rows.size() - assumptionStart + 63) / 64));
         try {
             if (seed == null || !open(seed, bytes)) {

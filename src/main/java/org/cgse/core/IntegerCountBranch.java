@@ -39,6 +39,9 @@ final class IntegerCountBranch<K> implements AutoCloseable {
     private CountSparseRelaxation.Snapshot inheritedHint, sharedHint;
     final PlanningBudget budget;
     final List<ExactLinearProgram.Constraint> current;
+    private final long guardEntries;
+    private final CountBranchRows.Identities<K> identities;
+    private CountBranchRows.Source materialRows;
     final List<List<ExactLinearProgram.Constraint>> children = new ArrayList<>();
     final Set<ExactLinearProgram.Constraint> learnedMaterials = new LinkedHashSet<>();
     final Set<ExactLinearProgram.Constraint> usedMaterials = new LinkedHashSet<>();
@@ -159,18 +162,52 @@ final class IntegerCountBranch<K> implements AutoCloseable {
     private String measuredStrategy;
     private long unmergedTicks, unmergedServiceTicks;
     long memory, work;
-    private long workspace;
+    private long workspace, sharedAllowance;
+
+    private long sharedRows() {
+        return identities == model.identities ? model.identityBytes : 0;
+    }
 
     long openingBytes() {
         if (workspace != 0) return 0;
-        return source == Source.SEARCH ? CountBranchWorkspace.model(model, current.size()) :
+        return openingBytes(sharedRows());
+    }
+
+    private long openingBytes(long shared) {
+        return source == Source.SEARCH ? CountBranchWorkspace.model(model, current.size()) - shared :
                 CountBranchWorkspace.replay(source == Source.SCHEDULE ? 0 : counts.length);
+    }
+
+    // The branch already reserved one-column rows in its model allowance.
+    // Move each shared bound to the model once, including across a pause.
+    private void retainIdentity() {
+        if (identities != model.identities) return;
+        long bytes = 192L + 48L;
+        workspace -= bytes;
+        sharedAllowance += bytes;
+        model.memory += bytes;
+        model.identityBytes += bytes;
+    }
+
+    private boolean prepareRows() {
+        if (materialRows == null) materialRows = model.materials.snapshot();
+        boolean ready = identities.prepare(model.recipes, budget, this::retainIdentity);
+        // A sibling may have taken over the scan after our admission.
+        // Its transfer now covers the same row in both workspaces.
+        long overlap = sharedRows() - sharedAllowance;
+        if (overlap > 0) {
+            sharedAllowance += overlap;
+            workspace -= overlap;
+            budget.release(overlap);
+        }
+        return ready;
     }
 
     private boolean admitWorkspace() {
         if (state != State.OPEN) return false;
         if (workspace != 0) return true;
-        long bytes = openingBytes();
+        sharedAllowance = sharedRows();
+        long bytes = openingBytes(sharedAllowance);
         if (!budget.tryReserve(bytes)) {
             state = State.UNRESOLVED;
             return false;
@@ -218,7 +255,9 @@ final class IntegerCountBranch<K> implements AutoCloseable {
         scheduleContinuations = sharedSchedules ? pool : new CountScheduleContinuations<>(model, budget);
         this.started = started;
         this.current = List.copyOf(current);
-        long bytes = DESCRIPTOR_BYTES + current.stream().mapToLong(row -> 192L + 48L * row.terms().size()).sum();
+        identities = model.budget == budget ? model.identities : new CountBranchRows.Identities<>();
+        guardEntries = this.current.stream().mapToLong(row -> row.terms().size()).sum();
+        long bytes = DESCRIPTOR_BYTES + 192L * this.current.size() + 48L * guardEntries;
         if (budget.tryReserve(bytes)) memory = bytes;
         else state = State.UNRESOLVED;
     }
@@ -273,23 +312,13 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             }
             if (!admitWorkspace()) return;
             if (!initialized) {
+                if (!prepareRows()) return;
+                var initial = new CountBranchRows(materialRows, identities, current, guardEntries);
+                materialRows = null;
                 initialized = true;
-                linearConstraints = new ArrayList<>(model.constraints);
-                for (int i = 0; i < model.recipes.size(); i++) {
-                    var recipe = model.recipes.get(i);
-                    budget.check();
-                    // A deterministic identity firing leaves the marking
-                    // unchanged. Delete it from any witness without changing
-                    // the enabledness of the surrounding program. Canonicalize
-                    // its count to zero so no-good partitioning cannot spend
-                    // branches adding arbitrarily many useless firings.
-                    if (recipe.configurationInputs().isEmpty() && recipe.reusableInputs().isEmpty() &&
-                            recipe.inputs().equals(recipe.outputs()))
-                        linearConstraints.add(bound(i, BigInteger.ZERO, false));
-                }
-                globalRows = linearConstraints.size();
-                linearConstraints.addAll(current);
-                propagating = new CountBounds(model.recipes.size(), linearConstraints, budget, globalRows, inheritedBounds);
+                linearConstraints = new CountBranchRows.Relaxation(initial);
+                globalRows = initial.globals;
+                propagating = new CountBounds(model.recipes.size(), initial, budget, globalRows, inheritedBounds);
                 if (propagating.blocked()) {
                     acceptConflict();
                     return;
