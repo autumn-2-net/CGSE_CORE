@@ -14,7 +14,7 @@ import java.util.*;
  * minimizers can violate a side constraint or overspend. Such a conflict is a
  * branching hint. Only an exact bound or an exhausted tree excludes a node.
  */
-final class CountCoverSearch implements AutoCloseable {
+final class CountCoverSearch implements CountCursor.Proving {
     private record Term(int variable, int weight) {}
     private record Row(int id, Term[] terms, int limit, boolean exclusive) {}
     private record Link(Row row, int weight) {}
@@ -211,7 +211,7 @@ final class CountCoverSearch implements AutoCloseable {
         excluded = null;
     }
 
-    boolean step() {
+    @Override public boolean step() {
         if (input < original.size()) return !index(original.get(input++));
         if (masks == null) return !selectGroups();
         if (groups.size() < covers.size()) {
@@ -362,8 +362,8 @@ final class CountCoverSearch implements AutoCloseable {
         return true;
     }
 
-    BigInteger[] counts() { return counts; }
-    boolean infeasible() { return infeasible; }
+    @Override public BigInteger[] counts() { return counts; }
+    @Override public boolean infeasible() { return infeasible; }
 
     @Override public void close() {
         for (var group : groups) group.solver.release();

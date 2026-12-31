@@ -25,6 +25,7 @@ final class CountPayments<K> implements AutoCloseable {
     private final AnytimeQueue queue;
     private final Set<Trial> trials = new LinkedHashSet<>();
     private Trial awaiting;
+    private AnytimeQueue.Ticket receiptOwner;
     private Iterator<K> orderGaps;
     private boolean cyclic;
     private Iterator<K> outstanding;
@@ -38,6 +39,7 @@ final class CountPayments<K> implements AutoCloseable {
     private final boolean feedback;
     private boolean minimum, defer, unchanged, unitMinimum;
     private boolean exploreAllocations, stockClosed;
+    private boolean compactPreview;
     private RefillBoundaryDiagnostics<K> diagnostics;
     private GraphPlan<K> last, finished, initialResult;
     private Consumer<GraphPlan<K>> publish;
@@ -144,6 +146,8 @@ final class CountPayments<K> implements AutoCloseable {
     boolean step() {
         if (done) return true;
         budget.checkpoint();
+        AnytimeQueue.Ticket reviewing = null;
+        long reviewStart = 0;
         try (var retained = book == null || diagnostics != null ? null : budget.retained(book)) {
             if (book == null) {
                 held = ignoreTarget && stock.containsKey(request.target()) ?
@@ -151,12 +155,19 @@ final class CountPayments<K> implements AutoCloseable {
                 book = new PaymentBook<>(compiler, request, held, external, mandatory, excluded, force, this::produced, budget);
             }
             if (book.complete()) return finish(book.result());
-            if (book.busy()) { book.step(); return false; }
+            if (book.busy()) {
+                reviewing = receiptOwner;
+                reviewStart = budget.turnTicks();
+                book.step();
+                return false;
+            }
             if (initial && order != null && !ranked) {
                 if (!(ranked = order.step())) return false;
                 book.ranked(order);
             }
             if (awaiting != null) {
+                reviewing = receiptOwner;
+                reviewStart = budget.turnTicks();
                 var origin = awaiting;
                 var checked = book.receipt();
                 if (checked != null && !PlanRetention.sameWitness(checked, origin.base)) {
@@ -217,13 +228,19 @@ final class CountPayments<K> implements AutoCloseable {
                         // A changed pruning can own the returned program itself.
                         if (awaiting != trial && (trial.prune == null || trial.offered == null))
                             retire(trial);
-                    }
+                    } else if (book.busy() || awaiting == trial) receiptOwner = task;
                     if (book.result() != before) turn.progress();
                 }
                 return false;
             }
             return describe();
         } finally {
+            // Replay can span several worker visits outside queue.select().
+            // Only the surviving local proposer is missing this service.
+            if (reviewing != null) {
+                reviewing.account(budget.turnTicks() - reviewStart);
+                if (!book.busy() && awaiting == null) receiptOwner = null;
+            }
             var paid = result();
             if (publish != null && paid != null && paid != last && (finished != null || book != null && book.result() != null)) {
                 last = paid;
@@ -507,6 +524,7 @@ final class CountPayments<K> implements AutoCloseable {
                     return refill.step() && offer(refill);
                 }
                 case TRANSFER -> {
+                    if (compactPreview && (transfers == null || !transfers.assembling())) return true;
                     if (transfers == null) transfers = new CountTransfers<>(compiler, base, order,
                             held, mandatory, external, excluded, force, exploreAllocations, exchangeOnly, budget);
                     transfers.prioritize(effort());
@@ -525,6 +543,13 @@ final class CountPayments<K> implements AutoCloseable {
                         if (prior != null) schedule.include(prior, sources.completedOrder());
                     }
                     done = schedule.step();
+                    // Only a paid preview with a closed stock domain may give
+                    // up wide retries. Drain assemblies and keep the compact
+                    // prefix, period and pruning moves on the verified word.
+                    if (schedule.unrolling() && effort() != RefillEffort.OPEN) {
+                        compactPreview = true;
+                        return true;
+                    }
                     offer(schedule.offered(), done);
                     if (schedule.offered() != null) book.borrow(schedule);
                     return done;
@@ -550,7 +575,7 @@ final class CountPayments<K> implements AutoCloseable {
                 case MASKS -> {
                     if (funding == null) {
                         if (!openings.next(book.result())) return false;
-                        if (!openings.ready()) {
+                        if (!openings.ready() || (compactPreview && openings.coordinate() == null)) {
                             if (PlanRetention.sameWitness(openingLeader, book.result()))
                                 adjust(openingLeader, Task.MASKS);
                             openingLeader = null;

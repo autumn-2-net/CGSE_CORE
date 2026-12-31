@@ -11,7 +11,7 @@ import java.util.*;
  * as in CP/SAT order encodings. Either the full encoding fits the Boolean
  * backend or the unchanged integer model goes to lazy bound propagation.
  */
-final class CountDomainSearch implements CountContinuation.WithProof {
+final class CountDomainSearch implements CountContinuation.WithProof, CountCursor.Learning {
     private final PlanningBudget.Charges charges = new PlanningBudget.Charges();
 
     private final List<ExactLinearProgram.Constraint> original;
@@ -264,7 +264,7 @@ final class CountDomainSearch implements CountContinuation.WithProof {
         return infeasible;
     }
 
-    List<CountConflict> learnedConflicts() {
+    @Override public List<CountConflict> learnedConflicts() {
         return learned.snapshot();
     }
 

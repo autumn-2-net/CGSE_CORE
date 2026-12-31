@@ -7,7 +7,7 @@ import java.math.BigInteger;
 import java.util.*;
 
 /** Exact quantity-only factorization; lifted counts still require global scheduling. */
-final class CountComponents implements AutoCloseable {
+final class CountComponents implements CountCursor.Learning {
 
     private record Component(int[] variables, List<ExactLinearProgram.Constraint> rows,
                              BigInteger[] lower, BigInteger[] upper) {}
@@ -53,13 +53,14 @@ final class CountComponents implements AutoCloseable {
         this.upper = upper.clone();
     }
 
-    boolean step() {
+    @Override public boolean step() {
         if (complete) return true;
         try (var scope = budget.retained(learned)) { return advance(); }
     }
 
     private boolean advance() {
-        budget.check();
+        if (local == null) budget.check();
+        else budget.relay();
         if (!prepared) {
             prepared = true;
             prepare();
@@ -361,7 +362,7 @@ final class CountComponents implements AutoCloseable {
         budget.note("count_components", "proven_infeasible; component=" + cursor);
     }
 
-    BigInteger[] counts() {
+    @Override public BigInteger[] counts() {
         return counts;
     }
 
@@ -375,11 +376,11 @@ final class CountComponents implements AutoCloseable {
         return CountMapping.sums(localGroups, lower);
     }
 
-    List<CountConflict> learnedConflicts() {
+    @Override public List<CountConflict> learnedConflicts() {
         return learned.snapshot();
     }
 
-    boolean infeasible() {
+    @Override public boolean infeasible() {
         return infeasible;
     }
 

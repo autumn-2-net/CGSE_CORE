@@ -12,7 +12,7 @@ import java.util.*;
  * implication records its antecedents at that trail prefix; first-UIP analysis
  * resolves those explanations into a reusable forbidden conjunction.
  */
-final class CountLcg implements AutoCloseable {
+final class CountLcg implements CountCursor.Learning {
 
     private record Literal(int variable, boolean minimum, BigInteger value) {
 
@@ -647,7 +647,7 @@ final class CountLcg implements AutoCloseable {
         }
     }
 
-    boolean step() {
+    @Override public boolean step() {
         if (complete) return true;
         // A root conflict closes the model during propagation. Publishing it
         // needs neither another service turn nor conflict-analysis workspace.
@@ -2145,7 +2145,7 @@ final class CountLcg implements AutoCloseable {
     }
 
     /** Search feedback, never a proof or a reason to exclude a model. */
-    long progress() {
+    @Override public long progress() {
         return rootProgress + learnedProgress + fixedPeak;
     }
 
@@ -2215,11 +2215,11 @@ final class CountLcg implements AutoCloseable {
         return true;
     }
 
-    BigInteger[] counts() {
+    @Override public BigInteger[] counts() {
         return counts == null ? null : counts.clone();
     }
 
-    boolean infeasible() {
+    @Override public boolean infeasible() {
         return infeasible;
     }
 
@@ -2243,7 +2243,7 @@ final class CountLcg implements AutoCloseable {
         };
     }
 
-    List<CountConflict> learnedConflicts() {
+    @Override public List<CountConflict> learnedConflicts() {
         return prefix(learned);
     }
 

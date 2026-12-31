@@ -7,7 +7,7 @@ import java.math.BigInteger;
 import java.util.*;
 
 /** Exact small Boolean cardinality search, with a coloring bound for conflict graphs. */
-final class CountCardinalitySearch implements AutoCloseable {
+final class CountCardinalitySearch implements CountCursor.Proving {
 
     private record Row(long positive, long negative, int capacity) {}
 
@@ -70,15 +70,13 @@ final class CountCardinalitySearch implements AutoCloseable {
             Arrays.fill(indices, -1);
             for (int i = 0; i < lower.length; i++) {
                 charge();
-                if (upper[i] == null || upper[i].compareTo(lower[i]) < 0 ||
-                        upper[i].subtract(lower[i]).compareTo(BigInteger.ONE) > 0) {
+                if (lower[i].equals(upper[i])) continue;
+                if (!CountBoolean.choice(lower[i], upper[i])) {
                     finish(false, "unsupported_domain");
                     return;
                 }
-                if (!lower[i].equals(upper[i])) {
-                    indices[i] = size;
-                    free[size++] = i;
-                }
+                indices[i] = size;
+                free[size++] = i;
             }
             if (size > Long.SIZE || size == 0) {
                 finish(false, "unsupported_size");
@@ -178,7 +176,7 @@ final class CountCardinalitySearch implements AutoCloseable {
         }
     }
 
-    boolean step() {
+    @Override public boolean step() {
         if (complete) return true;
         charge();
         if (coloring ? cliqueStep() : cardinalityStep()) return true;
@@ -463,11 +461,11 @@ final class CountCardinalitySearch implements AutoCloseable {
         return true;
     }
 
-    BigInteger[] counts() {
+    @Override public BigInteger[] counts() {
         return counts;
     }
 
-    boolean infeasible() {
+    @Override public boolean infeasible() {
         return infeasible;
     }
 

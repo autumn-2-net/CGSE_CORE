@@ -222,7 +222,7 @@ final class DisjointSupply<K> implements AutoCloseable {
         // A cursor partitions the pivot rows into a visited prefix and an
         // untouched suffix. The donor keeps its current subtree. A receiver
         // owns the entire suffix at this level, never the parent's siblings.
-        void share() {
+        boolean share() {
             while (frontier < depth) {
                 int at = frontier;
                 int row = next(at, column[at], cursor[at]);
@@ -231,7 +231,7 @@ final class DisjointSupply<K> implements AutoCloseable {
                     continue;
                 }
                 var receiver = workspace();
-                if (receiver == null) return;
+                if (receiver == null) return false;
                 // A single row mask suffices. Recreate the prefix marking
                 // from chosen rows instead of copying ancestor search frames.
                 budget.operations(PlanningBudget.Operation.SCAN, 64, words);
@@ -251,39 +251,46 @@ final class DisjointSupply<K> implements AutoCloseable {
                 cursor[at] = sources.size();
                 frontier++;
                 lanes.add(receiver);
-                return;
+                break;
             }
+            return true;
         }
 
         boolean run(PlanningScheduler.Slice slice, boolean canShare) {
-            long start = budget.serviceTicks();
             do {
                 if (witness.get() != null) return true;
                 visit();
                 // Give idle workers an early chance at a sibling.
                 if (canShare && frontier < depth) break;
-            } while (depth >= 0 && (slice == null ? budget.continueTurn() :
-                    !budget.yieldRequested() && budget.serviceSince(start) < slice.workerQuantum()));
+                // The scheduler visit includes work already paid by earlier lanes.
+            } while (depth >= 0 && (slice == null ? budget.continueTurn() : !budget.yieldRequested()));
             return depth < 0;
         }
     }
 
+    private long laneBytes() {
+        return 1024L + columns + batches * 12L + (batches + 1L) * words * 8;
+    }
+
     private Lane workspace() {
         if (!idle.isEmpty()) return idle.remove(idle.size() - 1);
-        long bytes = 1024L + columns + batches * 12L + (batches + 1L) * words * 8;
+        long bytes = laneBytes();
         if (!budget.tryReserveSpare(bytes)) return null;
         memory += bytes;
         return new Lane();
     }
 
-    private void rebalance(int width) {
+    private boolean rebalance(int width) {
         // Only a drained owner may touch a lane. If no receiver fits,
         // the original cursor retains all unvisited alternatives.
         for (int i = 0, donors = lanes.size(); i < donors && lanes.size() < width; i++) {
             var donor = lanes.get(i);
             if (donor.frontier >= donor.depth) continue;
-            donor.share();
+            if (!donor.share()) return false;
         }
+        // Do not stop every live stack at its next split when no new
+        // worker could accept that split. Recheck after the next drain.
+        return lanes.size() < width && (!idle.isEmpty() || budget.availableBytes() >= laneBytes());
     }
 
     boolean drain() {
@@ -324,13 +331,11 @@ final class DisjointSupply<K> implements AutoCloseable {
         }
         if (!drain()) return false;
         if (lanes.isEmpty() || witness.get() != null) return true;
-        int workers = slice == null ? 1 : slice.parallelism();
+        int workers = slice == null ? 1 : slice.searchWidth();
         // Even a serial request can alternate the root subtree with
         // its complement, drawing both from the same reversible stack.
-        int width = Math.max(2, workers);
-        rebalance(width);
-        boolean canShare = lanes.size() < width;
-        if (lanes.size() > 1 && lanes.size() <= workers) {
+        boolean canShare = rebalance(Math.max(2, workers));
+        if (lanes.size() > 1 && workers > 1 && lanes.size() <= slice.searchWidth()) {
             var tasks = new ArrayList<Supplier<Boolean>>(lanes.size());
             for (var lane : lanes) tasks.add(() -> lane.run(slice, canShare));
             owner = slice;
@@ -338,12 +343,13 @@ final class DisjointSupply<K> implements AutoCloseable {
         } else {
             var lane = lanes.remove(0);
             if (!lane.run(slice, canShare)) lanes.add(lane);
+            else if (lane.depth < 0) idle.add(lane);
         }
         return wave == null && (witness.get() != null || lanes.isEmpty());
     }
 
     CompletableFuture<?> waitingFor() {
-        return wave == null ? null : wave.thenApply(ignored -> null);
+        return PlanRetention.observe(wave);
     }
 
     List<GraphRecipe<K>> selection() {

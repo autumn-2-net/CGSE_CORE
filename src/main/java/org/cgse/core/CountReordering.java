@@ -63,6 +63,8 @@ final class CountReordering<K> implements AutoCloseable {
 
     GraphPlan<K> offered() { return offer; }
 
+    boolean unrolling() { return assembling == null && searching != null && searching.unrolling(); }
+
     void summary(SequenceSummary<K> source) { summary = source; }
 
     // Only the variable-count move can use producers displaced by a

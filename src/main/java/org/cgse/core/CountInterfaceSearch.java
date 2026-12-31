@@ -161,7 +161,7 @@ final class CountInterfaceSearch implements AutoCloseable {
         }
         var local = tuple.solving;
         if (local.search != null) {
-            budget.dispatch();
+            budget.relay();
             if (!local.search.step()) {
                 if (producer != null && !local.diverged && local.search.offerAnotherTuple()) {
                     local.diverged = true;

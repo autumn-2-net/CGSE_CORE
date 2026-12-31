@@ -55,11 +55,11 @@ final class CountConditionalSearch implements AutoCloseable {
         if (lcg == null) return advance(false);
         if (!triedRepair) {
             if (!lcg.exploredBox()) {
-                long before = budget.serviceTicks();
+                long before = budget.turnTicks();
                 try {
                     return advance(true);
                 } finally {
-                    inspected += budget.serviceTicks() - before;
+                    inspected += budget.turnTicks() - before;
                 }
             }
             repair();

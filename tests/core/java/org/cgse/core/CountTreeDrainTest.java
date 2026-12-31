@@ -88,13 +88,12 @@ public final class CountTreeDrainTest {
                 public boolean advance(PlanningScheduler.Slice slice) {
                     if (wave != null) return true;
                     Supplier<Long> task = () -> {
-                        long start = System.nanoTime();
                         long before = budget.serviceTicks();
-                        boolean ready = !budget.yieldRequested() && quantum > 1;
-                        check(slice.tryDispatchWorker(start, before) == ready, "wrong available handoff");
+                        boolean ready = slice.tryDispatchWorker();
+                        if (ready) check(!budget.yieldRequested(), "handoff left no service for child");
                         long charge = budget.serviceSince(before);
                         check(charge == (ready ? 1L : 0L), "wrong handoff charge");
-                        check(!slice.tryDispatchWorker(start, before), "worker spent the child's last service unit");
+                        check(!slice.tryDispatchWorker(), "worker spent the child's last service unit");
                         return budget.serviceSince(before);
                     };
                     wave = slice.forkStealing(PlanningBudget.Phase.SOLVE, Collections.nCopies(branches, task));
@@ -106,6 +105,8 @@ public final class CountTreeDrainTest {
             };
             var costs = scheduler.submit(turn, budget).get(8, TimeUnit.SECONDS);
             check(costs.size() == branches && costs.contains(quantum - 1L), "unexercised dispatch");
+            check(costs.stream().mapToLong(Long::longValue).sum() <= 2L * (quantum - 1),
+                    "supplier boundary restarted a worker visit");
             for (long charge : costs) check(charge < quantum, "worker exceeded its visit");
             check(budget.reservedBytes() == 0, "pending children leaked after a bounded visit");
         }

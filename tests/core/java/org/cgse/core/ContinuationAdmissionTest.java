@@ -23,7 +23,7 @@ public final class ContinuationAdmissionTest {
     private static CountStructureSearch parked(PlanningBudget b) {
         // Free y keeps the frontier open after enforcing x=0.
         var rows = Collections.nCopies(300, new ExactLinearProgram.Constraint(Map.of(0, ONE), ZERO));
-        var s = new CountStructureSearch(rows, new BigInteger[]{ZERO, ZERO}, new BigInteger[]{ONE, ONE}, b);
+        var s = CountStructureSearch.cardinality(rows, new BigInteger[]{ZERO, ZERO}, new BigInteger[]{ONE, ONE}, b);
         try {
             if (s.step() || s.counts() != null || s.infeasible()) throw new AssertionError("Expected open frontier");
             return s;
@@ -69,7 +69,7 @@ public final class ContinuationAdmissionTest {
                               PlanningBudget budget, long slice) {
         var queue = new AnytimeQueue(budget);
         queue.add(rows, slice * PlanningBudget.WORK_SCALE, 0);
-        try (var search = CountStructureSearch.full(rows, low, high, budget)) {
+        try (var search = CountStructureSearch.repair(rows, low, high, budget)) {
             while (true) {
                 try (var turn = queue.select().begin()) {
                     do {

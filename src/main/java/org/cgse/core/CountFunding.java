@@ -28,10 +28,8 @@ final class CountFunding<K> implements AutoCloseable {
     private Iterator<K> imports, prices;
     private Iterator<Map.Entry<K, BigInteger>> credit;
     private CountProposals<K> demand;
-    private AnytimeQueue queue;
-    private AnytimeQueue.Ticket proposalLane;
+    private CountProposals<K> bounded;
     private PlanningInventory.Changes<K> inputs;
-    private IntegerCountSearch<K> counts;
     private RefillWitnessCheck<K> check;
     private Iterator<Map.Entry<K, BigInteger>> opening;
     private final Map<K, BigInteger> bill = new LinkedHashMap<>();
@@ -339,42 +337,11 @@ final class CountFunding<K> implements AutoCloseable {
     }
 
     private void startCounts() {
-        queue = new AnytimeQueue(budget);
-        proposalLane = queue.add("material projection");
-        queue.add("integer tree");
+        bounded = IntegerCountSearch.bounded(compiler, target, amount, paid, seeds, external,
+                excluded, preserve, force, budget, started);
     }
 
-    boolean reordering() { return queue == null && demand != null && demand.reordering(); }
-
-    private boolean solveBox() {
-        var lane = queue.select();
-        if (lane == null) return true;
-        try (var turn = lane.begin()) {
-            budget.dispatch();
-            if (lane == proposalLane) {
-                if (demand == null)
-                    demand = new CountProposals<>(compiler, target, amount, paid, external, null,
-                            seeds, excluded, preserve, force, true, budget, started);
-                if (!demand.step()) return false;
-                word = demand.result();
-                if (word == null) { demand.close(); demand = null; }
-            } else {
-                if (counts == null)
-                    counts = new IntegerCountSearch<>(compiler, target, amount, paid, seeds,
-                            external, excluded, preserve, force, budget, started);
-                boolean done = counts.step();
-                word = counts.confirmedPlan();
-                if (word == null && !done) return false;
-                // Both lanes solve the same delivery from stock + caps with
-                // identical reserves and exclusions. A closed count partition
-                // ends only this box. An exhausted search has no such effect.
-                if (word == null && counts.confirmedInfeasible()) return true;
-                if (word == null) { counts.close(); counts = null; }
-            }
-            lane.finish();
-            return word != null;
-        }
-    }
+    boolean reordering() { return demand != null && demand.reordering(); }
 
     boolean step() {
         if (complete) return true;
@@ -414,7 +381,7 @@ final class CountFunding<K> implements AutoCloseable {
             supplied = null;
             return false;
         }
-        if (demand != null && queue == null) {
+        if (demand != null) {
             if (!demand.step()) return false;
             if (demand.result() == null) return true;
             var assembly = demand.assembly();
@@ -462,7 +429,7 @@ final class CountFunding<K> implements AutoCloseable {
             } while (budget.continueTurn());
             return false;
         }
-        if (queue != null || hint != null) {
+        if (bounded != null || hint != null) {
             GraphPlan<K> candidate;
             if (hint != null) {
                 if (!hint.step()) return false;
@@ -474,9 +441,8 @@ final class CountFunding<K> implements AutoCloseable {
                     return false;
                 }
             } else {
-                if (!solveBox()) return false;
-                candidate = word;
-                queue = null;
+                if (!bounded.step()) return false;
+                candidate = bounded.result();
                 if (candidate == null || !candidate.feasible()) return true;
             }
             long bytes = 1024L + 512L * candidate.recipes().size() +
@@ -485,7 +451,7 @@ final class CountFunding<K> implements AutoCloseable {
             retained = bytes;
             word = candidate;
             if (demand != null) { demand.close(); demand = null; }
-            if (counts != null) { counts.close(); counts = null; }
+            if (bounded != null) { bounded.close(); bounded = null; }
             if (hint != null) { hint.close(); hint = null; }
             opening = word.initialExact().entrySet().iterator();
             return false;
@@ -537,9 +503,9 @@ final class CountFunding<K> implements AutoCloseable {
         prefix = null;
         if (hint != null) { hint.close(); hint = null; }
         if (demand != null) { demand.close(); demand = null; }
-        if (counts != null) {
-            try (var scope = budget.projection()) { counts.close(); }
-            counts = null;
+        if (bounded != null) {
+            try (var scope = budget.projection()) { bounded.close(); }
+            bounded = null;
         }
         if (check != null) check.reset();
         check = null;

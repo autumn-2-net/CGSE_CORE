@@ -5,6 +5,7 @@ package org.cgse.core;
 
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Function;
 import java.util.function.Supplier;
 
 /**
@@ -19,6 +20,9 @@ final class CountProposals<K> implements AutoCloseable {
     private final AnytimeQueue.Ticket demand;
     private Supplier<RecipeCountModel<K>> compile;
     private RecipeCountModel<K> rows;
+    private AnytimeQueue.Ticket tree;
+    private Function<RecipeCountModel<K>, IntegerCountSearch<K>> open;
+    private IntegerCountSearch<K> counts;
     private CountDemandSearch<K> amounts;
     private CountCyclicStockSearch<K> cycles;
     private AllocationSearch.Candidate<K> assembly;
@@ -44,6 +48,15 @@ final class CountProposals<K> implements AutoCloseable {
         }
     }
 
+    /** The integer lane sees exactly the same rows as the two projections.
+     * They both keep their private overlays. Only the paired owner releases
+     * the root model, after every reader has stopped. */
+    void addTree(Function<RecipeCountModel<K>, IntegerCountSearch<K>> start) {
+        if (compile == null || tree != null) throw new IllegalStateException("Not a new count portfolio");
+        open = start;
+        tree = queue.add("integer tree");
+    }
+
     boolean step() {
         if (compile != null) {
             rows = compile.get();
@@ -57,12 +70,25 @@ final class CountProposals<K> implements AutoCloseable {
         var lane = queue.select();
         if (lane == null) return true;
         try (var turn = lane.begin()) {
-            budget.dispatch();
+            budget.relay();
             if (lane == demand) {
                 if (!amounts.step()) return false;
                 result = amounts.result();
                 if (result != null) assembly = amounts.assembly();
                 else { amounts.close(); amounts = null; }
+            } else if (lane == tree) {
+                if (counts == null) {
+                    counts = open.apply(rows);
+                    open = null;
+                }
+                boolean done = counts.step();
+                result = counts.confirmedPlan();
+                if (result == null && !done) return false;
+                // A proved contradiction closes this purchase box only.
+                // An exhausted search leaves both other lanes available.
+                if (result == null && counts.confirmedInfeasible()) return true;
+                if (result == null) { counts.close(); counts = null; }
+                tree = null;
             } else {
                 if (!cycles.step()) return false;
                 result = cycles.result();
@@ -80,7 +106,7 @@ final class CountProposals<K> implements AutoCloseable {
             }
             lane.finish();
         }
-        return result != null || amounts == null && cycles == null;
+        return result != null || amounts == null && cycles == null && tree == null;
     }
 
     boolean reordering() { return amounts != null && amounts.reordering() && cycles == null; }
@@ -92,6 +118,8 @@ final class CountProposals<K> implements AutoCloseable {
         compile = null;
         if (amounts != null) { amounts.close(); amounts = null; }
         if (cycles != null) { cycles.close(); cycles = null; }
+        open = null;
+        if (counts != null) { counts.close(); counts = null; }
         if (rows != null) { rows.close(); rows = null; }
     }
 }

@@ -13,9 +13,10 @@ import java.util.*;
  * only orders candidate moves; domains, activities and the accepted witness are
  * checked with mathematical integers. No learned constraint escapes this search.
  */
-final class CountJump implements AutoCloseable {
+final class CountJump implements CountCursor {
 
     private final CountJumpActivity point;
+    private final boolean fromLower;
     private final SplittableRandom random = new SplittableRandom(0x49f6b58dL);
     private BigInteger[] counts;
     private long improvements;
@@ -37,13 +38,29 @@ final class CountJump implements AutoCloseable {
 
     CountJump(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower, BigInteger[] upper,
               PlanningBudget budget, BigInteger[] initial) {
-        this(new CountJumpActivity(rows, lower, upper, budget, initial));
+        this(new CountJumpActivity(rows, lower, upper, budget, initial), initial == null);
     }
 
     /** Take ownership of a live incidence index. */
     CountJump(CountJumpActivity point) {
+        this(point, false);
+    }
+
+    private CountJump(CountJumpActivity point, boolean fromLower) {
         this.point = point;
+        this.fromLower = fromLower;
         complete = !point.admitted();
+    }
+
+    // Only a live, unseeded walk over the same ordered rows and initial
+    // intervals can stand in for a fresh branch walk. The mutable search
+    // point is deliberately irrelevant after the first move.
+    boolean ownsStart(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower, BigInteger[] upper) {
+        if (complete || !point.admitted() || !fromLower || point.rows != rows) return false;
+        point.budget.wordOperations(0, point.lower.length);
+        if (!Arrays.equals(lower, point.lower)) return false;
+        point.budget.wordOperations(0, point.upper.length);
+        return Arrays.equals(upper, point.upper);
     }
 
     boolean paused() {
@@ -66,11 +83,11 @@ final class CountJump implements AutoCloseable {
     }
 
     /** Repeated visits to the same best point earn no new reward. */
-    long progress() {
+    @Override public long progress() {
         return improvements;
     }
 
-    boolean step() {
+    @Override public boolean step() {
         if (complete) return true;
         // Validate a complete point before an unrelated walk can use the remaining work.
         if (scout == null || point.violated.isEmpty()) return advance();
@@ -324,7 +341,7 @@ final class CountJump implements AutoCloseable {
         return true;
     }
 
-    BigInteger[] counts() {
+    @Override public BigInteger[] counts() {
         return counts == null ? null : counts.clone();
     }
 

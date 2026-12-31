@@ -62,13 +62,113 @@ activities affect fairness through the service clock while the solver's
 search account remains independent. A full archive cannot suppress the
 observable conclusion that justified it.
 
+Nested service
+--------------
+
+Use relay() when handing the current visit to a child. The worker pays
+for each hop on serviceTicks(). A competitive turn and its follow-up
+receipts use turnTicks(), which excludes these hops. A real control
+operation such as a frontier scan uses dispatch(units) and advances both
+clocks. Neither operation buys search work. A control-only transition
+returns the cursor to its owner. The next visit starts on a fresh mark.
+
+An independent group forwards the advance of its runnable minimum.
+Selecting a second lease earns no service. Work done while a sibling
+holds a lease advances the admission floor for later arrivals and wakes.
+The queue records the interval already forwarded so a late worker can
+catch up without paying twice. A transient sibling can delay settlement.
+Removing it cannot charge the parent more than the current visit.
+
+Equivalent views take turns within one family grant. They expose the
+largest observed width among active views, preserving the independent
+algorithms inside a view without summing duplicate representations.
+An empty wrapper with no explicit estimate passes the first real visit
+through. Focus caps the cost of a whole group. A fast sibling can move
+the minimum in small steps after a slow one has paid for a large visit.
+Keep the unused cap up to the spread between active service clocks.
+Only the nearest competition supplies this spread. A wrapper passes it
+through and a turn doing its own work ends the relay. The estimate
+affects priority only. It cannot retire a search or certify a result.
+When equivalent views rotate, use the maximum observed active width.
+Keep the outstanding payment of each ready view until its children
+catch up. A cheaper view cannot erase another view's payment. Capture
+both values under the same queue lock, including for a delayed receipt.
+AnytimeViewRotationTest covers this case with unequal leaf costs.
+
+Before splitting search work, Slice.searchWidth checks how many workers
+can each use a service unit within the current competitive grant. A small
+grant still advances the local cursor. Uncontested partitions can use the
+worker visit. Further tree steals require room for dispatch and the next
+cursor in the same visit, including earlier suppliers on that worker.
+Disjoint supply asks for another split only while a reusable stack or
+space for a new stack exists. Losing that opportunity leaves the current
+search running.
+
+A donated route snapshots the remaining grant and preference. Each worker
+gets an initial safe transition. A receipt belongs to the original route
+even if it arrives inside a later lease on the same worker. Empty handoffs
+do not train the next visit estimate. See AnytimeTopologyTest,
+AnytimeGroupServiceTest, AnytimeParallelLeaseTest, AnytimeFocusTest,
+AnytimeMixedCostTest, DisjointSupplyCadenceTest, DisjointSupplyPressureTest,
+SearchHandoffRoomTest and QueueDonationReceiptTest.
+
+Integer search ownership
+------------------------
+
+IntegerCountBranch owns physical checks, rejected witnesses, children and
+domain coverage. CountBranchPortfolio puts repair after a failed schedule
+on the same queue as the other proposals. A repair visit never leases a
+second algorithm just to hand it back.
+
+CountCursor.Binding records whether the result needs an inverse mapping.
+The original Boolean cursor and the LP return original coordinates.
+CountQuickSolve and the branch expand a reduced point exactly once.
+Only proving cursors can report a contradiction and only the owner can
+lift it to a larger domain. A restricted trial contributes candidates.
+Retire its cursors and pending conflict transfers with their reduction.
+
+CountViewDiscovery prepares and registers offers. CountViewSearch owns
+family and variant service, candidate handoff and proof coverage.
+CountViewCursor owns one algorithm, the revisions it has consumed and
+any LP point awaiting validation. Moving an existing cursor into a view
+requires matching rows and domains and carries its paid service.
+
+The branch and quick solve check the shared domain before registering
+cardinality and bin packing directly. Fixed coordinates consume no bits.
+Cardinality supports shifted unit intervals in one word. Packing supports
+more than one word but its free variables must be zero or one. An
+inapplicable algorithm must not get a ticket even for the first round.
+The branch also offers cover or residual repair according to the domain.
+CountStructureSearch opens one cursor on demand. It owns no schedule.
+A component forwarding a local solve relays the child visit. Preparing
+and joining the components still costs work.
+
+Reuse a live jump only for the same ordered rows, bounds and lower-bound
+start. A point from the LP has its own walk. Lattice repair competes
+with diving as one algorithm. Its points and faces rotate as variants.
+Two walks can share an active search when both pivot projections and
+the non-pivot edit origins agree. A trimmed index cannot cover a fresh
+walk. Neither form of reuse carries a proof. See CountJumpStartTest and
+CountRepairVariantTest.
+
+In a bounded purchase trial, CountProposals owns one count model for the
+fixed inventory, purchases, reserves and recipe domain. It schedules
+the demand projection, cyclic projection and integer tree together.
+Each reader owns its mutable state. Close all readers before the rows.
+A contradiction in that scope can end that trial only. Terminal and
+original-stock models retain their own boundaries. CountPurchaseScopeTest
+checks model reuse, delivery and separation of purchase scopes.
+
 Retirement and review
 ---------------------
 
 A worker owns its slice until it leaves the call. Withdrawal may release
 scheduler admission earlier. Pending suppliers must settle before reading
 their retained result, releasing shared buffers, disposing the work, or
-closing its shared memory account. Cleanup must observe cancellation,
+closing its shared memory account. Expose a dependent notification with
+PlanRetention.observe so cancelling a listener cannot settle the owner's
+join. ProgramObservationTest exercises this boundary.
+Cleanup must observe cancellation,
 fatal failures and release signals before completing the job.
 
 Use AnytimeScopeTest and PlanChannelSeedJoinTest for scope changes,

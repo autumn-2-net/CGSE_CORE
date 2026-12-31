@@ -147,8 +147,8 @@ final class GraphSolve<K> implements AutoCloseable {
         return this;
     }
 
-    boolean fundedStartupPending() {
-        return assembly != null && assembly.fundedStartupPending();
+    SeedStartupGuard<K> fundedStartup() {
+        return assembly == null ? null : assembly.fundedStartup();
     }
 
     boolean step() {

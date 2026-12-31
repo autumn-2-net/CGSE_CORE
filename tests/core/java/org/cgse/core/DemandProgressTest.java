@@ -36,7 +36,67 @@ public final class DemandProgressTest {
         return recipe(from, Map.of(from, 1L), Map.of(to, 1L));
     }
 
+    private static List<GraphRecipe<String>> carriers() {
+        return List.of(
+                recipe("left", Map.of("L", 1L), Map.of("R", 1L, "bridge", 1L)),
+                recipe("right", Map.of("R", 1L), Map.of("L", 1L, "bridge", 1L)),
+                edge("bridge", "part"));
+    }
+
+    // Every inner demand switches producer. The two one-shot bodies and
+    // their ranked producer lists are not part of the execution history.
+    private static void alternatingCarrier() {
+        var rows = new ArrayList<>(carriers());
+        rows.add(recipe("finish", Map.of("part", 2048L), Map.of("G", 1L)));
+        var rules = index(rows);
+        var stock = Map.of("L", ONE);
+        var b = new PlanningBudget(0, 500_000, 2560L << 10, () -> false, System::nanoTime);
+        try (var search = new DemandExpansion<>(rules, stock, Map.of("G", ONE), b)) {
+            while (!search.step()) {}
+            var inventory = new HashMap<>(stock);
+            fire(search.result(), rules, inventory);
+            inventory.values().removeIf(BigInteger.ZERO::equals);
+            check(inventory.equals(Map.of("G", ONE, "L", ONE)), inventory);
+        }
+        check(b.reservedBytes() == 0, "alternating demand workspace");
+    }
+
+    private static void compactPreview() {
+        // U and V can only be exchanged. The verified compact schedule
+        // borrows one V. Rebuilding every part to try a smaller loan
+        // must not exhaust the request or consume the initial carrier.
+        var rows = new ArrayList<>(carriers());
+        rows.add(edge("V", "U"));
+        rows.add(edge("U", "V"));
+        var inputs = new LinkedHashMap<String, Long>();
+        inputs.put("part", 4096L);
+        inputs.put("U", 1L);
+        rows.add(recipe("finish", inputs, Map.of("G", 1L, "V", 1L)));
+        var period = new PlanStep.Sequence(List.of(new PlanStep.Batch("left", 1),
+                new PlanStep.Batch("right", 1), new PlanStep.Batch("bridge", 2)));
+        var word = new PlanStep.Sequence(List.of(new PlanStep.Repeat(period, 2048),
+                new PlanStep.Batch("V", 1), new PlanStep.Batch("finish", 1)));
+        var paid = new GraphPlan<>("G", 1, false, word, index(rows), Map.of("L", 1L, "V", 1L),
+                Map.of(), Map.of("V", 1L), GraphPlan.Result.MISSING_INPUT, 0, 0);
+        var stock = Map.of("L", 1L);
+        verify(paid, stock);
+        var b = new PlanningBudget(0, 500_000, 2560L << 10, () -> false, System::nanoTime);
+        try (var search = new CountPayments<>(new GraphCompiler<>(rows), paid, stock,
+                Set.of(), Set.of(), true, false, b)) {
+            search.originalBlocked();
+            while (!search.step()) {}
+            var answer = search.result();
+            check(answer.missing().equals(Map.of("U", 1L)) || answer.missing().equals(Map.of("V", 1L)),
+                    answer.missing());
+            verify(answer, stock);
+            for (var option : answer.alternatives()) verify(option, stock);
+        }
+        check(b.reservedBytes() == 0, "paid ordering workspace");
+    }
+
     public static void main(String[] args) {
+        alternatingCarrier();
+        compactPreview();
         var simultaneous = new ArrayList<GraphRecipe<String>>();
         var goals = new LinkedHashMap<String, BigInteger>();
         for (int i = 0; i < 100; i++) {

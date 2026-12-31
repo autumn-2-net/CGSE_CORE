@@ -165,8 +165,7 @@ public final class GraphCompilation<K> implements PlanningScheduler.Work<GraphCo
 
     @Override
     public CompletableFuture<?> waitingFor() {
-        var join = parallelEdges;
-        return join == null ? null : join.thenApply(ignored -> null);
+        return PlanRetention.observe(parallelEdges);
     }
 
     @Override

@@ -7,7 +7,7 @@ import java.math.BigInteger;
 import java.util.*;
 
 /** Independent rounding and face proposals over the same reduced coordinates. */
-final class CountRepairPortfolio implements AutoCloseable, PlanningBudget.Reclaimable {
+final class CountRepairPortfolio implements CountCursor, PlanningBudget.Reclaimable {
 
     private static final class View {
         final ExactRational[] point;
@@ -23,8 +23,10 @@ final class CountRepairPortfolio implements AutoCloseable, PlanningBudget.Reclai
     private final List<ExactLinearProgram.Constraint> rows;
     private final BigInteger[] lower, upper;
     private final PlanningBudget budget;
-    private final ExactRational[] primary, alternative;
+    private final ExactRational[] primary;
+    private ExactRational[] alternative;
     private final AnytimeQueue queue;
+    private AnytimeQueue variants;
     private final List<View> views = new ArrayList<>();
     private CountDiving diving;
     private CountLatticeStructure lattice;
@@ -43,13 +45,13 @@ final class CountRepairPortfolio implements AutoCloseable, PlanningBudget.Reclai
         if (alternative != null && !Arrays.equals(primary, alternative) && budget.tryReserveSpare(bytes)) {
             memory = bytes;
             this.alternative = alternative;
-        } else this.alternative = null;
+        }
         queue = new AnytimeQueue(budget);
         queue.add(CountDiving.class);
         queue.add(CountLatticeStructure.class);
     }
 
-    boolean step() {
+    @Override public boolean step() {
         if (complete) return true;
         var ticket = queue.select();
         if (ticket == null) return complete = true;
@@ -60,22 +62,47 @@ final class CountRepairPortfolio implements AutoCloseable, PlanningBudget.Reclai
                 counts = diving.counts();
                 diving.close();
                 diving = null;
-            } else if (ticket.key() == CountLatticeStructure.class) {
-                prepare();
             } else {
-                var view = (View) ticket.key();
-                if (view.repair == null)
-                    view.repair = new CountLatticeRepair(rows, lower, upper, view.point, view.face, budget, lattice);
-                if (!view.repair.step()) return false;
-                counts = view.repair.counts();
-                view.repair.close();
-                view.repair = null;
-                views.remove(view);
+                if (!advanceLattice()) return false;
+                closeLattice();
             }
             ticket.finish();
             complete = counts != null;
             return complete;
         }
+    }
+
+    // The whole lattice method competes with diving once. Extra points and
+    // faces can change its traversal order, never its share of outer service.
+    private boolean advanceLattice() {
+        if (variants == null) {
+            prepare();
+            return views.isEmpty();
+        }
+        var ticket = variants.select();
+        try (var turn = ticket.begin()) {
+            var view = (View) ticket.key();
+            if (view.repair == null) {
+                if (covered(view)) {
+                    views.remove(view);
+                    ticket.finish();
+                    return false;
+                }
+                view.repair = new CountLatticeRepair(rows, lower, upper, view.point, view.face, budget, lattice);
+            }
+            if (!view.repair.step()) return false;
+            counts = view.repair.counts();
+            view.repair.close();
+            views.remove(view);
+            ticket.finish();
+            return counts != null || views.isEmpty();
+        }
+    }
+
+    private boolean covered(View view) {
+        for (var active : views)
+            if (active.repair != null && active.repair.coversStart(view.point, view.face)) return true;
+        return false;
     }
 
     private void prepare() {
@@ -85,6 +112,7 @@ final class CountRepairPortfolio implements AutoCloseable, PlanningBudget.Reclai
         }
         lattice = CountLatticeStructure.create(rows, budget);
         if (lattice == null || !lattice.usable()) return;
+        variants = AnytimeQueue.variants(budget);
         for (var face : lattice.faces()) {
             add(primary, face);
             if (alternative != null) add(alternative, face);
@@ -94,7 +122,7 @@ final class CountRepairPortfolio implements AutoCloseable, PlanningBudget.Reclai
     private void add(ExactRational[] point, CountLatticeStructure.Face face) {
         View view = new View(point, face);
         views.add(view);
-        queue.add(view);
+        variants.add(view);
     }
 
     @Override public void trim(long request, PlanningBudget.Pressure level) {
@@ -111,19 +139,25 @@ final class CountRepairPortfolio implements AutoCloseable, PlanningBudget.Reclai
         }
     }
 
-    BigInteger[] counts() {
+    @Override public BigInteger[] counts() {
         return counts;
+    }
+
+    private void closeLattice() {
+        for (var view : views) if (view.repair != null) view.repair.close();
+        views.clear();
+        variants = null;
+        alternative = null;
+        if (lattice != null) lattice.close();
+        lattice = null;
+        budget.release(memory);
+        memory = 0;
     }
 
     @Override public void close() {
         if (diving != null) diving.close();
         diving = null;
-        for (var view : views) if (view.repair != null) view.repair.close();
-        views.clear();
-        if (lattice != null) lattice.close();
-        lattice = null;
-        budget.release(memory);
-        memory = 0;
+        closeLattice();
         complete = true;
     }
 }

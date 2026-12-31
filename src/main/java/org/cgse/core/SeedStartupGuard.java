@@ -97,6 +97,11 @@ final class SeedStartupGuard<K> implements AutoCloseable {
 
     void isolatedWear(CapturedStateReturnClosure<K> certificate) { wear = certificate; }
 
+    /** Only the stock-independent, unfiltered cold scan can be shared. */
+    GraphRecipeCatalog<K> pendingIndex() {
+        return phase == Phase.INDEX && catalog != null && catalog.startup() == null ? catalog : null;
+    }
+
     private boolean advance() {
         budget.check();
         if (finite != null) {

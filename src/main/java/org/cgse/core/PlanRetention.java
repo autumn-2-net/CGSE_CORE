@@ -4,6 +4,7 @@
 package org.cgse.core;
 
 import java.util.concurrent.CancellationException;
+import java.util.concurrent.CompletableFuture;
 
 /**
  * Arbitration at publication boundaries. Inputs must have passed the owner's
@@ -236,10 +237,16 @@ final class PlanRetention {
         return signal != null ? signal : failure;
     }
 
+    // Observers may cancel or complete their own notification. Only the
+    // owner can settle the private join used for merging and releasing work.
+    static CompletableFuture<?> observe(CompletableFuture<?> join) {
+        return join == null ? null : join.thenApply(ignored -> null);
+    }
+
     // A settled join may still be installed when join() threw. Its
     // workers have drained, and the owner can retire a saved result.
     // Keep the handle so re-entry cannot skip an unmerged batch.
-    static boolean inFlight(java.util.concurrent.CompletableFuture<?> join) {
+    static boolean inFlight(CompletableFuture<?> join) {
         if (join == null) return false;
         if (!join.isDone()) return true;
         if (join.isCompletedExceptionally()) {

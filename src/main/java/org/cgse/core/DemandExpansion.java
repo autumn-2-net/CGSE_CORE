@@ -28,7 +28,7 @@ final class DemandExpansion<K> implements AutoCloseable {
     private long memory;
     private int phase;
     private boolean failed;
-    private boolean protectFinalGoals;
+    private boolean protectFinalGoals, unrolling;
     private final Set<K> external;
     private PlanStep result;
     private Frame satisfiedAncestor;
@@ -56,6 +56,7 @@ final class DemandExpansion<K> implements AutoCloseable {
 
     boolean step() {
         budget.check();
+        unrolling = false;
         if (failed || result != null) return true;
         if (phase == 0) {
             if (indexing.hasNext()) {
@@ -101,8 +102,6 @@ final class DemandExpansion<K> implements AutoCloseable {
             if (!frame.summary.step()) return false;
             SequenceSummary<K> summary = frame.summary.result();
             frame.summary = null;
-            if (summaries.putIfAbsent(frame.body, summary) == null)
-                reserve(128L + 96L * (summary.required().size() + summary.delta().size() + summary.peak().size()));
             BigInteger gain = summary.delta(frame.key);
             if (gain.signum() <= 0) {
                 if (frame.prefixSummary || frame.reentry || frame.peeledPrefix != null) {
@@ -144,6 +143,15 @@ final class DemandExpansion<K> implements AutoCloseable {
             // body, avoiding duplicate subtrees at every nesting level.
             BigInteger extra = repeats;
             if (extra.signum() > 0) {
+                // Only a body retained by a repeat can be visited again by an
+                // enclosing fold. Batches are replaced by a newly sized leaf.
+                if (!(frame.body instanceof PlanStep.Batch) && !summaries.containsKey(frame.body)) {
+                    long bytes = 128L + 96L * (summary.required().size() + (long) summary.delta().size() + summary.peak().size());
+                    if (budget.tryReserveSpare(bytes)) {
+                        memory += bytes;
+                        summaries.put(frame.body, summary);
+                    }
+                }
                 for (var change : summary.delta().entrySet()) {
                     budget.check();
                     if (external.contains(change.getKey())) continue;
@@ -206,7 +214,14 @@ final class DemandExpansion<K> implements AutoCloseable {
                 frame.body = new PlanStep.Sequence(prefix);
                 reserve(64L + 8L * prefix.size());
                 frame.summary = new SummaryComputation<>(frame.body, recipes, budget, summaries);
-            } else frame.prefixSummary = false;
+            } else {
+                frame.prefixSummary = false;
+                // The current demand alone spans the entire recipe support.
+                // Even after trying to fold the body, another such firing
+                // would not finish it. This is a cost signal, not a failure.
+                unrolling = extra.signum() == 0 && gap.compareTo(gain) > 0 &&
+                        frame.unitPath - frame.originalPath >= recipes.size() && satisfiedAncestor == null;
+            }
             return false;
         }
         if (amount(frame.key).compareTo(frame.wanted) >= 0) {
@@ -385,7 +400,7 @@ final class DemandExpansion<K> implements AutoCloseable {
     private void pop(boolean success) {
         Frame frame = frames.pop();
         active.remove(frame.key);
-        release(256);
+        release(256 + frame.rankingBytes);
         if (!success) {
             rollback(frame.originalUndo);
             truncate(frame.originalPath);
@@ -443,6 +458,8 @@ final class DemandExpansion<K> implements AutoCloseable {
         }
     }
 
+    boolean unrolling() { return unrolling; }
+
     PlanStep result() {
         return result;
     }
@@ -491,6 +508,7 @@ final class DemandExpansion<K> implements AutoCloseable {
         final List<GraphRecipe<K>> alternatives;
         final int originalUndo = undo.size(), originalPath = path.size();
         final Revisit children = new Revisit();
+        final long rankingBytes;
         int producer, unitUndo, unitPath;
         boolean unitStarted, prefixSummary, reentry;
         GraphRecipe<K> recipe;
@@ -503,13 +521,15 @@ final class DemandExpansion<K> implements AutoCloseable {
             this.wanted = wanted;
             List<GraphRecipe<K>> candidates = producers.getOrDefault(key, List.of());
             if (candidates.size() <= 1) {
+                rankingBytes = 0;
                 alternatives = candidates;
             } else {
                 // Discovery order is not a startup strategy. A catalyst's return
                 // recipe may be indexed before the route that lends it in the
                 // first place. Prefer funded inputs and avoid active demands;
                 // keep every alternative, including partially funded sources.
-                reserve(64L + 48L * candidates.size());
+                rankingBytes = 64L + 48L * candidates.size();
+                reserve(rankingBytes);
                 List<Producer<K>> ranked = new ArrayList<>(candidates.size());
                 for (GraphRecipe<K> recipe : candidates) {
                     int blocked = 0, missing = 0;

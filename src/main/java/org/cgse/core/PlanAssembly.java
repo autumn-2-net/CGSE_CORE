@@ -101,8 +101,8 @@ final class PlanAssembly<K> implements AutoCloseable {
     // Every prefix and delivery requirement has been priced. The full-domain
     // startup check can still discover a missing loan, so this is only a
     // scheduling hint for the current word.
-    boolean fundedStartupPending() {
-        return startup != null && missing.isEmpty();
+    SeedStartupGuard<K> fundedStartup() {
+        return missing.isEmpty() ? startup : null;
     }
 
     boolean step() {

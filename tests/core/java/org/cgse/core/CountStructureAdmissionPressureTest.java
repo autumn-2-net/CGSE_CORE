@@ -45,6 +45,9 @@ public final class CountStructureAdmissionPressureTest {
             return true;
         });
         try {
+            var offers = CountStructureSearch.choices(ROWS, lo, hi, b);
+            if (offers.cardinality() != null || offers.packing() != null)
+                throw new AssertionError("Unsupported width claimed service");
             decline(packing, lo, hi, b);
             if (retained[0] == 0 || b.reservedBytes() != retained[0]) throw new AssertionError("parked work evicted");
         } finally {
@@ -78,7 +81,10 @@ public final class CountStructureAdmissionPressureTest {
         var hi = new BigInteger[]{valueOf(6), valueOf(3)};
         decline(true, lo, hi, budget);
         var row = new ExactLinearProgram.Constraint(Map.of(0, ONE.negate()), valueOf(-6));
-        try (var search = new CountCardinalitySearch(List.of(row), lo, hi, budget)) {
+        var offers = CountStructureSearch.choices(List.of(row), lo, hi, budget);
+        if (offers.packing() != null) throw new AssertionError("Shifted bit treated as a bin");
+        try (var search = offers.cardinality()) {
+            if (search == null) throw new AssertionError("Lost shifted cardinality");
             while (!search.step()) {}
             if (!Arrays.equals(search.counts(), hi) || search.infeasible()) throw new AssertionError("shifted unit interval");
         }
@@ -110,6 +116,9 @@ public final class CountStructureAdmissionPressureTest {
         }
         rows.add(new ExactLinearProgram.Constraint(goal, valueOf(-bins)));
         var budget = new PlanningBudget(0, 1_000_000, 16L << 20, () -> false, System::nanoTime);
+        var offers = CountStructureSearch.choices(rows, lo, hi, budget);
+        if (offers.packing() == null || offers.cardinality() != null)
+            throw new AssertionError("The single-word restriction leaked into packing");
         try (var search = new CountBinPackingSearch(rows, lo, hi, budget)) {
             if (search.step()) throw new AssertionError("Lost bin frontier");
             long held = budget.reservedBytes();

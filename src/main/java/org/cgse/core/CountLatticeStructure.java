@@ -9,16 +9,30 @@ import java.util.*;
 /** Request-local row pairing shared by lattice attempts; it contains no search conclusions. */
 final class CountLatticeStructure implements AutoCloseable {
 
-    record Equation(Map<Integer, BigInteger> terms, BigInteger upper) {}
+    // Face choices only change the right hand side. Select pivots on the
+    // shared coefficients first and evaluate just those two projections.
+    record Equation(Map<Integer, BigInteger> terms, BigInteger upper, BigInteger lower) {
+        BigInteger project(ExactRational[] point, Face orientation, PlanningBudget budget) {
+            if (lower == null) return upper;
+            budget.check();
+            if (orientation == Face.MIDDLE) return lower.add(upper).shiftRight(1);
+            if (orientation == Face.UPPER) return upper;
+            if (orientation == Face.LOWER) return lower;
+            ExactRational value = ExactRational.ZERO;
+            for (var term : terms.entrySet()) {
+                budget.check();
+                value = value.add(point[term.getKey()].multiply(ExactRational.of(term.getValue())));
+            }
+            return value.floor().max(lower).min(upper);
+        }
+    }
 
     enum Face { RELAXATION, MIDDLE, UPPER, LOWER }
-
-    private record Interval(ExactLinearProgram.Constraint row, BigInteger lower) {}
 
     private final List<ExactLinearProgram.Constraint> rows;
     private final PlanningBudget budget;
     private final List<Equation> equations = new ArrayList<>();
-    private final List<Interval> intervals = new ArrayList<>();
+    private boolean hasBands;
     private long memory, magnitudeBytes;
 
     private CountLatticeStructure(List<ExactLinearProgram.Constraint> rows, PlanningBudget budget) {
@@ -59,7 +73,7 @@ final class CountLatticeStructure implements AutoCloseable {
                 if (row.terms().size() < 2 || included.contains(key)) continue;
                 var opposite = opposite(row, budget);
                 if (!row.upper().negate().equals(known.get(opposite))) continue;
-                result.equations.add(new Equation(row.terms(), row.upper()));
+                result.equations.add(new Equation(row.terms(), row.upper(), null));
                 included.add(key);
                 included.add(opposite);
             }
@@ -73,12 +87,13 @@ final class CountLatticeStructure implements AutoCloseable {
                 var opposite = opposite(row, budget);
                 BigInteger reverse = known.get(opposite);
                 if (reverse == null || row.upper().compareTo(reverse.negate()) < 0) continue;
-                result.intervals.add(new Interval(row, reverse.negate()));
+                result.equations.add(new Equation(row.terms(), row.upper(), reverse.negate()));
+                result.hasBands = true;
                 included.add(key);
                 included.add(opposite);
             }
-            long retained = 256L + 64L * (result.equations.size() + result.intervals.size());
-            for (var interval : result.intervals) {
+            long retained = 256L + 64L * result.equations.size();
+            for (var interval : result.equations) if (interval.lower() != null) {
                 budget.check();
                 retained += (interval.lower().bitLength() + 7L) / 8;
             }
@@ -105,11 +120,11 @@ final class CountLatticeStructure implements AutoCloseable {
     }
 
     List<Face> faces() {
-        return intervals.isEmpty() ? List.of(Face.RELAXATION) : List.of(Face.values());
+        return hasBands ? List.of(Face.values()) : List.of(Face.RELAXATION);
     }
 
     boolean usable() {
-        return equations.size() + intervals.size() >= 2;
+        return equations.size() >= 2;
     }
 
     long workspaceBytes(BigInteger[] lower, BigInteger[] upper) {
@@ -118,36 +133,14 @@ final class CountLatticeStructure implements AutoCloseable {
             budget.check();
             magnitude = Math.max(magnitude, (Math.max(lower[i].bitLength(), upper[i].bitLength()) + 7L) / 8);
         }
-        return 2048L + (512L + 8L * magnitude) * lower.length + (64L + 2L * magnitude) * (equations.size() + (long) intervals.size());
+        return 2048L + (512L + 8L * magnitude) * lower.length + (64L + 2L * magnitude) * equations.size();
     }
 
-    List<Equation> equations(ExactRational[] point, Face orientation) {
-        if (intervals.isEmpty()) return equations;
-        List<Equation> result = new ArrayList<>(equations);
-        for (var interval : intervals) {
-            budget.check();
-            var row = interval.row();
-            BigInteger low = interval.lower(), high = row.upper(), face;
-            if (orientation == Face.MIDDLE) face = low.add(high).shiftRight(1);
-            else if (orientation == Face.UPPER) face = high;
-            else if (orientation == Face.LOWER) face = low;
-            else {
-                ExactRational value = ExactRational.ZERO;
-                for (var term : row.terms().entrySet()) {
-                    budget.check();
-                    value = value.add(point[term.getKey()].multiply(ExactRational.of(term.getValue())));
-                }
-                face = value.floor().max(low).min(high);
-            }
-            result.add(new Equation(row.terms(), face));
-        }
-        return result;
-    }
+    List<Equation> equations() { return equations; }
 
     @Override
     public void close() {
         equations.clear();
-        intervals.clear();
         budget.release(memory);
         memory = 0;
     }

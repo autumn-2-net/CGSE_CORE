@@ -5,119 +5,75 @@ package org.cgse.core;
 
 import java.math.BigInteger;
 import java.util.List;
+import java.util.function.Supplier;
 
-/** Structural proofs and verified candidate proposals before generic enumeration. */
-final class CountStructureSearch implements AutoCloseable {
-    private final List<ExactLinearProgram.Constraint> rows;
-    private final BigInteger[] lower, upper;
-    private final PlanningBudget budget;
-    private CountCardinalitySearch cardinality;
-    private CountBinPackingSearch packing;
-    private CountCoverSearch cover;
-    private CountResidualFit fit;
-    private final AnytimeQueue structural;
-    private int stage;
-    private boolean complete, infeasible;
-    private final boolean withRepairs;
-    private BigInteger[] counts;
+/**
+ * One structural offer. Defer matrix inspection and reservation to its first
+ * paid visit. The owner queues each algorithm directly and controls coverage.
+ */
+final class CountStructureSearch implements CountCursor.Proving {
+    private Supplier<CountCursor> open;
+    private CountCursor cursor;
 
-    CountStructureSearch(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower, BigInteger[] upper,
-                         PlanningBudget budget) {
-        this(rows, lower, upper, budget, false);
-    }
+    private CountStructureSearch(Supplier<CountCursor> open) { this.open = open; }
 
-    private CountStructureSearch(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower, BigInteger[] upper,
-                                 PlanningBudget budget, boolean withRepairs) {
-        this.withRepairs = withRepairs;
-        this.rows = rows;
-        this.lower = lower;
-        this.upper = upper;
-        this.budget = budget;
-        structural = new AnytimeQueue(budget);
-        structural.add(CountCardinalitySearch.class);
-        structural.add(CountBinPackingSearch.class);
-    }
+    record Offers(CountStructureSearch cardinality, CountStructureSearch packing) {}
 
-    /** The outer model may also use repairs which themselves solve submodels. */
-    static CountStructureSearch full(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower,
-                                     BigInteger[] upper, PlanningBudget budget) {
-        return new CountStructureSearch(rows, lower, upper, budget, true);
-    }
-
-    void trim(long request, PlanningBudget.Pressure level) {
-        if (packing != null) packing.trim(request, level);
-    }
-
-    boolean step() {
-        if (complete) return true;
-        budget.check();
-        if (stage == 0) {
-            var ticket = structural.select();
-            if (ticket == null) {
-                if (!withRepairs) return complete = true;
-                stage++;
-            } else {
-                try (var turn = ticket.begin()) {
-                    if (ticket.key() == CountCardinalitySearch.class) {
-                        if (cardinality == null) cardinality = new CountCardinalitySearch(rows, lower, upper, budget);
-                        if (!cardinality.step()) return false;
-                        counts = cardinality.counts();
-                        infeasible = cardinality.infeasible();
-                        cardinality.close();
-                        cardinality = null;
-                    } else {
-                        if (packing == null) packing = new CountBinPackingSearch(rows, lower, upper, budget);
-                        if (!packing.step()) return false;
-                        counts = packing.counts();
-                        infeasible = packing.infeasible();
-                        packing.close();
-                        packing = null;
-                    }
-                }
-                ticket.finish();
-                return complete = counts != null || infeasible;
-            }
+    // Even an empty ticket changes the first tournament round. Check the
+    // common domain before registration, without reserving either matrix.
+    // Only the cardinality masks are limited to a single machine word.
+    static Offers choices(List<ExactLinearProgram.Constraint> rows, BigInteger[] low,
+                          BigInteger[] high, PlanningBudget budget) {
+        int free = 0;
+        boolean binary = true;
+        for (int i = 0; i < low.length; i++) {
+            budget.wordOperations(0, 1);
+            if (low[i].equals(high[i])) continue;
+            if (!CountBoolean.choice(low[i], high[i])) return new Offers(null, null);
+            if (low[i].signum() != 0) binary = false;
+            free++;
         }
-        if (stage == 1) {
-            if (cover == null) cover = CountCoverSearch.create(rows, lower, upper, budget);
-            if (cover != null) {
-                if (!cover.step()) return false;
-                counts = cover.counts();
-                infeasible = cover.infeasible();
-                cover.close();
-                cover = null;
-                return complete = true;
-            }
-            stage++;
-        } else {
-            if (fit == null) fit = CountResidualFit.create(rows, lower, upper, budget);
-            if (fit == null) return complete = true;
-            if (!fit.step()) return false;
-            counts = fit.counts();
-            fit.close();
-            fit = null;
-            return complete = true;
+        return new Offers(free > 0 && free <= Long.SIZE ? cardinality(rows, low, high, budget) : null,
+                binary ? packing(rows, low, high, budget) : null);
+    }
+
+    static CountStructureSearch cardinality(List<ExactLinearProgram.Constraint> rows, BigInteger[] low,
+                                            BigInteger[] high, PlanningBudget budget) {
+        return new CountStructureSearch(() -> new CountCardinalitySearch(rows, low, high, budget));
+    }
+
+    static CountStructureSearch packing(List<ExactLinearProgram.Constraint> rows, BigInteger[] low,
+                                        BigInteger[] high, PlanningBudget budget) {
+        return new CountStructureSearch(() -> new CountBinPackingSearch(rows, low, high, budget));
+    }
+
+    /** The cover requires unit intervals. Residual fitting requires a wider
+     * interval. Only top-level branches offer this more expensive search. */
+    static CountStructureSearch repair(List<ExactLinearProgram.Constraint> rows, BigInteger[] low,
+                                       BigInteger[] high, PlanningBudget budget) {
+        return new CountStructureSearch(() -> {
+            var cover = CountCoverSearch.create(rows, low, high, budget);
+            return cover != null ? cover : CountResidualFit.create(rows, low, high, budget);
+        });
+    }
+
+    @Override public boolean step() {
+        if (open != null) {
+            cursor = open.get();
+            open = null;
         }
-        return false;
+        return cursor == null || cursor.step();
     }
 
-    BigInteger[] counts() {
-        return counts;
+    @Override public BigInteger[] counts() { return cursor == null ? null : cursor.counts(); }
+
+    @Override public boolean infeasible() {
+        return cursor instanceof CountCursor.Proving proof && proof.infeasible();
     }
 
-    boolean infeasible() {
-        return infeasible;
-    }
-
-    @Override
-    public void close() {
-        if (cover != null) cover.close();
-        cover = null;
-        if (fit != null) fit.close();
-        fit = null;
-        if (cardinality != null) cardinality.close();
-        if (packing != null) packing.close();
-        cardinality = null;
-        packing = null;
+    @Override public void close() {
+        if (cursor != null) cursor.close();
+        open = null;
+        cursor = null;
     }
 }

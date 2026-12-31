@@ -110,7 +110,7 @@ public final class PlanningBudget {
         final Thread thread;
         // Each component is bounded by its request ledger. Annotations contribute
         // to slice fairness only, never to a search or compilation allowance.
-        long searchTicks, compilationTicks, annotations, auxiliaryTicks;
+        long searchTicks, compilationTicks, annotations, auxiliaryTicks, relayTicks;
 
         void advance(long ticks, boolean compilation) {
             if (compilation) compilationTicks += ticks;
@@ -123,12 +123,14 @@ public final class PlanningBudget {
         WorkerWork priorAccount;
         long visitStart;
 
-        long serviceTicks() {
+        long turnTicks() {
             return searchTicks + compilationTicks + annotations * WORK_SCALE + auxiliaryTicks;
         }
 
+        long serviceTicks() { return turnTicks() + relayTicks; }
+
         boolean yielded(AnytimeQueue.Turn turn) {
-            return turn != null && turn.spent(serviceTicks()) || visit != null && visit.spent();
+            return turn != null && turn.spent(turnTicks()) || visit != null && visit.spent();
         }
 
         Parked parked;
@@ -617,6 +619,15 @@ public final class PlanningBudget {
     // presents an incumbent. This clock never debits the solver.
     long serviceTicks() { return measuredWorker().serviceTicks(); }
 
+    // Only the FIFO worker visit pays for traversing a stack of relays.
+    // A leaf's cost to its competitors is independent of that stack.
+    long turnTicks() { return measuredWorker().turnTicks(); }
+
+    void relay() {
+        checkpoint();
+        if (countThreadWork) workerWork().relayTicks += WORK_SCALE;
+    }
+
     /**
      * One logical FIFO slice, possibly dispatched several times. Switching
      * accounts keeps service, never search work or resource limits. Only
@@ -665,14 +676,19 @@ public final class PlanningBudget {
         }
 
         private boolean spent() {
+            return !hasRoom(1);
+        }
+
+        private boolean hasRoom(int units) {
             // Sum unrounded deltas before applying the existing ceil rule.
-            long remaining = (limit - 1L) * WORK_SCALE - carried;
+            long remaining = (limit - (long) units) * WORK_SCALE - carried;
+            if (remaining < 0) return false;
             for (var w = accounts; w != null; w = w.priorAccount) {
                 long used = w.serviceTicks() - w.visitStart;
-                if (Long.compareUnsigned(used, remaining) > 0) return true;
+                if (Long.compareUnsigned(used, remaining) > 0) return false;
                 remaining -= used;
             }
-            return false;
+            return true;
         }
 
         boolean finished() {
@@ -708,6 +724,24 @@ public final class PlanningBudget {
     AnytimeQueue.Route route() {
         var turn = workerWork().turn;
         return turn == null ? null : turn.route();
+    }
+
+    long forkRoom() {
+        var worker = workerWork();
+        return worker.turn == null ? Long.MAX_VALUE : worker.turn.forkRoom(worker.turnTicks());
+    }
+
+    // Every supplier on this worker draws from the same partition visit,
+    // even if a different supplier started it. Leave one service unit for
+    // the new cursor after the dispatch itself.
+    boolean canTransfer() {
+        var worker = workerWork();
+        var visit = worker.visit;
+        if (visit == null || !visit.partition || !visit.hasRoom(2) ||
+                System.nanoTime() - visit.deadline >= 0) return false;
+        var turn = worker.turn;
+        long now = worker.turnTicks();
+        return turn == null || !turn.spent(now) && turn.forkRoom(now) >= 2L * WORK_SCALE;
     }
 
     AnytimeQueue.Turn enterTurn(AnytimeQueue.Turn turn) {
@@ -818,8 +852,9 @@ public final class PlanningBudget {
 
     /**
      * Bounded control work can end a service slice, never a mathematical
-     * search. The operation selected by this dispatch owns its own price.
-     * Use actual search or compilation charges for processing model data.
+     * search. Charge real control work (e.g. a queue scan) here. A call
+     * which only relays to a child uses relay(): the child already
+     * pays for its service. A control-only turn yields via AnytimeQueue.
      */
     void dispatch() { dispatch(1); }
 

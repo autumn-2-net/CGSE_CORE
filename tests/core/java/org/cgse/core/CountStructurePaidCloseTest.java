@@ -46,8 +46,8 @@ public final class CountStructurePaidCloseTest {
             }
             default -> throw new IllegalArgumentException(mode);
         }
-        // The children have an admission floor. Compile extra fixed
-        // columns so that a global cut reaches the *same* last prune.
+        // Fixed columns exercise substitution without increasing the
+        // number of free bits that the final prune needs to cover.
         if (!mode.equals("repeated")) {
             int[] pad = new int[16];
             for (int i = 0; i < pad.length; i++) pad[i] = n+i;
@@ -61,7 +61,9 @@ public final class CountStructurePaidCloseTest {
     }
     private static long measure(Input f, String mode, long cutoff, boolean expectProof) {
         var b = new PlanningBudget(0, 2_000_000, 2_000_000, 0, 64L << 20, () -> false, System::nanoTime);
-        try (var search = CountStructureSearch.full(f.rows, f.lo, f.hi, b)) {
+        try (var search = mode.equals("bin")
+                ? CountStructureSearch.packing(f.rows, f.lo, f.hi, b)
+                : CountStructureSearch.cardinality(f.rows, f.lo, f.hi, b)) {
             if (cutoff > 0) b.charge(b.remainingWork() - cutoff);
             long initial = b.searchWork();
             try {

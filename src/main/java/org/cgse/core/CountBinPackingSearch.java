@@ -7,7 +7,7 @@ import java.math.BigInteger;
 import java.util.*;
 
 /** Exact multiple-choice packing relaxation with interchangeable-bin state dominance. */
-final class CountBinPackingSearch implements AutoCloseable {
+final class CountBinPackingSearch implements CountCursor.Proving {
 
     private record Node(int depth, int[] room, long profit, Node parent, int bin) {}
 
@@ -51,12 +51,12 @@ final class CountBinPackingSearch implements AutoCloseable {
         BitSet free = new BitSet(lower.length);
         for (int i = 0; i < lower.length; i++) {
             charge();
-            if (upper[i] == null || upper[i].compareTo(lower[i]) < 0 ||
-                    !upper[i].equals(lower[i]) && (!lower[i].equals(BigInteger.ZERO) || !upper[i].equals(BigInteger.ONE))) {
+            if (lower[i].equals(upper[i])) continue;
+            if (lower[i].signum() != 0 || !BigInteger.ONE.equals(upper[i])) {
                 finish(false, "unsupported_domain");
                 return;
             }
-            if (!upper[i].equals(lower[i])) free.set(i);
+            free.set(i);
         }
         long entries = 0;
         for (var row : source) {
@@ -205,7 +205,7 @@ final class CountBinPackingSearch implements AutoCloseable {
         open.push(new Node(0, capacities.stream().mapToInt(Integer::intValue).toArray(), 0, null, -1));
     }
 
-    boolean step() {
+    @Override public boolean step() {
         if (complete) return true;
         charge();
         Node node = open.peek();
@@ -317,11 +317,11 @@ final class CountBinPackingSearch implements AutoCloseable {
         return true;
     }
 
-    BigInteger[] counts() {
+    @Override public BigInteger[] counts() {
         return counts;
     }
 
-    boolean infeasible() {
+    @Override public boolean infeasible() {
         return infeasible;
     }
 

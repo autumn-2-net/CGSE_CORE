@@ -13,7 +13,7 @@ import java.util.List;
  * unknown common slack s. Neither the fit nor its rounding can exclude a point.
  * CountJump repairs the proposal and checks every original row exactly.
  */
-final class CountResidualFit implements AutoCloseable {
+final class CountResidualFit implements CountCursor {
     private record Row(int[] index, double[] coefficient) {}
 
     private final PlanningBudget budget;
@@ -136,7 +136,7 @@ final class CountResidualFit implements AutoCloseable {
         return true;
     }
 
-    boolean step() {
+    @Override public boolean step() {
         if (repair != null) return repair.step();
         if (norm == 0) return initialize();
         if (cursor < rows.length) {
@@ -187,7 +187,7 @@ final class CountResidualFit implements AutoCloseable {
         return false;
     }
 
-    BigInteger[] counts() { return repair == null ? null : repair.counts(); }
+    @Override public BigInteger[] counts() { return repair == null ? null : repair.counts(); }
 
     @Override public void close() {
         if (repair != null) repair.close();

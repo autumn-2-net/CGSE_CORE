@@ -13,7 +13,7 @@ import java.util.*;
  * Every remaining nontrivial row must constrain the same weighted sum. Failure
  * never declares the original problem infeasible.
  */
-final class CountPartition implements AutoCloseable {
+final class CountPartition implements CountCursor {
 
     private final List<ExactLinearProgram.Constraint> rows, reduced = new ArrayList<>();
     private final BigInteger[] lower, upper;
@@ -66,7 +66,7 @@ final class CountPartition implements AutoCloseable {
         return true;
     }
 
-    boolean step() {
+    @Override public boolean step() {
         if (complete) return true;
         charge();
         switch (phase) {
@@ -278,7 +278,7 @@ final class CountPartition implements AutoCloseable {
         return true;
     }
 
-    BigInteger[] counts() {
+    @Override public BigInteger[] counts() {
         return complete && counts != null ? counts.clone() : null;
     }
 

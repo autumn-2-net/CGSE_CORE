@@ -1,0 +1,76 @@
+// Copyright (c) 2026 autumn
+// SPDX-License-Identifier: MPL-2.0
+package org.cgse.core;
+
+import java.math.BigInteger;
+import java.util.*;
+import java.util.concurrent.CancellationException;
+
+/** The bounded order owns one closure. Its choices, purchases and proofs
+ * cannot escape to the next credit box, even across a warm catalog. */
+public final class CountPurchaseScopeTest {
+    private static final Map<String, Long> STOCK = Map.of("ore", 3L, "fuel", 4L);
+    private static final List<GraphRecipe<String>> RECIPES = List.of(
+            recipe("ore", "left"), recipe("fuel", "right"),
+            new GraphRecipe<>("assemble", "", List.of(new GraphRecipe.Slot<>("left", 1L),
+                    new GraphRecipe.Slot<>("right", 1L)), Map.of("target", 1L)));
+
+    private static GraphRecipe<String> recipe(String key, String part) {
+        return new GraphRecipe<>(part, "", List.of(new GraphRecipe.Slot<>(key, 1L)), Map.of(part, 1L));
+    }
+
+    public static void main(String[] args) {
+        var compiler = new GraphCompiler<>(RECIPES);
+        // Four firings of each recipe are required. A fourth ore funds
+        // the word. A fifth fuel cannot substitute for that ore.
+        run(compiler, "ore", 16 << 20, false);
+        var cost = compiler.cacheMetrics().caches().get("count_catalog");
+        if (cost.hits() + cost.misses() > 1) throw new AssertionError("Repeated purchase closure " + cost);
+        run(compiler, "fuel", 16 << 20, false);
+        run(compiler, "ore", 16 << 20, true);
+        run(compiler, "ore", 16 << 20, false);
+        run(new GraphCompiler<>(RECIPES), "ore", 160 << 10, false);
+    }
+
+    private static void run(GraphCompiler<String> compiler, String key, int cap, boolean cancel) {
+        var budget = new PlanningBudget(0, 50_000, cap, () -> false, System::nanoTime);
+        var journal = new CountProof.Journal(1L << 20);
+        budget.proofJournal(journal);
+        var credit = Map.of(key, BigInteger.ONE);
+        try (var job = new CountFunding<>(compiler, "target", 4, STOCK, Map.of(), Set.of(), Set.of(),
+                false, true, credit, budget, System.nanoTime())) {
+            while (!job.step()) {
+                if (budget.proofJournal() != journal) throw new AssertionError("Scope leaked across pause");
+                if (cancel && budget.searchWork() > 0) {
+                    budget.cancel();
+                    try { job.step(); throw new AssertionError("Cancellation ignored"); }
+                    catch (CancellationException expected) { return; }
+                }
+            }
+            if (cancel) throw new AssertionError("Never exercised cancellation");
+            if (budget.candidates().firstVerifiedSearchWork() >= 0 || !journal.entries().isEmpty() ||
+                    !journal.executions().isEmpty() || journal.root() != null)
+                throw new AssertionError("Projected result leaked into original order");
+            var plan = job.result();
+            if (!"ore".equals(key)) {
+                if (plan != null) throw new AssertionError("Credit inherited from previous order");
+                return;
+            }
+            if (plan == null || !job.atCap() || !plan.missingExact().equals(credit))
+                throw new AssertionError("Lost exact paid witness");
+            var byId = new HashMap<String, GraphRecipe<String>>();
+            RECIPES.forEach(r -> byId.put(r.id(), r));
+            var replay = HistoricalFixtures.summary(plan.steps(), byId);
+            replay.need().forEach((k, amount) -> {
+                if (amount.compareTo(BigInteger.valueOf(STOCK.getOrDefault(k, 0L))
+                        .add(credit.getOrDefault(k, BigInteger.ZERO))) > 0)
+                    throw new AssertionError("Unpaid prefix " + k);
+            });
+            if (!BigInteger.valueOf(4).equals(replay.delta().get("target")))
+                throw new AssertionError("Incorrect delivery");
+        } finally {
+            if (budget.reservedBytes() != 0 || budget.peakBytes() > cap)
+                throw new AssertionError("Purchase box leaked memory or exceeded its limit");
+        }
+    }
+}

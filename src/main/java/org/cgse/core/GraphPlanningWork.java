@@ -461,17 +461,11 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
     }
 
     private boolean driveSearch(PlanningScheduler.Slice slice, PlanningCostTrace.Scope costs) {
-        var observation = phase == 4 ? candidateObservation : null;
-        long validationWork = observation == null ? 0 : budget.threadTicks();
-        long validationNanos = observation == null ? 0 : System.nanoTime();
-        var validationOwner = phase == 4 && validatingStockProposal ? stockView : null;
-        int validationView = validationOwner == null ? -1 : validationOwner.proposalView();
-        long validationSearch = validationOwner == null ? 0 : budget.threadSearchTicks();
         String failureBeforeStep = budget.failureDetail();
         try {
             // The optional annotation owns its cancellation/time check and
             // preserves the completed refill's failure detail on timeout.
-            if (display == null && !(phase == 21 && missingExpansion.diagnosing())) budget.dispatch();
+            if (display == null && !(phase == 21 && missingExpansion.diagnosing())) budget.relay();
             // Prepare the recipe domain before any reuse, count model, allocation or refill path.
             if (!domainPrepared) {
                 stepDomainPreparation();
@@ -509,9 +503,6 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         } catch (IllegalArgumentException invalid) {
             finishObservation(PlanningBudget.CandidateOutcome.INVALID);
             throw invalid;
-        } finally {
-            if (observation != null) observation.visit(validationWork, validationNanos);
-            if (validationOwner != null) validationOwner.validationTicks(validationView, budget.threadSearchTicks() - validationSearch);
         }
         return result != null;
     }
@@ -529,11 +520,11 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
             if (dispatch == null) dispatch = new SearchDispatch();
             // Only the mandatory handoff bypasses SearchDispatch.next().
             // Regular count turns already own a running integer ticket.
-            long before = budget.serviceTicks();
+            long before = budget.turnTicks();
             try {
                 return dispatch.counts(slice, costs);
             } finally {
-                dispatch.integer.account(budget.serviceTicks() - before);
+                dispatch.integer.account(budget.turnTicks() - before);
             }
         }
         if (waves != null || phase == 4 || phase == 8 || phase == 10 ||
@@ -1302,6 +1293,27 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
     }
 
     private boolean verifyCandidate() {
+        // A mandatory partition drain can precede verification even while
+        // phase == 4. Attribute only the actual verification to its owner.
+        var observation = candidateObservation;
+        long work = observation == null ? 0 : budget.threadTicks();
+        long started = observation == null ? 0 : System.nanoTime();
+        var owner = validatingStockProposal && stockView != null && stockView.result() == candidate ? stockView : null;
+        int view = owner == null ? -1 : owner.proposalView();
+        long search = owner == null ? 0 : budget.threadSearchTicks();
+        long service = owner == null ? 0 : budget.turnTicks();
+        try {
+            return stepVerification();
+        } finally {
+            if (observation != null) observation.visit(work, started);
+            if (owner != null) {
+                owner.validationTicks(view, budget.threadSearchTicks() - search);
+                if (dispatch != null) dispatch.views.account(budget.turnTicks() - service);
+            }
+        }
+    }
+
+    private boolean stepVerification() {
         if (!verifying.step()) return false;
         // Replaying the same word for its summary cannot make a completed
         // production proof provisional again. Ordinary view proposals still
@@ -1706,7 +1718,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
     }
 
     private boolean stepReuseVerification() {
-        budget.dispatch();
+        budget.relay();
         if (!reuseVerification.step()) return false;
         var reused = reuseVerification.result();
         dropReplay();
@@ -2893,6 +2905,9 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
                         requiredSeeds, Set.of(), preserve, forceCraft, budget);
             }
             missingExpansion.exploreAllocations(expandAllocations).publishTo(this::publishExpansion);
+            // Resume ownership of the early invoice too. Merging it again
+            // after expansion would give the displaced price first choice.
+            inheritApproval();
 
             budget.note("missing_preview", "order_proven_infeasible; from_goals; backward_requirements");
             phase = 21;
@@ -3404,7 +3419,10 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
 
     @Override
     public CompletableFuture<?> waitingFor() {
-        if (programs != null && programs.waitingFor() != null) return programs.waitingFor();
+        if (programs != null) {
+            var waiting = programs.waitingFor();
+            if (waiting != null) return waiting;
+        }
         if (disjoint != null) {
             var waiting = disjoint.waitingFor();
             if (waiting != null) return waiting;

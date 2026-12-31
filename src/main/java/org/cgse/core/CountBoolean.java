@@ -13,7 +13,7 @@ import java.util.*;
  * by its offset, including in learned literals and independently replayed cuts.
  * Any wider count pinned to its lower end is a trial, never a full proof.
  */
-final class CountBoolean implements CountContinuation.WithProof {
+final class CountBoolean implements CountContinuation.WithProof, CountCursor.Learning {
 
     private record Row(int[] variables, BigInteger[] coefficients, BigInteger upper, Integer cardinality, boolean cover) {
 
@@ -446,7 +446,7 @@ final class CountBoolean implements CountContinuation.WithProof {
         return counts == null ? null : counts.clone();
     }
 
-    List<CountConflict> learnedConflicts() {
+    @Override public List<CountConflict> learnedConflicts() {
         // Individual nogoods only describe this internal face. When it
         // closes, its full guard subsumes every one of them.
         return blockedFace == null ? List.of() : List.of(blockedFace);

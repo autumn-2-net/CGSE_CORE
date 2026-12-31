@@ -13,7 +13,7 @@ import java.util.*;
  * activity, Luby restarts and retention of useful low-LBD clauses.
  * Domain offsets and weighted propagation use mathematical integers.
  */
-final class CountCdcl implements AutoCloseable {
+final class CountCdcl implements CountCursor.Learning {
     private final PlanningBudget.Charges charges = new PlanningBudget.Charges();
 
     enum Branching {
@@ -218,11 +218,11 @@ final class CountCdcl implements AutoCloseable {
         for (int i = 0; i < phase.length; i++) phase[i] = (mask & (1L << i)) != 0 ? 1 : 0;
     }
 
-    long progress() {
+    @Override public long progress() {
         return conflicts + 4L * weightedRows.size();
     }
 
-    boolean step() {
+    @Override public boolean step() {
         if (complete) return true;
         // A root conflict closes the model during propagation. Publishing it
         // needs neither another service turn nor conflict-analysis workspace.
@@ -938,11 +938,11 @@ final class CountCdcl implements AutoCloseable {
         return true;
     }
 
-    BigInteger[] counts() {
+    @Override public BigInteger[] counts() {
         return counts == null ? null : counts.clone();
     }
 
-    boolean infeasible() {
+    @Override public boolean infeasible() {
         return infeasible;
     }
 
@@ -951,7 +951,7 @@ final class CountCdcl implements AutoCloseable {
         return new CountModelViews.Domains(lower, upper, version);
     }
 
-    List<CountConflict> learnedConflicts() {
+    @Override public List<CountConflict> learnedConflicts() {
         return List.copyOf(learned);
     }
 

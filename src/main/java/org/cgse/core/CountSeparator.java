@@ -70,8 +70,7 @@ final class CountSeparator implements CountContinuation.WithProof {
         if (complete) return true;
         try (var ignored = meter.enter(budget)) {
             if (interfaceSearch != null) {
-                // The delegated visit is a service event, not a second search.
-                budget.dispatch();
+                budget.relay();
                 if (!interfaceSearch.step()) return false;
                 counts = interfaceSearch.counts();
                 boolean closed = interfaceSearch.infeasible();

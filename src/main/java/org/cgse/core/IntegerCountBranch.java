@@ -59,9 +59,6 @@ final class IntegerCountBranch<K> implements AutoCloseable {
     private int ratioRow;
     private int[] ratioCoordinates;
     boolean compiled, reducedLinear;
-    CountPartition partition;
-    CountComponents components;
-    CountSeparator separator;
     CountNetwork network;
     BigInteger[] componentPartial;
     boolean networkCandidate;
@@ -69,18 +66,11 @@ final class IntegerCountBranch<K> implements AutoCloseable {
     CountConditioning conditioning;
     private CountRecovery<K> recovery;
     private boolean recoveredWord;
-    CountScale scaling;
     boolean splitWitness;
-    CountDiophantine diophantine;
-    boolean equationPending;
-    CountStructureSearch structural;
-    boolean peersStarted, companionsOnly;
+    boolean companionsOnly;
     CountCongruence congruence;
-    private CountCongruence capacityProof;
-    CountPacking packing;
-    CountJump jumping;
     CountProbing probing;
-    boolean probed, jumpStarted;
+    boolean probed;
     CountCoverCuts covering;
     CountCliques cliques;
     CountRoundingCuts rounding;
@@ -91,19 +81,13 @@ final class IntegerCountBranch<K> implements AutoCloseable {
     boolean rowBalanceAttempted;
     ExactRational[] coverPoint, coverFallback;
     final List<ExactLinearProgram.Constraint> relaxationCuts = new ArrayList<>();
-    CountQuickSolve.SourceFaces sourceFace;
     boolean compileRecovery = true;
-    CountMeetInMiddle matching;
-    boolean matchingTried;
-    CountRepairPortfolio repair;
     ExactRational[] uncutRepairPoint;
     private boolean repairExhausted;
-    CountBoolean binary;
-    boolean earlyBinary, triedBinary, inputBinary;
+    boolean earlyBinary, triedBinary;
     CountDomainSearch cdcl;
     CountModelViews modelViews;
     CountViewSearch viewSearch;
-    CountLpSearch lpSearch;
     // A candidate temporarily lends the continuation to the physical scheduler.
     // Rejection returns to exactly the same caller as a view yielding no point.
     enum AfterView {
@@ -252,11 +236,11 @@ final class IntegerCountBranch<K> implements AutoCloseable {
         if (goal == CountPortfolioPolicy.Mode.IMPROVEMENT && incumbent == null)
             throw new IllegalArgumentException("Plan improvement requires an executable incumbent");
         long before = budget.threadTicks();
-        long turn = budget.serviceTicks();
+        long turn = budget.turnTicks();
         runStarted = before;
         measuringRun = true;
         try (var scope = budget.retained(scheduleContinuations);
-             var tables = repair == null ? null : budget.retained(repair);
+             var tables = peers == null || peers.repair() == null ? null : budget.retained(peers.repair());
              var scores = viewSearch == null ? null : budget.retained(viewSearch)) {
             if (state != State.OPEN || stopped.getAsBoolean()) return;
             if (proofTask && incumbent != null) {
@@ -317,8 +301,9 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             do {
                 // Queued work checked the owner before setup. Poll again
                 // after charged setup and each visit, never twice at entry.
-                if (budget.serviceTicks() != turn && stopped.getAsBoolean()) return;
-                budget.dispatch();
+                long visit = budget.turnTicks();
+                if (visit != turn && stopped.getAsBoolean()) return;
+                budget.checkpoint();
                 if (incumbent != null && lowerCost != null && lowerCost.cannotImprove(incumbent)) {
                     state = State.PRUNED;
                     return;
@@ -355,6 +340,9 @@ final class IntegerCountBranch<K> implements AutoCloseable {
                         return;
                     }
                 }
+                // A pure state transition passes control back once. A productive
+                // child has already paid for this step, including any dispatches.
+                if (budget.turnTicks() == visit) break;
             } while (state == State.OPEN && budget.continueTurn());
         } catch (ExactRational.PrecisionLimit precision) {
             if (state == State.OPEN) state = State.UNRESOLVED;
@@ -366,7 +354,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             unmergedTicks += ticks;
             // A completed visit yields a place even on a control-only
             // transition. Never add virtual service to search diagnostics.
-            unmergedServiceTicks += Math.max(1, budget.serviceTicks() - turn);
+            unmergedServiceTicks += Math.max(1, budget.turnTicks() - turn);
             long spent = charges.addTicks(ticks);
             work += spent;
             observedWork += spent;
@@ -570,7 +558,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             advanceView();
             return;
         }
-        if (peers != null) peers.advance(stopped);
+        if (peers != null) advancePortfolio(stopped);
         else advancePrimary(stopped);
     }
 
@@ -601,14 +589,12 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             if (impossible) {
                 learnContradiction();
             } else {
-                if (peers == null) peers = new BranchServices();
-                diophantine = new CountDiophantine(reduction.rows(), reduction.lower(), reduction.upper(), budget);
-                equationPending = true;
+                peers().startEquation();
             }
             return;
         }
-        if (equationPending) {
-            equationPending = false;
+        if (peers != null && peers.equationPending) {
+            peers.equationPending = false;
             if (current.isEmpty()) afterStructure();
             else dispatchCompiledStrategies();
             return;
@@ -664,8 +650,8 @@ final class IntegerCountBranch<K> implements AutoCloseable {
                 rowBalance = null;
                 if (found.prices() != null && found.right().signum() < 0 && acceptBalancedRows(found.prices())) return;
                 if (found.prices() != null && found.right().signum() == 0) {
-                    capacityProof = found.tightCapacities();
-                    if (capacityProof != null && peers == null) peers = new BranchServices();
+                    var capacityProof = found.tightCapacities();
+                    if (capacityProof != null) peers().startCapacities(capacityProof);
                     // Row indices refer to the immutable prefix of the original
                     // view. No equality is imposed on the covering search.
                     var prices = found.prices();
@@ -751,7 +737,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
                 closeViews();
                 sampled = false;
                 closeCompanions();
-                if (recovery != null) peers = new BranchServices();
+                if (recovery != null) peers();
                 reduction.close();
                 beginReduction();
                 compiled = false;
@@ -772,10 +758,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             } else if (impossible) {
                 learnContradiction();
             } else {
-                if (peers == null) peers = new BranchServices();
-                components = new CountComponents(reduction.rows(), reduction.lower(), reduction.upper(), budget);
-                separator = new CountSeparator(reduction.rows(), reduction.lower(), reduction.upper(), budget);
-                if (viewSearch != null && viewSearch.adopt(reduction, separator)) separator = null;
+                peers().startDecomposition();
                 network = new CountNetwork(reduction.rows(), reduction.lower(), reduction.upper(), budget)
                         .minimize(Arrays.stream(reduction.objective(model.objective(true)))
                                 .map(BigInteger::negate).toArray(BigInteger[]::new));
@@ -809,7 +792,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             else if (counts != null) {
                 refineSupport();
             } else {
-                startMatching();
+                peers().startMatching();
                 beginBoolean();
             }
             return;
@@ -1181,8 +1164,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
                 Arrays.stream(columns).mapToObj(i -> uncutRepairPoint[i]).toArray(ExactRational[]::new);
         var low = reduction.lower();
         var high = reduction.upper();
-        if (peers == null) peers = new BranchServices();
-        repair = new CountRepairPortfolio(reduction.rows(), low, high, reduced, alternative, budget);
+        peers().startRepair(reduced, alternative);
         uncutRepairPoint = null;
         repairExhausted = true;
         // Rounding is only a proposal. Keep the unrounded relaxation and
@@ -1260,7 +1242,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             // the main branch is proving or simplifying the same root.
             if (compileRecovery) {
                 recovery = new CountRecovery<>(this);
-                if (peers == null) peers = new BranchServices();
+                peers();
             }
             rowBalance = CountRowBalance.physical(model.constraints, model.recipes.size(), budget);
             if (rowBalance != null) return;
@@ -1270,11 +1252,8 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             // Both searches keep their own cursor and compete for service.
             if (CountBoolean.preferred(linearConstraints, lower, upper, budget)) {
                 var direct = new CountBoolean(linearConstraints, lower, upper, budget);
-                if (direct.admitted()) {
-                    if (peers == null) peers = new BranchServices();
-                    binary = direct;
-                    inputBinary = true;
-                }
+                if (direct.admitted()) peers().originalBoolean(direct);
+                else direct.close();
             }
             zeroHalf = CountZeroHalfCuts.pairs(linearConstraints, lower, upper, budget);
         }
@@ -1308,7 +1287,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
     // direct view its first visit. Keep its prepared state on resumption.
     private void prepareDirect() {
         if (!proofTask && !candidateOnly && viewSearch.startPricedSearch(tightRows, mirrored)) viewStage = AfterView.PREPARE;
-        else if (!inputBinary && !CountBoolean.preferred(linearConstraints, lower, upper, budget)) {
+        else if ((peers == null || !peers.hasOriginalBoolean()) && !CountBoolean.preferred(linearConstraints, lower, upper, budget)) {
             viewSearch.resume();
             viewStage = AfterView.REDUCE;
         }
@@ -1319,25 +1298,8 @@ final class IntegerCountBranch<K> implements AutoCloseable {
         else beginLinear();
     }
 
-    private void startMatching() {
-        if (matchingTried) return;
-        matchingTried = true;
-        var low = reduction.lower();
-        var high = reduction.upper();
-        if (!CountMeetInMiddle.supports(reduction.rows(), low, high, budget)) return;
-        if (peers == null) peers = new BranchServices();
-        matching = new CountMeetInMiddle(reduction.rows(), low, high, budget);
-    }
-
     private void beginCompiledPortfolio() {
-        if (!peersStarted && current.isEmpty()) {
-            peersStarted = true;
-            if (peers == null) peers = new BranchServices();
-            startMatching();
-            structural = CountStructureSearch.full(reduction.rows(), reduction.lower(), reduction.upper(), budget);
-            lpSearch = CountLpSearch.create(reduction, model.recipes.size(), budget);
-            if (lpSearch != null && modelViews != null) lpSearch.shareRows();
-        }
+        if (current.isEmpty()) peers().startCompiled();
         if (!sampled && current.isEmpty() && !probed) {
             sampled = true;
             // Before the large portfolio, try an integral vertex or a
@@ -1362,10 +1324,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
     }
 
     private void afterStructure() {
-        if (peers == null) peers = new BranchServices();
-        sourceFace = new CountQuickSolve.SourceFaces(reduction.rows(), reduction.lower(), reduction.upper(), budget);
-        packing = new CountPacking(reduction.rows(), reduction.lower(), reduction.upper(), budget);
-        startJump();
+        peers().startFaces();
         afterJump();
     }
 
@@ -1391,20 +1350,12 @@ final class IntegerCountBranch<K> implements AutoCloseable {
     }
 
     private void finishCountSearch() {
-        if (current.isEmpty()) startJump();
+        if (current.isEmpty()) peers().startJump();
         state = State.UNRESOLVED;
     }
 
-    private void startJump() {
-        if (jumpStarted) return;
-        jumpStarted = true;
-        if (peers == null) peers = new BranchServices();
-        jumping = new CountJump(reduction.rows(), reduction.lower(), reduction.upper(), budget, null);
-    }
-
     private void beginGroups() {
-        if (peers == null) peers = new BranchServices();
-        scaling = new CountScale(reduction.rows(), reduction.lower(), reduction.upper(), budget);
+        peers().startScale();
         groups = new CountGroups(reduction.rows(), reduction.lower(), reduction.upper(), budget);
     }
 
@@ -1414,13 +1365,9 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             return;
         }
         triedBinary = true;
-        if (peers == null) peers = new BranchServices();
         var low = reduction.lower();
         var high = reduction.upper();
-        // The raw cursor shares this ticket. Keep its trail, while
-        // partition and CDCL still receive the reduced model.
-        if (!inputBinary) binary = new CountBoolean(reduction.rows(), low, high, budget);
-        partition = new CountPartition(reduction.rows(), low, high, budget);
+        peers().startBoolean();
         // Neither a large reachable table nor a difficult SAT trail
         // should hold up the unrestricted branch or discard its state.
         if (current.isEmpty() && !triedCdcl) {
@@ -1616,8 +1563,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
                 // Give the originating producer its continuation immediately.
                 failureNeighborhood = new CountNeighborhood(linearConstraints, lower, upper, point, budget)
                         .failureRegion(region);
-                if (peers == null) peers = new BranchServices();
-                peers.attachFailure();
+                peers();
             }
         }
         clearCandidate(retainSchedule);
@@ -1932,7 +1878,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             viewCandidateStage = AfterView.NONE;
             counts = null;
             companionsOnly = true;
-            if (peers == null) peers = new BranchServices();
+            peers();
             state = State.OPEN;
             return true;
         }
@@ -1955,156 +1901,60 @@ final class IntegerCountBranch<K> implements AutoCloseable {
     }
 
     boolean finiteProbing() {
-        return matching != null && matching.probing() || scaling != null && scaling.finiteProbing();
+        return peers != null && peers.finiteProbing();
     }
 
     private boolean hasCompanions() {
-        return recovery != null || failureNeighborhood != null || binary != null || partition != null || components != null || separator != null ||
-                repair != null || capacityProof != null || diophantine != null || matching != null || structural != null ||
-                lpSearch != null || scaling != null || jumping != null || sourceFace != null || packing != null ||
-                viewSearch != null && viewSearch.resumable();
+        return recovery != null || failureNeighborhood != null || viewSearch != null && viewSearch.resumable() ||
+                peers != null && peers.active();
+    }
+
+    private CountBranchPortfolio peers;
+
+    private CountBranchPortfolio peers() {
+        if (peers == null) peers = new CountBranchPortfolio(this);
+        return peers;
     }
 
     private void closeCompanions() {
-        if (reducedTransfers != null) {
-            reducedTransfers.abandon(binary);
-            reducedTransfers.abandon(components);
-        }
-        // The neighborhood borrows this domain's bound arrays, like the
-        // other branch services. Never resume it after a model rebuild.
+        if (peers != null) peers.retire(reducedTransfers);
+        peers = null;
+        componentPartial = null;
+        // The neighborhood borrows this domain's bound arrays.
         if (failureNeighborhood != null) failureNeighborhood.close();
         failureNeighborhood = null;
-        failureCandidate = failureNeighborhoodTried = false;
-        if (sourceFace != null) sourceFace.close();
-        sourceFace = null;
-        if (packing != null) packing.close();
-        packing = null;
-        if (binary != null) binary.close();
-        binary = null;
-        inputBinary = false;
-        if (partition != null) partition.close();
-        partition = null;
-        if (components != null) components.close();
-        components = null;
-        if (separator != null) separator.close();
-        separator = null;
-        componentPartial = null;
-        if (repair != null) repair.close();
-        repair = null;
-        if (capacityProof != null) capacityProof.close();
-        capacityProof = null;
-        if (diophantine != null) diophantine.close();
-        diophantine = null;
-        if (matching != null) matching.close();
-        matching = null;
-        equationPending = false;
-        matchingTried = false;
-        if (structural != null) structural.close();
-        if (lpSearch != null) lpSearch.close();
-        if (jumping != null) jumping.close();
-        if (scaling != null) scaling.close();
-        structural = null;
-        lpSearch = null;
-        jumping = null;
-        scaling = null;
-        peers = null;
-        peersStarted = companionsOnly = jumpStarted = false;
+        failureCandidate = failureNeighborhoodTried = companionsOnly = false;
     }
 
-    // All companions keep their inverse map until this reduction is retired.
-    // A split transfers the partition to children. The parent can keep trying
-    // unfinished work but cannot generate children again or claim coverage.
-    private BranchServices peers;
-
-    private final class BranchServices {
-        final AnytimeQueue queue = new AnytimeQueue(budget);
-        final AnytimeQueue.Ticket primary = queue.add("branch");
-        final AnytimeQueue.Ticket structure = queue.add("count_structure");
-        final AnytimeQueue.Ticket lp = queue.add("count_lp");
-        final AnytimeQueue.Ticket views = queue.add("count_views");
-        final AnytimeQueue.Ticket scale = queue.add("count_scale");
-        final AnytimeQueue.Ticket macros = queue.add("count_recovery");
-        final AnytimeQueue.Ticket equation = queue.add("count_diophantine");
-        final AnytimeQueue.Ticket jump = queue.add("count_heuristics");
-        final AnytimeQueue.Ticket join = queue.add("count_mitm");
-        final AnytimeQueue.Ticket rounding = queue.add("count_heuristics");
-        final AnytimeQueue.Ticket booleans = queue.add("count_boolean");
-        final AnytimeQueue.Ticket sums = queue.add("count_dp");
-        final AnytimeQueue.Ticket parts = queue.add("count_decompose");
-        final AnytimeQueue.Ticket tables = queue.add("count_separator");
-        final AnytimeQueue.Ticket restricted = queue.add("count_source_face");
-        final AnytimeQueue.Ticket ordered = queue.add("count_dp");
-        AnytimeQueue feedback;
-        AnytimeQueue.Ticket proposals;
-
-        // Repair uses the failed physical order shared by the branch.
-        // Charge fresh proposals as a group so adding a numeric view
-        // does not dilute service to this existing repair.
-        void attachFailure() {
-            feedback = new AnytimeQueue(budget);
-            feedback.add("count_failure_repair");
-            proposals = feedback.add("branch");
+    private void repairCounts() {
+        if (!failureNeighborhood.step()) return;
+        counts = failureNeighborhood.counts();
+        if (counts == null) {
+            failureNeighborhood.close();
+            failureNeighborhood = null;
+        } else {
+            failureCandidate = true;
+            beginScheduling();
         }
+    }
 
-        private void repairCounts() {
-            if (!failureNeighborhood.step()) return;
-            counts = failureNeighborhood.counts();
-            if (counts == null) {
-                failureNeighborhood.close();
-                failureNeighborhood = null;
-                proposals = null;
-                feedback = null;
-            } else {
-                failureCandidate = true;
-                beginScheduling();
+    private void advancePortfolio(BooleanSupplier stopped) {
+        var ticket = peers.select(recovery != null);
+        if (ticket == null) {
+            state = State.UNRESOLVED;
+            return;
+        }
+        var kind = (CountBranchPortfolio.Kind) ticket.key();
+        try (var turn = ticket.begin()) {
+            if (kind == CountBranchPortfolio.Kind.PRIMARY) {
+                advancePrimary(stopped);
+                return;
             }
-        }
-
-        void advance(BooleanSupplier stopped) {
-            boolean hasViews = viewSearch != null && viewSearch.resumable();
-            // Give direct equations a chance to produce a point before
-            // compiling their restricted duplicates. Once enumeration starts,
-            // or when no peer can run, serve both independently.
-            boolean deferFace = equationPending && diophantine != null && !diophantine.enumerating()
-                    && (hasViews || lpSearch != null || structural != null || matching != null);
-            primary.ready(!companionsOnly && !deferFace);
-            views.ready(hasViews);
-            lp.ready(lpSearch != null);
-            structure.ready(structural != null);
-            scale.ready(scaling != null);
-            jump.ready(jumping != null);
-            macros.ready(recovery != null);
-            equation.ready(capacityProof != null || diophantine != null);
-            join.ready(matching != null);
-            rounding.ready(repair != null);
-            booleans.ready(binary != null);
-            sums.ready(partition != null);
-            parts.ready(components != null);
-            tables.ready(separator != null);
-            restricted.ready(sourceFace != null);
-            ordered.ready(packing != null);
-            var choice = queue.select();
-            if (feedback != null && !failureCandidate) {
-                proposals.ready(choice != null);
-                var ticket = feedback.select();
-                try (var turn = ticket.begin()) {
-                    if (ticket == proposals) serve(choice, stopped);
-                    else {
-                        // Return the unstarted lease. Neither the producer
-                        // nor its service clock advanced on this turn.
-                        if (choice != null) choice.release();
-                        if (budget.metricsEnabled()) measuredStrategy = (String) ticket.key();
-                        repairCounts();
-                    }
-                }
-            } else if (choice != null) serve(choice, stopped);
-            else state = State.UNRESOLVED;
-        }
-
-        private void serve(AnytimeQueue.Ticket choice, BooleanSupplier stopped) {
-            try (var turn = choice.begin()) {
-                if (choice == macros) {
-                    if (budget.metricsEnabled()) measuredStrategy = (String) choice.key();
+            if (budget.metricsEnabled()) measuredStrategy = peers.metric(kind);
+            var next = companionsOnly ? AfterView.YIELD : AfterView.REDUCE;
+            switch (kind) {
+                case FAILURE -> repairCounts();
+                case RECOVERY -> {
                     turn.focus();
                     if (!recovery.step()) return;
                     var body = recovery.witness();
@@ -2117,122 +1967,21 @@ final class IntegerCountBranch<K> implements AutoCloseable {
                         recoveredWord = true;
                         beginAssembly(body);
                     }
-                    return;
                 }
-                if (choice == primary) {
-                    advancePrimary(stopped);
-                    return;
-                }
-                if (budget.metricsEnabled()) measuredStrategy = (String) choice.key();
-                var next = companionsOnly ? AfterView.YIELD : AfterView.REDUCE;
-                if (choice == views) {
+                case VIEWS -> {
                     viewSearch.resume();
-                    // A single step can yield its cursor without completing the
-                    // view's batch. Keep every such step on this peer's clock.
                     if (viewSearch.step()) acceptView(next);
-                    return;
                 }
-                boolean impossible = false;
-                if (choice == booleans) {
-                    if (!binary.step()) return;
-                    counts = inputBinary ? binary.counts() : reduction.expand(binary.counts());
-                    impossible = binary.infeasible();
-                    // Only pinned wide domains need lifting a blocked face.
-                    if (!inputBinary && counts == null && !impossible && !importReducedConflicts(binary, binary::learnedConflicts)) return;
-                    binary.close();
-                    binary = null;
-                    inputBinary = false;
-                } else if (choice == sums) {
-                    if (!partition.step()) return;
-                    counts = reduction.expand(partition.counts());
-                    partition.close();
-                    partition = null;
-                } else if (choice == tables) {
-                    if (!separator.step()) return;
-                    counts = reduction.expand(separator.counts());
-                    impossible = separator.infeasible();
-                    separator.close();
-                    separator = null;
-                } else if (choice == restricted) {
-                    if (!sourceFace.step()) return;
-                    counts = reduction.expand(sourceFace.counts());
-                    sourceFace.close();
-                    sourceFace = null;
-                } else if (choice == ordered) {
-                    if (!packing.step()) return;
-                    counts = reduction.expand(packing.counts());
-                    packing.close();
-                    packing = null;
-                } else if (choice == parts) {
-                    if (!components.step()) return;
-                    counts = reduction.expand(components.counts());
-                    impossible = components.infeasible();
-                    if (counts == null && !impossible) {
-                        if (!importReducedConflicts(components, components::learnedConflicts)) return;
-                        if (network != null || networkCandidate) componentPartial = components.partial();
+                default -> {
+                    switch (peers.step(kind, turn)) {
+                        case CANDIDATE -> {
+                            viewCandidateStage = next;
+                            beginScheduling();
+                        }
+                        case CONTRADICTION -> learnContradiction();
+                        case CONTINUE -> {}
                     }
-                    components.close();
-                    components = null;
-                } else if (choice == rounding) {
-                    if (!repair.step()) return;
-                    counts = reduction.expand(repair.counts());
-                    repair.close();
-                    repair = null;
-                } else if (choice == equation && capacityProof != null) {
-                    // Serve the finite original-row elimination while the
-                    // other peers continue to compile and search.
-                    if (budget.metricsEnabled()) measuredStrategy = "count_congruence";
-                    turn.focus();
-                    if (!capacityProof.step()) return;
-                    impossible = capacityProof.infeasible();
-                    capacityProof.close();
-                    capacityProof = null;
-                } else if (choice == equation) {
-                    // Inherit the blocked primary's preference only for the
-                    // initial equality projection. Repeated attempts and
-                    // restricted faces compete at ordinary service.
-                    if (equationPending && diophantine.initialProjection())
-                        turn.focus(reduction.lower().length);
-                    if (!diophantine.step()) return;
-                    counts = reduction.expand(diophantine.counts());
-                    diophantine.close();
-                    diophantine = null;
-                } else if (choice == join) {
-                    if (!matching.step()) return;
-                    counts = reduction.expand(matching.counts());
-                    impossible = matching.infeasible();
-                    matching.close();
-                    matching = null;
-                } else if (choice == structure) {
-                    if (!structural.step()) return;
-                    counts = reduction.expand(structural.counts());
-                    impossible = structural.infeasible();
-                    structural.close();
-                    structural = null;
-                } else if (choice == lp) {
-                    if (!lpSearch.step()) {
-                        lpSearch.publishCuts(modelViews, reduction);
-                        return;
-                    }
-                    counts = lpSearch.counts(); // already in the original coordinates
-                    impossible = lpSearch.infeasible();
-                    lpSearch.close();
-                    lpSearch = null;
-                } else if (choice == jump) {
-                    if (!jumping.step()) return;
-                    counts = reduction.expand(jumping.counts());
-                    jumping.close();
-                    jumping = null;
-                } else {
-                    if (!scaling.step()) return;
-                    counts = reduction.expand(scaling.counts());
-                    scaling.close();
-                    scaling = null;
                 }
-                if (counts != null) {
-                    viewCandidateStage = next;
-                    beginScheduling();
-                } else if (impossible) learnContradiction();
             }
         }
     }
@@ -2473,7 +2222,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
 
     // A closed domain already publishes its entire guard. Every lifted
     // child conflict would repeat that guard with extra assumptions.
-    private boolean importReducedConflicts(Object producer, Supplier<List<CountConflict>> source) {
+    boolean importReducedConflicts(Object producer, Supplier<List<CountConflict>> source) {
         // Auxiliary branches publish only unconditional conflicts.
         if (auxiliaryMode != 0) {
             if (current.isEmpty()) for (var conflict : source.get()) {

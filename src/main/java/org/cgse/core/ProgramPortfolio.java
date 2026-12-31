@@ -62,7 +62,7 @@ final class ProgramPortfolio<K> implements AutoCloseable {
         return !(plan.steps() instanceof PlanStep.Batch);
     }
 
-    CompletableFuture<?> waitingFor() { return wave; }
+    CompletableFuture<?> waitingFor() { return PlanRetention.observe(wave); }
 
     /** A proof of an objective on an old word must not move to a new one. */
     private static boolean certified(GraphPlan<?> plan) {
@@ -167,11 +167,12 @@ final class ProgramPortfolio<K> implements AutoCloseable {
             return false;
         }
         var first = trials.get((Move) next.key());
-        if (slice != null && slice.parallelism() > 1 && trials.size() > 1) {
+        int width = slice == null ? 1 : slice.searchWidth();
+        if (width > 1 && trials.size() > 1) {
             primary.ready(false);
             var jobs = new ArrayList<Supplier<Boolean>>();
             jobs.add(first::visit);
-            while (jobs.size() < slice.parallelism()) {
+            while (jobs.size() < width) {
                 var ticket = queue.select();
                 if (ticket == null) break;
                 jobs.add(trials.get((Move) ticket.key())::visit);

@@ -7,7 +7,7 @@ import java.math.BigInteger;
 import java.util.*;
 
 /** Optional bounded 0/1 packing witness with an exact surrogate fractional bound. */
-final class CountPacking implements AutoCloseable {
+final class CountPacking implements CountCursor {
 
     private final PlanningBudget budget;
     private final List<ExactLinearProgram.Constraint> original;
@@ -145,7 +145,7 @@ final class CountPacking implements AutoCloseable {
         return false;
     }
 
-    boolean step() {
+    @Override public boolean step() {
         if (complete) return true;
         if (prices == null) return compile();
         // Try each cyclic order until a complete sweep no longer improves
@@ -344,7 +344,7 @@ final class CountPacking implements AutoCloseable {
         return true;
     }
 
-    BigInteger[] counts() {
+    @Override public BigInteger[] counts() {
         return counts;
     }
 

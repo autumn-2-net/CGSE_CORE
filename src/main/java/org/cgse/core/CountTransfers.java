@@ -69,6 +69,7 @@ final class CountTransfers<K> implements AutoCloseable {
     }
 
     AllocationSearch.Candidate<K> proposal() { return offered ? assembly : null; }
+    boolean assembling() { return phase == Phase.ASSEMBLE; }
 
     // Resume the same predecessor search only after the attempted word
     // has been independently priced. An incomparable payment is visible,
@@ -138,7 +139,7 @@ final class CountTransfers<K> implements AutoCloseable {
                     return false;
                 }
                 try (var turn = lane.begin()) {
-                    budget.dispatch();
+                    budget.relay();
                     if (lane == boundLane) {
                         if (bounds.step()) {
                             if (bounds.blocked()) stopRecovery();

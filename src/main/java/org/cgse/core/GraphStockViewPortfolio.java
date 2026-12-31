@@ -16,6 +16,10 @@ final class GraphStockViewPortfolio<K> implements AutoCloseable, PlanningBudget.
     private final PlanningBudget budget;
     private final AnytimeQueue queue;
     private final AnytimeQueue.Ticket support;
+    private AnytimeQueue.Ticket indexOwner;
+    private GraphRecipeCatalog<K> indexing;
+    private final List<AnytimeQueue.Ticket> indexWaiters = new ArrayList<>();
+    private boolean indexDeclined;
     private GraphSourceRanking<K> ranking;
     private GraphSourceRanking<K> localRanking;
     private GraphSourceRanking<K> quantitativeRanking;
@@ -59,8 +63,18 @@ final class GraphStockViewPortfolio<K> implements AutoCloseable, PlanningBudget.
     }
 
     private void retire(int id) {
+        if (tickets.get(id) == indexOwner) releaseIndexWaiters();
         tickets.get(id).finish();
         views.get(id).close();
+    }
+
+    private void releaseIndexWaiters() {
+        // If the cache declined the index, let each guard continue on its own.
+        indexDeclined = indexing.startup() == null;
+        indexOwner = null;
+        indexing = null;
+        for (var waiting : indexWaiters) waiting.ready(true);
+        indexWaiters.clear();
     }
 
     void forward(PlanChannel<K> owner, PlanChannel.Scope scope) {
@@ -88,11 +102,26 @@ final class GraphStockViewPortfolio<K> implements AutoCloseable, PlanningBudget.
             int id = (int) ticket.key();
             var view = views.get(id);
             boolean refined = view.refined();
-            // A funded word may still owe a scan of the entire startup
-            // catalog. Give that check one vote through nested queues.
-            // Source changes and retries resume ordinary measured service.
-            if (view.fundedStartupPending()) turn.focus();
+            var guard = view.fundedStartup();
+            if (guard != null) {
+                turn.focus();
+                // Do not race the same cold index once per demand view.
+                // Each guard still probes and checks its own startup stock.
+                var cold = guard.pendingIndex();
+                if (cold != null && !indexDeclined) {
+                    if (indexOwner == null) {
+                        indexOwner = ticket;
+                        indexing = cold;
+                    } else if (indexOwner != ticket && indexing == cold) {
+                        ticket.ready(false);
+                        indexWaiters.add(ticket);
+                        return false;
+                    }
+                }
+            }
             boolean finished = view.step();
+            if (indexOwner == ticket && (finished || guard == null || guard != view.fundedStartup() || guard.pendingIndex() == null))
+                releaseIndexWaiters();
             if (!ranked && (view.rankingUseful() || finished)) {
                 ranked = true;
                 for (int i = 1; i < tickets.size(); i++) tickets.get(i).ready(true);

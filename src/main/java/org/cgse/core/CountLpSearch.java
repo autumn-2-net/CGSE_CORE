@@ -7,7 +7,7 @@ import java.math.BigInteger;
 import java.util.*;
 
 /** Retained Boolean LP/LCG search with its own reversible coordinate snapshot. */
-final class CountLpSearch implements AutoCloseable {
+final class CountLpSearch implements CountCursor.Proving {
     private final PlanningBudget budget;
     private final CountCanonicalModel canonical;
     private final CountLcg search;
@@ -118,7 +118,7 @@ final class CountLpSearch implements AutoCloseable {
         }
     }
 
-    boolean step() {
+    @Override public boolean step() {
         if (complete) return true;
         budget.checkpoint();
         var choice = queue.select();
@@ -203,7 +203,7 @@ final class CountLpSearch implements AutoCloseable {
         models.publishCuts(sharingView, cuts, publishedCuts, this);
     }
 
-    boolean infeasible() {
+    @Override public boolean infeasible() {
         return coreInfeasible || search.infeasible();
     }
 
@@ -221,7 +221,7 @@ final class CountLpSearch implements AutoCloseable {
         counts = result;
     }
 
-    BigInteger[] counts() {
+    @Override public BigInteger[] counts() {
         return counts == null ? null : counts.clone();
     }
 

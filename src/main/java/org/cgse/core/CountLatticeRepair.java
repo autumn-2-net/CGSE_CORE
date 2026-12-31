@@ -20,13 +20,16 @@ final class CountLatticeRepair implements AutoCloseable {
     private final List<ExactLinearProgram.Constraint> rows;
     private final BigInteger[] lower, upper;
     private final PlanningBudget budget;
+    private final ExactRational[] seed;
+    private CountLatticeStructure.Equation rowX, rowY;
+    private BigInteger targetX, targetY;
     private BigInteger[] base, a, b, counts;
     private BigInteger determinant, modulus, rhsA, rhsB;
     private int first, second;
     private Side left, right, current;
     private Entry match;
     private long memory;
-    private boolean complete;
+    private boolean complete, lostEntries;
 
     CountLatticeRepair(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower, BigInteger[] upper,
                        ExactRational[] point, CountLatticeStructure.Face face,
@@ -36,6 +39,7 @@ final class CountLatticeRepair implements AutoCloseable {
         this.lower = lower;
         this.upper = upper;
         this.budget = budget;
+        seed = point;
         long bytes = structure.workspaceBytes(lower, upper);
         if (!budget.tryReserveSpare(bytes)) {
             complete = true;
@@ -43,7 +47,7 @@ final class CountLatticeRepair implements AutoCloseable {
         }
         memory = bytes;
         try {
-            initialize(structure.equations(point, face), point);
+            initialize(structure.equations(), face);
         } catch (ExactRational.PrecisionLimit declined) {
             close();
         } catch (RuntimeException | Error failure) {
@@ -52,12 +56,12 @@ final class CountLatticeRepair implements AutoCloseable {
         }
     }
 
-    private void initialize(List<CountLatticeStructure.Equation> equations, ExactRational[] point) {
+    private void initialize(List<CountLatticeStructure.Equation> equations, CountLatticeStructure.Face face) {
         int n = lower.length;
         base = new BigInteger[n];
         for (int i = 0; i < n; i++) {
             budget.check();
-            base[i] = point[i].floor().max(lower[i]).min(upper[i]);
+            base[i] = seed[i].floor().max(lower[i]).min(upper[i]);
         }
 
         // Find a pivot on the first nonconstant row. Against this pivot
@@ -67,9 +71,9 @@ final class CountLatticeRepair implements AutoCloseable {
         for (var row : equations) {
             budget.check();
             if (x == null) {
-                first = pivot(row, point);
+                first = pivot(row, seed);
                 if (first >= 0) x = row;
-            } else if (independent(x, row, point)) {
+            } else if ((second = secondPivot(x, row, seed)) >= 0) {
                 y = row;
                 break;
             }
@@ -80,8 +84,13 @@ final class CountLatticeRepair implements AutoCloseable {
         }
         a = new BigInteger[n];
         b = new BigInteger[n];
-        rhsA = x.upper().multiply(at(y, second)).subtract(y.upper().multiply(at(x, second)));
-        rhsB = y.upper().multiply(at(x, first)).subtract(x.upper().multiply(at(y, first)));
+        rowX = x;
+        rowY = y;
+        determinant = minor(x, y, second);
+        targetX = x.project(seed, face, budget);
+        targetY = y.project(seed, face, budget);
+        rhsA = targetX.multiply(at(y, second)).subtract(targetY.multiply(at(x, second)));
+        rhsB = targetY.multiply(at(x, first)).subtract(targetX.multiply(at(y, first)));
         modulus = determinant.abs();
         BigInteger divisorA = modulus, divisorB = modulus;
         var l = new ArrayList<Integer>();
@@ -120,26 +129,26 @@ final class CountLatticeRepair implements AutoCloseable {
         return best;
     }
 
-    private boolean independent(CountLatticeStructure.Equation x, CountLatticeStructure.Equation y,
-                                ExactRational[] point) {
-        second = -1;
+    private int secondPivot(CountLatticeStructure.Equation x, CountLatticeStructure.Equation y,
+                            ExactRational[] point) {
+        int best = -1;
         BigInteger pivot = at(y, first);
-        for (int i : y.terms().keySet()) consider(x, y, point, i);
-        if (pivot.signum() != 0 && second < 0)
-            for (int i : x.terms().keySet()) if (!y.terms().containsKey(i)) consider(x, y, point, i);
-        return second >= 0;
+        for (int i : y.terms().keySet()) best = consider(x, y, point, best, i);
+        if (pivot.signum() != 0 && best < 0)
+            for (int i : x.terms().keySet()) if (!y.terms().containsKey(i)) best = consider(x, y, point, best, i);
+        return best;
     }
 
-    private void consider(CountLatticeStructure.Equation x, CountLatticeStructure.Equation y,
-                          ExactRational[] point, int i) {
+    private int consider(CountLatticeStructure.Equation x, CountLatticeStructure.Equation y,
+                         ExactRational[] point, int best, int i) {
         budget.check();
-        if (i == first || lower[i].equals(upper[i]) || second >= 0 &&
-                (!point[second].integral() || point[i].integral())) return;
-        var det = at(x, first).multiply(at(y, i)).subtract(at(x, i).multiply(at(y, first)));
-        if (det.signum() != 0) {
-            second = i;
-            determinant = det;
-        }
+        if (i == first || lower[i].equals(upper[i]) || best >= 0 &&
+                (!point[best].integral() || point[i].integral())) return best;
+        return minor(x, y, i).signum() != 0 ? i : best;
+    }
+
+    private BigInteger minor(CountLatticeStructure.Equation x, CountLatticeStructure.Equation y, int i) {
+        return at(x, first).multiply(at(y, i)).subtract(at(x, i).multiply(at(y, first)));
     }
 
     private static BigInteger at(CountLatticeStructure.Equation row, int i) {
@@ -148,6 +157,30 @@ final class CountLatticeRepair implements AutoCloseable {
 
     private Key key(BigInteger x, BigInteger y) {
         return new Key(x.mod(modulus), y.mod(modulus));
+    }
+
+    /**
+     * Within one portfolio the first two independent rows are fixed.
+     * Check both pivot choices and all non-pivot edit origins. With
+     * both exact targets equal, every pivot value and original row check
+     * is then identical. A trimmed index cannot cover a fresh attempt.
+     */
+    boolean coversStart(ExactRational[] point, CountLatticeStructure.Face face) {
+        if (complete || lostEntries) return false;
+        try {
+            if (!targetX.equals(rowX.project(point, face, budget)) ||
+                    !targetY.equals(rowY.project(point, face, budget))) return false;
+        } catch (ExactRational.PrecisionLimit unavailable) {
+            return false;
+        }
+        if (point == seed) return true;
+        if (pivot(rowX, point) != first || secondPivot(rowX, rowY, point) != second) return false;
+        for (int i = 0; i < base.length; i++) {
+            if (i == first || i == second) continue;
+            budget.check();
+            if (!base[i].equals(point[i].floor().max(lower[i]).min(upper[i]))) return false;
+        }
+        return true;
     }
 
     // A digit orders legal values by distance from the base, with
@@ -229,6 +262,7 @@ final class CountLatticeRepair implements AutoCloseable {
             long cost = 432L + 8L * ids.length + (sumA.bitLength() + (long) sumB.bitLength() + 14) / 8 +
                     (modulus.bitLength() + 7L) / 4;
             if (!budget.tryReserveSpare(cost)) {
+                lostEntries = true;
                 done = true;
                 return;
             }
@@ -298,9 +332,11 @@ final class CountLatticeRepair implements AutoCloseable {
     void trim(long request) {
         if (complete) return;
         var other = current == left ? right : left;
+        long before = current.bytes + other.bytes;
         if (match == null && other.bytes > current.bytes) other.release();
         if (budget.shortage(request) > 0) current.release();
         if (budget.shortage(request) > 0 && match == null && other.bytes != 0) other.release();
+        if (current.bytes + other.bytes < before) lostEntries = true;
     }
 
     @Override public void close() {

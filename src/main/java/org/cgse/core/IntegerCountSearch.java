@@ -15,6 +15,7 @@ import java.util.function.Supplier;
 final class IntegerCountSearch<K> implements AutoCloseable {
 
     private final RecipeCountModel<K> model;
+    private final boolean borrowed;
     private GraphCompiler<K> compiler;
     private final CountExecution<K> execution;
     private final K target;
@@ -88,14 +89,40 @@ final class IntegerCountSearch<K> implements AutoCloseable {
     IntegerCountSearch(GraphCompiler<K> compiler, K target, long amount, Map<K, Long> stock,
                        Map<K, Long> seeds, Set<K> external, Set<String> excluded, boolean preserve, boolean force,
                        PlanningBudget budget, long started, OrderProofs<K> proofs, boolean compileRecovery) {
+        this(compiler, target, amount, stock, seeds, external, excluded, preserve, force, budget, started,
+                proofs, compileRecovery, null);
+    }
+
+    /** Bind a tree to a single fixed stock + purchase scope. Only this
+     * factory can borrow the immutable rows. The closure captures all the
+     * same boundary conditions and never registers original-order proofs.
+     * This tree runs via step() on the owning worker, with no child wave. */
+    static <K> CountProposals<K> bounded(GraphCompiler<K> compiler, K target, long amount, Map<K, Long> stock,
+                                          Map<K, Long> seeds, Set<K> external, Set<String> excluded,
+                                          boolean preserve, boolean force, PlanningBudget budget, long started) {
+        var paid = PlanningInventory.snapshot(stock);
+        var required = PlanningInventory.snapshot(seeds);
+        var supplied = Set.copyOf(external);
+        var omitted = Set.copyOf(excluded);
+        var proposals = new CountProposals<>(compiler, target, amount, paid, supplied, null,
+                required, omitted, preserve, force, true, budget, started);
+        proposals.addTree(rows -> new IntegerCountSearch<>(compiler, target, amount, paid, required, supplied,
+                omitted, preserve, force, budget, started, null, true, rows));
+        return proposals;
+    }
+
+    private IntegerCountSearch(GraphCompiler<K> compiler, K target, long amount, Map<K, Long> stock,
+                               Map<K, Long> seeds, Set<K> external, Set<String> excluded, boolean preserve, boolean force,
+                               PlanningBudget budget, long started, OrderProofs<K> proofs, boolean compileRecovery,
+                               RecipeCountModel<K> shared) {
         try (var costs = budget.trace(budget.traceContext() == null ? PlanningCostTrace.Origin.INTEGER_COUNTS : null, PlanningCostTrace.Stage.PREPARE)) {
             this.compileRecovery = compileRecovery;
             this.compiler = compiler;
             this.target = target;
             this.amount = amount;
-        this.outcomes = new PlanChannel<>(amount);
+            this.outcomes = new PlanChannel<>(amount);
             this.stock = PlanningInventory.snapshot(stock);
-            this.seeds = Map.copyOf(seeds);
+            this.seeds = shared == null ? Map.copyOf(seeds) : seeds;
             this.external = Set.copyOf(external);
             this.preserve = preserve;
             this.force = force;
@@ -105,7 +132,9 @@ final class IntegerCountSearch<K> implements AutoCloseable {
             materialConflicts = new CountCutPool(budget);
             this.started = started;
             long compilationStarted = budget.threadTicks();
-            model = RecipeCountModel.create(compiler, target, amount, this.stock, this.seeds, this.external, excluded, force, budget);
+            borrowed = shared != null;
+            model = borrowed ? shared : RecipeCountModel.create(compiler, target, amount, this.stock, this.seeds,
+                    this.external, excluded, force, budget);
             lanes = new AnytimeQueue(budget);
             // Start with one pass over the coordinates. Subsequent service
             // follows measured visits, including every donated partition.
@@ -314,7 +343,7 @@ final class IntegerCountSearch<K> implements AutoCloseable {
         // to start another search or fork a second wave.
         if (returning != null) return false;
         budget.requireSearchRoom();
-        budget.dispatch();
+        budget.relay();
         if (best == null && executionScoutRequested && !executionScoutAssessed && !reachabilityAttempted && rounds != 0) {
             executionScoutAssessed = true;
             long before = budget.threadTicks();
@@ -337,15 +366,19 @@ final class IntegerCountSearch<K> implements AutoCloseable {
         try (var turn = lane.begin()) {
             if (lane == shellLane) {
                 do {
-                    budget.dispatch();
+                    long before = budget.turnTicks();
+                    budget.checkpoint();
                     if (stepShell()) return true;
+                    if (before == budget.turnTicks()) break;
                 } while (shellLane != null && !turn.yielded());
                 return false;
             }
             if (lane == originalState) {
                 do {
-                    budget.dispatch();
+                    long before = budget.turnTicks();
+                    budget.checkpoint();
                     if (stepReachability()) return true;
+                    if (before == budget.turnTicks()) break;
                 } while (reachability != null && !turn.yielded());
                 return false;
             }
@@ -371,8 +404,10 @@ final class IntegerCountSearch<K> implements AutoCloseable {
             tree.finish();
             return shellLane == null && reachability == null && finish(!unresolved && best == null);
         }
-        int batchWidth = width == 1 ? 1 : width * 2;
-        return dispatchWave(take(batchWidth, Math.max(4, batchWidth)), slice);
+        // One initial continuation per worker. Pre-claiming a second wave
+        // forces it to run even after that worker has yielded. Extra work is
+        // acquired by TreeTurn.transfer while the same visit still has room.
+        return dispatchWave(take(slice, Math.max(4, width * 2)), slice);
     }
 
     /** Transfer exclusive ownership of a mutable wave before the first
@@ -444,8 +479,6 @@ final class IntegerCountSearch<K> implements AutoCloseable {
         }
 
         private Boolean service(IntegerCountBranch<K> branch) {
-            long start = System.nanoTime();
-            long before = budget.serviceTicks();
             try (var retained = budget.retained(checkpoints)) {
                 while (true) {
                     guidance.visit(branch);
@@ -454,7 +487,7 @@ final class IntegerCountSearch<K> implements AutoCloseable {
                     // completion races do not break ties on incomparable costs.
                     if (branch.plan != null ||
                             branch.state == IntegerCountBranch.State.OPEN && branch.children.isEmpty()) return true;
-                    branch = transfer(branch, start, before);
+                    branch = transfer(branch);
                     if (branch == null) return true;
                 }
             } catch (RuntimeException | Error failure) {
@@ -463,7 +496,7 @@ final class IntegerCountSearch<K> implements AutoCloseable {
             }
         }
 
-        private synchronized IntegerCountBranch<K> transfer(IntegerCountBranch<K> branch, long start, long before) {
+        private synchronized IntegerCountBranch<K> transfer(IntegerCountBranch<K> branch) {
             if (terminalSignal != null || stopped.get() || budget.workRejected()) return null;
             boolean children = !branch.children.isEmpty() && branch.ownsPartition;
             boolean changed = !branch.learnedChoices.isEmpty() || !branch.learnedMaterials.isEmpty() ||
@@ -480,7 +513,7 @@ final class IntegerCountSearch<K> implements AutoCloseable {
             var next = children ? pending.peekLast() : pending.peekFirst();
             if (!next.ownsPartition || next.initialized) return null;
             if (!canExpand(budget.availableBytes(), CountBranchWorkspace.model(model, next.current.size()))) return null;
-            if (!slice.tryDispatchWorker(start, before)) return null;
+            if (!slice.tryDispatchWorker()) return null;
             live.add(next);
             if (children) pending.removeLast();
             else pending.removeFirst();
@@ -491,8 +524,7 @@ final class IntegerCountSearch<K> implements AutoCloseable {
     }
 
     CompletableFuture<?> waitingFor() {
-        var join = running;
-        return join == null ? null : join.thenApply(ignored -> null);
+        return PlanRetention.observe(running);
     }
 
     boolean awaitingWorkers() {
@@ -501,9 +533,10 @@ final class IntegerCountSearch<K> implements AutoCloseable {
 
     void considerExecutionScout() { executionScoutRequested = true; }
 
-    private List<IntegerCountBranch<K>> take(int width, int residentLimit) {
+    private List<IntegerCountBranch<K>> take(PlanningScheduler.Slice slice, int residentLimit) {
         List<IntegerCountBranch<K>> selected = new ArrayList<>();
         budget.dispatch((long) pending.size() + deferred.size());
+        int width = slice == null ? 1 : slice.searchWidth();
         int resident = 0;
         boolean partition = false;
         for (var branch : pending) if (branch.initialized) {
@@ -562,7 +595,7 @@ final class IntegerCountSearch<K> implements AutoCloseable {
         var future = running;
         running = null;
         waveOwner = null;
-        long before = budget.serviceTicks();
+        long before = budget.turnTicks();
         try {
             // The drain has stopped every child. Recover independently
             // verified siblings even if another worker hit a limit.
@@ -579,7 +612,7 @@ final class IntegerCountSearch<K> implements AutoCloseable {
             dispatched = List.of();
             // Asynchronous harvest is outside the tree lease. The workers
             // have already returned their own ticks via delegation.
-            tree.account(budget.serviceTicks() - before);
+            tree.account(budget.turnTicks() - before);
         }
     }
 
@@ -986,11 +1019,11 @@ final class IntegerCountSearch<K> implements AutoCloseable {
         reachabilityAttempted = true;
         if (!compileRecovery) return;
         long before = budget.threadTicks();
-        long service = budget.serviceTicks();
+        long service = budget.turnTicks();
         try {
             reachability = CountReachability.create(model);
             if (reachability != null) {
-                long setup = budget.serviceTicks() - service;
+                long setup = budget.turnTicks() - service;
                 originalState = lanes.add(reachability, setup, setup);
             }
         } finally {
@@ -1254,7 +1287,7 @@ final class IntegerCountSearch<K> implements AutoCloseable {
         pending.clear();
         deferred.clear();
         dispatched = List.of();
-        if (model != null && (proofs == null || proofs.model != model)) model.close();
+        if (!borrowed && model != null && (proofs == null || proofs.model != model)) model.close();
         if (execution != null) execution.close();
         choiceConflicts.close();
         materialConflicts.close();

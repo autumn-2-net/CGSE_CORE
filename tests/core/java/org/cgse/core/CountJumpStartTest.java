@@ -75,7 +75,23 @@ public final class CountJumpStartTest {
         } finally { check(b.reservedBytes() == 0, "interruption leaked"); }
     }
 
+    private static void reuseActiveWalk() {
+        var budget = new PlanningBudget(0, 200_000, () -> false);
+        var cold = new CountJump(ROWS, LOWER, UPPER, budget, null);
+        try (cold; var warm = new CountJump(ROWS, LOWER, UPPER, budget, new BigInteger[]{ONE, TWO})) {
+            check(!cold.step(), "fixture must have an unfinished walk");
+            check(cold.ownsStart(ROWS, LOWER.clone(), UPPER.clone()), "lost original start on resume");
+            check(!warm.ownsStart(ROWS, LOWER, UPPER), "an LP start displaced the cold walk");
+            check(!cold.ownsStart(ROWS, new BigInteger[]{ONE, ZERO}, UPPER), "changed lower");
+            check(!cold.ownsStart(ROWS, LOWER, new BigInteger[]{TWO, TWO}), "changed upper");
+            check(!cold.ownsStart(List.of(ROWS.get(1), ROWS.get(0)), LOWER, UPPER), "changed row order");
+        }
+        check(!cold.ownsStart(ROWS, LOWER, UPPER), "retired walk claimed the next visit");
+        check(budget.reservedBytes() == 0, "jump reuse leaked memory");
+    }
+
     public static void main(String[] args) throws Exception {
+        reuseActiveWalk();
         var worker = Executors.newSingleThreadExecutor();
         try {
             for (int i = 0; i < 4; i++) {

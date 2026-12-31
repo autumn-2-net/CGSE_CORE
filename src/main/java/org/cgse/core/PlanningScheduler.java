@@ -276,13 +276,17 @@ public final class PlanningScheduler implements AutoCloseable {
             return workers;
         }
 
-        long workerQuantum() { return stepsPerSlice; }
+        // A donated branch needs at least a unit of service. If only the
+        // local continuation fits, advance it inline and split on a later
+        // visit. This never reserves work or rejects a search strategy.
+        int searchWidth() {
+            return workers == 1 ? 1 : (int) Math.max(1, Math.min(workers, account.forkRoom() / PlanningBudget.WORK_SCALE));
+        }
 
         /** A stolen continuation shares the worker's original visit. Pay for
          * the handoff only if at least one service unit remains after it. */
-        boolean tryDispatchWorker(long started, long before) {
-            if (account.yieldRequested() || System.nanoTime() - started >= nanosPerSlice ||
-                    account.serviceSince(before) >= workerQuantum() - 1) return false;
+        boolean tryDispatchWorker() {
+            if (!account.canTransfer()) return false;
             checkOwner();
             account.dispatch();
             return true;

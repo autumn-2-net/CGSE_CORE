@@ -518,8 +518,8 @@ final class GraphStockViewWork<K> implements AutoCloseable {
         validationRejected = true;
     }
 
-    boolean fundedStartupPending() {
-        return solving != null && solving.fundedStartupPending();
+    SeedStartupGuard<K> fundedStartup() {
+        return solving == null ? null : solving.fundedStartup();
     }
 
     boolean compilationActive() {
