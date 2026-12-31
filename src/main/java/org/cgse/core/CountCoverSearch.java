@@ -38,6 +38,7 @@ final class CountCoverSearch implements CountCursor.Proving {
     private int[] uses, local;
     private int[] rhs, trial;
     private int input, depth, trail, cursor = -1;
+    private int demand;
     private int[] shared;
     private long priceLeft, memory, nodes, prunes;
     private boolean infeasible;
@@ -226,12 +227,16 @@ final class CountCoverSearch implements CountCursor.Proving {
         }
         while (cursor < groups.size()) {
             Group group = groups.get(cursor);
-            int demand = -rhs[group.row];
-            budget.operation(PlanningBudget.Operation.INTEGER, 32);
+            if (demand <= 0) {
+                budget.operation(PlanningBudget.Operation.INTEGER, 32);
+                demand = -rhs[group.row];
+                if (demand > 0 && budget.yieldRequested()) return false;
+            }
             if (demand <= 0) projected[cursor] = 0;
             else {
                 var result = group.solver.solve(masks[cursor], demand);
                 if (result == null) return false;
+                demand = 0;
                 if (result.cost() > priceLeft) {
                     prunes++;
                     return backtrack();
@@ -240,6 +245,7 @@ final class CountCoverSearch implements CountCursor.Proving {
                 projected[cursor] = result.selected();
             }
             cursor++;
+            if (budget.yieldRequested()) return false;
         }
         return combine();
     }

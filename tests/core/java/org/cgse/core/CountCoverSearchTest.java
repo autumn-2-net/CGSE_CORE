@@ -71,21 +71,27 @@ public final class CountCoverSearchTest {
         System.out.println("Binary covers: 1200 exhaustive comparisons (" + sat + " feasible), limits and resumption passed");
     }
 
+    private static CountCoverPrice.Solution finish(CountCoverPrice price, long mask, int demand) {
+        CountCoverPrice.Solution result;
+        do result = price.solve(mask, demand); while (result == null);
+        return result;
+    }
+
     private static void memoAdmission() {
         for (boolean write : new boolean[] {false, true}) {
             var budget = new PlanningBudget(0, 256, 256, write ? 4 : 0, 1024L, () -> false, System::nanoTime);
             var price = new CountCoverPrice(new int[] {2, 1}, new int[] {1, 3}, new long[2], 4, budget);
             try {
-                var first = price.solve(3, 2);
+                var first = finish(price, 3, 2);
                 long before = budget.threadTicks(), service = budget.serviceTicks();
-                var again = price.solve(3, 2);
+                var again = finish(price, 3, 2);
                 check(first.cost() == 1 && first.selected() == 1 && first.equals(again), "Changed minimized cover");
                 check((before == budget.threadTicks()) == write && (budget.cachePreparationWork() > 0) == write &&
                         budget.cacheAccessWork() > 0 && budget.serviceTicks() > service, "Cover memo mixed accounts");
                 long room = budget.availableBytes();
                 budget.reserve(room);
                 try (var guard = budget.retained((bytes, pressure) -> { throw new AssertionError("Memo reclaimed"); })) {
-                    check(price.solve(2, 1).cost() == 3, "Refused memo lost current solution");
+                    check(finish(price, 2, 1).cost() == 3, "Refused memo lost current solution");
                 } finally { budget.release(room); }
             } finally { price.release(); }
             check(budget.reservedBytes() == 0, "Cover memo leaked");
@@ -138,15 +144,16 @@ public final class CountCoverSearchTest {
         budget.release(all);
         var price = new CountCoverPrice(new int[]{Integer.MAX_VALUE}, new int[]{Integer.MAX_VALUE},
                 new long[1], Integer.MAX_VALUE, budget);
-        check(price.solve(1L, Integer.MAX_VALUE).cost() == Integer.MAX_VALUE, "max price");
-        check(price.solve(0L, Integer.MAX_VALUE).cost() == 1L << 31, "price sentinel overflow");
+        check(finish(price, 1L, Integer.MAX_VALUE).cost() == Integer.MAX_VALUE, "max price");
+        check(finish(price, 0L, Integer.MAX_VALUE).cost() == 1L << 31, "price sentinel overflow");
+        price.release();
         price.release();
         var weights = new int[64];
         Arrays.fill(weights, 1);
         var scarce = new CountCoverPrice(weights, new int[64], new long[64], 0, budget);
-        check(scarce.solve(~1L, 64).cost() == 1, "missing supply should prune immediately");
+        check(finish(scarce, ~1L, 64).cost() == 1, "missing supply should prune immediately");
         check(scarce.solve(-1L, 64) == null, "pricing should pause before reporting an optimum");
-        var allSelected = scarce.solve(-1L, 64);
+        var allSelected = finish(scarce, -1L, 64);
         check(allSelected != null && allSelected.cost() == 0 && allSelected.selected() == -1L, "pricing continuation");
         scarce.release();
         // Numerous paired exclusions force multiple slices, without a
