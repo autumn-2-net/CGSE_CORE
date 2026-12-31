@@ -78,6 +78,7 @@ final class CapturedFlowAllocation<K> implements AutoCloseable {
     private long rowTerms;
     private CapturedPoolBounds<K> pools;
     private CapturedStockFrontier<K> frontier, parkedFrontier;
+    static final String STOCK_FRONTIER = "capture.stock_frontier";
     private AnytimeQueue race;
     private boolean frontierTried;
     private Map<K, Long> units = Map.of();
@@ -153,7 +154,7 @@ final class CapturedFlowAllocation<K> implements AutoCloseable {
     // count construction without first exhausting the integer search.
     boolean tryDirectStock() {
         if (frontierTried || supplying || projected == null || mode != GraphMode.FULL ||
-                !advance.isEmpty() || !seeds.isEmpty()) return false;
+                !advance.isEmpty() || !seeds.isEmpty() || !budget.algorithmEnabled(STOCK_FRONTIER)) return false;
         // Only consume an existing, finished key index. With no support
         // pass, the rows are complete only after draining all providers.
         // Individually funded slots can compete for the same stock.
@@ -209,12 +210,16 @@ final class CapturedFlowAllocation<K> implements AutoCloseable {
 
     boolean step() {
         if (frontier == null) return advanceCounts();
-        if (done || countExitPending || frontier.assembling()) return advanceStock();
+        if (done || countExitPending || frontier.assembling()) {
+            try (var scope = budget.algorithm(STOCK_FRONTIER)) { return advanceStock(); }
+        }
         // A physical walk and an integer attempt can both make progress.
         // Keep the losing cursor until a proposal survives physical replay.
         if (race == null) {
             race = new AnytimeQueue(budget);
-            race.add(frontier);
+            race.add(frontier, STOCK_FRONTIER);
+            // The count engine is the current owner's continuation. Keep its
+            // attribution while letting this independent payment walk race it.
             race.add(this);
         }
         var ticket = race.select();
@@ -484,7 +489,8 @@ final class CapturedFlowAllocation<K> implements AutoCloseable {
     }
 
     private boolean tryFrontier() {
-        if (frontierTried || supplying && (!done || !seeds.isEmpty())) return false;
+        if (frontierTried || supplying && (!done || !seeds.isEmpty()) ||
+                !budget.algorithmEnabled(STOCK_FRONTIER)) return false;
         var credits = gaps.isEmpty() ? earlierCredit : gaps;
         if (supplying && credits.isEmpty()) return false;
         frontierTried = true;
