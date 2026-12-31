@@ -7,6 +7,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CancellationException;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
@@ -29,12 +30,20 @@ public final class ProgressiveSubmissionTest {
         metadata();
         secondAttempt();
         limited();
+        suspended(new CancellationException(), false);
+        suspended(new CancellationException(), true);
+        suspended(new PlanChannel.Conflict(), true);
+        suspended(new AssertionError("worker failure"), true);
     }
 
     private static RequestPlanningWork<String> order(PlanningBudget b, boolean funded) {
+        return order(b, funded ? Map.of("raw", 10L) : Map.of(), false);
+    }
+
+    private static RequestPlanningWork<String> order(PlanningBudget b, Map<String, Long> stock, boolean craftLess) {
         var recipe = new GraphRecipe<>("make", "make", List.of(new GraphRecipe.Slot<>("raw", 2)), Map.of("book", 1L));
         return new RequestPlanningWork<>(new GraphCompiler<>(List.of(recipe)), "book", 5,
-                funded ? Map.of("raw", 10L) : Map.of(), Set.of(), null, false, false,
+                stock, Set.of(), null, false, craftLess,
                 "REPORT_MISSING_ITEMS", CatalystPolicy.MINIMAL, true, false, b, () -> false, ignored -> {});
     }
 
@@ -177,6 +186,38 @@ public final class ProgressiveSubmissionTest {
                         && result.result() == null && result.evidence().plan() == null
                         && !result.evidence().originalInfeasible(), "limit became evidence " + result);
             }
+        }
+    }
+
+    // A host may submit an already advanced request. Stop its first scheduled
+    // visit after a real early witness. A previous timeout in a callback's
+    // cause chain cannot authorize the delivery of that witness.
+    private static void suspended(Throwable signal, boolean previousLimit) {
+        var callback = new AtomicReference<CompletionException>();
+        var b = new PlanningBudget(0, 1_000_000, () -> {
+            if (callback.get() != null) throw callback.get();
+            return false;
+        });
+        var w = order(b, Map.of("raw", 4L), true);
+        while (w.latest().plan() == null || !w.latest().plan().feasible())
+            check(!w.advance(null), "no early witness");
+        PlanVerifier.verifyRuntimeInventory(w.latest().plan());
+        if (previousLimit) signal.initCause(new PlanningBudget.Exhausted(PlanningBudget.Limit.TIMEOUT));
+        callback.set(new CompletionException(signal));
+        try (var scheduler = new PlanningScheduler(1, 2, 2, Long.MAX_VALUE)) {
+            var live = scheduler.submitProgressive(w, b);
+            try {
+                live.join();
+                throw new AssertionError("delivered after callback failure");
+            } catch (CompletionException expected) {
+                check(expected == callback.get(), "join changed the original exception");
+            }
+            var update = live.poll();
+            check(update.state() == (signal instanceof CancellationException ? CANCELLED : FAILED) &&
+                    update.stopReason() == null && update.evidence() == null && update.result() == null,
+                    "misclassified callback " + signal + " as " + update.state());
+            check(live.timing().finalReceiptNanos() == -1 && b.reservedBytes() == 0,
+                    "recorded a delivery or retained a workspace");
         }
     }
 }

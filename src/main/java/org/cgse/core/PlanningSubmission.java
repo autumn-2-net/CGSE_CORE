@@ -96,10 +96,18 @@ public final class PlanningSubmission<K> {
         } catch (CancellationException cancelled) {
             return stopped(State.CANCELLED);
         } catch (CompletionException failure) {
-            var reason = PlanningFailure.result(failure);
+            var cause = PlanRetention.cause(failure);
+            if (cause instanceof CancellationException) return stopped(State.CANCELLED);
+            var reason = stopReason(cause);
             if (reason == null) return stopped(State.FAILED);
             return new Update<>(State.STOPPED, updates.latest(), null, reason);
         }
+    }
+
+    // An async cancellation, conflict or fatal error can wrap an earlier
+    // resource stop. That stop no longer permits handing off a saved plan.
+    private static GraphPlan.Result stopReason(Throwable cause) {
+        return PlanRetention.severity(cause) == 0 ? PlanningFailure.result(cause) : null;
     }
 
     private Update<K> stopped(State state) { return new Update<>(state, null, null, null); }
@@ -111,7 +119,7 @@ public final class PlanningSubmission<K> {
             clock.observed(plan != null, true);
             return plan;
         } catch (CompletionException failure) {
-            if (PlanningFailure.result(failure) != null) clock.observed(false, true);
+            if (stopReason(PlanRetention.cause(failure)) != null) clock.observed(false, true);
             throw failure;
         }
     }

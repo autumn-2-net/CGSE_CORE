@@ -128,6 +128,12 @@ comparisons after the deadline. A restricted update to the same primary
 keeps any stock proof already established by the receiving order. Its
 siblings receive no such proof.
 
+`PlanningSubmission.poll()` withholds evidence after cancellation,
+conflicting proofs or a fatal error, including when an asynchronous
+callback wraps a previous resource stop. `join()` preserves the original
+exception. `ProgressiveSubmissionTest` checks this at a suspension point
+with a verified reduced-quantity delivery.
+
 ## Targeted checks
 
 - `AllocationFrontierTest` checks independent prefix ablation, cancellation,
