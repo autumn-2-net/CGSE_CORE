@@ -42,7 +42,28 @@ public final class CountPreparationContinuityTest {
         compare(2 * N + 1, shared, null);
         // x1 <= x0 and x0+x1 <= 2 force every later count down to one.
         compare(N + 1, chain, ONE);
+        // Every subscriber must see the later joint capacity. Projecting
+        // this many signed pairs still has to yield inside one coordinate.
+        compare(N + 1, feedback(N, false), valueOf(6));
+        // The projected row has one coefficient 2. Its last variable
+        // can reach 3 when the common input also equals 3.
+        compare(N / 4 + 1, feedback(N / 4, true), valueOf(3));
         earlyFacts(chain);
+    }
+
+    private static List<Constraint> feedback(int n, boolean wide) {
+        var rows = new ArrayList<Constraint>();
+        rows.add(CountConflict.bound(0, TEN, false));
+        var capacity = new TreeMap<Integer, BigInteger>();
+        capacity.put(0, ONE);
+        for (int i = 1; i <= n; i++) {
+            rows.add(new Constraint(Map.of(0, ONE.negate(), i, ONE), ZERO));
+            // Exclude x1 from the wide row. Its delayed tightening
+            // triggers the feedback pass over the remaining subscribers.
+            if (wide ? i > 1 : i == 1) capacity.put(i, ONE);
+        }
+        rows.add(new Constraint(capacity, valueOf(6)));
+        return rows;
     }
 
     private static void compare(int n, List<Constraint> rows, BigInteger expected) {

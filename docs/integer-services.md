@@ -205,6 +205,26 @@ allowance still permits reading an existing snapshot.
 | `CountBounds`, equality and branching services | Pinned parent image, exact endpoint and mask comparisons, source order | New subscriptions, changed support, propagation, scoring and branch selection |
 | `CountPackingLpProjection` | Membership of remaining basic columns, capacity order and equality of integer price vectors | Scale changes, exterior substitutions, price conversion, products and deductions for each box |
 
+The branch acquires an evictable reference to its parent. `CountBounds`
+pins the image only during a read visit. It checks all global premises and
+the ordered assumption prefix before adopting an endpoint and its reason.
+An unchanged model can resume the queued rows and the next signed edge.
+A new singleton wakes subscribers. A joint guard or changed global order
+rebuilds the index and runs the joint deductions again. Learned rows that
+still apply can join the new index after the child's own deductions.
+Looking up the row uses cache service. Wiring each new incidence uses
+search work. Eviction can discard a partial index. Already justified
+endpoint pairs stay valid, and a learned row accepted into the new
+index can finish subscribing after eviction.
+
+The numerical LP session can also continue when only its working matrix
+fits. The caller retains the input rows during that solve. The session
+keeps the operand references and a copy of the objective across visits,
+checks them on resumption and releases the workspace when the solve ends.
+The extra retention reservation is needed to keep a basis for a later
+solve. `CountInterior` separately owns a fixed dense projection and
+resumes it across pivots.
+
 The catalog compares the cost of partial rebuilding with a lower bound
 on a fresh pass. A cheap cold build can win even when most sources match.
 Complete count proofs require all old coefficients and a current upper
@@ -247,6 +267,14 @@ can change an end-to-end search even at equal order budgets.
 * `CountLpCacheBudgetTest` changes the last coefficient. Cold and mismatched
   runs use the same order ticks in each mode. Dense uses 352, sparse 288,
   Boolean 4,160, integer 6,436 and exact 7,660. There are 16 ticks per unit.
+* `CountSeedContinuationTest` transfers the parent between workers, drops
+  the cache during a read or subscription and checks the resulting bounds.
+  `CountPreparationContinuityTest` compares uninterrupted and short visits
+  through grouped demands, capacity cancellation and signed feedback.
+  The auxiliary projection can pause within a pivot column or a row pair.
+  A new inequality enters the queue only after its last subscription.
+  `CountNumericWorkspaceTest` checks a cold solve with no spare capacity
+  for a retained basis.
 * `CountDerivedCompilerTest` checks 32 recipes with one 66-output producer.
   Both first-use paths need 101 compilation units. The completed index can
   be read after both order accounts and available memory have been spent.
@@ -358,7 +386,8 @@ view labels and correcting peer admission preserved all 72 witnesses and
 | `view_transport`, `view_jump`, `view_integer_lp_hint`, `view_relaxation_neighborhood` | Transportation, jump point, numerical scout or a retained LP neighborhood. Reusable points and priorities only. |
 | `view_grouped_partition` family | `view_grouped_scalar` solves the single capacity dimension by group DP. `view_grouped_vector` solves multi-dimensional residual bins. One layout scan selects the representation. Both yield proposals checked against all original rows. |
 | `view_tight_face` family | `view_tight_routes` retains finite row supports, `view_tight_basis` eliminates a modular matrix, `view_tight_box` intersects intervals. The chosen cursor shares the same family slot. A contradiction on a trial tight face leaves the original box open. |
-| `view_ratio_parameters`, `view_priced_table`, `view_equality_support`, `view_equality_domains`, `view_equality_message` | Ratio coordinates, priced table, support sets or equality messages. Each retains its own row indices and partial choices. Restricted search yields proposals. |
+| `view_ratio_parameters` | The primary root passes ratio coordinates to one branch ticket as soon as the forest is ready, including on open domains. The ticket owns parameter search and checks proposals against the original rows. Both the view family and leaf gates apply. |
+| `view_priced_table`, `view_equality_support`, `view_equality_domains`, `view_equality_message` | Priced table, support sets or equality messages. Each retains its own row indices and partial choices. Restricted search yields proposals. |
 | `packing_core`, `packing_population` | Capacity view with prices and ranked columns. See [packing services](packing-services.md) for the parent pool, genetic, local, pair exchange and face services. |
 | `lcg_tree`, `lcg_difference`, `lcg_cycle`, `lp_lcg`, `lp_repair_hint`, `lp_core`, `lp_proximity` | `CountLcg` retains the proving trail while optional difference and cycle separators produce checked deductions. `CountLpSearch` can obtain a point and prices from the tree or from a standalone numerical root. Restricted misses remain local. |
 | `subset_exact`, `subset_closest`, `subset_lattice`, `affine_enumerate`, `affine_kernel`, `jump_walk`, `jump_exchange` | `CountMeetInMiddle` retains its exact subset search. Closest and lattice offers are proposals. `CountAffineLattice` owns integer coordinates and the residual kernel. `CountJump` owns a move trajectory and an optional exchange scout. |

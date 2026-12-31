@@ -17,6 +17,7 @@ final class CountBounds implements AutoCloseable {
     private final ArrayDeque<Integer> queue = new ArrayDeque<>();
     private final BitSet queued = new BitSet();
     private final Sweep sweep = new Sweep();
+    private Posting posting;
     private long memory, derivedBytes;
     private final long originalEntries;
     private long subscriptions;
@@ -327,9 +328,11 @@ final class CountBounds implements AutoCloseable {
                         }
                     }
                     case REPLAY -> {
-                        if (inheritedRows != null && !replayConsequences(this)) return false;
-                        forgetSeed();
-                        start(Phase.WIDTHS);
+                        if (posting != null) posting.advance();
+                        else if (inheritedRows == null || replayConsequences(this)) {
+                            forgetSeed();
+                            start(Phase.WIDTHS);
+                        }
                     }
                     case WIDTHS -> {
                         if (queue.isEmpty()) start(Phase.ORDER);
@@ -479,7 +482,7 @@ final class CountBounds implements AutoCloseable {
         private final Map<Integer, List<Integer>> groups = new LinkedHashMap<>();
         private Iterator<List<Integer>> pending;
         private Iterator<Integer> members;
-        private Iterator<Map.Entry<Integer, BigInteger>> terms, posting;
+        private Iterator<Map.Entry<Integer, BigInteger>> terms;
         private int[] parent, head, next;
         private int cursor, initial, added, first, limit;
         private long temporary;
@@ -518,13 +521,7 @@ final class CountBounds implements AutoCloseable {
 
         boolean advance() {
             if (posting != null) {
-                int r = rows.size() - 1;
-                budget.check();
-                subscribe(r, posting.next());
-                if (!posting.hasNext()) {
-                    enqueue(r);
-                    posting = null;
-                }
+                posting.advance();
                 return false;
             }
             switch (phase) {
@@ -622,13 +619,7 @@ final class CountBounds implements AutoCloseable {
         }
 
         private boolean keep(ExactLinearProgram.Constraint row, BitSet support) {
-            if (!reserveConsequence(row, support, index.distinct, false)) return false;
-            int id = rows.size();
-            rows.add(row);
-            rowReasons.add(support);
-            if (row.terms().isEmpty()) enqueue(id);
-            else posting = row.terms().entrySet().iterator();
-            return true;
+            return post(row, support, index.distinct, false);
         }
 
         /** Sum channels with the same sole positive column or capacities
@@ -895,18 +886,41 @@ final class CountBounds implements AutoCloseable {
         }
     }
 
+    /** A new row can wake up only once its last subscription is ready.
+     * Keep the id stable if a global row arrives between visits. */
+    private final class Posting {
+        private final int id;
+        private final Iterator<Map.Entry<Integer, BigInteger>> terms;
+
+        Posting(int id) {
+            this.id = id;
+            terms = rows.get(id).terms().entrySet().iterator();
+        }
+
+        void advance() {
+            budget.operation(PlanningBudget.Operation.SCAN, 0);
+            subscribe(id, terms.next());
+            if (!terms.hasNext()) {
+                enqueue(id);
+                posting = null;
+            }
+        }
+    }
+
+    private boolean post(ExactLinearProgram.Constraint row, BitSet reason, Set<ExactLinearProgram.Constraint> known,
+                         boolean spare) {
+        if (!reserveConsequence(row, reason, known, spare)) return false;
+        int id = rows.size();
+        rows.add(row);
+        rowReasons.add(reason);
+        if (row.terms().isEmpty()) enqueue(id);
+        else posting = new Posting(id);
+        return true;
+    }
+
     private boolean addConsequence(ExactLinearProgram.Constraint row, BitSet reason, Set<ExactLinearProgram.Constraint> known) {
         var reduced = normalized(row);
-        return !known.contains(reduced) && retainConsequence(reduced, reason, known);
-    }
-
-    private boolean retainConsequence(ExactLinearProgram.Constraint reduced, BitSet reason, Set<ExactLinearProgram.Constraint> known) {
-        return retainConsequence(reduced, reason, known, false);
-    }
-
-    private boolean retainConsequence(ExactLinearProgram.Constraint reduced, BitSet reason,
-                                      Set<ExactLinearProgram.Constraint> known, boolean spare) {
-        if (!reserveConsequence(reduced, reason, known, spare)) return false;
+        if (known.contains(reduced) || !reserveConsequence(reduced, reason, known, false)) return false;
         appendNormalized(reduced, reason);
         return true;
     }
@@ -1122,8 +1136,11 @@ final class CountBounds implements AutoCloseable {
                 int i = setup.cursor++;
                 var row = saved.rows.get(i);
                 if (!setup.distinct.contains(row)) {
-                    if (!retainConsequence(row, saved.rowReasons.get(i), setup.distinct, true)) return true;
+                    // The lookup is cached. A changed model still has to
+                    // subscribe each incidence to its new worklist.
+                    if (!post(row, saved.rowReasons.get(i), setup.distinct, true)) return true;
                     if (saved.propagated.contains(row)) propagatedRows.add(row);
+                    return false;
                 }
                 if (budget.yieldRequested()) return false;
             }
@@ -1138,7 +1155,7 @@ final class CountBounds implements AutoCloseable {
     }
 
     Seed snapshot(Checkpoints cache) {
-        if (!explain || blocked || declined || preparation != null ||
+        if (!explain || blocked || declined || preparation != null || posting != null ||
                 affected.size() != lower.length || rowReasons.size() != rows.size()) return null;
         // A saved worklist is optional. New child rows still run through
         // normalisation, subscriptions and propagation on the child's ledger.
@@ -1204,6 +1221,10 @@ final class CountBounds implements AutoCloseable {
             budget.checkpoint();
             return sweep.advance();
         }
+        if (elimination != null && elimination.suspended) {
+            budget.checkpoint();
+            return advanceElimination();
+        }
         budget.check();
         if (conflictCursor < checking.size()) {
             int scanned = conflictCursor;
@@ -1239,6 +1260,10 @@ final class CountBounds implements AutoCloseable {
                 elimination = new Elimination(bytes);
             }
         }
+        return advanceElimination();
+    }
+
+    private boolean advanceElimination() {
         if (elimination != null) {
             if (elimination.advance()) return false;
             budget.release(elimination.bytes);
@@ -1590,82 +1615,180 @@ final class CountBounds implements AutoCloseable {
      * largest support. Skipping a dense pivot proves nothing.
      */
     private final class Elimination {
+        private enum Phase { INDEX, FRONTIER, NEXT, EDGES, PAIRS, RETIRE }
+
         final long bytes;
         private final BitSet retired = new BitSet();
-        private final Set<ExactLinearProgram.Constraint> known = new HashSet<>(rows);
-        private final Iterator<Integer> pending;
+        private final Set<ExactLinearProgram.Constraint> known = new HashSet<>();
+        private final Set<Integer> variables = new LinkedHashSet<>();
+        private final Iterator<Integer> frontier = List.copyOf(queue).iterator();
+        private final List<Integer> positive = new ArrayList<>(), negative = new ArrayList<>();
+        private Iterator<Integer> pending, columns;
+        private Phase phase = Phase.INDEX;
+        private int cursor, variable, first, second;
+        private boolean suspended;
+        private Combination pair;
 
-        Elimination(long bytes) {
-            this.bytes = bytes;
-            Set<Integer> variables = new LinkedHashSet<>();
-            for (int row : queue) for (int variable : rows.get(row).terms().keySet()) {
-                budget.check();
-                variables.add(variable);
-            }
-            pending = variables.iterator();
+        Elimination(long bytes) { this.bytes = bytes; }
+
+        /** A turn may end inside the frontier, a column or even one pair.
+         * Only charge another ordinary step when moving to the next column. */
+        boolean advance() {
+            suspended = true;
+            do {
+                if (posting != null) {
+                    posting.advance();
+                    continue;
+                }
+                switch (phase) {
+                    case INDEX -> {
+                        if (cursor == rows.size()) phase = Phase.FRONTIER;
+                        else {
+                            budget.operation(PlanningBudget.Operation.SCAN, 0);
+                            known.add(rows.get(cursor++));
+                        }
+                    }
+                    case FRONTIER -> {
+                        if (columns != null && columns.hasNext()) {
+                            budget.check();
+                            variables.add(columns.next());
+                        } else if (frontier.hasNext()) {
+                            columns = rows.get(frontier.next()).terms().keySet().iterator();
+                        } else {
+                            pending = variables.iterator();
+                            phase = Phase.NEXT;
+                        }
+                    }
+                    case NEXT -> {
+                        if (!pending.hasNext()) return false;
+                        variable = pending.next();
+                        cursor = 0;
+                        phase = Phase.EDGES;
+                    }
+                    case EDGES -> {
+                        var edges = affected.get(variable);
+                        if (cursor < edges.size()) {
+                            budget.check();
+                            int edge = edges.get(cursor++);
+                            int row = edge < 0 ? ~edge : edge;
+                            if (!retired.get(row) && rows.get(row).terms().size() >= 2)
+                                (edge < 0 ? negative : positive).add(row);
+                        } else {
+                            if ((long) positive.size() * negative.size() > (long) positive.size() + negative.size())
+                                return endVariable();
+                            first = second = 0;
+                            phase = Phase.PAIRS;
+                        }
+                    }
+                    case PAIRS -> {
+                        if (first == positive.size() || negative.isEmpty()) {
+                            cursor = 0;
+                            phase = Phase.RETIRE;
+                        } else if (pair == null) {
+                            budget.check();
+                            pair = new Combination(rows.get(positive.get(first)), rows.get(negative.get(second)), variable);
+                        } else if (pair.advance()) {
+                            var row = pair.result;
+                            if (row != null && !known.contains(row)) {
+                                BitSet reason = null;
+                                if (explain) {
+                                    reason = new BitSet();
+                                    union(reason, rowReasons.get(positive.get(first)));
+                                    union(reason, rowReasons.get(negative.get(second)));
+                                }
+                                if (!post(row, reason, known, false)) return false;
+                            }
+                            pair = null;
+                            if (++second == negative.size()) {
+                                second = 0;
+                                first++;
+                            }
+                        }
+                    }
+                    case RETIRE -> {
+                        if (cursor == positive.size() + negative.size()) return endVariable();
+                        budget.operation(PlanningBudget.Operation.SCAN, 0);
+                        retired.set(cursor < positive.size() ? positive.get(cursor) : negative.get(cursor - positive.size()));
+                        cursor++;
+                    }
+                }
+            } while (!budget.yieldRequested());
+            return true;
         }
 
-        boolean advance() {
-            if (!pending.hasNext()) return false;
-            int variable = pending.next();
-            List<Integer> positive = new ArrayList<>(), negative = new ArrayList<>();
-            for (int edge : affected.get(variable)) {
-                budget.check();
-                int row = edge < 0 ? ~edge : edge;
-                if (retired.get(row) || rows.get(row).terms().size() < 2) continue;
-                (edge < 0 ? negative : positive).add(row);
-            }
-            if ((long) positive.size() * negative.size() > (long) positive.size() + negative.size()) return true;
-            for (int first : positive) for (int second : negative) {
-                budget.check();
-                var consequence = combine(rows.get(first), rows.get(second), variable);
-                if (consequence == null || known.contains(consequence)) continue;
-                BitSet reason = null;
-                if (explain) {
-                    reason = new BitSet();
-                    union(reason, rowReasons.get(first));
-                    union(reason, rowReasons.get(second));
-                }
-                if (!retainConsequence(consequence, reason, known)) return false;
-            }
-            positive.forEach(retired::set);
-            negative.forEach(retired::set);
+        private boolean endVariable() {
+            positive.clear();
+            negative.clear();
+            phase = Phase.NEXT;
+            suspended = false;
             return true;
         }
     }
 
-    private ExactLinearProgram.Constraint combine(ExactLinearProgram.Constraint first,
-                                                  ExactLinearProgram.Constraint second, int variable) {
-        BigInteger a = first.terms().get(variable), b = second.terms().get(variable).negate();
-        BigInteger gcd = a.gcd(b);
-        a = a.divide(gcd);
-        b = b.divide(gcd);
-        Map<Integer, BigInteger> terms = new LinkedHashMap<>();
-        for (var term : first.terms().entrySet()) {
-            budget.check();
-            terms.put(term.getKey(), term.getValue().multiply(b));
+    /** Merge the two ordered rows before rounding. A shared column must
+     * cancel before the limits on width and coefficient size are applied. */
+    private final class Combination {
+        private final BigInteger a, b, bound;
+        private final int width;
+        private final Iterator<Map.Entry<Integer, BigInteger>> left, right;
+        private Map.Entry<Integer, BigInteger> x, y;
+        private ExactLinearProgram.RowBuilder output = new ExactLinearProgram.RowBuilder();
+        private BigInteger gcd = BigInteger.ZERO;
+        private Iterator<Map.Entry<Integer, BigInteger>> dividing;
+        private int used;
+        private ExactLinearProgram.Constraint result;
+
+        Combination(ExactLinearProgram.Constraint first, ExactLinearProgram.Constraint second, int variable) {
+            var p = first.terms().get(variable);
+            var n = second.terms().get(variable).negate();
+            var divisor = p.gcd(n);
+            a = n.divide(divisor);
+            b = p.divide(divisor);
+            bound = first.upper().multiply(a).add(second.upper().multiply(b));
+            width = Math.max(first.terms().size(), second.terms().size());
+            left = first.terms().entrySet().iterator();
+            right = second.terms().entrySet().iterator();
+            x = left.next();
+            y = right.next();
         }
-        for (var term : second.terms().entrySet()) {
-            budget.check();
-            terms.merge(term.getKey(), term.getValue().multiply(a), BigInteger::add);
+
+        boolean advance() {
+            if (dividing != null) {
+                budget.check();
+                var entry = dividing.next();
+                output.add(entry.getKey(), entry.getValue().divide(gcd));
+                if (dividing.hasNext()) return false;
+                result = output.build(IntegerBounds.floor(bound, gcd));
+                return true;
+            }
+            int key = x == null ? y.getKey() : y == null ? x.getKey() : Math.min(x.getKey(), y.getKey());
+            BigInteger value = BigInteger.ZERO;
+            if (x != null && x.getKey() == key) {
+                budget.check();
+                value = x.getValue().multiply(a);
+                x = left.hasNext() ? left.next() : null;
+            }
+            if (y != null && y.getKey() == key) {
+                budget.check();
+                value = value.add(y.getValue().multiply(b));
+                y = right.hasNext() ? right.next() : null;
+            }
+            if (value.signum() != 0) {
+                if (++used > width || value.bitLength() > 2048) return true;
+                output.add(key, value);
+                if (!gcd.equals(BigInteger.ONE)) gcd = gcd.gcd(value);
+            }
+            if (x != null || y != null) return false;
+            if (bound.bitLength() > 2048) return true;
+            var row = output.build(bound);
+            if (gcd.compareTo(BigInteger.ONE) <= 0) {
+                result = row;
+                return true;
+            }
+            dividing = row.terms().entrySet().iterator();
+            output = new ExactLinearProgram.RowBuilder();
+            return false;
         }
-        terms.values().removeIf(value -> value.signum() == 0);
-        if (terms.size() > Math.max(first.terms().size(), second.terms().size())) return null;
-        BigInteger upper = first.upper().multiply(b).add(second.upper().multiply(a));
-        gcd = BigInteger.ZERO;
-        for (BigInteger value : terms.values()) {
-            if (value.bitLength() > 2048) return null;
-            gcd = gcd.gcd(value);
-        }
-        if (upper.bitLength() > 2048) return null;
-        if (gcd.signum() > 0) {
-            BigInteger divisor = gcd;
-            terms.replaceAll((key, value) -> value.divide(divisor));
-            BigInteger[] division = upper.divideAndRemainder(divisor);
-            upper = division[0];
-            if (division[1].signum() < 0) upper = upper.subtract(BigInteger.ONE);
-        }
-        return new ExactLinearProgram.Constraint(terms, upper);
     }
 
     List<ExactLinearProgram.Constraint> tightened() {
@@ -1728,6 +1851,8 @@ final class CountBounds implements AutoCloseable {
     @Override
     public void close() {
         preparation = null;
+        elimination = null;
+        posting = null;
         forgetSeed();
         if (parameters != null) parameters.close();
         parameters = null;
