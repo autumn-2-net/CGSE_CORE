@@ -111,13 +111,27 @@ public final class CountEqualitySupportTest {
         try (var support = CountEqualitySupport.create(rows, low, high, budget)) {
             var before = support.propagate(0, low, high);
             check(before != null && !before.empty(), "Missing nonconvex boundary");
+            long work = budget.threadTicks(), service = budget.serviceTicks(), prepared = budget.cachePreparationWork();
             check(support.propagate(1, low, high) == before, "Lost paired exact-box reuse");
+            check(budget.threadTicks() == work && budget.serviceTicks() > service && budget.cacheAccessWork() > 0 &&
+                    prepared > 0 && prepared == budget.cachePreparationWork(), "Exact-box lookup used order or save work");
             var child = low.clone(); child[0] = BigInteger.valueOf(4);
             check(support.propagate(0, child, high).empty(), "Missed empty descendant");
+            check(budget.threadTicks() > work, "New box propagation escaped order work");
             check(!support.propagate(0, low, high).empty(), "Cached descendant poisoned parent");
             check(support.propagate(100, low, high) == null, "Appended row used stale pairing");
         }
         check(budget.reservedBytes() == 0, "Boundary workspace leaked");
+        budget = new PlanningBudget(0, 10000, 10000, 0, 16L << 20, () -> false, System::nanoTime);
+        try (var support = CountEqualitySupport.create(rows, low, high, budget)) {
+            var first = support.propagate(0, low, high);
+            long work = budget.threadTicks();
+            var second = support.propagate(1, low, high);
+            check(!first.empty() && !second.empty() && Arrays.equals(first.lower(), second.lower()) &&
+                    Arrays.equals(first.upper(), second.upper()) && budget.threadTicks() > work &&
+                    budget.cachePreparationWork() == 0, "Disabled write lost a supported hull or kept a result");
+        }
+        check(budget.reservedBytes() == 0, "Disabled support leaked");
         for (int stop : new int[] {1, 5, 20, 40}) {
             var checks = new AtomicInteger();
             budget = new PlanningBudget(0, 1_000_000, 16L << 20, () -> checks.incrementAndGet() >= stop, System::nanoTime);

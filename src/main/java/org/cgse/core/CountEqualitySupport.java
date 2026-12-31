@@ -153,22 +153,31 @@ final class CountEqualitySupport implements AutoCloseable {
         if (rowId >= equations.length || equations[rowId] == null) return null;
         Equation equation = equations[rowId];
         int n = equation.ids.length;
+        budget.cacheScan();
         boolean same = equation.previousMasked == (masks != null);
-        for (int k = 0; k < n; k++) {
-            budget.check();
+        for (int k = 0; same && k < n; k++) {
+            budget.cacheScan();
             int i = equation.ids[k];
             same &= low[i].equals(equation.previousLow[k]) && high[i].equals(equation.previousHigh[k]);
             if (masks != null) same &= masks[i] == equation.previousMasks[k];
         }
         if (same) return equation.previousResult;
-        equation.previousResult = null;
-        // Equality, rather than a monotonic stamp, also handles backtracking.
+        // Preserve the last complete entry if propagation stops. A refused
+        // write cannot discard the consequence just derived for this box.
+        Result result = compute(equation, low, high, masks);
+        if (!budget.tryCacheScan(1 + (masks == null ? 2 : 3) * n)) return result;
         for (int k = 0; k < n; k++) {
             equation.previousLow[k] = low[equation.ids[k]];
             equation.previousHigh[k] = high[equation.ids[k]];
             if (masks != null) equation.previousMasks[k] = masks[equation.ids[k]];
         }
         equation.previousMasked = masks != null;
+        equation.previousResult = result;
+        return result;
+    }
+
+    private Result compute(Equation equation, BigInteger[] low, BigInteger[] high, int[] masks) {
+        int n = equation.ids.length;
         BigInteger target = equation.row.upper(), gcd = BigInteger.ZERO;
         int free = 0;
         for (int k = 0; k < n; k++) {
@@ -266,7 +275,7 @@ final class CountEqualitySupport implements AutoCloseable {
             }
         }
         changes++;
-        return equation.previousResult = new Result(equation.ids, resultLow, resultHigh, false, resultMasks);
+        return new Result(equation.ids, resultLow, resultHigh, false, resultMasks);
     }
 
 
@@ -351,7 +360,7 @@ final class CountEqualitySupport implements AutoCloseable {
 
     private Result empty(Equation equation) {
         failures++;
-        return equation.previousResult = new Result(equation.ids, null, null, true, null);
+        return new Result(equation.ids, null, null, true, null);
     }
 
     @Override public void close() {

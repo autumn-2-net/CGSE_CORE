@@ -77,7 +77,7 @@ public final class CountLockCacheTest {
     }
 
     private static void isolationAndReplacement() {
-        for (int change = 0; change < 3; change++) {
+        for (int change = 0; change < 4; change++) {
             var rows = rows(12, 30, new Random(137));
             BigInteger huge = BigInteger.ONE.shiftLeft(8192);
             BigInteger[] low = new BigInteger[12], high = new BigInteger[12];
@@ -91,9 +91,14 @@ public final class CountLockCacheTest {
                 // A source replacement, deletion or reorder must not retain old locks.
                 if (change == 0) rows.set(0, new ExactLinearProgram.Constraint(Map.of(11, huge), huge));
                 else if (change == 1) rows.remove(0);
-                else Collections.swap(rows, 0, rows.size() - 1);
+                else if (change == 2) Collections.swap(rows, 0, rows.size() - 1);
+                else rows.set(rows.size() - 1, new ExactLinearProgram.Constraint(Map.of(11, huge), huge));
                 high[3] = low[3];
+                long before = b.threadTicks(), service = b.serviceTicks(), cold = reference.threadTicks();
                 check(Objects.equals(a.choose(rows, low, high, scores), CountLockBranch.choose(rows, low, high, scores, reference)), "Stale source scope");
+                long paid = b.threadTicks() - before;
+                check(paid == reference.threadTicks() - cold && b.serviceTicks() - service > paid &&
+                        b.cacheAccessWork() > 0, "Rejected lock cache made the ordinary scan more expensive");
                 low[3] = BigInteger.ZERO;
                 high[3] = huge;
                 check(Objects.equals(sibling.choose(rows, low, high, scores), CountLockBranch.choose(rows, low, high, scores, reference)), "Sibling scope contaminated");

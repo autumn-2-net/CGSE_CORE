@@ -50,10 +50,12 @@ public final class CountGuardDifferentialTest {
     }
     private static int closures, carried, learned, tested, open, decoded;
     public static void main(String[] args) {
-        closures = carried = learned = tested = open = decoded = 0;
-        for (int k = 0; k < 128; k++) run(k);
-        if (carried == 0 || closures == 0 || learned == 0 || decoded == 0 || open == 0)
-            throw new AssertionError("probe did not exercise intended paths");
+        for (boolean save : new boolean[] {false, true}) {
+            closures = carried = learned = tested = open = decoded = 0;
+            for (int k = 0; k < 128; k++) run(k, save);
+            if ((carried > 0) != save || closures == 0 || learned == 0 || decoded == 0 || open == 0)
+                throw new AssertionError("probe did not exercise intended paths, save=" + save);
+        }
         retainedClauses();
     }
 
@@ -98,7 +100,7 @@ public final class CountGuardDifferentialTest {
         if (b.reservedBytes() != 0) throw new AssertionError("clause state leak");
     }
 
-    private static void run(int k) {
+    private static void run(int k, boolean save) {
         var random = new Random(SEED + 104729L * k);
         int[] p = corner(random.nextInt(81));
         List<Row> rows = new ArrayList<>();
@@ -119,7 +121,7 @@ public final class CountGuardDifferentialTest {
         split.add(row(random, p, k % 2 == 0 ? 0 : -1));
         if (k % 4 == 1) split.add(bound(1, -1, -3));
         else split.add(row(random, p, k % 4 == 3 ? -1 : 0));
-        var b = new PlanningBudget(0, 1_000_000, 1_000_000, 0, 64L << 20,
+        var b = new PlanningBudget(0, 1_000_000, 1_000_000, save ? 1_000_000 : 0, 64L << 20,
                 () -> false, System::nanoTime);
         b.enableMetrics();
         var rules = guards.stream().map(Guard::export).toList();

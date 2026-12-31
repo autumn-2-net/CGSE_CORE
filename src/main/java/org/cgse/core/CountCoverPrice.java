@@ -56,6 +56,7 @@ final class CountCoverPrice {
     // its own stack even if the optional cache cannot retain another entry.
     Solution solve(long mask, int demand) {
         if (key == null) {
+            budget.cacheScan();
             key = new Key(mask, demand);
             var result = cache.get(key);
             if (result != null) {
@@ -113,7 +114,7 @@ final class CountCoverPrice {
         budget.charge(steps);
         if (depth >= 0) return null;
         var result = new Solution(best, witness);
-        if (budget.tryReserve(ENTRY_BYTES)) {
+        if (budget.tryCacheScan(1) && budget.tryReserveSpare(ENTRY_BYTES)) {
             reserved += ENTRY_BYTES;
             cache.put(key, result);
         }

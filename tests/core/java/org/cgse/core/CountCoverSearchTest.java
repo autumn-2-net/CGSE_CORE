@@ -13,6 +13,7 @@ public final class CountCoverSearchTest {
     private static final BigInteger ONE = BigInteger.ONE;
 
     public static void main(String[] args) {
+        memoAdmission();
         var random = new Random(731481);
         int sat = 0;
         for (int sample = 0; sample < 1200; sample++) {
@@ -68,6 +69,27 @@ public final class CountCoverSearchTest {
         check(sat > 0 && sat < 1200, "oracle diversity");
         boundary();
         System.out.println("Binary covers: 1200 exhaustive comparisons (" + sat + " feasible), limits and resumption passed");
+    }
+
+    private static void memoAdmission() {
+        for (boolean write : new boolean[] {false, true}) {
+            var budget = new PlanningBudget(0, 256, 256, write ? 4 : 0, 1024L, () -> false, System::nanoTime);
+            var price = new CountCoverPrice(new int[] {2, 1}, new int[] {1, 3}, new long[2], 4, budget);
+            try {
+                var first = price.solve(3, 2);
+                long before = budget.threadTicks(), service = budget.serviceTicks();
+                var again = price.solve(3, 2);
+                check(first.cost() == 1 && first.selected() == 1 && first.equals(again), "Changed minimized cover");
+                check((before == budget.threadTicks()) == write && (budget.cachePreparationWork() > 0) == write &&
+                        budget.cacheAccessWork() > 0 && budget.serviceTicks() > service, "Cover memo mixed accounts");
+                long room = budget.availableBytes();
+                budget.reserve(room);
+                try (var guard = budget.retained((bytes, pressure) -> { throw new AssertionError("Memo reclaimed"); })) {
+                    check(price.solve(2, 1).cost() == 3, "Refused memo lost current solution");
+                } finally { budget.release(room); }
+            } finally { price.release(); }
+            check(budget.reservedBytes() == 0, "Cover memo leaked");
+        }
     }
 
     private static void boundary() {

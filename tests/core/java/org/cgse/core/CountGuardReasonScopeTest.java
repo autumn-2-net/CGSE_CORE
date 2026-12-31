@@ -20,7 +20,8 @@ public final class CountGuardReasonScopeTest {
 
     private static void check(String mode) {
         // x+y<=1 implies not(x>=1 && y>=1). Each premise alone leaves a valid assignment.
-        var b = new PlanningBudget(0, 1_000_000, 1_000_000, 0, 64L << 20, () -> false, System::nanoTime);
+        var b = new PlanningBudget(0, 1_000_000, 1_000_000, mode.equals("seed") ? 1_000_000 : 0,
+                64L << 20, () -> false, System::nanoTime);
         var conflict = new CountConflict(List.of(X, Y));
         CountBounds.Seed seed = null;
         try {

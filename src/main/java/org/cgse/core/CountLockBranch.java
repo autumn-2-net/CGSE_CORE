@@ -60,7 +60,7 @@ final class CountLockBranch {
                     return CountLockBranch.choose(rows, low, high, activity, budget);
                 }
                 for (int i = 0; i < variables; i++) {
-                    scan();
+                    budget.cacheScan();
                     if (Objects.equals(previousLow[i], low[i]) && Objects.equals(previousHigh[i], high[i])) continue;
                     for (Edge edge : incident.get(i)) {
                         scan();
@@ -120,6 +120,7 @@ final class CountLockBranch {
         }
 
         private boolean extend(List<ExactLinearProgram.Constraint> rows, BigInteger[] low, BigInteger[] high) {
+            budget.cacheScan();
             if (rows.size() < source.size()) return false;
             long extra = previousLow == null ? 512L + 144L * variables : 0;
             long available = budget.availableBytes() + snapshotBytes;
@@ -127,7 +128,7 @@ final class CountLockBranch {
             // cannot fit. Price actual appended edges before allocating any.
             if (extra + 128L * (rows.size() - source.size()) + 32L * variables > available) return false;
             for (int r = 0; r < rows.size(); r++) {
-                scan();
+                budget.cacheScan();
                 if (r < source.size()) {
                     // Reordering or replacing even one row invalidates the scores.
                     if (rows.get(r) != source.get(r)) return false;
@@ -140,7 +141,7 @@ final class CountLockBranch {
             // Backtracking may release endpoints held only by this snapshot.
             long snapshot = 0;
             for (int i = 0; i < variables; i++) {
-                scan();
+                budget.cacheScan();
                 snapshot += 32L + (low[i].bitLength() + 7L) / 8;
                 if (high[i] != null) snapshot += 32L + (high[i].bitLength() + 7L) / 8;
             }

@@ -22,6 +22,7 @@ public final class CountSeedOwnershipTest {
 
     public static void main(String[] args) throws Exception {
         coldAndWarm();
+        disabledPreparation();
         eviction();
         interruptedReader();
     }
@@ -39,8 +40,10 @@ public final class CountSeedOwnershipTest {
     private static CountBounds.Seed snapshot(PlanningBudget b, CountBounds.Checkpoints cache) {
         try (var parent = new CountBounds(1, ROWS, b, 1)) {
             verify(parent);
+            long before = b.threadTicks();
             var seed = parent.snapshot(cache);
             if (seed == null) throw new AssertionError("no checkpoint");
+            if (b.threadTicks() != before || b.cachePreparationWork() == 0) throw new AssertionError("unmetered snapshot");
             return seed;
         }
     }
@@ -56,11 +59,24 @@ public final class CountSeedOwnershipTest {
         try (var seed = snapshot(b, new CountBounds.Checkpoints());
              var warm = new CountBounds(1, ROWS, tight, 1, seed);
              var wider = new CountBounds(2, ROWS, b, 1, seed)) {
+            if (tight.searchWork() != 0 || tight.cacheAccessWork() == 0) throw new AssertionError("lookup used search");
             verify(warm);
             verify(wider);
             if (wider.upperBounds()[1] != null) throw new AssertionError("invented bound");
         }
         if (b.reservedBytes() != 0 || tight.reservedBytes() != 0) throw new AssertionError("copy leak");
+    }
+
+    private static void disabledPreparation() {
+        var b = new PlanningBudget(0, 100_000, 100_000, 0, LIMIT, () -> false, System::nanoTime);
+        try (var parent = new CountBounds(1, ROWS, b, 1)) {
+            verify(parent);
+            long held = b.reservedBytes();
+            if (parent.snapshot() != null || b.cachePreparationWork() != 0 || b.reservedBytes() != held)
+                throw new AssertionError("A refused checkpoint persisted");
+            verify(parent);
+        }
+        if (b.reservedBytes() != 0) throw new AssertionError("refusal leaked");
     }
 
     private static void eviction() {
