@@ -863,9 +863,21 @@ final class AllocationSearch<K> {
             budget.checkCancellation();
             if (stage == Stage.CHECKED || stage == Stage.COMPLETE) return true;
             try (var costs = budget.trace(PlanningCostTrace.Stage.ASSEMBLE)) {
-                boolean done = stepMeasured();
-                if (done && stage != Stage.CHECKED) stage = Stage.COMPLETE;
-                return done;
+                // Empty edges such as SEEDS -> OPENING -> FUND are not a
+                // yielded search. Follow only forward stage changes while
+                // the same owner still has its grant. A parked cursor or
+                // any charged visit always returns control to its caller.
+                long start = budget.turnTicks();
+                Stage previous;
+                do {
+                    previous = stage;
+                    if (stepMeasured()) {
+                        if (stage != Stage.CHECKED) stage = Stage.COMPLETE;
+                        return true;
+                    }
+                    if (stage == previous || budget.turnTicks() != start || !budget.continueTurn()) return false;
+                    budget.checkCancellation();
+                } while (true);
             } catch (RuntimeException | Error failure) {
                 stage = Stage.RETIRED;
                 close();
