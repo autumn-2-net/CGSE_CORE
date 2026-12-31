@@ -9,12 +9,10 @@ import java.util.Map;
  * Source IDs and binding names are checked separately to permit explicit rebinds. */
 final class RecipeContract<K> {
     enum Result { MORE, MATCH, DIFFERENT, STALE }
-    private enum Charge { LOOKUP, VERIFY, COMPILE }
 
     private final GraphRecipe<K> previous, current;
     private int slot;
     private Iterator<Map.Entry<K, Long>> outputs;
-    private long ticks;
 
     RecipeContract(GraphRecipe<K> previous, GraphRecipe<K> current) {
         this.previous = previous;
@@ -31,27 +29,11 @@ final class RecipeContract<K> {
         return key;
     }
 
-    // One provider admission normally fits in a single check. Once the
-    // comparison itself exceeds that service, let ordinary search compete.
-    boolean expanded() { return ticks > PlanningBudget.WORK_SCALE; }
-
-    Result step(PlanningBudget budget, boolean compilation) {
-        return step(budget, compilation ? Charge.COMPILE : Charge.VERIFY);
-    }
-
     /** Compare two already frozen bindings. No decoding, rebinding,
      * inventory check or physical word validation occurs here. */
     Result match(PlanningBudget budget) {
-        return step(budget, Charge.LOOKUP);
-    }
-
-    private Result step(PlanningBudget budget, Charge charge) {
         do {
-            ticks += switch (charge) {
-                case LOOKUP -> budget.cacheScan();
-                case COMPILE -> budget.compilationScan();
-                case VERIFY -> budget.operation(PlanningBudget.Operation.SCAN, 0);
-            };
+            budget.cacheScan();
             if (previous.slots().size() != current.slots().size() ||
                     previous.outputs().size() != current.outputs().size()) return Result.DIFFERENT;
             try {

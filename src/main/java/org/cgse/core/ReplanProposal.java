@@ -108,7 +108,7 @@ final class ReplanProposal<K> implements AutoCloseable {
             return false;
         }
         if (contract != null) {
-            var comparison = contract.step(budget, true);
+            var comparison = contract.match(budget);
             if (comparison == RecipeContract.Result.MORE) return false;
             if (comparison == RecipeContract.Result.STALE) return true;
             if (comparison == RecipeContract.Result.MATCH) accept(contract.current());

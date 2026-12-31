@@ -113,7 +113,8 @@ public final class ReplayBindingBudgetTest {
                         var indices = new ArrayList<Integer>();
                         for (int i = 0; i < entries.size(); i++) indices.add(i);
                         var order = new CapturedBounds.Order<>(PRODUCT, 1, available, Set.of(), Map.of(), true);
-                        try (var r = new CapturedPlanReuse<>(previous, entries, Map.of(PRODUCT, indices), order, false, b, 0, repair)) {
+                        try (var r = new CapturedPlanReuse<>(previous, entries, Map.of(PRODUCT, indices), order,
+                                false, b, 0, repair, null)) {
                             while (!r.step()) observe(b, cut);
                             return r.result();
                         }
@@ -201,15 +202,19 @@ public final class ReplayBindingBudgetTest {
                 var checked = f.replay(b, cut, f.stock);
                 check(!cut && checked != null && checked.feasible(), "uninterruptible comparison");
                 long comparison = (width + 1L) * PlanningBudget.Operation.SCAN.ticks;
-                if (path == Path.FIXED) {
-                    check(b.serviceTicks() - before - b.threadTicks() >= comparison, "unmetered static ports");
+                check(b.serviceTicks() - before - b.threadTicks() >= comparison, path + " unmetered static ports");
+                if (path != Path.SUFFIX) {
                     var physical = budget(WORK, WORK);
                     try (var verify = PlanVerification.delivery(checked, physical, true)) {
                         while (!verify.step()) {}
                     }
                     check(physical.searchTicks() > 0 && b.searchTicks() >= physical.searchTicks(),
                             "physical validation hidden in lookup");
-                } else check(b.admittedTicks(path == Path.SUFFIX) >= comparison, "free contract validation");
+                }
+                if (path == Path.CAPTURE)
+                    check(b.admittedTicks(true) >= comparison, "unpaid captured domain decoding");
+                if (path == Path.SUFFIX)
+                    check(b.compilationWork() >= 2, "unpaid binding construction or suffix handoff");
                 check((b.compilationWork() > 0) == (path != Path.FIXED) && b.searchWork() > 0, "unpaid work");
                 PlanVerifier.verifyRuntimeInventory(checked);
             } catch (CancellationException expected) {
@@ -218,9 +223,9 @@ public final class ReplayBindingBudgetTest {
         }
     }
 
-    private static void changedLastPort() {
+    private static void changedLastPort(Path path) {
         int width = 4096;
-        var f = new Fixture(Path.FIXED, width, "make", "binding", List.of("make"));
+        var f = new Fixture(path, width, "make", "binding", List.of("make"));
         var ports = new ArrayList<>(f.rows.get(0).slots());
         ports.set(width - 1, new GraphRecipe.Slot<>(new Key(3), 1, width - 1));
         f.rows.set(0, new GraphRecipe<>("make", "binding", ports, Map.of(PRODUCT, 1L)));
@@ -229,7 +234,8 @@ public final class ReplayBindingBudgetTest {
         b.compilationCheck();
         long paid = b.threadTicks(), before = b.serviceTicks();
         check(f.replay(b, false, f.stock) == null && f.last.reads > 0, "accepted changed input");
-        check(b.diagnostics().contains("reason=recipe_semantics") && b.threadTicks() == paid && !b.workRejected(),
+        check((path == Path.SUFFIX || b.diagnostics().contains("reason=recipe_semantics")) &&
+                        b.threadTicks() == paid && !b.workRejected(),
                 "late mismatch spent solve work");
         check(b.serviceTicks() - before >= (long) width * PlanningBudget.Operation.SCAN.ticks, "miss skipped ports");
     }
@@ -253,6 +259,47 @@ public final class ReplayBindingBudgetTest {
             var b = budget(WORK, WORK);
             check(f.replay(b, false, f.stock).patternTimes().equals(Map.of(providers.get(0), 1L)) &&
                     b.compilationWork() > 0, "lost first matching replacement");
+        }
+    }
+
+    private static void changedCapture() {
+        int width = 4096;
+        var old = new Fixture(Path.CAPTURE, width, "make", "binding", List.of("other", "make"));
+        var original = old.entries.get(1);
+        var inputs = new ArrayList<>(original.recipe().inputs());
+        inputs.set(width - 1, new Input<>(1, List.of(new Candidate<>(new Amount<>(new Key(3), 1), null, false))));
+        var changed = new CapturedCatalog.Entry<>("make", "binding", new CapturedRecipe<>(
+                inputs, original.recipe().outputs(), false, false));
+        var order = new CapturedBounds.Order<>(PRODUCT, 1, old.stock, Set.of(), Map.of(), true);
+        var tight = new PlanningBudget(0, 1, 1, 0, 2880, () -> false, () -> 0L);
+        try (var replay = new CapturedPlanReuse<>(old.previous, List.of(changed, old.entries.get(0)),
+                Map.of(PRODUCT, List.of(0, 1)), order, false, tight, 0, false, new CapturedDeclarations(old.entries))) {
+            while (!replay.step()) {}
+            check(replay.result() == null && tight.diagnostics().contains("memory_admission") &&
+                    tight.peakBytes() > 0 && tight.nodes() == 0, "overcommitted optional name index");
+        }
+        check(tight.reservedBytes() == 0, "retained a partial name index");
+        for (boolean cancel : List.of(true, false)) {
+            var b = budget(1, 1);
+            b.check();
+            b.compilationCheck();
+            long start = b.serviceTicks(), paid = b.threadTicks();
+            try (var replay = new CapturedPlanReuse<>(old.previous, List.of(changed, old.entries.get(0)),
+                    Map.of(PRODUCT, List.of(0, 1)), order, false, b, 0, false, new CapturedDeclarations(old.entries))) {
+                try {
+                    while (!replay.step()) {
+                        if (cancel && b.serviceTicks() - start > width * PlanningBudget.Operation.SCAN.ticks)
+                            b.cancel();
+                    }
+                    check(!cancel && replay.result() == null && b.diagnostics().contains("reason=recipe_semantics") &&
+                            b.serviceTicks() - start >= 2L * width * PlanningBudget.Operation.SCAN.ticks,
+                            "skipped final candidate in a reordered capture");
+                } catch (CancellationException stop) {
+                    check(cancel && replay.result() == null, "published cancelled capture");
+                }
+            }
+            check(b.reservedBytes() == 0 && b.threadTicks() == paid && !b.workRejected(),
+                    "captured mismatch decoded a domain or leaked lookup storage");
         }
     }
 
@@ -293,7 +340,9 @@ public final class ReplayBindingBudgetTest {
     }
 
     public static void main(String[] args) {
-        changedLastPort();
+        changedLastPort(Path.FIXED);
+        changedLastPort(Path.SUFFIX);
+        changedCapture();
         for (var path : Path.values()) {
             if (path != Path.SUFFIX) coldBudget(path);
             signals(path);

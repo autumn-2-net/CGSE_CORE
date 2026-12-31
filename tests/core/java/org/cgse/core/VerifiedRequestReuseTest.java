@@ -36,8 +36,8 @@ public final class VerifiedRequestReuseTest {
                 List.of(new GraphRecipe.Slot<>(input, 1)), Map.of("out", 1L))));
     }
 
-    private static CapturedCatalog.Entry<String> provider() {
-        var input = new Input<>(1, List.of(new Candidate<>(new Amount<>("ore", 1), null, false),
+    private static CapturedCatalog.Entry<String> provider(String material) {
+        var input = new Input<>(1, List.of(new Candidate<>(new Amount<>(material, 1), null, false),
                 new Candidate<>(new Amount<>("other", 1), null, false)));
         return new CapturedCatalog.Entry<>("make", "bench",
                 new CapturedRecipe<>(List.of(input), List.of(new Amount<>("out", 1)), false, false));
@@ -157,24 +157,45 @@ public final class VerifiedRequestReuseTest {
                 PlanRetention.solve(next, fresh).feasible() && fresh.searchWork() > 0, "lost captured target stock");
     }
 
-    private static void changedRecipe() {
-        var old = new Source(fixed("ore"), null);
+    private static Source capture(String material, boolean reverse) {
+        var unrelated = new CapturedCatalog.Entry<>("extra", "lathe",
+                new CapturedRecipe<>(List.of(), List.of(new Amount<>("wheel", 1)), false, false));
+        var entries = new ArrayList<>(List.of(provider(material), unrelated));
+        if (reverse) Collections.reverse(entries);
+        return new Source(null, new CapturedCatalog<>(entries));
+    }
+
+    private static void changedRecipe(boolean captured, boolean reverse) {
+        var old = captured ? capture("ore", false) : new Source(fixed("ore"), null);
         var b = budget();
         var request = old.order(STOCK, b);
-        PlanRetention.solve(request, b);
+        var original = PlanRetention.solve(request, b);
+        var handle = request.reuseCandidate();
         var cold = budget();
-        var plain = PlanRetention.solve(new Source(fixed("sand"), null).order(STOCK, cold), cold);
+        var fresh = captured ? capture("sand", reverse) : new Source(fixed("sand"), null);
+        var plain = PlanRetention.solve(fresh.order(STOCK, cold), cold);
         var same = new PlanningBudget(0, cold.searchWork(), cold.compilationWork(), 0, BYTES,
                 () -> false, System::nanoTime);
-        var next = new Source(fixed("sand"), null).order(STOCK, same).reuseCandidate(request.reuseCandidate());
+        var replaced = captured ? capture("sand", reverse) : new Source(fixed("sand"), null);
+        var next = replaced.order(STOCK, same).reuseCandidate(handle);
         try (var scheduler = new PlanningScheduler(1, 2, 32, Long.MAX_VALUE)) {
             var current = scheduler.submitProgressive(next, same).join();
             check(current.feasible() && current.initialExact().equals(Map.of("sand", BigInteger.ONE)) &&
-                    current.result() == plain.result() && !same.workRejected() &&
+                    current.result() == plain.result() && !same.workRejected() && same.reservedBytes() == 0 &&
                     same.compilationWork() == cold.compilationWork() && same.searchWork() == cold.searchWork(),
                     "old binding stole the cold allowance");
             PlanVerifier.verifyRuntimeInventory(current);
         }
+        if (captured) {
+            var clone = capture("ore", reverse);
+            var paid = budget();
+            var replayed = PlanRetention.solve(clone.order(STOCK, paid).reuseCandidate(handle), paid);
+            check(replayed.steps() == original.steps() && paid.compilationWork() > 0 && paid.searchWork() > 0 &&
+                    paid.reservedBytes() == 0 && paid.diagnostics().contains("accepted; captured_recipes="),
+                    "replacement catalog must decode and verify its own bindings");
+            PlanVerifier.verifyRuntimeInventory(replayed);
+        }
+        java.lang.ref.Reference.reachabilityFence(old);
     }
 
     private static void distinctSnapshots() {
@@ -220,7 +241,7 @@ public final class VerifiedRequestReuseTest {
         var transientSlot = new Candidate<>(new Amount<>("tool", 1), null, false, false, tool);
         var dynamic = new CapturedCatalog.Entry<>("state", "lathe", new CapturedRecipe<>(
                 List.of(new Input<>(1, List.of(transientSlot))), List.of(new Amount<>("wheel", 1)), false, false));
-        var source = new Source(null, new CapturedCatalog<>(List.of(provider(), dynamic)));
+        var source = new Source(null, new CapturedCatalog<>(List.of(provider("ore"), dynamic)));
         var b = budget();
         var first = source.order(STOCK, b);
         check(PlanRetention.solve(first, b).feasible() && first.reuseCandidate() != null, "missing state fixture");
@@ -232,11 +253,13 @@ public final class VerifiedRequestReuseTest {
 
     public static void main(String[] args) {
         refresh(new Source(fixed("ore"), null));
-        refresh(new Source(null, new CapturedCatalog<>(List.of(provider()))));
+        refresh(new Source(null, new CapturedCatalog<>(List.of(provider("ore")))));
         exactStockAndStops();
         directEmission();
         distinctSnapshots();
         dynamicCapture();
-        changedRecipe();
+        changedRecipe(false, false);
+        changedRecipe(true, false);
+        changedRecipe(true, true);
     }
 }

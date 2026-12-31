@@ -31,6 +31,7 @@ final class CapturedPlanReuse<K> implements AutoCloseable {
     private final PlanningTelemetry.Observation observation;
 
     private final List<Selection<K>> selected = new ArrayList<>();
+    private CapturedDeclarations declarations;
     private PlanReuseVerification.Funding<K> funding;
     private Iterator<Map.Entry<String, GraphRecipe<K>>> recipes;
     private List<Integer> bucket;
@@ -53,13 +54,10 @@ final class CapturedPlanReuse<K> implements AutoCloseable {
     private int phase;
 
     CapturedPlanReuse(GraphPlan<K> previous, List<CapturedCatalog.Entry<K>> entries, Map<K, List<Integer>> producers,
-                      CapturedBounds.Order<K> order, boolean preserve, PlanningBudget budget, long started) {
-        this(previous, entries, producers, order, preserve, budget, started, false);
-    }
-
-    CapturedPlanReuse(GraphPlan<K> previous, List<CapturedCatalog.Entry<K>> entries, Map<K, List<Integer>> producers,
-                      CapturedBounds.Order<K> order, boolean preserve, PlanningBudget budget, long started, boolean allowRebind) {
+                      CapturedBounds.Order<K> order, boolean preserve, PlanningBudget budget, long started,
+                      boolean allowRebind, CapturedDeclarations declarations) {
         this.allowRebind = allowRebind;
+        this.declarations = declarations;
         this.previous = previous;
         this.entries = entries;
         this.producers = producers;
@@ -71,8 +69,7 @@ final class CapturedPlanReuse<K> implements AutoCloseable {
     }
 
     boolean expanded() {
-        return rewrite != null || decodes > previous.recipes().size() ||
-                decoded != null && decoded.contract().expanded() || verification != null && verification.expanded();
+        return rewrite != null || decodes > previous.recipes().size() || verification != null && verification.expanded();
     }
 
     // Look up the complete set of static bindings before charging current
@@ -89,10 +86,13 @@ final class CapturedPlanReuse<K> implements AutoCloseable {
                 if (!budget.tryReserveSpare(bytes)) return decline("memory_admission", true);
                 memory = bytes;
                 recipes = previous.recipes().entrySet().iterator();
+            } else if (declarations != null && declarations.pending()) {
+                if (!declarations.step()) return decline("recipe_semantics", false);
             } else if (providers != null) {
                 CapturedCatalog.Entry<K> entry = null;
                 if (providers.hasNext()) {
-                    entry = entries.get(providers.next());
+                    int index = providers.next();
+                    entry = entries.get(index);
                     if (!source.equals(entry.id())) return false;
                     if (!expected.binding().equals(entry.binding())) {
                         if (!allowRebind) return decline("recipe_binding", false);
@@ -101,7 +101,8 @@ final class CapturedPlanReuse<K> implements AutoCloseable {
                         // The original ordinal is absent. A singleton may
                         // still supply #0 in normal replacement order.
                         entry = null;
-                    }
+                    } else if (declarations != null && !declarations.select(index, entry, budget))
+                        return decline("memory_admission", true);
                 } else if (!allowRebind || bucket.isEmpty()) return decline("recipe_removed", false);
                 selected.add(new Selection<>(expected, ordinal, entry, bucket));
                 providers = null;
@@ -119,7 +120,10 @@ final class CapturedPlanReuse<K> implements AutoCloseable {
                 K product = expected.executionOutputs().keySet().iterator().next();
                 bucket = producers.getOrDefault(product, List.of());
                 providers = bucket.iterator();
+            } else if (declarations != null && declarations.reordered()) {
+                if (!declarations.step()) return decline("recipe_semantics", false);
             } else {
+                clearDeclarations();
                 pending = selected.iterator();
                 funding = new PlanReuseVerification.Funding<>(previous, order.required());
                 phase = 1;
@@ -241,7 +245,7 @@ final class CapturedPlanReuse<K> implements AutoCloseable {
     }
 
     private boolean compare() {
-        var result = decoded.contract().step(budget, false);
+        var result = decoded.contract().match(budget);
         if (result == RecipeContract.Result.MORE) return false;
         var candidate = decoded;
         decoded = null;
@@ -294,7 +298,13 @@ final class CapturedPlanReuse<K> implements AutoCloseable {
                 s.id(), BigInteger.ZERO, s.total(), s.ordinals(), s.complete())).toList();
     }
 
+    private void clearDeclarations() {
+        if (declarations != null) declarations.release(budget);
+        declarations = null;
+    }
+
     @Override public void close() {
+        clearDeclarations();
         if (observation != null) observation.finish(PlanningBudget.CandidateOutcome.ABANDONED);
         if (rewrite != null) rewrite.close();
         if (startup != null) startup.close();

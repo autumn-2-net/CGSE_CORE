@@ -37,6 +37,7 @@ record PlanReuseScope<K>(K target, long amount, boolean preserve, boolean craftL
         private final Verified<K> verified;
         private Iterator<K> external, seeds, inventory;
         private Iterator<Map.Entry<K, BigInteger>> initial;
+        private CapturedDeclarations declarations;
         private boolean accepted, exact;
 
         Match(PlanReuseScope<K> prior, Verified<K> verified) {
@@ -47,6 +48,7 @@ record PlanReuseScope<K>(K target, long amount, boolean preserve, boolean craftL
         boolean compatible(PlanReuseScope<K> current) { return prior.compatible(current); }
         boolean accepted() { return accepted; }
         boolean exact() { return exact; }
+        CapturedDeclarations declarations() { return declarations; }
 
         private static boolean same(BigInteger before, BigInteger after) {
             return before.getClass() == BigInteger.class && after.getClass() == BigInteger.class && before.equals(after);
@@ -95,7 +97,15 @@ record PlanReuseScope<K>(K target, long amount, boolean preserve, boolean craftL
                         accepted = true;
                         if (verified == null || !budget.algorithmEnabled(PlanReuseVerification.ID)) return true;
                         budget.cacheScan();
-                        if (verified.source.get() != source || verified.expandAllocations != expandAllocations ||
+                        Object owner = verified.source.get();
+                        if (owner != source) {
+                            if (source instanceof CapturedCatalog<?>) {
+                                if (owner instanceof CapturedCatalog<?> old) declarations = old.declarations();
+                                else if (owner == null) accepted = false;
+                            }
+                            return true;
+                        }
+                        if (verified.expandAllocations != expandAllocations ||
                                 verified.stock.size() != stock.size() || !same(verified.targetStock, targetStock)) return true;
                         if (verified.stock != stock || PlanningInventory.hasWideAmounts(stock))
                             inventory = verified.stock.keySet().iterator();

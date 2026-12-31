@@ -115,6 +115,7 @@ public final class RequestPlanningWork<K> implements PlanningScheduler.Cursor<Gr
     private boolean currentIncomplete, selectedIncomplete;
     private GraphPlan<K> reuseCandidate;
     private PlanReuseScope.Match<K> scopeMatch;
+    private CapturedDeclarations declarations;
     private int configuredReads;
     private boolean reuseAttempted, preparedSuffix, localRebind;
     private ReplanProposal<K> suffix;
@@ -435,6 +436,7 @@ public final class RequestPlanningWork<K> implements PlanningScheduler.Cursor<Gr
                         reuseCandidate, budget))
                     return TaskTransition.RUNNABLE;
                 if (scopeMatch.exact()) return transferVerified();
+                declarations = scopeMatch.declarations();
                 if (!scopeMatch.accepted()) declineReuse();
                 scopeMatch = null;
                 return TaskTransition.RUNNABLE;
@@ -568,7 +570,8 @@ public final class RequestPlanningWork<K> implements PlanningScheduler.Cursor<Gr
             if (expandAllocations) work.exploreRefillAllocations();
             if (full && !reuseAttempted) {
                 reuseAttempted = true;
-                work.reuseCandidate(reuseCandidate, localRebind);
+                work.reuseCandidate(reuseCandidate, localRebind, declarations);
+                declarations = null;
                 reuseCandidate = null;
             }
             work.forward(outcomes, full ? PlanChannel.Scope.EXACT : PlanChannel.Scope.SUBSET);
@@ -900,6 +903,7 @@ public final class RequestPlanningWork<K> implements PlanningScheduler.Cursor<Gr
         outcomes.retire();
         closed = true;
         scopeMatch = null;
+        declarations = null;
         reuseCandidate = null;
         releaseSuffix();
         var retiring = current;

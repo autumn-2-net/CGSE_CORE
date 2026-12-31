@@ -202,6 +202,8 @@ public final class CapturedCatalog<K> {
         return stateFamilies ? null : new CapturedProof.Subject<>(entries, captureComplete, order, preserve, mode);
     }
 
+    CapturedDeclarations declarations() { return new CapturedDeclarations(entries); }
+
     public Work begin(K target, long amount, Map<K, Long> stock, Set<K> external, Map<K, Long> requiredSeeds,
                       boolean preserve, boolean forceCraft, PlanningBudget budget) {
         return new Work(target, amount, stock, external, requiredSeeds, preserve, forceCraft, budget);
@@ -283,6 +285,7 @@ public final class CapturedCatalog<K> {
         private GraphPlanningWork<K> solving;
         private boolean expandAllocations;
         private GraphPlan<K> reuseCandidate;
+        private CapturedDeclarations declarations;
         private boolean allowRebind;
         private CapturedPlanReuse<K> replay;
         private PlanReuseVerification.Race replayRace;
@@ -366,12 +369,13 @@ public final class CapturedCatalog<K> {
         public Coverage coverage() { return coverage; }
 
         Work reuseCandidate(GraphPlan<K> previous) {
-            return reuseCandidate(previous, false);
+            return reuseCandidate(previous, false, null);
         }
 
-        Work reuseCandidate(GraphPlan<K> previous, boolean allowRebind) {
+        Work reuseCandidate(GraphPlan<K> previous, boolean allowRebind, CapturedDeclarations declarations) {
             requireConfigurable();
             reuseCandidate = budget.algorithmEnabled(PlanReuseVerification.ID) ? previous : null;
+            this.declarations = reuseCandidate == null ? null : declarations;
             this.allowRebind = allowRebind;
             return this;
         }
@@ -781,9 +785,11 @@ public final class CapturedCatalog<K> {
                 if (reuseCandidate != null) {
                     // Dynamic state plans do not carry stable capture ordinals.
                     if (!stateFamilies && graphMode == GraphMode.FULL)
-                        replay = new CapturedPlanReuse<>(reuseCandidate, entries, producers, order(), preserve, budget, started, allowRebind);
+                        replay = new CapturedPlanReuse<>(reuseCandidate, entries, producers, order(), preserve, budget,
+                                started, allowRebind, declarations);
                     else budget.note("plan_reuse", "declined; reason=captured_scope");
                     reuseCandidate = null;
+                    declarations = null;
                 }
                 if (stateFamilies && graphMode == GraphMode.FULL) {
                     var hint = stateSupports == null ? null : stateSupports.select(target, requiredSeeds.keySet(), budget);
@@ -2606,6 +2612,7 @@ public final class CapturedCatalog<K> {
             if (closed) return;
             closed = true;
             reuseCandidate = null;
+            declarations = null;
             dropReplay();
             if (certification != null) certification.close();
             certification = null;
