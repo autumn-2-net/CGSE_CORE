@@ -114,9 +114,10 @@ final class CountComponents implements CountCursor.Learning {
             // One non-recursive search already owns reduction, equation,
             // binary choices, matching and interval reasoning for this block.
             local = new AnytimeQueue(budget);
-            local.add(CountQuickSolve.class);
-            polishing = new CountQuickSolve(component.rows, component.lower, component.upper, budget, false, false);
-            if (Arrays.stream(component.upper).anyMatch(v -> v == null || v.compareTo(BigInteger.ONE) > 0))
+            if (local.optional(CountQuickSolve.class, "count_component_quick") != null)
+                polishing = new CountQuickSolve(component.rows, component.lower, component.upper, budget, false, false);
+            if (budget.algorithmEnabled("count_component_scale") &&
+                    Arrays.stream(component.upper).anyMatch(v -> v == null || v.compareTo(BigInteger.ONE) > 0))
                 beginScaling(component);
             return false;
         }
@@ -169,7 +170,7 @@ final class CountComponents implements CountCursor.Learning {
         // Work in actual aggregate counts: subtracting propagated, rounded
         // lower bounds can hide the module's common repetition factor.
         scaling = new CountScale(rows, scaleOrigin, high, budget, false);
-        scaled = local.add(CountScale.class);
+        scaled = local.add(CountScale.class, "count_component_scale");
     }
 
     private void releaseScaling() {

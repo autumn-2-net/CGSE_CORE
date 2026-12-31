@@ -337,12 +337,14 @@ final class CountExecution<K> implements AutoCloseable {
         try {
             if (portfolio == null) {
                 portfolio = new AnytimeQueue(budget);
-                if (complements) portfolio.add((BooleanSupplier) this::omit);
+                if (complements) portfolio.optional((BooleanSupplier) this::omit, "count_place_omit");
                 for (var kind : CountPlaceSets.Kind.values()) {
                     if (!joint && kind == CountPlaceSets.Kind.CONSERVATION) continue;
+                    String service = "count_place_" + kind.name().toLowerCase(java.util.Locale.ROOT);
+                    if (!budget.algorithmEnabled(service)) continue;
                     var sets = new CountPlaceSets<>(model, budget, kind);
                     separators.add(sets);
-                    portfolio.add((BooleanSupplier) () -> separate(sets));
+                    portfolio.add((BooleanSupplier) () -> separate(sets), service);
                 }
             }
             var ticket = portfolio.select();

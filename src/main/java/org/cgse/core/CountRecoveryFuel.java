@@ -211,7 +211,7 @@ final class CountRecoveryFuel<K> {
                 started = true;
                 if (joint) prepareRepair();
                 else prepareFixed();
-                return done = fixed == null && coupled == null;
+                return done = fixed == null && coupled == null && rounding == null;
             }
             if (!joint) {
                 if (!fixed.step()) return false;
@@ -365,11 +365,12 @@ final class CountRecoveryFuel<K> {
                 rows.add(new ExactLinearProgram.Constraint(Map.of(n + i, BigInteger.ONE, i, BigInteger.ONE.negate()), BigInteger.ZERO));
             }
             materials.forEach((key, terms) -> rows.add(new ExactLinearProgram.Constraint(terms, available.getOrDefault(key, available(key)))));
-            coupled = CountLcg.proposal(rows, lower, upper, budget, false).integerRelaxation();
             orders = AnytimeQueue.variants(budget);
-            ordinary = orders.add("joint burn counts");
-            orders.add("joint burn rounding");
-            rounding = CountLcg.proposal(rows, lower, upper, budget, false).integerRelaxation().lockBranching();
+            ordinary = orders.optional("joint burn counts", "count_burn_counts");
+            if (ordinary != null)
+                coupled = CountLcg.proposal(rows, lower, upper, budget, false).integerRelaxation();
+            if (orders.optional("joint burn rounding", "count_burn_rounding") != null)
+                rounding = CountLcg.proposal(rows, lower, upper, budget, false).integerRelaxation().lockBranching();
         }
 
         @Override public void close() {

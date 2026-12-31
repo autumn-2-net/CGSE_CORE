@@ -27,6 +27,7 @@ final class CountConditionalSearch implements AutoCloseable {
 
     private void repair() {
         triedRepair = true;
+        if (!budget.algorithmEnabled("count_conditional_affine")) return;
         var box = lcg.rootBox();
         var low = box.lower();
         var high = box.upper();
@@ -72,6 +73,12 @@ final class CountConditionalSearch implements AutoCloseable {
     }
 
     private boolean advance(boolean proving) {
+        try (var service = budget.algorithm(proving ? "count_conditional_lcg" : "count_conditional_affine")) {
+            return consume(proving);
+        }
+    }
+
+    private boolean consume(boolean proving) {
         if (proving) {
             if (!lcg.step()) return false;
             counts = lcg.counts();

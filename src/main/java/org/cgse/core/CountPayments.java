@@ -12,7 +12,11 @@ import java.util.function.Consumer;
  * domain and paid archive. The archive never starts a solver.
  */
 final class CountPayments<K> implements AutoCloseable {
-    private enum Task { PREFIX, SEEDS, MIX, LOAN, SOURCES, BALANCE, PRUNE, PERIOD, TRANSFER, FUND, OPENINGS, ENTRY, MASKS, FRESH, ORDER }
+    private enum Task {
+        PREFIX, SEEDS, MIX, LOAN, SOURCES, BALANCE, PRUNE, PERIOD, TRANSFER, FUND, OPENINGS, ENTRY, MASKS, FRESH, ORDER;
+
+        final String id = "count_payment_" + name().toLowerCase(java.util.Locale.ROOT);
+    }
 
     private final GraphCompiler<K> compiler;
     private final CountPrefix<K> prefix;
@@ -103,6 +107,7 @@ final class CountPayments<K> implements AutoCloseable {
     // seed lower bound is local to its funding assumptions.
     void optimizeSeeds() {
         if (prefix.goalConstruction() || ignoreTarget) throw new IllegalStateException("Unpriced request");
+        if (!budget.algorithmEnabled(Task.SEEDS.id)) return;
         seeds = new SeedPortfolio<>(compiler, request, stock, mandatory, external, excluded, force, budget);
         seeds.publishTo(this::receiveSeeds);
     }
@@ -205,7 +210,9 @@ final class CountPayments<K> implements AutoCloseable {
                 carry = null;
                 return false;
             }
-            if (!initial && seeds == null) return start();
+            if (!initial && seeds == null) {
+                try (var service = budget.algorithm(Task.PREFIX.id)) { return start(); }
+            }
             if (seeds != null && !seedScheduled) {
                 add(Task.PREFIX, request);
                 add(Task.SEEDS, request);
@@ -293,11 +300,11 @@ final class CountPayments<K> implements AutoCloseable {
             add(Task.SOURCES, paid);
             return;
         }
-        if (prefix.pendingLoan()) add(Task.LOAN, initialResult);
+        var loan = prefix.pendingLoan() ? add(Task.LOAN, initialResult) : null;
         if (prefix.mixtureOpportunity()) add(Task.MIX, initialResult);
         add(Task.SOURCES, paid);
         if (unchanged && !PlanRetention.sameWitness(request, paid)) reorder(request);
-        if (!prefix.pendingLoan()) paymentMoves(paid);
+        if (loan == null) paymentMoves(paid);
         else if (!PlanRetention.sameWitness(initialResult, paid)) adjust(paid, null);
     }
 
@@ -330,9 +337,14 @@ final class CountPayments<K> implements AutoCloseable {
                     // A new source can expose a different carrier. Reuse
                     // the exchange moves, without repeating full reachability
                     // search on every receipt. Only new trades propagate.
-                    if (carrier && book.addedChoice()) add(Task.TRANSFER, paid).exchangeOnly = true;
-                    if (surplus && paid.recipes().size() > 1)
-                        add(Task.ORDER, paid).prior = origin.base.recipes();
+                    if (carrier && book.addedChoice()) {
+                        var exchange = add(Task.TRANSFER, paid);
+                        if (exchange != null) exchange.exchangeOnly = true;
+                    }
+                    if (surplus && paid.recipes().size() > 1) {
+                        var reorder = add(Task.ORDER, paid);
+                        if (reorder != null) reorder.prior = origin.base.recipes();
+                    }
                 } else if (feed) {
                     // Exchanging carriers can expose a new upstream payment.
                     // Reuse the prefix generator on this word, not on the leader.
@@ -378,11 +390,14 @@ final class CountPayments<K> implements AutoCloseable {
     }
 
     private Trial add(Task key, GraphPlan<K> plan) {
+        // Prefix pricing is mandatory. A seed portfolio is admitted before
+        // construction. Every other move is a distinct optional proposal.
+        if (key != Task.PREFIX && key != Task.SEEDS && !budget.algorithmEnabled(key.id)) return null;
         budget.reserve(256);
         memory += 256;
         var trial = new Trial(key, plan);
         trials.add(trial);
-        queue.add(trial);
+        queue.add(trial, key.id);
         return trial;
     }
 
@@ -452,7 +467,7 @@ final class CountPayments<K> implements AutoCloseable {
                 }
                 case SOURCES -> {
                     boolean atPriceBound = minimum || unitMinimum && retainsTerminal(base);
-                            if (sources == null) {
+                    if (sources == null) {
                         sources = new CountSourceMoves<>(compiler, base, stock, external, excluded, force, ignoreTarget,
                                 budget, order != null && order.get(request.target()) != null ? order : null);
                         if (atPriceBound) sources.exchangePayments();

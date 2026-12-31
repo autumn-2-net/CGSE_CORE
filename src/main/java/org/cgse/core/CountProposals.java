@@ -36,15 +36,17 @@ final class CountProposals<K> implements AutoCloseable {
         compile = () -> physical == null ?
                 RecipeCountModel.create(compiler, target, amount, stock, seeds, supplied, excluded, force, budget) :
                 RecipeCountModel.terminalProposal(compiler, target, amount, stock, seeds, supplied, excluded, force, budget);
-        amounts = new CountDemandSearch<>(compiler, target, amount, stock, supplied, seeds, excluded,
-                preserve, force, budget, started);
-        if (physical != null) amounts.terminalBoundary(physical);
-        demand = queue.add(amounts);
-        if (cyclic && compiler.mode() == GraphMode.FULL) {
+        demand = queue.optional(CountDemandSearch.class, "count_proposal_demand");
+        if (demand != null) {
+            amounts = new CountDemandSearch<>(compiler, target, amount, stock, supplied, seeds, excluded,
+                    preserve, force, budget, started);
+            if (physical != null) amounts.terminalBoundary(physical);
+        }
+        if (cyclic && compiler.mode() == GraphMode.FULL &&
+                queue.optional(CountCyclicStockSearch.class, "count_proposal_cycle") != null) {
             cycles = new CountCyclicStockSearch<>(compiler, target, amount, stock, supplied, seeds, excluded,
                     preserve, force, budget, started);
             if (physical != null) cycles.terminalBoundary(physical, null);
-            queue.add(cycles);
         }
     }
 
@@ -53,16 +55,17 @@ final class CountProposals<K> implements AutoCloseable {
      * the root model, after every reader has stopped. */
     void addTree(Function<RecipeCountModel<K>, IntegerCountSearch<K>> start) {
         if (compile == null || tree != null) throw new IllegalStateException("Not a new count portfolio");
-        open = start;
-        tree = queue.add("integer tree");
+        tree = queue.optional(IntegerCountSearch.class, "count_proposal_tree");
+        if (tree != null) open = start;
     }
 
     boolean step() {
         if (compile != null) {
+            if (amounts == null && cycles == null && tree == null) return true;
             rows = compile.get();
             compile = null;
             if (rows == null) return true;
-            amounts.shareRows(rows);
+            if (amounts != null) amounts.shareRows(rows);
             if (cycles != null) cycles.borrow(rows);
             return false;
         }

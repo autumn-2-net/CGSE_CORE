@@ -117,7 +117,7 @@ final class CountInterfaceSearch implements AutoCloseable {
         }
         memory += tupleBytes;
         producer.ready(false);
-        queue.add(new Tuple(next.clone()));
+        queue.add(new Tuple(next.clone()), "count_interface_tuple");
         open++;
         for (int id : cutset) {
             charge();
@@ -307,7 +307,7 @@ final class CountInterfaceSearch implements AutoCloseable {
         }
         tupleBytes = 256L + 8L * lower.length + 64L * cutset.length;
         next = lower.clone();
-        producer = queue.add(this);
+        producer = queue.add(this, "count_interface_assign");
         budget.note("count_interface", "admitted; interface=" + cutset.length +
                 "; blocks=" + blocks.size() + "; largest=" + largest(parts));
     }

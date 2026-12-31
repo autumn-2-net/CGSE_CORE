@@ -288,7 +288,7 @@ final class CountVectorNeighborhood implements CountContinuation {
         }
         var repair = new Repair(seed, free, new CountAffineLattice(projected, lo, hi, budget).enumerateBox());
         repairs.add(repair);
-        queue.add(repair);
+        queue.add(repair, "count_vector_repair");
         budget.note("count_vector_neighborhood", "attempt=" + attempt + "; variables=" + lower.length + "; free=" + free.length + "; centered=" + centered);
     }
 

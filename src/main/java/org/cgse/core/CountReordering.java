@@ -197,8 +197,8 @@ final class CountReordering<K> implements AutoCloseable {
         if (returned.contains(reduced) && (summary == null ||
                 summary.required(reduced).compareTo(opening) > 0 &&
                 summary.delta(reduced).add(opening).compareTo(goals.getOrDefault(reduced, BigInteger.ZERO)) >= 0))
-            orders.add(Route.FIXED);
-        orders.add(Route.DEMAND);
+            orders.optional(Route.FIXED, "count_reorder_fixed");
+        orders.optional(Route.DEMAND, "count_reorder_demand");
     }
 
     private boolean order() {

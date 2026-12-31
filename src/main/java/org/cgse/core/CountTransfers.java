@@ -63,7 +63,7 @@ final class CountTransfers<K> implements AutoCloseable {
         this.excluded = excluded;
         this.force = force;
         this.explore = explore;
-        this.exchangeOnly = exchangeOnly;
+        this.exchangeOnly = exchangeOnly || !budget.algorithmEnabled("count_transfer_backward");
         this.budget = budget;
         roots = base.missingExact().keySet().iterator();
     }
@@ -112,7 +112,7 @@ final class CountTransfers<K> implements AutoCloseable {
 
     private void exchanges() {
         race = new AnytimeQueue(budget);
-        exchange = race.add(cycling);
+        exchange = race.optional(cycling, "count_transfer_exchange");
         phase = Phase.SEARCH;
     }
 
@@ -238,9 +238,9 @@ final class CountTransfers<K> implements AutoCloseable {
                                 cycling.actions(), budget, true);
                         searching.priceOpening(root, available(root));
                         race = new AnytimeQueue(budget);
-                        recovery = race.add(searching);
+                        recovery = race.add(searching, "count_transfer_backward");
                         startBound();
-                        exchange = race.add(cycling);
+                        exchange = race.optional(cycling, "count_transfer_exchange");
                         return false;
                     }
                 }
@@ -363,9 +363,9 @@ final class CountTransfers<K> implements AutoCloseable {
 
     private void startBound() {
         closeBounds();
-        bounds = new CountOpeningBounds<>(transitions, goals, supplied, trialExternal, budget);
-        boundLane = race.add(bounds);
         phase = Phase.SEARCH;
+        boundLane = race.optional(CountOpeningBounds.class, "count_transfer_bound");
+        if (boundLane != null) bounds = new CountOpeningBounds<>(transitions, goals, supplied, trialExternal, budget);
     }
 
     private void closeBounds() {

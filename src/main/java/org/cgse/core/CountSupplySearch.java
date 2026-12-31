@@ -88,12 +88,13 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
     /** Try the same integer and physical search at the propagated purchase
      * corner. The zero-credit proof and the proposal have distinct owners. */
     private void openCorner() {
-        if (floorsByKey.isEmpty() || !blocked || funded != null) return;
+        if (floorsByKey.isEmpty() || !blocked || funded != null ||
+                !budget.algorithmEnabled("count_supply_corner")) return;
         funded = new CountFunding<>(compiler, target, amount, stock, Map.of(), external, Set.of(),
                 preserve, true, floorsByKey, budget, started);
         alternatives = new AnytimeQueue(budget);
-        countsTurn = alternatives.add("bounded counts");
-        pricesTurn = alternatives.add("pricing");
+        countsTurn = alternatives.add(CountFunding.class, "count_supply_corner");
+        pricesTurn = alternatives.add(CountSupplySearch.class, "count_supply_pricing");
     }
 
     private boolean advanceCorner() {
@@ -134,8 +135,10 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
 
     boolean step() {
         if (funded == null) {
-            boolean done = stepPricing();
-            return done && (funded == null || tight() || tightTransfer() || checked != null && checked.feasible());
+            try (var service = budget.algorithm("count_supply_pricing")) {
+                boolean done = stepPricing();
+                return done && (funded == null || tight() || tightTransfer() || checked != null && checked.feasible());
+            }
         }
         // The archive has a single incremental writer. While its caller
         // prices/commits a word, preserve the other cursor for the next turn.

@@ -11,6 +11,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public final class CountCyclicStockSearchTest {
     private static int checks, witnesses;
     public static void main(String[] args) {
+        proposalServices();
         coupled();
         asymmetricReturns();
         actualShortage();
@@ -42,6 +43,28 @@ public final class CountCyclicStockSearchTest {
         for (int i = 0; i < chains; i++) inputs.put("a" + i, 1L);
         recipes.add(recipe("finish", inputs, Map.of("goal", 1L)));
         return recipes;
+    }
+
+    private static void proposalServices() {
+        var recipes = network(1, false);
+        var stock = Map.of("a0", 2L, "feed0", 96L);
+        var compiler = new GraphCompiler<>(recipes);
+        for (boolean allowCycle : List.of(true, false)) {
+            var off = new HashSet<>(Set.of("count_proposal_demand", "count_proposal_tree"));
+            if (!allowCycle) off.add("count_proposal_cycle");
+            var budget = budget(2_000_000, 16L << 20).disableAlgorithms(off);
+            try (var search = new CountProposals<>(compiler, "goal", 32L, stock, Set.of(), null, Map.of(), Set.of(),
+                    true, true, true, budget, System.nanoTime())) {
+                search.addTree(rows -> { throw new AssertionError("Opened disabled search"); });
+                CountFrontierChecks.finish(budget, 1, search::step);
+                if (allowCycle) {
+                    var plan = search.result();
+                    check(plan != null && plan.feasible(), "Live stock arm lost with peers disabled");
+                    verify(plan, recipes, stock, Set.of());
+                } else check(search.result() == null, "Unavailable producers issued a receipt");
+            }
+            check(budget.reservedBytes() == 0, "Shared count proposal ownership leak");
+        }
     }
 
     private static void coupled() {

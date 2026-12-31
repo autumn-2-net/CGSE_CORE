@@ -94,11 +94,11 @@ final class CountTerminalBalance<K> implements AutoCloseable {
         bill = rates.bill();
         lotBytes = 768L + 320L * columns + 192L * materials.size() + 448L * entries;
         queue = new AnytimeQueue(budget);
-        if (reserve(lotBytes)) {
+        if (budget.algorithmEnabled("count_terminal_lots") && reserve(lotBytes)) {
             lots = new CountTerminalLots<>(materials, amount, columns, physical, rates, budget);
-            queue.add(lots);
+            queue.add(lots, "count_terminal_lots");
         }
-        if (rates.tightDomain()) model = queue.add(rows);
+        if (rates.tightDomain()) model = queue.optional(rows, "count_terminal_model");
         prepared = true;
         return false;
     }
@@ -141,7 +141,7 @@ final class CountTerminalBalance<K> implements AutoCloseable {
                 choice.finish();
             } else if (choice.key() == rows) {
                 if (preparePayments()) choice.finish();
-            } else if (choice.key() == jump) {
+            } else if (choice.key() == CountJump.class) {
                 if (!jump.step()) return false;
                 result = jump.counts();
                 jump.close();
@@ -201,14 +201,14 @@ final class CountTerminalBalance<K> implements AutoCloseable {
             for (var hi : high) if (hi == null) return true;
             priority = rank();
             if (!payments.isEmpty()) {
-                jump = new CountJump(rows, low, high, budget, null);
-                queue.add(jump);
-                queue.add(payments);
+                if (queue.optional(CountJump.class, "count_terminal_jump") != null)
+                    jump = new CountJump(rows, low, high, budget, null);
+                queue.optional(payments, "count_terminal_restricted");
             }
             // A single possible payment is already fixed by total debt.
-            if (payments.size() != 1) {
+            if (payments.size() != 1 && budget.algorithmEnabled("count_terminal_unrestricted")) {
                 unrestricted = candidate(true);
-                queue.add(unrestricted);
+                queue.add(unrestricted, "count_terminal_unrestricted");
             }
         }
         return true;

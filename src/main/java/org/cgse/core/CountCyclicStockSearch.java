@@ -473,12 +473,16 @@ final class CountCyclicStockSearch<K> implements AutoCloseable {
     private Map<K, Long> activeSeeds() { return startupSeeds == null ? seeds : startupSeeds; }
 
     private boolean advanceOrder() {
-        if (schedule == null || reverse != null && reverse.checkingOrder()) return stepReverse();
+        if (schedule == null || reverse != null && reverse.checkingOrder()) {
+            try (var service = budget.algorithm("count_cyclic_reverse")) { return stepReverse(); }
+        }
         // A stalled component is a scheduling signal, not a failed schedule.
         // Keep both cursors and charge their actual visits. A physical word
         // reaching assembly is checked before either direction can run again.
         if (!reverseTried && schedule.reconsiderOrder()) return tryReverse();
-        if (reverse == null) return stepForward();
+        if (reverse == null) {
+            try (var service = budget.algorithm("count_cyclic_forward")) { return stepForward(); }
+        }
         var ticket = directions.select();
         try (var turn = ticket.begin()) {
             return ticket.key() == schedule ? stepForward() : stepReverse();
@@ -503,11 +507,12 @@ final class CountCyclicStockSearch<K> implements AutoCloseable {
         if (reverse != null) return false;
         if (reverseTried) return afterReverse();
         reverseTried = true;
+        if (!budget.algorithmEnabled("count_cyclic_reverse")) return afterReverse();
         reverse = new CountReverseSchedule<>(model, counts, budget);
         if (schedule != null) {
             directions = new AnytimeQueue(budget);
-            directions.add(reverse);
-            directions.add(schedule);
+            directions.add(reverse, "count_cyclic_reverse");
+            directions.add(schedule, "count_cyclic_forward");
         }
         budget.note("count_cyclic_stock_reverse", schedule == null ? "forward_finished" : "shared_endpoints");
         return false;

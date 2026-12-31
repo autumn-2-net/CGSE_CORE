@@ -46,8 +46,8 @@ final class CountLotMix implements AutoCloseable {
         this.budget = budget;
         this.bytes = bytes;
         queue = new AnytimeQueue(budget);
-        suggestion = queue.add("lot proposal");
-        exact = queue.add("integer lots");
+        suggestion = queue.optional(CountLotFit.class, "count_lot_proposal");
+        exact = queue.optional(CountLcg.class, "count_lot_integer");
     }
 
     void begin(BigInteger balance) {
@@ -80,7 +80,7 @@ final class CountLotMix implements AutoCloseable {
     // balances. Encourage one lot from every conversion first. A conflict
     // in this smaller box must not exclude a point using fewer routes.
     void preferActive(int conversions) {
-        if (conversions != 0) suggestion.finish();
+        if (conversions != 0 && suggestion != null) suggestion.finish();
         preferActive = conversions;
         proposing = conversions == 0;
     }
@@ -100,8 +100,8 @@ final class CountLotMix implements AutoCloseable {
             if (choice == suggestion) {
                 if (!suggest()) return false;
                 suggestion.finish();
-                exact.ready(true);
-                retry = point != null;
+                if (exact != null) exact.ready(true);
+                retry = exact != null && point != null;
             } else {
                 if (!integer()) return false;
                 exact.finish();
