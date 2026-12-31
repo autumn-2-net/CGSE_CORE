@@ -650,20 +650,9 @@ public final class GraphCompiler<K> {
     }
 
     public Compiled<K> compile(K target, Map<K, Integer> choices, Set<String> excluded, PlanningBudget budget) {
-        // Freeze once before the first callback. Lookup, construction and
-        // publication must describe the same selection, including a hit.
-        choices = GraphSourceChoices.freeze(choices);
-        excluded = Set.copyOf(excluded);
-        budget.checkpoint();
-        Compiled<K> cached = cachedOwned(target, Set.of(), choices, excluded, Set.of(), budget);
-        if (cached != null) return cached;
-        GraphCompilation<K> work = begin(target, choices, excluded, budget);
-        try {
-            while (!work.step()) { /* Same continuation, without an executor for synchronous callers. */ }
-            publishOwned(target, Set.of(), choices, excluded, Set.of(), work.result(), budget);
-            return work.result();
-        } finally {
-            work.close();
+        try (var selection = new GraphSelection<>(this, target, Set.of(), choices, excluded, Set.of(), false, budget)) {
+            while (!selection.step(null)) { /* Drive the scheduler's continuation for a direct caller. */ }
+            return selection.result();
         }
     }
 
@@ -690,24 +679,21 @@ public final class GraphCompiler<K> {
     }
 
     public Compiled<K> cached(K target, Set<K> additional, Map<K, Integer> choices, Set<String> excluded) {
-        return compiled(snapshotKey(target, additional, choices, excluded, Set.of()), false);
-    }
-
-    // Internal lookups borrow immutable request inputs only for this probe.
-    Compiled<K> cachedOwned(K target, Set<K> additional, Map<K, Integer> choices,
-                            Set<String> excluded, Set<K> supplied, PlanningBudget budget) {
-        try {
-            visitKey(additional, choices, excluded, supplied, budget);
-            return compiled(new CacheKey<>(target, List.copyOf(additional), choices, excluded, supplied), true);
-        } catch (RuntimeException failure) {
-            budget.failedLookup("compiled_cache_read", failure);
-            return null;
+        var key = new CacheKey<>(target, List.copyOf(additional), GraphSourceChoices.freeze(choices),
+                Set.copyOf(excluded), false);
+        synchronized (this) {
+            var entry = cache.get(key);
+            return lookup("compiled", entry == null ? null : entry.graph());
         }
     }
 
-    private synchronized Compiled<K> compiled(CacheKey<K> key, boolean requireOwned) {
+    synchronized CachedGraph<K> candidate(CacheKey<K> key) {
         var entry = cache.get(key);
-        return lookup("compiled", entry == null || requireOwned && !entry.owned() ? null : entry.graph());
+        return entry != null && entry.owned() ? entry : null;
+    }
+
+    synchronized void checkedSelection(boolean accepted) {
+        lookup("compiled", accepted ? Boolean.TRUE : null);
     }
 
     public void publish(K target, Map<K, Integer> choices, Set<String> excluded, Compiled<K> result) {
@@ -720,47 +706,21 @@ public final class GraphCompiler<K> {
      * recipe in a solve. Compile on the first internal lookup instead.
      */
     public void publish(K target, Set<K> additional, Map<K, Integer> choices, Set<String> excluded, Compiled<K> result) {
-        var key = snapshotKey(target, additional, choices, excluded, Set.of());
+        var key = new CacheKey<>(target, List.copyOf(additional), GraphSourceChoices.freeze(choices),
+                Set.copyOf(excluded), false);
         var snapshot = new Compiled<>(Collections.unmodifiableMap(new LinkedHashMap<>(result.recipes())),
                 Collections.unmodifiableMap(new LinkedHashMap<>(result.selected())), List.copyOf(result.regions()));
-        retain(key, snapshot, false);
+        retain(key, snapshot, null);
     }
 
-    // GraphCompilation transfers private, frozen containers. Keep their
-    // encounter order and identity without copying the graph twice.
-    void publishOwned(K target, Set<K> additional, Map<K, Integer> choices, Set<String> excluded,
-                      Set<K> supplied, Compiled<K> result, PlanningBudget budget) {
-        try {
-            visitKey(additional, choices, excluded, supplied, budget);
-            retain(snapshotKey(target, additional, choices, excluded, supplied), result, true);
-        } catch (RuntimeException failure) {
-            PlanRetention.secondaryFailure(budget, "compiled_cache_write", failure);
-        }
-    }
-
-    // A shared assignment already has a hash. Do not flatten all inherited
-    // decisions for each sibling or charge them as fresh lookup work.
-    private void visitKey(Set<K> additional, Map<K, Integer> choices, Set<String> excluded,
-                          Set<K> supplied, PlanningBudget budget) {
-        budget.cacheScan();
-        if (!additional.isEmpty()) budget.cacheScans(additional.size());
-        if (!choices.isEmpty() && !(choices instanceof GraphSourceChoices<?>)) budget.cacheScans(choices.size());
-        if (!excluded.isEmpty()) budget.cacheScans(excluded.size());
-        if (!supplied.isEmpty()) budget.cacheScans(supplied.size());
-    }
-
-    private CacheKey<K> snapshotKey(K target, Set<K> additional, Map<K, Integer> choices,
-                                    Set<String> excluded, Set<K> supplied) {
-        return new CacheKey<>(target, List.copyOf(additional), GraphSourceChoices.freeze(choices),
-                Set.copyOf(excluded), Set.copyOf(supplied));
-    }
-
-    private synchronized void retain(CacheKey<K> key, Compiled<K> graph, boolean owned) {
+    // A null boundary denotes an untrusted public snapshot. An empty
+    // boundary can be an internally compiled graph with no external roots.
+    synchronized void retain(CacheKey<K> key, Compiled<K> graph, List<K> leaves) {
         // The key can dwarf a small selected graph. Account for frozen
         // preferences and exclusions on both replacement and LRU eviction.
         long choices = key.choices() instanceof GraphSourceChoices<?> shared ? shared.storedDecisions() : key.choices().size();
-        long keySize = 1L + key.additional().size() + choices + key.excluded().size() + key.supplied().size();
-        var entry = new CachedGraph<>(graph, owned, keySize);
+        long keySize = 1L + key.additional().size() + choices + key.excluded().size() + (leaves == null ? 0 : leaves.size());
+        var entry = new CachedGraph<>(graph, leaves, keySize);
         var previous = cache.put(key, entry);
         compiledWeight += entry.weight() - (previous == null ? 0 : previous.weight());
         // Keep the newest entry on its own if it exceeds the normal allowance.
@@ -769,7 +729,8 @@ public final class GraphCompiler<K> {
         }
     }
 
-    private record CachedGraph<K>(Compiled<K> graph, boolean owned, long keySize) {
+    record CachedGraph<K>(Compiled<K> graph, List<K> leaves, long keySize) {
+        boolean owned() { return leaves != null; }
         long weight() { return keySize + graph.recipes().size() + graph.selected().size() + graph.regions().size(); }
         long estimatedBytes() { return graph.estimatedBytes() + 64L * keySize; }
     }
@@ -788,8 +749,8 @@ public final class GraphCompiler<K> {
         }
     }
 
-    private record CacheKey<K>(K target, List<K> additional, Map<K, Integer> choices,
-                               Set<String> excluded, Set<K> supplied) {}
+    record CacheKey<K>(K target, List<K> additional, Map<K, Integer> choices,
+                       Set<String> excluded, boolean projected) {}
 
     private record CountKey<K>(K target, List<K> seeds, Set<String> excluded, Set<K> external) {}
 }

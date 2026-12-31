@@ -97,10 +97,20 @@ public final class PlanningInventory {
     // A purely emitted target may first acquire its proof ID in this set.
     // Keep the caller's order so two such targets remain distinguishable.
     static <K> Set<K> externalSnapshot(Set<K> source, K target) {
+        if (source instanceof OrderedExternal<?>) return source;
         if (source.size() < 2 || !source.contains(target)) return Set.copyOf(source);
         var ordered = new LinkedHashSet<K>();
         for (K key : source) ordered.add(Objects.requireNonNull(key));
-        return Collections.unmodifiableSet(ordered);
+        return new OrderedExternal<>(ordered);
+    }
+
+    /** Share the same captured order through routing, compilation and proof. */
+    private static final class OrderedExternal<K> extends AbstractSet<K> {
+        private final Set<K> keys;
+        private OrderedExternal(Set<K> owned) { keys = Collections.unmodifiableSet(owned); }
+        @Override public Iterator<K> iterator() { return keys.iterator(); }
+        @Override public int size() { return keys.size(); }
+        @Override public boolean contains(Object key) { return keys.contains(key); }
     }
 
     // Retained seeds must coexist in one physical ledger. Unlike stock,

@@ -110,7 +110,7 @@ public final class GraphCompilation<K> implements PlanningScheduler.Cursor<Graph
     }
 
     /** The owner must freeze the leaf predicate until discovery finishes. */
-    GraphCompilation(GraphCompiler<K> compiler, K target, Set<K> additional, Map<K, Integer> choices,
+    GraphCompilation(GraphCompiler<K> compiler, K target, java.util.Collection<K> additional, Map<K, Integer> choices,
                      Set<String> excluded, java.util.function.Predicate<K> stockLeaf, PlanningBudget budget) {
         this.compiler = compiler;
         this.choices = GraphSourceChoices.freeze(choices);

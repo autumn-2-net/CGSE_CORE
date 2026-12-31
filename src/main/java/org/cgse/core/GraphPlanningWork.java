@@ -43,12 +43,12 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
     private final long amount, started = System.nanoTime();
     private final Map<K, Long> stock;
     private final Map<K, Long> requiredSeeds;
-    private final Set<K> external, suppliedInputs;
+    private final Set<K> external;
     private final boolean preserve, forceCraft;
     private final PlanningBudget budget;
     private final GraphSourceFrontier<K> sources;
     private Map<K, Integer> choices;
-    private GraphCompilation<K> compiling;
+    private GraphSelection<K> compiling;
     private GraphCompiler.Compiled<K> graph;
     private long graphMemory;
     private GraphSolve<K> solving;
@@ -295,14 +295,6 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
         this.stock = PlanningInventory.snapshot(stock);
         this.requiredSeeds = PlanningInventory.seeds(requiredSeeds);
         this.external = PlanningInventory.externalSnapshot(external, target);
-        // Emission satisfies dependency demand even where a producer is
-        // registered. An order explicitly requiring production at the
-        // root must still select its actual producing pattern.
-        if (forceCraft && this.external.contains(target)) {
-            var leaves = new HashSet<>(this.external);
-            leaves.remove(target);
-            suppliedInputs = Set.copyOf(leaves);
-        } else suppliedInputs = this.external;
         this.preserve = preserve;
         this.forceCraft = forceCraft;
         this.budget = budget;
@@ -740,8 +732,8 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
         }
         budget.release(graphMemory);
         graphMemory = 0;
-        graph = compiler.cachedOwned(target, requiredSeeds.keySet(), choices, Set.of(), suppliedInputs, budget);
-        if (graph == null) compiling = compiler.beginStockView(target, requiredSeeds.keySet(), choices, Set.of(), suppliedInputs, budget);
+        graph = null;
+        compiling = new GraphSelection<>(compiler, target, requiredSeeds.keySet(), choices, Set.of(), external, forceCraft, budget);
         sourceStep = SourceStep.COMPILE;
         return result != null && finishResult();
     }
@@ -753,7 +745,6 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
             if (!compiling.step(slice)) return false;
             graph = compiling.result();
             compiling.close();
-            compiler.publishOwned(target, requiredSeeds.keySet(), choices, Set.of(), suppliedInputs, graph, budget);
             compiling = null;
         }
         long bytes = graph.estimatedBytes();
