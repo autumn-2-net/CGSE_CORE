@@ -91,6 +91,8 @@ final class SeedStartupGuard<K> implements AutoCloseable {
         return phase == Phase.INDEX && index != null ? index.pendingIndex() : null;
     }
 
+    long pendingScope() { return index.scope(); }
+
     private boolean advance() {
         if (phase == Phase.PROBE || phase == Phase.INDEX) {
             boolean completeIndex = index.probe();

@@ -16,14 +16,14 @@ final class GraphRecipeCatalog<K> extends AbstractList<GraphRecipe<K>> implement
     private final Map<K, List<Read<K>>> reads;
     record Startup<K>(Map<K, List<GraphRecipe<K>>> growing, Map<K, List<GraphRecipe<K>>> returned,
                       Set<K> transfers, Set<K> lotGains, Set<K> roots) {
-        // A growing node in the closed support can also be a new root
-        // if its global transfer flag is already known to be positive.
-        boolean covers(K key) {
-            return roots == null || roots.contains(key) || growing.containsKey(key) && transfers.contains(key);
-        }
+        long weight() { return (long) growing.size() + returned.size(); }
+        boolean covers(K key) { return roots == null || roots.contains(key); }
     }
-    private volatile Startup<K> startup;
-    private long startupBytes, startupHits, startupMisses, replacements;
+
+    private record Scope<K>(Startup<K> index, long bytes) {}
+    private Startup<K> complete;
+    private LinkedHashMap<Long, Scope<K>> scopes;
+    private long startupBytes, startupWeight, startupHits, startupMisses, replacements;
 
     GraphRecipeCatalog(List<GraphRecipe<K>> recipes, Map<K, List<GraphRecipe<K>>> index) {
         this(recipes, index, null);
@@ -77,12 +77,16 @@ final class GraphRecipeCatalog<K> extends AbstractList<GraphRecipe<K>> implement
         };
     }
 
-    boolean hasStartup() { return startup != null; }
-
-    Startup<K> startup(PlanningBudget budget) {
+    /** The stamp is a hint only. The borrower checks every requested
+     * root outside the monitor before any table can be used as evidence. */
+    Startup<K> startup(PlanningBudget budget, long stamp) {
         try {
             budget.cacheScan();
-            return startup;
+            synchronized (this) {
+                if (complete != null || scopes == null || stamp == 0) return complete;
+                var found = scopes.get(stamp);
+                return found == null ? null : found.index();
+            }
         } catch (RuntimeException failure) {
             budget.failedLookup("startup_index", failure);
             return null;
@@ -97,17 +101,42 @@ final class GraphRecipeCatalog<K> extends AbstractList<GraphRecipe<K>> implement
     }
 
     /** The caller transfers a completed index and must never mutate it again. */
-    synchronized boolean rememberStartup(Startup<K> entry, long bytes) {
-        if (bytes > MAX_STARTUP_BYTES || startup != null && startup.roots() == null) return false;
-        if (startup != null) replacements++;
-        startupBytes = bytes;
-        startup = entry;
+    synchronized boolean rememberStartup(long stamp, Startup<K> entry, long payload) {
+        long bytes = payload + 192L;
+        if (bytes > MAX_STARTUP_BYTES || complete != null) return false;
+        if (entry.roots() == null) {
+            if (scopes != null) replacements += scopes.size();
+            scopes = null;
+            complete = entry;
+            startupWeight = entry.weight();
+            startupBytes = bytes;
+            return true;
+        }
+        if (scopes == null) scopes = new LinkedHashMap<>(16, 0.75f, true);
+        var old = scopes.get(stamp);
+        long discard = stamp;
+        if (old == null && bytes > MAX_STARTUP_BYTES - startupBytes) {
+            var eldest = scopes.entrySet().iterator().next();
+            discard = eldest.getKey();
+            old = eldest.getValue();
+        }
+        // One admission is one bounded transfer. Never evict a series of
+        // useful small entries just to decline a larger, speculative write.
+        if (old != null) {
+            if (bytes > MAX_STARTUP_BYTES - (startupBytes - old.bytes())) return false;
+            scopes.remove(discard);
+            startupBytes -= old.bytes();
+            startupWeight -= old.index().weight();
+            replacements++;
+        }
+        scopes.put(stamp, new Scope<>(entry, bytes));
+        startupBytes += bytes;
+        startupWeight += entry.weight();
         return true;
     }
 
     synchronized GraphCompiler.CacheEntry startupMetrics() {
-        return new GraphCompiler.CacheEntry(startup == null ? 0 : 1,
-                startup == null ? 0 : startup.growing.size() + startup.returned.size(), startupBytes,
-                startupHits, startupMisses, replacements);
+        int count = complete != null ? 1 : scopes != null ? scopes.size() : 0;
+        return new GraphCompiler.CacheEntry(count, startupWeight, startupBytes, startupHits, startupMisses, replacements);
     }
 }

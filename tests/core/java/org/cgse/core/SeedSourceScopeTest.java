@@ -85,7 +85,44 @@ public final class SeedSourceScopeTest {
         }
     }
 
+    private static void alternate() {
+        // Two disjoint pairs have equal aggregate hash and cardinality.
+        // One spends the last starter. The other can replace it from raw feed.
+        var rows = new ArrayList<GraphRecipe<Integer>>();
+        var words = new ArrayList<SequenceSummary<Integer>>();
+        for (int i : new int[]{1, 10, 20, 2}) {
+            int other = switch (i) { case 1 -> 4; case 2 -> 3; default -> i + 1; };
+            rows.add(new GraphRecipe<>("start" + i, "start", List.of(
+                    new GraphRecipe.Slot<>(i == 2 ? i : -1, 1)), Map.of(i, i == 2 ? 2L : 1L)));
+            rows.add(new GraphRecipe<>("supply" + i, "supply", List.of(
+                    new GraphRecipe.Slot<>(-2, 1)), Map.of(other, 1L)));
+            var end = new GraphRecipe<>("end" + i, "end", List.of(
+                    new GraphRecipe.Slot<>(i, 1), new GraphRecipe.Slot<>(other, 1)), Map.of(0, 1L));
+            rows.add(end);
+            words.add(SequenceSummary.recipe(end));
+        }
+        var c = new GraphCompiler<>(rows);
+        var cold = new ArrayList<Sample>();
+        for (int j : new int[]{0, 1, 2, 1, 0, 2, 3, 0}) {
+            var word = words.get(j);
+            var stock = new LinkedHashMap<Integer, Long>();
+            word.required().forEach((k, v) -> stock.put(k, v.longValueExact()));
+            boolean first = j == cold.size();
+            if (first) cold.add(check(new GraphCompiler<>(rows).catalog(), Set.of(), word,
+                    stock, Set.of(), 0, 1, 0, LIMIT));
+            var expected = cold.get(j);
+            var got = check(c.catalog(), Set.of(), word, stock, Set.of(), 0, 1, first ? LIMIT : 0, expected.work);
+            if (!got.lost.equals(expected.lost) || !got.lost.equals(j == 3 ? Map.of(2, 1L) : Map.of()))
+                throw new AssertionError("starter scope " + j + " " + got + " vs " + expected);
+            if (!first && j != 0 && got.work >= expected.work)
+                throw new AssertionError("disjoint orders lost cached startup information");
+        }
+        var metrics = c.cacheMetrics().caches().get("startup_index");
+        if (metrics.hits() < 3) throw new AssertionError("repeated order rebuilt support " + metrics);
+    }
+
     public static void main(String[] args) {
+        alternate();
         int n = args.length < 1 ? 150 : Integer.parseInt(args[0]);
         int start = args.length < 2 ? 0 : Integer.parseInt(args[1]);
         for (int i = start; i < start + n; i++) try {

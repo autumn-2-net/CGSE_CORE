@@ -19,6 +19,7 @@ final class GraphStockViewPortfolio<K> implements AutoCloseable, PlanningBudget.
     private final AnytimeQueue.Ticket support;
     private AnytimeQueue.Ticket indexOwner;
     private GraphRecipeCatalog<K> indexing;
+    private long indexingScope;
     private final List<AnytimeQueue.Ticket> indexWaiters = new ArrayList<>();
     private boolean indexDeclined;
     private GraphSourceRanking<K> ranking;
@@ -90,7 +91,7 @@ final class GraphStockViewPortfolio<K> implements AutoCloseable, PlanningBudget.
 
     private void releaseIndexWaiters() {
         // If the cache declined the index, let each guard continue on its own.
-        indexDeclined = indexing.startup(budget) == null;
+        indexDeclined = indexing.startup(budget, indexingScope) == null;
         indexOwner = null;
         indexing = null;
         for (var waiting : indexWaiters) waiting.ready(true);
@@ -145,7 +146,8 @@ final class GraphStockViewPortfolio<K> implements AutoCloseable, PlanningBudget.
                     if (indexOwner == null) {
                         indexOwner = ticket;
                         indexing = cold;
-                    } else if (indexOwner != ticket && indexing == cold) {
+                        indexingScope = guard.pendingScope();
+                    } else if (indexOwner != ticket && indexing == cold && indexingScope == guard.pendingScope()) {
                         ticket.ready(false);
                         indexWaiters.add(ticket);
                         return false;
