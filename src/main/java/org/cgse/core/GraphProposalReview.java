@@ -12,7 +12,7 @@ import java.util.function.Function;
  * this proposal only. No other source can consume its feedback or fold.
  */
 final class GraphProposalReview<K> implements AutoCloseable {
-    enum Producer { SOURCE, STOCK_SUPPLY, STOCK_VIEW, ACTIVATION }
+    enum Producer { SOURCE, STOCK_SUPPLY, STOCK_VIEW, ACTIVATION, OPENING }
 
     final Producer producer;
     final GraphPlan<K> plan;
