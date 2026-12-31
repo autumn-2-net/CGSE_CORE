@@ -67,7 +67,7 @@ final class IntegerCountSearch<K> implements AutoCloseable {
     private AnytimeQueue.Ticket originalState;
     private CountReachability<K> reachability;
     private IntegerCountBranch<K> reachabilityProbe;
-    private long reachabilityWork;
+    private long reachabilityWork, reachabilityRequest;
     private final CountTreeService service;
     private final PlanningBudget.Charges shellCharges = new PlanningBudget.Charges();
     private final PlanningBudget.Charges reachabilityCharges = new PlanningBudget.Charges();
@@ -413,8 +413,12 @@ final class IntegerCountSearch<K> implements AutoCloseable {
                 (executionBlocked || unresolved && frontier.isEmpty())) prepareReachability();
         if (best != null && shellLane != null) closeShell();
         if (best != null && reachability != null) closeReachability();
+        // A different lane can win the visit and consume the freed space.
+        // Recheck the request until the owner actually resumes.
+        if (reachabilityRequest != 0)
+            originalState.ready(budget.availableBytes() >= reachabilityRequest);
         var lane = lanes.select();
-        if (lane == null) return finish(!unresolved && best == null);
+        if (lane == null) return finish(reachabilityRequest == 0 && !unresolved && best == null);
         try (var turn = lane.begin()) {
             if (lane == shellLane) {
                 do {
@@ -426,11 +430,12 @@ final class IntegerCountSearch<K> implements AutoCloseable {
                 return false;
             }
             if (lane == originalState) {
+                reachabilityRequest = 0;
                 do {
                     long before = budget.turnTicks();
                     budget.checkpoint();
                     if (stepReachability()) return true;
-                    if (before == budget.turnTicks()) break;
+                    if (reachabilityRequest != 0 || before == budget.turnTicks()) break;
                 } while (reachability != null && !turn.yielded());
                 return false;
             }
@@ -1037,12 +1042,17 @@ final class IntegerCountSearch<K> implements AutoCloseable {
         service.account(before);
     }
 
+    private void waitForReachability(long bytes) {
+        reachabilityRequest = bytes;
+        originalState.ready(false);
+    }
+
     private boolean stepReachability() {
         boolean exhausted = false;
         long before = budget.threadTicks();
         try {
             if (reachabilityProbe == null) {
-                if (reachability.step()) {
+                if (reachability.stepOrPark(this::waitForReachability)) {
                     if (reachability.result() == BackwardCoverability.Result.CLOSED) {
                         // This proves the original execution problem, not its
                         // state equation. Never publish an empty count conflict
@@ -1071,6 +1081,7 @@ final class IntegerCountSearch<K> implements AutoCloseable {
     }
 
     private void closeReachability() {
+        reachabilityRequest = 0;
         if (originalState != null) originalState.finish();
         originalState = null;
         if (reachabilityProbe != null) reachabilityProbe.close();

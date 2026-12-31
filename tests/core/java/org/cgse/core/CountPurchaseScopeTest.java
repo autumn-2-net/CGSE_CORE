@@ -32,8 +32,52 @@ public final class CountPurchaseScopeTest {
         run(new GraphCompiler<>(RECIPES), "ore", 160 << 10, false);
         // The integer lane also has a physical word at this cap. Its
         // forward frontier must yield the space needed to replay it.
-        run(new GraphCompiler<>(RECIPES), "ore", 160 << 10, false,
-                "count_proposal_demand", "count_proposal_cycle");
+        for (int kib : new int[]{160, 164, 168})
+            run(new GraphCompiler<>(RECIPES), "ore", kib << 10, false,
+                    "count_proposal_demand", "count_proposal_cycle");
+        for (var stop : Stop.values()) blockedTraversal(stop);
+    }
+
+    private enum Stop { IDLE, CANCEL, LIMIT }
+
+    /** The funded original order is feasible. An unfinished marking
+     * therefore cannot be used to close the original proof domain. */
+    private static void blockedTraversal(Stop stop) {
+        var budget = new PlanningBudget(0, 50_000, 32L << 10, () -> false, System::nanoTime);
+        var journal = new CountProof.Journal(1L << 20);
+        budget.proofJournal(journal);
+        budget.enableAlgorithmMetrics();
+        long held = 0;
+        try (var job = new IntegerCountSearch<>(new GraphCompiler<>(RECIPES), "target", 4,
+                Map.of("ore", 4L, "fuel", 4L), Map.of(), Set.of(), Set.of(), false, true, budget, 0)) {
+            boolean stopSent = false;
+            try {
+                for (int visits = 0; !job.step(); visits++) {
+                    if (visits >= 50_000) throw new AssertionError("Waited without a producer");
+                    var lane = budget.algorithmMetrics().algorithms().get("count_reachability");
+                    if (lane == null) continue;
+                    if (held == 0) {
+                        held = budget.availableBytes();
+                        budget.reserve(held);
+                    }
+                    if (lane.dispatches() > 0 && !stopSent) {
+                        stopSent = true;
+                        if (stop == Stop.CANCEL) budget.cancel();
+                        if (stop == Stop.LIMIT) budget.charge(budget.remainingWork());
+                    }
+                }
+                if (stop != Stop.IDLE) throw new AssertionError("Suppressed " + stop);
+            } catch (CancellationException expected) {
+                if (stop != Stop.CANCEL) throw expected;
+            } catch (PlanningBudget.Exhausted expected) {
+                if (stop != Stop.LIMIT || expected.limit() != PlanningBudget.Limit.SEARCH_LIMIT) throw expected;
+            }
+            if (!stopSent || job.infeasible() || job.result() != null || !journal.executions().isEmpty())
+                throw new AssertionError("Missing suspension or false conclusion");
+        } finally {
+            if (held != 0) budget.release(held);
+            if (budget.reservedBytes() != 0) throw new AssertionError("Leaked blocked traversal");
+        }
     }
 
     private static void run(GraphCompiler<String> compiler, String key, int cap, boolean cancel, String... disabled) {

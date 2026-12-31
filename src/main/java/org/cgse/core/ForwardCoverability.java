@@ -5,14 +5,18 @@ package org.cgse.core;
 
 import java.math.BigInteger;
 import java.util.*;
+import java.util.function.LongConsumer;
 
 /** Bounded explicit coverability with persistent sets, visibility and the DFS cycle proviso. */
 final class ForwardCoverability<K> implements AutoCloseable {
     private final PlanningBudget.Charges charges = new PlanningBudget.Charges();
 
     private static final class Stop extends RuntimeException {
-        Stop() {
+        final long bytes;
+
+        Stop(long bytes) {
             super(null, null, false, false);
+            this.bytes = bytes;
         }
     }
 
@@ -61,6 +65,7 @@ final class ForwardCoverability<K> implements AutoCloseable {
     private List<BigInteger> initialGroup = new ArrayList<>();
     private int initialCoordinate;
     private boolean indexed;
+    private boolean pendingSuccessor;
     private long dominated;
     private long work, memory, omitted, cycleExpansions;
     private CoverabilityBoundary<K> checking;
@@ -88,7 +93,7 @@ final class ForwardCoverability<K> implements AutoCloseable {
         }
         try {
             long bytes = indexBytes(keys.size(), actions.size());
-            if (!budget.tryReserveSpare(bytes)) throw new Stop();
+            if (!budget.tryReserveSpare(bytes)) throw new Stop(bytes);
             memory += bytes;
             this.actions = List.copyOf(actions);
             requiredCoordinates = new BitSet[actions.size()];
@@ -102,7 +107,9 @@ final class ForwardCoverability<K> implements AutoCloseable {
         }
     }
 
-    boolean step() {
+    boolean step() { return stepOrPark(null); }
+
+    boolean stepOrPark(LongConsumer await) {
         if (result != null) return true;
         long before = budget.threadTicks();
         try {
@@ -141,25 +148,30 @@ final class ForwardCoverability<K> implements AutoCloseable {
                 frame.next.add(delta.signum() == 0 ? held : held.add(delta));
                 if (budget.yieldRequested()) return false;
             }
-            var next = List.copyOf(frame.next);
-            if (!visited.contains(next)) {
-                if (dominanceCoordinate < 0) push(next, id);
+            if (!pendingSuccessor && !visited.contains(frame.next)) {
+                if (dominanceCoordinate < 0) pendingSuccessor = true;
                 else {
                     if (frame.nextGroup == null) frame.nextGroup = new ArrayList<>(keys.size() - 1);
                     while (frame.groupCoordinate < keys.size()) {
                         charge();
                         int k = frame.groupCoordinate++;
-                        if (k != dominanceCoordinate) frame.nextGroup.add(next.get(k));
+                        if (k != dominanceCoordinate) frame.nextGroup.add(frame.next.get(k));
                     }
                     charge();
                     var maximum = covered.get(frame.nextGroup);
-                    var value = next.get(dominanceCoordinate);
+                    var value = frame.next.get(dominanceCoordinate);
                     if (maximum != null && maximum.compareTo(value) >= 0) dominated++;
-                    else {
-                        push(next, id);
-                        covered.put(List.copyOf(frame.nextGroup), value);
-                    }
+                    else pendingSuccessor = true;
                 }
+            }
+            if (pendingSuccessor) {
+                // The current frame keeps the paid successor scratch.
+                // No other edge can mutate this traversal while parked.
+                frame.next = List.copyOf(frame.next);
+                push(frame.next, id);
+                if (dominanceCoordinate >= 0)
+                    covered.put(List.copyOf(frame.nextGroup), frame.next.get(dominanceCoordinate));
+                pendingSuccessor = false;
             }
             // Do not consume an edge until its successor has been retained.
             frame.todo.clear(id);
@@ -168,6 +180,10 @@ final class ForwardCoverability<K> implements AutoCloseable {
             frame.groupCoordinate = 0;
             return false;
         } catch (Stop stopped) {
+            if (await != null && pendingSuccessor) {
+                await.accept(stopped.bytes);
+                return false;
+            }
             return finish(BackwardCoverability.Result.UNKNOWN);
         } finally {
             work += charges.add(budget, before);
@@ -329,9 +345,9 @@ final class ForwardCoverability<K> implements AutoCloseable {
         if (!budget.tryReserveSpare(bytes)) {
             // Pairwise commutation is only a cache. It must never displace
             // a concrete successor. Previously selected edges stay valid.
-            if (order == null) throw new Stop();
+            if (order == null) throw new Stop(bytes);
             order.close();
-            if (!budget.tryReserveSpare(bytes)) throw new Stop();
+            if (!budget.tryReserveSpare(bytes)) throw new Stop(bytes);
         }
         memory += bytes;
         visited.add(stock);

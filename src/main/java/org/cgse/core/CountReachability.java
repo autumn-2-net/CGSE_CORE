@@ -8,6 +8,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
+import java.util.function.LongConsumer;
 
 /** Request-local execution search over all original sources, without count-branch assumptions. */
 final class CountReachability<K> implements AutoCloseable {
@@ -163,11 +164,13 @@ final class CountReachability<K> implements AutoCloseable {
         this.memory = memory;
     }
 
-    boolean step() {
+    boolean step() { return stepOrPark(null); }
+
+    boolean stepOrPark(LongConsumer await) {
         if (complete) return true;
         model.budget.checkpoint();
         if (search != null) {
-            if (!search.step()) return false;
+            if (!search.stepOrPark(await)) return false;
             outcome = search.result();
             if (outcome != BackwardCoverability.Result.WITNESS) return complete = true;
             // Replay still owes every original constraint. It can reuse

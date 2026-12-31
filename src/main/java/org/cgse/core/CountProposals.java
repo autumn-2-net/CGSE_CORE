@@ -78,14 +78,8 @@ final class CountProposals<K> implements AutoCloseable {
         if (demandSpace != 0 || cycleSpace != 0) {
             budget.checkpoint();
             long room = budget.availableBytes();
-            if (demandSpace != 0 && room >= demandSpace) {
-                demandSpace = 0;
-                demand.ready(true);
-            }
-            if (cycleSpace != 0 && room >= cycleSpace) {
-                cycleSpace = 0;
-                cycle.ready(true);
-            }
+            if (demandSpace != 0) demand.ready(room >= demandSpace);
+            if (cycleSpace != 0) cycle.ready(room >= cycleSpace);
         }
         var lane = queue.select();
         if (lane == null) {
@@ -97,6 +91,7 @@ final class CountProposals<K> implements AutoCloseable {
         try (var turn = lane.begin()) {
             budget.relay();
             if (lane == demand) {
+                demandSpace = 0;
                 if (!amounts.step(this::waitForDemand)) return false;
                 result = amounts.result();
                 if (result != null) assembly = amounts.assembly();
@@ -114,6 +109,7 @@ final class CountProposals<K> implements AutoCloseable {
                 if (result == null && counts.confirmedInfeasible()) return true;
                 if (result == null) { counts.close(); counts = null; tree = null; }
             } else {
+                cycleSpace = 0;
                 if (!cycles.step(this::waitForCycle)) return false;
                 result = cycles.result();
                 if (result != null) assembly = cycles.assembly();

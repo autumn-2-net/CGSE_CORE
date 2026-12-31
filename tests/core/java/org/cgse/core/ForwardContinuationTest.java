@@ -15,6 +15,8 @@ public final class ForwardContinuationTest {
         check(word(false, false) == word(true, false), "word transfer repeated work");
         word(true, true);
         trace();
+        for (boolean fuel : new boolean[]{false, true})
+            check(successor(fuel, false) == successor(fuel, true), "parked edge repeated work");
         limits();
         checker();
         sparseCertificates();
@@ -135,6 +137,36 @@ public final class ForwardContinuationTest {
             } finally { budget.release(program.bytes()); }
         }
         check(budget.reservedBytes() == 0, "forward path leaked");
+    }
+
+    /** The fuel variant keeps a dominance group as well as the marking.
+     * Neither comparison nor the effect may be applied again on wakeup. */
+    private static long successor(boolean fuel, boolean block) {
+        var budget = budget();
+        var action = recipe("make", Map.of("A", 1L), fuel ? Map.of("B", 1L) : Map.of("A", 2L));
+        var goal = Map.of(fuel ? "B" : "A", BigInteger.valueOf(fuel ? 3 : 6));
+        try (var model = RecipeCountModel.forShell(List.of(action), goal, Map.of("A", 3L), Set.of(), budget);
+             var search = CountReachability.create(model)) {
+            if (block) {
+                long held = budget.availableBytes();
+                budget.reserve(held);
+                long[] request = {0};
+                try {
+                    while (request[0] == 0)
+                        check(!search.stepOrPark(bytes -> request[0] = bytes), "denied edge retired the frontier");
+                    check(request[0] > 0 && request[0] <= held && search.result() == null,
+                            "missing successor reservation");
+                } finally { budget.release(held); }
+            }
+            CountFrontierChecks.finish(budget, 1, search::step);
+            check(search.result() == BackwardCoverability.Result.WITNESS &&
+                    search.counts()[0].equals(BigInteger.valueOf(3)), "lost suspended edge");
+            var word = SequenceSummary.of(search.witness(), Map.of("make", action));
+            check(word.required("A").equals(fuel ? BigInteger.valueOf(3) : BigInteger.ONE) &&
+                    word.delta(fuel ? "B" : "A").equals(BigInteger.valueOf(3)), "wrong resumed word");
+        }
+        check(budget.reservedBytes() == 0, "suspended edge leaked");
+        return budget.searchTicks();
     }
 
     private static void limits() {
