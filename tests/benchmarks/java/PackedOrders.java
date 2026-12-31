@@ -32,12 +32,14 @@ public final class PackedOrders {
         void headers() throws IOException {
             row(orders, "ordinal", "id", "search_ticks", "compile_ticks", "other_search_ticks",
                     "other_compile_ticks", "ticks_per_work", "selections", "selection_ns", "peak_workers",
-                    "peak_bytes", "elapsed_ns");
+                    "peak_bytes", "elapsed_ns", "admitted_search_ticks", "admitted_compile_ticks",
+                    "refused_search_ticks", "refused_compile_ticks");
             row(services, "ordinal", "id", "algorithm", "instance", "search_ticks", "compile_ticks",
                     "aux_ticks", "relay_ticks", "service_ticks", "cpu_ns", "active_ns", "queued_ns",
                     "waiting_ns", "dispatches", "peak_visit_bytes", "peak_request_bytes", "first_verified_search",
                     "first_verified_compile", "first_verified_ns", "candidates", "constraints", "conflicts",
-                    "proofs", "improvements");
+                    "proofs", "improvements",
+                    "admitted_search_ticks", "admitted_compile_ticks", "refused_search_ticks", "refused_compile_ticks");
             row(changes, "ordinal", "id", "revision", "algorithm", "instance", "elapsed_ns", "search",
                     "compile", "amount", "deliverable", "original_infeasible", "result");
         }
@@ -47,7 +49,8 @@ public final class PackedOrders {
             row(orders, ordinal, name, trace.searchTicks(), trace.compilationTicks(),
                     trace.unassignedSearchTicks(), trace.unassignedCompilationTicks(), AlgorithmMetrics.TICKS_PER_WORK,
                     trace.selections(), trace.selectionNanos(), budget.metrics().peakActiveWorkers(),
-                    budget.peakBytes(), elapsed);
+                    budget.peakBytes(), elapsed, trace.admittedSearchTicks(), trace.admittedCompilationTicks(),
+                    trace.refusedSearchTicks(), trace.refusedCompilationTicks());
             for (var instance : trace.instances()) {
                 var use = instance.usage();
                 var events = use.events();
@@ -58,7 +61,9 @@ public final class PackedOrders {
                         use.firstVerifiedCompilationWork(), use.firstVerifiedNanos(),
                         events.getOrDefault(AlgorithmEvent.CANDIDATE, 0L), events.getOrDefault(AlgorithmEvent.CONSTRAINT, 0L),
                         events.getOrDefault(AlgorithmEvent.CONFLICT, 0L), events.getOrDefault(AlgorithmEvent.PROOF, 0L),
-                        events.getOrDefault(AlgorithmEvent.IMPROVEMENT, 0L));
+                        events.getOrDefault(AlgorithmEvent.IMPROVEMENT, 0L),
+                        use.admittedSearchTicks(), use.admittedCompilationTicks(),
+                        use.refusedSearchTicks(), use.refusedCompilationTicks());
             }
             for (var change : trace.changes()) {
                 row(changes, ordinal, name, change.revision(), change.algorithm(), change.instance(), change.elapsedNanos(),

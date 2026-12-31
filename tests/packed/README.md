@@ -169,8 +169,12 @@ python tests/benchmarks/packed_orders.py --cp $classes --work 100000 --workers 2
 
 * `orders.tsv` reports search and compiler ticks, their unassigned portions,
   tick scale, selection overhead, maximum concurrency and peak charged bytes.
+  The totals include refused debits, as does the compact summary. Each
+  ledger also reports exact admitted and refused ticks. A rejected batch
+  can put the attempted count above the limit without granting more work.
 * `services.tsv` gives per-instance exclusive work, queue service, waiting
-  and CPU time, memory observations, event counts and first verification.
+  and CPU time, memory observations, event counts, first verification and
+  the same admitted and refused split for each service.
   Sum service search ticks plus other search ticks to check the order total.
   Check compiler ticks the same way. Relay ticks and queue credits are
   separate from work. Peak bytes are observations and cannot be summed.

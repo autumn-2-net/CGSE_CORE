@@ -32,7 +32,13 @@ final class WorkLedger {
 
     long admitted() {
         long n = ticks();
-        return n <= limit ? n : accepted;
+        return n - refusedAt(n);
+    }
+
+    /** A sampled prefix below the limit stays valid across a concurrent refusal.
+     * Above it the publishing CAS already froze the accepted prefix. */
+    long refusedAt(long sample) {
+        return sample <= limit ? 0 : sample - accepted;
     }
 
     /** The successful path is lock-free and does not allocate. */

@@ -10,9 +10,11 @@ import java.util.Map;
  * Immutable diagnostics for one solve account. Tick counts are exclusive of
  * synchronous children, and reconcile after the last worker leaves. A live
  * snapshot can still have unreported calls. Compilation and search include
- * rejected debits, just like the corresponding request clocks.
+ * rejected debits, just like the corresponding request clocks. Use admitted
+ * ticks for budget utilization. A rejected primitive batch does no work.
  */
-public record AlgorithmMetrics(long searchTicks, long compilationTicks, long selections, long selectionNanos,
+public record AlgorithmMetrics(long searchTicks, long compilationTicks, long refusedSearchTicks,
+                               long refusedCompilationTicks, long selections, long selectionNanos,
                                Map<String, Usage> algorithms, List<Instance> instances, List<Adoption> changes) {
     public static final int TICKS_PER_WORK = PlanningBudget.WORK_SCALE;
 
@@ -28,11 +30,15 @@ public record AlgorithmMetrics(long searchTicks, long compilationTicks, long sel
      * Neither peak is additive. First verified fields are -1 until an accepted
      * physical word, including a conditional one, is attributed to the producer.
      */
-    public record Usage(long searchTicks, long compilationTicks, long auxiliaryTicks, long relayTicks,
+    public record Usage(long searchTicks, long compilationTicks, long refusedSearchTicks, long refusedCompilationTicks,
+                        long auxiliaryTicks, long relayTicks,
                         double serviceTicks, long cpuNanos, long activeNanos, long queuedNanos, long waitingNanos,
                         long dispatches, long peakVisitBytes, long peakRequestBytes,
                         long firstVerifiedSearchWork, long firstVerifiedCompilationWork, long firstVerifiedNanos,
-                        Map<AlgorithmEvent, Long> events) {}
+                        Map<AlgorithmEvent, Long> events) {
+        public long admittedSearchTicks() { return searchTicks - refusedSearchTicks; }
+        public long admittedCompilationTicks() { return compilationTicks - refusedCompilationTicks; }
+    }
 
     /** Evidence about an adopted plan. Holds no plan, inventory or worker references. */
     public record Adoption(long revision, String algorithm, long instance, long elapsedNanos,
@@ -47,7 +53,13 @@ public record AlgorithmMetrics(long searchTicks, long compilationTicks, long sel
         return compilationTicks - algorithms.values().stream().mapToLong(Usage::compilationTicks).sum();
     }
 
-    static AlgorithmMetrics empty(long search, long compilation) {
-        return new AlgorithmMetrics(search, compilation, 0, 0, Map.of(), List.of(), List.of());
+    public long admittedSearchTicks() { return searchTicks - refusedSearchTicks; }
+    public long admittedCompilationTicks() { return compilationTicks - refusedCompilationTicks; }
+
+    static AlgorithmMetrics capture(WorkLedger search, WorkLedger compilation, long selections, long nanos,
+                                    Map<String, Usage> totals, List<Instance> services, List<Adoption> changes) {
+        long s = search.ticks(), c = compilation.ticks();
+        return new AlgorithmMetrics(s, c, search.refusedAt(s), compilation.refusedAt(c),
+                selections, nanos, totals, services, changes);
     }
 }

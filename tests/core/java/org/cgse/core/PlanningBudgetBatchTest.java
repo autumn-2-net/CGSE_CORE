@@ -17,7 +17,8 @@ public final class PlanningBudgetBatchTest {
         boundaries();
         concurrent();
         for (boolean compile : List.of(false, true)) {
-            simultaneous(compile);
+            simultaneous(compile, false);
+            simultaneous(compile, true);
             queuedAfterLimit(compile, false);
             queuedAfterLimit(compile, true);
         }
@@ -95,11 +96,12 @@ public final class PlanningBudgetBatchTest {
 
     /** A refused block advances diagnostics but never grants part of a
      * mutation. The sum of whole admitted operations has one exact boundary. */
-    private static void simultaneous(boolean compile) throws Exception {
+    private static void simultaneous(boolean compile, boolean detailed) throws Exception {
         var executor = Executors.newFixedThreadPool(4);
         try {
             var b = budget(257);
             b.enableMetrics();
+            if (detailed) b.enableAlgorithmMetrics();
             if (compile) b.compilationScan(); else b.operation(PlanningBudget.Operation.SCAN, 1);
             var start = new CountDownLatch(1);
             var jobs = new java.util.ArrayList<Future<Long>>();
@@ -108,7 +110,7 @@ public final class PlanningBudgetBatchTest {
                 start.await();
                 long admitted = 0;
                 while (true) {
-                    try {
+                    try (var outer = b.algorithm("coordinator"); var child = b.algorithm("block-" + block)) {
                         if (compile) b.compilationCharge(block); else b.charge(block);
                         admitted += block;
                     } catch (PlanningBudget.Exhausted stop) {
@@ -126,6 +128,24 @@ public final class PlanningBudgetBatchTest {
             check(failures.size() == 4 && b.workRejected(), "Reopened a rejected account");
             check(b.admittedTicks(compile) == ticks, "Rejected work reported as admitted");
             check(b.nodes() == accepted + 1 + 2 + 3 + 5 + 7, "Rejected blocks disappeared from diagnostics");
+            var report = b.algorithmMetrics();
+            long refused = 17L * PlanningBudget.WORK_SCALE;
+            check((compile ? report.admittedCompilationTicks() : report.admittedSearchTicks()) == ticks &&
+                    (compile ? report.refusedCompilationTicks() : report.refusedSearchTicks()) == refused,
+                    "Reported utilization includes a refused primitive");
+            if (detailed) {
+                long paid = 0;
+                for (long block : new long[]{2, 3, 5, 7}) {
+                    var service = report.algorithms().get("block-" + block);
+                    check((compile ? service.refusedCompilationTicks() : service.refusedSearchTicks()) ==
+                            block * PlanningBudget.WORK_SCALE, "Misattributed rejected worker debit");
+                    paid += compile ? service.admittedCompilationTicks() : service.admittedSearchTicks();
+                }
+                var parent = report.algorithms().get("coordinator");
+                check(paid == accepted * PlanningBudget.WORK_SCALE && parent.searchTicks() == 0 &&
+                        parent.compilationTicks() == 0 && parent.refusedSearchTicks() == 0 &&
+                        parent.refusedCompilationTicks() == 0, "Rejected debit crossed scopes");
+            }
             for (String detail : failures)
                 check(detail.contains("admitted_ticks=" + ticks + ";"), "Workers saw different committed prefixes: " + detail);
             if (compile) b.check(); else b.compilationCheck();

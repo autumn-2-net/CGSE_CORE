@@ -5,6 +5,7 @@ package org.cgse.core;
 
 import java.util.ArrayDeque;
 import java.util.Deque;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -421,7 +422,13 @@ public final class PlanningBudget {
         var ledger = compilation ? compilationLedger : searchLedger;
         var refusal = ledger.debit(ticks);
         accountCharge(refusal == null ? ticks : refusal.increment(), compilation);
-        if (refusal != null) throw exhausted(Limit.SEARCH_LIMIT, rejectionDetail(refusal.total(), compilation));
+        if (refusal != null) {
+            if (algorithmTrace != null) {
+                var scope = currentAlgorithm();
+                if (scope != null) scope.refused(refusal.increment(), compilation);
+            }
+            throw exhausted(Limit.SEARCH_LIMIT, rejectionDetail(refusal.total(), compilation));
+        }
     }
 
     long admittedTicks(boolean compilation) {
@@ -1079,8 +1086,8 @@ public final class PlanningBudget {
     /** Inspect a live order or the final account. Never calls into a search cursor. */
     public AlgorithmMetrics algorithmMetrics() {
         var trace = algorithmTrace;
-        return trace == null ? AlgorithmMetrics.empty(searchLedger.ticks(), compilationLedger.ticks())
-                : trace.snapshot(searchLedger.ticks(), compilationLedger.ticks());
+        return trace == null ? AlgorithmMetrics.capture(searchLedger, compilationLedger, 0, 0,
+                Map.of(), List.of(), List.of()) : trace.snapshot(searchLedger, compilationLedger);
     }
 
     /** Exclusive costs since metrics were enabled; outcomes remain available through candidates(). */

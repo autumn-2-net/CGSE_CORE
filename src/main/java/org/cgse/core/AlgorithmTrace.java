@@ -125,6 +125,7 @@ final class AlgorithmTrace {
     /** Mutable counters are private to a probe or to the snapshot reducer. */
     private static final class Totals {
         long search, compilation, auxiliary, relay, cpu, active, queued, waiting, dispatches;
+        long refusedSearch, refusedCompilation;
         long peakVisit, peakRequest, firstSearch = -1, firstCompilation = -1, firstNanos = -1;
         double service;
         final long[] events = new long[AlgorithmEvent.values().length];
@@ -140,6 +141,8 @@ final class AlgorithmTrace {
         void sum(Totals more) {
             search += more.search;
             compilation += more.compilation;
+            refusedSearch += more.refusedSearch;
+            refusedCompilation += more.refusedCompilation;
             auxiliary += more.auxiliary;
             relay += more.relay;
             service += more.service;
@@ -158,7 +161,8 @@ final class AlgorithmTrace {
             var counters = new EnumMap<AlgorithmEvent, Long>(AlgorithmEvent.class);
             for (var event : AlgorithmEvent.values())
                 if (events[event.ordinal()] != 0) counters.put(event, events[event.ordinal()]);
-            return new AlgorithmMetrics.Usage(search, compilation, auxiliary, relay, service, cpu, active, queued,
+            return new AlgorithmMetrics.Usage(search, compilation, refusedSearch, refusedCompilation,
+                    auxiliary, relay, service, cpu, active, queued,
                     waiting, dispatches, peakVisit, peakRequest, firstSearch, firstCompilation, firstNanos,
                     Map.copyOf(counters));
         }
@@ -204,6 +208,8 @@ final class AlgorithmTrace {
         synchronized void finish(Scope call) {
             totals.search += call.search;
             totals.compilation += call.compilation;
+            totals.refusedSearch += call.refusedSearch;
+            totals.refusedCompilation += call.refusedCompilation;
             totals.auxiliary += call.auxiliary;
             totals.relay += call.relay;
             totals.cpu = call.cpu < 0 || totals.cpu < 0 ? -1 : totals.cpu + call.cpu;
@@ -228,7 +234,7 @@ final class AlgorithmTrace {
         for (var ref = retired.poll(); ref != null; ref = retired.poll()) sources.remove(ref);
     }
 
-    synchronized AlgorithmMetrics snapshot(long search, long compilation) {
+    synchronized AlgorithmMetrics snapshot(WorkLedger search, WorkLedger compilation) {
         var byName = new TreeMap<String, Totals>();
         var rows = new ArrayList<AlgorithmMetrics.Instance>(services.size());
         for (Probe probe : services) {
@@ -238,7 +244,9 @@ final class AlgorithmTrace {
         }
         var totals = new TreeMap<String, AlgorithmMetrics.Usage>();
         byName.forEach((key, value) -> totals.put(key, value.freeze()));
-        return new AlgorithmMetrics(search, compilation, selections.sum(), selectionNanos.sum(),
+        // Sample request clocks after the services. A concurrently closing visit
+        // must not make its already recorded cost larger than the clock sample.
+        return AlgorithmMetrics.capture(search, compilation, selections.sum(), selectionNanos.sum(),
                 Collections.unmodifiableMap(totals), List.copyOf(rows), List.copyOf(history));
     }
 
@@ -252,6 +260,12 @@ final class AlgorithmTrace {
         private long startSearch, startWork, startTurn, startService, startCpu, startActive;
         private long search, compilation, auxiliary, relay, cpu, active;
         private long retained, peakVisit, peakRequest;
+        private long refusedSearch, refusedCompilation;
+
+        void refused(long ticks, boolean compile) {
+            if (compile) refusedCompilation += ticks;
+            else refusedSearch += ticks;
+        }
 
         String name() { return owner.name; }
 
