@@ -40,7 +40,10 @@ final class GraphDeliveryReview<K> implements AutoCloseable {
         this.requiredSeeds = requiredSeeds;
         this.budget = budget;
         this.replay = replay;
-        if (primaryApproved) prefix = plan.withAlternatives(List.of());
+        if (primaryApproved) {
+            prefix = plan.withAlternatives(List.of());
+            budget.inherit(prefix, plan);
+        }
     }
 
     GraphPlan<K> prefix() { return prefix; }
@@ -78,9 +81,11 @@ final class GraphDeliveryReview<K> implements AutoCloseable {
             subject.markNetProductionVerified(verification);
 
         var flat = subject.withAlternatives(List.of());
+        budget.inherit(flat, subject);
         if (prefix == null) prefix = flat;
         else {
             prefix = prefix.withAlternatives(ReceiptOptions.copy(prefix.alternatives()).append(flat));
+            budget.inherit(prefix, plan);
             next++;
         }
         releaseSubject();

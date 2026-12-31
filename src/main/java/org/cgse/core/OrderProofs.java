@@ -247,6 +247,7 @@ final class OrderProofs<K> implements AutoCloseable, PlanningBudget.Reclaimable 
         if (!budget.tryReserveSpare(bytes)) return;
         memory += bytes;
         sourceCores.add(Collections.unmodifiableMap(new LinkedHashMap<>(core)));
+        budget.algorithmEvent(AlgorithmEvent.CONFLICT);
     }
 
     Map<K, Integer> sourceConflict(Map<K, Integer> assignment) {

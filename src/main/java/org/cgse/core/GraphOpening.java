@@ -132,6 +132,8 @@ final class GraphOpening<K> implements AutoCloseable {
     }
 
     private TaskState finish(Outcome result) {
+        if (result == Outcome.PROPOSAL || result == Outcome.VERIFIED_PERIOD || result == Outcome.MINIMUM_DEBT)
+            budget.attribute(proposal(), query.id);
         outcome = result;
         return TaskState.FINISHED;
     }

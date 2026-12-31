@@ -75,6 +75,7 @@ final class GraphBootstrap<K> implements AutoCloseable {
             if (assembly != null) {
                 if (!assembly.step()) return TaskState.RUNNABLE;
                 result = assembly.result();
+                budget.attribute(result, ID);
                 return TaskState.FINISHED;
             }
             if (tail != null) {

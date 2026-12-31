@@ -1,0 +1,81 @@
+// Copyright (c) 2026 autumn
+// SPDX-License-Identifier: MPL-2.0
+
+package org.cgse.core;
+
+import java.math.BigInteger;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+/** Removing optional work cannot confer proof status on a failed selection. */
+public final class GraphServiceIsolationTest {
+    private static final Set<String> OPTIONAL = Set.of(
+            "graph.counts", "graph.balance", "graph.allocation", "graph.first_supply", "graph.stock_supply",
+            "graph.source_scout", "graph.stock_view", "graph.output_view", "graph.quantity", "graph.count_proposals",
+            "graph.conflict", "graph.seeds", "graph.positive_refill", "graph.receipt_exchange", "graph.bootstrap",
+            "graph.opening.first", "graph.opening.price", "graph.opening.metered", "graph.coproducts",
+            "graph.series", "graph.return_series", "graph.terminal_prices", "graph.program.trim",
+            "graph.program.order", "graph.program.factor");
+
+    private static GraphRecipe<String> make(String raw) {
+        return new GraphRecipe<>(raw, raw, List.of(new GraphRecipe.Slot<>(raw, 1)), Map.of("product", 1L));
+    }
+
+    private record Outcome(GraphPlan.Result result, Map<String, BigInteger> patternTimes,
+                           Map<String, BigInteger> missing, long work) {}
+
+    private static Outcome run(long amount, Map<String, Long> stock, Set<String> disabled, boolean trace) {
+        var budget = new PlanningBudget(0, 500_000, 16L << 20, () -> false, System::nanoTime)
+                .disableAlgorithms(disabled);
+        if (trace) budget.enableAlgorithmMetrics();
+        var compiler = new GraphCompiler<>(List.of(make("ore"), make("scrap")));
+        var work = new GraphPlanningWork<>(compiler, "product", amount, stock, false, true, budget);
+        try {
+            while (!work.step()) {
+                if (work.latest().originalInfeasible()) throw new AssertionError("False proof during search");
+            }
+            var plan = work.result();
+            if (plan != work.latest().plan() || work.latest().originalInfeasible())
+                throw new AssertionError("Unstable terminal event " + plan.result());
+            if (!plan.feasible() && !plan.conditionalPreview() && plan.result() != GraphPlan.Result.UNKNOWN)
+                throw new AssertionError("Failed search classified as " + plan.result() + " " + disabled);
+            if (!plan.feasible() && (amount == 1 || disabled.isEmpty()))
+                throw new AssertionError("Missing trivial or baseline solution");
+            if (!plan.feasible() && !plan.conditionalPreview())
+                return new Outcome(plan.result(), Map.of(), Map.of(), budget.nodes());
+            var funded = plan.fundedForVerification();
+            PlanVerifier.verify(funded);
+            PlanVerifier.verifyRuntimeInventory(funded);
+            var made = BigInteger.ZERO;
+            for (var raw : List.of("ore", "scrap")) {
+                var paid = BigInteger.valueOf(stock.getOrDefault(raw, 0L))
+                        .add(plan.missingExact().getOrDefault(raw, BigInteger.ZERO));
+                var runs = plan.patternTimesExact().getOrDefault(raw, BigInteger.ZERO);
+                if (runs.compareTo(paid) > 0) throw new AssertionError("Spent unpaid material");
+                made = made.add(runs);
+            }
+            if (made.compareTo(BigInteger.valueOf(amount)) < 0) throw new AssertionError("Under-delivery");
+            if (trace && plan.feasible()) {
+                String id = budget.sourceOf(plan);
+                if (id == null || disabled.contains(id)) throw new AssertionError("Wrong producer " + id);
+            }
+            return new Outcome(plan.result(), plan.patternTimesExact(), plan.missingExact(), budget.nodes());
+        } finally {
+            work.close();
+            if (budget.reservedBytes() != 0) throw new AssertionError("Unreleased service");
+        }
+    }
+
+    public static void main(String[] args) {
+        var stock = Map.of("ore", 1L, "scrap", 1L);
+        for (long n : new long[] {1, 2}) {
+            for (var disabled : List.of(Set.<String>of(), OPTIONAL)) {
+                var plain = run(n, stock, disabled, false);
+                var traced = run(n, stock, disabled, true);
+                if (!plain.equals(traced)) throw new AssertionError("Tracing changed search");
+            }
+            for (String id : OPTIONAL) run(n, stock, Set.of(id), true);
+        }
+    }
+}
