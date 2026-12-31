@@ -100,7 +100,8 @@ final class ReplanProposal<K> implements AutoCloseable {
             // The symbolic front end already has a physical-output index
             // and verifies the captured ordinal on the current bindings.
             if (compiler == null) bindings.put(expected.id(), expected);
-            else producers = compiler.producers(expected.outputs().keySet().iterator().next()).iterator();
+            // Automatically returned tools have no physical producer bucket.
+            else producers = compiler.producers(expected.executionOutputs().keySet().iterator().next()).iterator();
         } else {
             if (word == null) word = FrozenPlanSteps.owned(dag);
             if (!renamed.isEmpty()) rewrite = rename(word, renamed, budget);
