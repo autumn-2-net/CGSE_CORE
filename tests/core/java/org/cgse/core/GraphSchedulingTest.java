@@ -159,7 +159,8 @@ public final class GraphSchedulingTest {
             try (var scheduler = new PlanningScheduler(threads, 4, 7, 1_000_000_000)) {
                 var budget = budget();
                 budget.enableMetrics();
-                var work = compiler.begin("target", Map.of(), Set.of(), budget);
+                var cold = new GraphCompiler<>(recipes);
+                var work = cold.begin("target", Map.of(), Set.of(), budget);
                 var result = scheduler.submit(work, budget).get(10, TimeUnit.SECONDS);
                 check(reference.equals(result), "Parallel merge changed graph semantics/priority/SCC order");
                 check(result.recipes().size() == 603, "Shared node duplicated");
@@ -170,6 +171,11 @@ public final class GraphSchedulingTest {
                 check(metrics.peakActiveWorkers() <= threads && metrics.peakActiveWorkers() >= 1, "Per-order active worker accounting");
                 check(metrics.activeNanos().get(PlanningBudget.Phase.BUILD) > 0 && metrics.activeNanos().get(PlanningBudget.Phase.ANALYSE) > 0,
                         "Build and SCC phases were not measured independently");
+                var reuse = budget();
+                var hit = scheduler.submit(cold.begin("target", Map.of(), Set.of(), reuse), reuse)
+                        .get(10, TimeUnit.SECONDS);
+                check(hit == result && reuse.compilationWork() == 0 && reuse.searchWork() == 0,
+                        "Asynchronous reuse rebuilt a validated graph");
             }
         }
     }

@@ -667,7 +667,7 @@ public final class GraphCompiler<K> {
     }
 
     public Compiled<K> compile(K target, Map<K, Integer> choices, Set<String> excluded, PlanningBudget budget) {
-        try (var selection = new GraphSelection<>(this, target, Set.of(), choices, excluded, Set.of(), false, budget)) {
+        try (var selection = begin(target, choices, excluded, budget)) {
             while (!selection.step(null)) { /* Drive the scheduler's continuation for a direct caller. */ }
             return selection.result();
         }
@@ -678,7 +678,7 @@ public final class GraphCompiler<K> {
     }
 
     public GraphCompilation<K> begin(K target, Set<K> additional, Map<K, Integer> choices, Set<String> excluded, PlanningBudget budget) {
-        return new GraphCompilation<>(this, target, additional, choices, excluded, budget);
+        return new GraphCompilation<>(this, target, additional, choices, excluded, Set.of(), false, budget);
     }
 
     /**
@@ -688,7 +688,7 @@ public final class GraphCompiler<K> {
      */
     GraphCompilation<K> beginStockView(K target, Set<K> additional, Map<K, Integer> choices, Set<String> excluded,
                                        Set<K> stockLeaves, PlanningBudget budget) {
-        return new GraphCompilation<>(this, target, additional, choices, excluded, stockLeaves, budget);
+        return new GraphCompilation<>(this, target, additional, choices, excluded, Set.copyOf(stockLeaves)::contains, budget);
     }
 
     public Compiled<K> cached(K target, Map<K, Integer> choices, Set<String> excluded) {

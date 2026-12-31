@@ -4,7 +4,8 @@
 package org.cgse.core;
 
 import java.util.*;
-import java.util.concurrent.CancellationException;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /** Exact immutable products may be read even with both order ledgers full. */
@@ -94,7 +95,45 @@ public final class CompilerCacheServiceTest {
         check(b.cachePreparationWork() == 512 * 5 / 4, "repeated or skipped ports");
     }
 
-    public static void main(String[] args) {
+    /** A request can outwait its active timeout without using a single work tick. */
+    private static void queued(boolean warm) throws Exception {
+        var compiler = chain(24);
+        var previous = warm ? compiler.compile(24, Map.of(), Set.of(), fresh()) : null;
+        var clock = new AtomicLong();
+        var running = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        try (var scheduler = new PlanningScheduler(1, 2, 16, Long.MAX_VALUE)) {
+            var blocker = scheduler.submit(new PlanningScheduler.Work<Boolean>() {
+                public boolean advance(PlanningScheduler.Slice slice) {
+                    running.countDown();
+                    try { return release.await(10, TimeUnit.SECONDS); }
+                    catch (InterruptedException stopped) { throw new AssertionError(stopped); }
+                }
+                public Boolean result() { return true; }
+            }, fresh());
+            try {
+                check(running.await(10, TimeUnit.SECONDS), "blocker was not scheduled");
+                var b = new PlanningBudget(5, 1, warm ? 1 : 1_000_000, 0, 1L << 20, () -> false, clock::get);
+                var request = compiler.begin(24, Map.of(), Set.of(), b);
+                var future = scheduler.submit(request, b);
+                clock.addAndGet(100_000_000);
+                check(b.waitingNanos() == clock.get() && b.runningWallNanos() == 0 && b.cacheManagementWork() == 0,
+                        "cache probe started a queued order");
+                release.countDown();
+                blocker.get(10, TimeUnit.SECONDS);
+                var graph = future.get(10, TimeUnit.SECONDS);
+                check(graph.recipes().size() == 24 && (!warm || graph == previous), "async selection diverged");
+                check((b.compilationWork() == 0) == warm && b.searchWork() == 0 && b.cacheAccessWork() > 0,
+                        "a hit rebuilt the graph or a cold traversal escaped the ledger");
+                check(compiler.compile(24, Map.of(), Set.of(), fresh()) == graph, "two owning caches");
+                check(b.reservedBytes() == 0, "unreleased async traversal");
+            } finally { release.countDown(); }
+        }
+    }
+
+    public static void main(String[] args) throws Exception {
+        queued(false);
+        queued(true);
         hits();
         misses();
         turns();

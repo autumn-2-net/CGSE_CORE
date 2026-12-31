@@ -48,7 +48,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
     private final PlanningBudget budget;
     private final GraphSourceFrontier<K> sources;
     private Map<K, Integer> choices;
-    private GraphSelection<K> compiling;
+    private GraphCompilation<K> compiling;
     private GraphCompiler.Compiled<K> graph;
     private long graphMemory;
     private GraphSolve<K> solving;
@@ -733,7 +733,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
         budget.release(graphMemory);
         graphMemory = 0;
         graph = null;
-        compiling = new GraphSelection<>(compiler, target, requiredSeeds.keySet(), choices, Set.of(), external, forceCraft, budget);
+        compiling = new GraphCompilation<>(compiler, target, requiredSeeds.keySet(), choices, Set.of(), external, forceCraft, budget);
         sourceStep = SourceStep.COMPILE;
         return result != null && finishResult();
     }

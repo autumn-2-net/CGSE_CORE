@@ -81,7 +81,7 @@ public final class AcyclicGraphCompilationTest {
         System.out.println("Generic restricted graph chain: recipes=" + n + "; work=" + budget.compilationWork() + "; peak_bytes=" + budget.peakBytes());
         var cancelled = new AtomicBoolean();
         var cancelBudget = new PlanningBudget(0, 4_000_000, 128L << 20, cancelled::get, System::nanoTime);
-        try (var work = compiler.begin("k" + n, Map.of(), Set.of(), cancelBudget)) {
+        try (var work = restricted(recipes).begin("k" + n, Map.of(), Set.of(), cancelBudget)) {
             for (int i = 0; i < 6 * n; i++) work.step();
             cancelled.set(true);
             try { work.step(); throw new AssertionError("Compilation ignored cancellation"); }
@@ -89,7 +89,7 @@ public final class AcyclicGraphCompilationTest {
         }
         check(cancelBudget.reservedBytes() == 0, "Cancelled graph compilation leaked");
         var limitedBudget = new PlanningBudget(0, 4_000_000, 4096, () -> false, System::nanoTime);
-        try (var work = compiler.begin("k" + n, Map.of(), Set.of(), limitedBudget)) {
+        try (var work = restricted(recipes).begin("k" + n, Map.of(), Set.of(), limitedBudget)) {
             try { while (!work.step()) {} throw new AssertionError("Graph memory cap ignored"); }
             catch (PlanningBudget.Exhausted expected) {}
         }

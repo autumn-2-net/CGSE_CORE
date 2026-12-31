@@ -103,6 +103,7 @@ public final class CatalogBudgetTest {
         var peer = budget(100_000, 100_000, 10_000, 4L << 20);
         try (var blocked = new MissingStockAnalysis<>(c, n, Map.of(), Set.of(), Set.of(), Set.of(), true, first);
              var compile = c.begin(n, Map.of(), Set.of(), peer)) {
+            if (compile.step()) throw new AssertionError("Peer did not start a traversal");
             while (first.cachePreparationWork() == 0)
                 if (blocked.step()) throw new AssertionError("Did not exercise concurrent preparation");
             long held = first.reservedBytes();

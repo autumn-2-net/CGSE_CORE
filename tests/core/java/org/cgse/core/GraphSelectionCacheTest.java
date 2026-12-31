@@ -23,7 +23,7 @@ public final class GraphSelectionCacheTest {
 
     private static GraphCompiler.Compiled<Integer> warm(GraphCompiler<Integer> c, int target,
                                                         Set<Integer> supplied, boolean force, PlanningBudget b) {
-        try (var work = new GraphSelection<>(c, target, Set.of(), Map.of(), Set.of(), supplied, force, b)) {
+        try (var work = new GraphCompilation<>(c, target, Set.of(), Map.of(), Set.of(), supplied, force, b)) {
             CountFrontierChecks.finish(b, 1, () -> work.step(null));
             return work.result();
         } finally {
@@ -78,7 +78,7 @@ public final class GraphSelectionCacheTest {
         var graph = warm(c, -1, keys, false, budget(20_000));
         var stop = new AtomicBoolean();
         var b = new PlanningBudget(0, 1, 1, 0, 1L << 20, stop::get, System::nanoTime);
-        try (var work = new GraphSelection<>(c, -1, Set.of(), Map.of(), Set.of(), keys, false, b)) {
+        try (var work = new GraphCompilation<>(c, -1, Set.of(), Map.of(), Set.of(), keys, false, b)) {
             check(!CountFrontierChecks.visit(b, 1, () -> work.step(null)), "non-preemptible comparison");
             stop.set(true);
             try { work.step(null); throw new AssertionError("swallowed cancellation"); }
