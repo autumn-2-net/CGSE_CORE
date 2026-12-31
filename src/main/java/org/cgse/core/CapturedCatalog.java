@@ -1818,9 +1818,13 @@ public final class CapturedCatalog<K> {
 
             private VerifiedChoices<K> supportChecks;
 
+            private VerifiedChoices<K> checks(GraphPlan<K> plan, PlanChannel<K> channel) {
+                return new VerifiedChoices<>(plan, budget, channel, priorPreview(), savedPreview != null);
+            }
+
             private boolean checkSupport(GraphPlan<K> plan) {
                 if (!from(Source.SUPPORT)) return false;
-                supportChecks = new VerifiedChoices<>(plan, budget, preserve ? null : outcomes, priorPreview());
+                supportChecks = checks(plan, preserve ? null : outcomes);
                 checkSupport();
                 return true;
             }
@@ -1881,11 +1885,9 @@ public final class CapturedCatalog<K> {
                 var prior = priorPreview();
                 if (prior != null && !plan.feasible() && !PlanRetention.sameArchive(plan, prior)) {
                     var offer = plan.restrictedArchive();
-                    // Feed both paid archives to the ordinary comparison.
-                    // The producer's preferred invoice remains visible along
-                    // with its predecessor until dominance is established.
-                    var leader = savedPreview == null || PlanRetention.sameWitness(outcomes.latest().plan(), offer)
-                            ? offer : prior;
+                    // A support prefix is provisional. A retained leader
+                    // can only be displaced by the ordinary paid comparison.
+                    var leader = savedPreview == null ? offer : prior;
                     merged = RefillPublication.merge(prior, offer, leader, budget);
                     cursor = Cursor.SYMBOLIC;
                     outcomes.selectArchive(merged.result(), false);
@@ -2243,8 +2245,8 @@ public final class CapturedCatalog<K> {
                 if (limitedHandoff) {
                     finishUnchecked(empty(GraphPlan.Result.UNKNOWN), GraphPlan.Result.UNKNOWN);
                 } else {
-                    startupChoices = new VerifiedChoices<>(plan, budget, outcomes,
-                            symbolic == null ? null : symbolic.priorPreview());
+                    startupChoices = symbolic == null ? new VerifiedChoices<>(plan, budget, outcomes, null)
+                            : symbolic.checks(plan, outcomes);
                     startupReason = reason;
                     accountedStartup = null;
                     startupVerification = new CapturedStartupVerification<>(entries, producers, plan, stock, external, budget, stateFamilies, this::fixedSource);

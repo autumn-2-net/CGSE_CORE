@@ -13,10 +13,17 @@ final class VerifiedChoices<K> {
     private final PlanningBudget budget;
     private final PlanChannel<K> channel;
     private final GraphPlan<K> prior;
+    private final boolean ranked;
     private GraphPlan<K> current, checked, combined;
     private int index;
 
     VerifiedChoices(GraphPlan<K> source, PlanningBudget budget, PlanChannel<K> channel, GraphPlan<K> prior) {
+        this(source, budget, channel, prior, false);
+    }
+
+    VerifiedChoices(GraphPlan<K> source, PlanningBudget budget, PlanChannel<K> channel, GraphPlan<K> prior,
+                    boolean ranked) {
+        this.ranked = ranked;
         this.source = current = source;
         this.budget = budget;
         this.channel = channel;
@@ -51,7 +58,11 @@ final class VerifiedChoices<K> {
     private void publish(boolean primary) {
         if (channel == null) return;
         if (prior != null && !checked.feasible()) {
-            combined = RefillPublication.interrupted(prior, checked, budget);
+            // Keep a settled choice until the owner compares the full bills.
+            // The early estimate can rank two provisional prefixes, but a
+            // narrower invoice alone cannot supersede a priced incumbent.
+            combined = ranked ? RefillPublication.combine(prior, checked, budget)
+                    : RefillPublication.interrupted(prior, checked, budget);
             channel.selectArchive(combined, false);
         } else if (primary) {
             combined = null;

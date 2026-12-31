@@ -28,7 +28,7 @@ public final class CapturedTerminalPricingTest {
     // orders differ. At A the per-key unit is k+2. Once divided by it the
     // debit is independent of the supplier. Removing one raw item loses
     // one whole normalized unit and buying one raw item restores at most one.
-    private static void order(GraphMode mode, boolean reverse, int missing) {
+    private static void order(GraphMode mode, boolean reverse, int missing, boolean interrupt) {
         long n = 360_000_000L;
         var stock = new LinkedHashMap<String, Long>();
         var rows = new ArrayList<Input<String>>();
@@ -60,7 +60,29 @@ public final class CapturedTerminalPricingTest {
         var b = budget(250_000);
         var catalog = new CapturedCatalog<>(entries);
         try (var work = catalog.begin("T", n, stock, false, true, b).graphMode(mode).conditionalPreviews(true)) {
-            while (!work.step()) {}
+            boolean paid = false, stopped = false;
+            long revision = 0;
+            while (!work.step()) {
+                var live = work.latest();
+                if (live.revision() == revision || live.plan() == null) continue;
+                revision = live.revision();
+                var word = live.plan();
+                // A different source can pay the whole order with a single
+                // material. A lower type count alone cannot replace the two
+                // unit deficits already checked in the original inventory.
+                if (missing == 2 && word.missingExact().equals(expected)) paid = true;
+                else if (paid) throw new AssertionError("replaced paid bill " + word.missingExact());
+                if (!interrupt || !paid || word.alternatives().isEmpty()) continue;
+                long search = b.searchWork(), compile = b.compilationWork();
+                var cut = work.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.MEMORY_LIMIT)).plan();
+                if (cut != work.latest().plan() || !PlanRetention.sameWitness(word, cut) ||
+                        cut.alternatives().isEmpty() || search != b.searchWork() || compile != b.compilationWork())
+                    throw new AssertionError("changed bill or charged after interruption");
+                for (var sibling : cut.alternatives()) PlanVerifier.verify(sibling.fundedForVerification());
+                stopped = true;
+                break;
+            }
+            if (interrupt && !stopped) throw new AssertionError("missing cross-source handoff");
             var plan = work.result().plan();
             if (plan.feasible() != (missing == 0) || !expected.equals(plan.missingExact()))
                 throw new AssertionError(mode + " " + reverse + " " + missing + " " + plan.missingExact() + " " + b.diagnostics());
@@ -212,8 +234,10 @@ public final class CapturedTerminalPricingTest {
         aliases(true);
         aliases(false);
         stockFirst();
-        for (var mode : GraphMode.values()) for (boolean reverse : List.of(false, true))
-            for (int missing = 0; missing <= 2; missing++) order(mode, reverse, missing);
+        for (var mode : GraphMode.values()) for (boolean reverse : List.of(false, true)) {
+            for (int missing = 0; missing <= 2; missing++) order(mode, reverse, missing, false);
+            order(mode, reverse, 2, true);
+        }
         System.out.println("CapturedTerminalPricingTest passed");
     }
 }
