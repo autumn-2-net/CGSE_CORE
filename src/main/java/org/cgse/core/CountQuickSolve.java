@@ -25,7 +25,7 @@ final class CountQuickSolve implements AutoCloseable {
     private final List<CountCursor.Binding> active = new ArrayList<>();
     private boolean originalBoolean;
     private BigInteger[] counts;
-    private enum Phase { BOUNDS, REDUCE, CONGRUENCE, FACTORS, LINEAR }
+    private enum Phase { BOUNDS, REDUCE, CONGRUENCE, BASIC, FACTORS, LINEAR }
     private Phase phase = Phase.BOUNDS;
     private boolean complete, infeasible;
     private boolean trial;
@@ -155,20 +155,20 @@ final class CountQuickSolve implements AutoCloseable {
         learned = new CountMapping.Archive(budget);
         this.budget = budget;
         variables = lower.length;
-        long bytes = 1024 + 384L * variables + 16L * rows.size();
+        // Ordinary inputs need two endpoint arrays and the row references.
+        // Saturating a trial can also materialize reverse group constraints.
+        long bytes = 1024 + (saturate ? 384L : 16L) * variables + 16L * rows.size();
         if (!CountBounds.supports(lower) || !budget.tryReserve(bytes)) {
             this.rows = List.of();
             complete = true;
             return;
         }
         memory = bytes;
-        this.rows = new ArrayList<>(rows);
+        this.rows = saturate ? new ArrayList<>(rows) : List.copyOf(rows);
         initialLower = lower.clone();
         initialUpper = upper.clone();
-        for (int i = 0; i < variables; i++) {
-            this.rows.add(new ExactLinearProgram.Constraint(Map.of(i, BigInteger.ONE.negate()), lower[i].negate()));
-            if (upper[i] != null) this.rows.add(new ExactLinearProgram.Constraint(Map.of(i, BigInteger.ONE), upper[i]));
-        }
+        // Boolean search and propagation consume these endpoints directly.
+        // Reduction appends the tightened bounds once for eliminated columns.
         try {
             if (saturate) saturate(rows, lower, upper);
         } catch (RuntimeException | Error failure) {
@@ -245,6 +245,7 @@ final class CountQuickSolve implements AutoCloseable {
                     CountBoolean.preferred(rows, initialLower, initialUpper, budget);
             if (originalBoolean) register(CountAlgorithm.BOOLEAN, CountCursor.Binding.original(
                     new CountBoolean(rows, initialLower, initialUpper, budget)));
+            if (budget.yieldRequested()) return TaskState.YIELDED;
         }
         var ticket = portfolio.select();
         if (ticket == null) {
@@ -287,21 +288,37 @@ final class CountQuickSolve implements AutoCloseable {
     private void advanceModel() {
         if (phase == Phase.BOUNDS) {
             try (var leaf = budget.algorithm("count_quick_bounds")) {
-                if (bounds == null) bounds = CountBounds.propagateInto(initialLower, initialUpper, rows, budget);
+                if (bounds == null) {
+                    // A contradictory pair used to appear as opposite unary
+                    // rows. Check even columns that occur in no input row.
+                    for (int i = 0; i < variables; i++) {
+                        budget.wordOperations(0, 1);
+                        if (initialUpper[i] != null && initialLower[i].compareTo(initialUpper[i]) > 0) {
+                            finish(null, true);
+                            return;
+                        }
+                    }
+                    bounds = CountBounds.propagateInto(initialLower, initialUpper, rows, budget);
+                    if (budget.yieldRequested()) return;
+                }
                 if (!bounds.step()) return;
                 if (bounds.blocked()) {
                     finish(null, true);
                     return;
                 }
-                reduction = new CountReduction(rows, initialLower, initialUpper, budget);
-                initialLower = initialUpper = null;
                 bounds.close();
                 bounds = null;
                 phase = Phase.REDUCE;
             }
+            if (budget.yieldRequested()) return;
         }
         if (phase == Phase.REDUCE) {
             try (var leaf = budget.algorithm("count_quick_reduce")) {
+                if (reduction == null) {
+                    reduction = new CountReduction(rows, initialLower, initialUpper, budget);
+                    initialLower = initialUpper = null;
+                    if (budget.yieldRequested()) return;
+                }
                 if (!reduction.step()) return;
                 if (reduction.infeasible()) {
                     finish(null, true);
@@ -309,11 +326,15 @@ final class CountQuickSolve implements AutoCloseable {
                 }
             }
             phase = Phase.CONGRUENCE;
+            if (budget.yieldRequested()) return;
         }
         if (phase == Phase.CONGRUENCE) {
             if (budget.algorithmEnabled("count_quick_congruence")) {
                 try (var leaf = budget.algorithm("count_quick_congruence")) {
-                    if (congruence == null) congruence = new CountCongruence(reduction.rows(), reduction.variables(), budget);
+                    if (congruence == null) {
+                        congruence = new CountCongruence(reduction.rows(), reduction.variables(), budget);
+                        if (budget.yieldRequested()) return;
+                    }
                     if (!congruence.step()) return;
                     boolean impossible = congruence.infeasible();
                     congruence.close();
@@ -324,6 +345,10 @@ final class CountQuickSolve implements AutoCloseable {
                     }
                 }
             }
+            phase = Phase.BASIC;
+            if (budget.yieldRequested()) return;
+        }
+        if (phase == Phase.BASIC) {
             registerBasic();
             phase = Phase.FACTORS;
             return;
@@ -348,6 +373,7 @@ final class CountQuickSolve implements AutoCloseable {
                     BigInteger[] objective = new BigInteger[reduction.variables()];
                     Arrays.fill(objective, BigInteger.ONE.negate());
                     linear = new ExactLinearProgram(objective.length, reduction.rows(), objective, budget);
+                    if (budget.yieldRequested()) return;
                 }
                 if (!linear.step()) return;
                 var status = linear.result();
@@ -373,16 +399,13 @@ final class CountQuickSolve implements AutoCloseable {
     }
 
     private void registerBasic() {
-        var rows = reduction.rows();
-        var low = reduction.lower();
-        var high = reduction.upper();
         if (CountAlgorithm.LP.quick(budget)) {
             var lp = CountLpSearch.create(reduction, variables, budget);
             if (lp != null) register(CountAlgorithm.LP, CountCursor.Binding.original(lp));
         }
-        if (CountAlgorithm.EQUATION.quick(budget))
-            reduced(CountAlgorithm.EQUATION, new CountDiophantine(rows, low, high, budget));
-        var choices = CountStructureSearch.choices(rows, low, high, budget);
+        offer(CountAlgorithm.EQUATION, CountDiophantine::new);
+        if (!CountAlgorithm.CARDINALITY.quick(budget) && !CountAlgorithm.BINS.quick(budget)) return;
+        var choices = CountStructureSearch.choices(reduction.rows(), reduction.lower(), reduction.upper(), budget);
         if (choices.cardinality() != null && CountAlgorithm.CARDINALITY.quick(budget))
             reduced(CountAlgorithm.CARDINALITY, choices.cardinality());
         if (choices.packing() != null && CountAlgorithm.BINS.quick(budget))
@@ -391,7 +414,8 @@ final class CountQuickSolve implements AutoCloseable {
 
     private void registerFactored() {
         if (factor) offer(CountAlgorithm.COMPONENTS, CountComponents::new);
-        if (CountBoolean.admits(reduction.lower(), reduction.upper(), budget)) {
+        if ((!originalBoolean && CountAlgorithm.BOOLEAN.quick(budget) || CountAlgorithm.PARTITION.quick(budget)) &&
+                CountBoolean.admits(reduction.lower(), reduction.upper(), budget)) {
             if (!originalBoolean) offer(CountAlgorithm.BOOLEAN, CountBoolean::new);
             offer(CountAlgorithm.PARTITION, CountPartition::new);
         }

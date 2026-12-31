@@ -20,6 +20,29 @@ shared work. `quick_congruence` names the optional modular check in a quick
 subproblem. `view_discovery` controls optional discovery of additional
 views. Already registered services retain their individual controls.
 
+### Quick domain handoffs
+
+`CountQuickSolve` passes private endpoint arrays directly to Boolean
+search and propagation. A domain check includes unused coordinates.
+Reduction materializes the tightened endpoints once for its inverse map.
+Saturated trials also own any added group rows. They still cannot export
+negative results. Bounds, reduction and congruence retain their own
+cursors. A spent visit returns before the next phase. Diophantine setup
+runs on its own first paid visit.
+
+`CountQuickDomainTest` exercises shifted boxes, cancellation and an empty
+unused coordinate. Across 96 cycle controls with one-unit visits, crossing
+into another phase on an exhausted grant fell from 40 cases to zero.
+Four previously unresolved 32 KiB boxes gained checked points. On 768
+small integer runs with independent enumeration, removing duplicate bounds
+recovered 42 witnesses and four proofs at 512 units. All 131,072-unit
+verdicts were retained. Total work fell from 356,655 to 300,421 across
+both budgets. There were still 124 exhausted runs and 36 inconclusive
+runs. A separate 48-run main-counts replay kept 30 witnesses and 18
+proofs. It used 331,576 units versus 316,475 before the change, with a
+peak reservation of 1,358,673 bytes versus 1,431,185. Two row orders of
+one model accounted for most of the extra work.
+
 ## Ownership and evidence
 
 - Detailed tracing starts each independent instance at first activation.
