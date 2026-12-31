@@ -184,7 +184,8 @@ final class CountSeparator implements CountContinuation.WithProof {
     private long[] costs;
     private BitSet[] graph;
     private int[] rank;
-    private final List<ExactLinearProgram.Constraint> shifted = new ArrayList<>();
+    private CountPrimalGraph primal;
+    private List<ExactLinearProgram.Constraint> shifted;
 
     private void prepare() {
         if (preparing == 0) {
@@ -218,15 +219,8 @@ final class CountSeparator implements CountContinuation.WithProof {
         }
         if (graph == null) {
             int n = domains.length;
-            budget.wordOperations(0, original.size());
-            long terms = original.stream().mapToLong(row -> row.terms().size()).sum();
-            long bytes = 512L + 96L * n + 144L * original.size();
             long graphBytes = 8L * ((n + 63L) >>> 6) * live + 128L * live;
-            if (terms > (Long.MAX_VALUE - graphBytes - bytes) / 192L) {
-                unavailable();
-                return;
-            }
-            bytes += 192L * terms + graphBytes;
+            long bytes = 512L + 96L * n + 144L * original.size() + graphBytes;
             if (!budget.tryReserveSpare(bytes)) {
                 unavailable();
                 return;
@@ -234,43 +228,22 @@ final class CountSeparator implements CountContinuation.WithProof {
             structure = graphBytes;
             memory += bytes;
             assignment = new int[n];
-            graph = new BitSet[n];
-            for (int i = 0; i < n; i++) if (domains[i] > 1) graph[i] = new BitSet(n);
+            var active = new BitSet(n);
+            for (int i = 0; i < n; i++) if (domains[i] > 1) active.set(i);
+            primal = new CountPrimalGraph(original, active, n, lower, budget);
+            graph = primal.edges;
+            shifted = primal.shifted;
             costs = new long[n];
             rank = new int[n];
             order = new TreeSet<>(Comparator.<Integer>comparingLong(id -> costs[id]).thenComparingInt(id -> id));
             return;
         }
         if (preparing == 1) {
-            if (preparationCursor == original.size()) {
-                preparing = 2;
-                preparationCursor = 0;
-                return;
-            }
-            var row = original.get(preparationCursor++);
-            Map<Integer, BigInteger> terms = new LinkedHashMap<>();
-            BigInteger bound = row.upper();
-            for (var term : row.terms().entrySet()) {
-                charge();
-                int id = term.getKey();
-                bound = bound.subtract(term.getValue().multiply(lower[id]));
-                if (domains[id] > 1 && term.getValue().signum() != 0) terms.put(id, term.getValue());
-            }
-            if (terms.isEmpty()) {
-                if (bound.signum() < 0) {
-                    finish(true, "fixed_infeasible");
-                    return;
-                }
-                return;
-            }
-            var support = new BitSet();
-            terms.keySet().forEach(support::set);
-            for (int id : terms.keySet()) {
-                budget.wordOperations(1, (support.length() + 63) >>> 6);
-                graph[id].or(support);
-                graph[id].clear(id);
-            }
-            shifted.add(new ExactLinearProgram.Constraint(terms, bound));
+            if (!primal.step()) return;
+            if (primal.refused) { unavailable(); return; }
+            if (primal.impossible) { finish(true, "fixed_infeasible"); return; }
+            memory += primal.takeRowBytes();
+            preparing = 2;
             return;
         }
         if (preparationCursor < domains.length) {
@@ -366,7 +339,9 @@ final class CountSeparator implements CountContinuation.WithProof {
         rank = null;
         order = null;
         costs = null;
-        shifted.clear();
+        if (primal != null) primal.close();
+        primal = null;
+        shifted = null;
         budget.release(structure);
         memory -= structure;
         structure = 0;
@@ -527,6 +502,8 @@ final class CountSeparator implements CountContinuation.WithProof {
         complete = true;
         if (interfaceSearch != null) interfaceSearch.close();
         interfaceSearch = null;
+        if (primal != null) primal.close();
+        primal = null;
         budget.release(memory);
         memory = 0;
     }

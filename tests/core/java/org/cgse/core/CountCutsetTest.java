@@ -9,6 +9,8 @@ import java.util.*;
 public final class CountCutsetTest {
     private static long cases;
 
+    private static final PlanningBudget budget = new PlanningBudget(0, 60_000_000, () -> false);
+
     public static void main(String[] args) {
         Random random = new Random(183421);
         for (int n = 0; n <= 6; n++) {
@@ -46,13 +48,15 @@ public final class CountCutsetTest {
     private static void compare(BitSet[] graph, BitSet live) {
         var originalLive = (BitSet) live.clone();
         var originalGraph = Arrays.stream(graph).map(x -> (BitSet) x.clone()).toArray(BitSet[]::new);
-        int[] visits = {0};
-        int[] actual = CountCutset.largestParts(graph, live, () -> visits[0]++);
+        var scores = new CountCutset(graph, live);
+        long before = budget.threadSearchTicks();
+        while (!scores.step(budget)) {}
+        long paid = budget.threadSearchTicks() - before;
         long edges = Arrays.stream(graph).mapToLong(BitSet::cardinality).sum();
-        check(visits[0] <= 4L * graph.length + edges, "Separator scoring stopped being linear");
+        check(paid <= (4L * graph.length + edges) * PlanningBudget.WORK_SCALE, "Separator scoring stopped being linear");
         for (int removed = 0; removed < graph.length; removed++) {
             if (!live.get(removed)) {
-                check(actual[removed] == -1, "Dead vertex scored as a candidate");
+                check(scores.largestAfter(removed) == -1, "Dead vertex scored as a candidate");
                 continue;
             }
             boolean[] seen = new boolean[graph.length];
@@ -74,7 +78,7 @@ public final class CountCutsetTest {
                 }
                 largest = Math.max(largest, size);
             }
-            check(actual[removed] == largest, "Incorrect separator component size");
+            check(scores.largestAfter(removed) == largest, "Incorrect separator component size");
         }
         check(live.equals(originalLive) && Arrays.equals(graph, originalGraph), "Scoring mutated caller graph");
         cases++;

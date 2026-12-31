@@ -12,7 +12,9 @@ final class CountConditionalSearch implements AutoCloseable {
     private static final String AFFINE = "count_conditional_affine";
     private final List<ExactLinearProgram.Constraint> rows;
     private final PlanningBudget budget;
-    private boolean triedRepair;
+    private boolean triedRepair, wide;
+    private CountModelViews.Domains root;
+    private int inspectedBounds;
     private AnytimeQueue competition;
     private CountLcg lcg;
     private CountAffineLattice lattice;
@@ -45,25 +47,26 @@ final class CountConditionalSearch implements AutoCloseable {
         else complete = true;
     }
 
-    private void repair() {
-        triedRepair = true;
-        if (!budget.algorithmEnabled(AFFINE)) return;
-        var box = lcg.rootBox();
-        var low = box.lower();
-        var high = box.upper();
-        boolean wide = false;
-        for (int i = 0; i < low.length; i++) {
+    private boolean inspectRoot() {
+        if (!budget.algorithmEnabled(AFFINE)) return true;
+        if (root == null) root = lcg.rootBox();
+        while (inspectedBounds < root.size()) {
             budget.check();
-            if (high[i] == null) return;
-            wide |= high[i].subtract(low[i]).compareTo(BigInteger.ONE) > 0;
+            int id = inspectedBounds++;
+            var high = root.upper(id);
+            if (high == null) return true;
+            wide |= high.subtract(root.lower(id)).compareTo(BigInteger.ONE) > 0;
+            if (!budget.continueTurn()) return false;
         }
-        if (!wide) return;
-        // Root propagation may have closed an initially unbounded box.
-        // The immutable root snapshot is only a proposal, never a proof.
-        lattice = new CountAffineLattice(rows, low, high, budget, true);
-        competition = new AnytimeQueue(budget);
-        competition.add(lcg, LCG, 0, inspected);
-        competition.add(lattice, AFFINE);
+        if (wide) {
+            // Propagation may have closed an initially unbounded box. The
+            // root snapshot is only a proposal, never a proof.
+            lattice = new CountAffineLattice(rows, root.lower(), root.upper(), budget, true);
+            competition = new AnytimeQueue(budget);
+            competition.add(lcg, LCG, 0, inspected);
+            competition.add(lattice, AFFINE);
+        }
+        return true;
     }
 
     boolean offerAnotherTuple() {
@@ -83,7 +86,10 @@ final class CountConditionalSearch implements AutoCloseable {
                     inspected += budget.turnTicks() - before;
                 }
             }
-            repair();
+            if (!inspectRoot()) return false;
+            triedRepair = true;
+            root = null;
+            if (budget.yieldRequested()) return false;
         }
         if (lattice == null) return advance(true);
         var task = competition.select();
@@ -123,6 +129,7 @@ final class CountConditionalSearch implements AutoCloseable {
 
     @Override public void close() {
         complete = true;
+        root = null;
         if (lcg != null) lcg.close();
         if (lattice != null) lattice.close();
         lcg = null;
