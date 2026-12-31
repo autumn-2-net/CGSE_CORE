@@ -69,7 +69,7 @@ public final class CapturedRecipeDomain<K> implements AutoCloseable {
                 memory -= productBytes;
                 productBytes = nextBytes;
             }
-        } catch (RuntimeException failure) {
+        } catch (RuntimeException | Error failure) {
             close();
             throw failure;
         }

@@ -12,11 +12,29 @@ import java.util.concurrent.CancellationException;
 public final class CapturedRecipeDomainTest {
 
     public static void main(String[] args) {
+        constructionErrors();
         prefixCompatibility();
         independentMixedOracle();
         largeDomains();
         boundsAndOwnership();
         System.out.println("CapturedRecipeDomainTest passed");
+    }
+
+    private static void constructionErrors() {
+        var recipe = new CapturedRecipe<>(List.of(input("a", 1, 1)),
+                List.of(new CapturedRecipe.Amount<>("out", 1)), false, false);
+        var signal = new LinkageError("host callback");
+        var owner = new PlanningBudget[1];
+        owner[0] = new PlanningBudget(0, 100_000, 100_000, 0, 4L << 20, () -> {
+            if (owner[0].reservedBytes() > 0) throw signal;
+            return false;
+        }, () -> 0L);
+        try (var ignored = recipe.domain(owner[0])) {
+            throw new AssertionError("domain ignored callback error");
+        } catch (LinkageError failure) {
+            if (failure != signal) throw failure;
+        }
+        check(owner[0].reservedBytes() == 0, "failed constructor retained its domain");
     }
 
     private static void prefixCompatibility() {
