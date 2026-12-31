@@ -116,6 +116,7 @@ public final class PlanningScheduler implements AutoCloseable {
         if (work instanceof GraphCompilation<?> job) return job.ownerBudget();
         if (work instanceof CatalystPlanningWork<?> job) return job.ownerBudget();
         if (work instanceof CapturedCatalog<?>.Work job) return job.ownerBudget();
+        if (work instanceof CapturedProofWork proof) return proof.activeBudget();
         if (work instanceof PreparedCatalog<?>.Build job) return job.ownerBudget();
         if (work instanceof RequestPlanningWork<?> request) return request.activeBudget();
         return null;
@@ -128,8 +129,8 @@ public final class PlanningScheduler implements AutoCloseable {
     }
 
     public <T> CompletableFuture<T> submit(Work<T> work, PlanningBudget budget) {
-        Job<T> job = new Job<>(work, budget);
         var bound = boundAccount(work);
+        Job<T> job = new Job<>(work, budget, bound);
         synchronized (owners) {
             for (var active : owners) {
                 if (active.work == work || active.owns(budget) || bound != null && active.owns(bound)) {
@@ -522,6 +523,7 @@ public final class PlanningScheduler implements AutoCloseable {
         private final Work<T> work;
         private final WorkerVisit progress = new WorkerVisit(stepsPerSlice, nanosPerSlice);
         private final PlanningBudget budget;
+        private final PlanningBudget initial;
         // Bound once per independent request. FULL and ACYCLIC share a
         // request identity. Separate accounts remain caller-owned, but no
         // other job may retire them while this job or a child is using them.
@@ -537,9 +539,10 @@ public final class PlanningScheduler implements AutoCloseable {
         private volatile boolean retiring;
         private final AtomicBoolean admissionReleased = new AtomicBoolean();
 
-        private Job(Work<T> work, PlanningBudget budget) {
+        private Job(Work<T> work, PlanningBudget budget, PlanningBudget bound) {
             this.work = work;
             this.budget = budget;
+            initial = bound == null ? budget : bound;
         }
 
         private boolean owns(PlanningBudget account) {
@@ -551,7 +554,7 @@ public final class PlanningScheduler implements AutoCloseable {
         private void claimStage(PlanningBudget account) {
             // Family identity prevents a competing admission. Only ledgers
             // we actually use may signal cancellation of this job.
-            if (budget == account || borrowed.contains(account)) return;
+            if (budget == account || initial == account || borrowed.contains(account)) return;
             synchronized (owners) {
                 for (var job : owners) if (job != this && job.owns(account))
                     throw new IllegalStateException("Planning stage already owned");
@@ -630,8 +633,7 @@ public final class PlanningScheduler implements AutoCloseable {
                 if (budget.requestCancelled()) throw new java.util.concurrent.CancellationException();
                 var account = work.activeBudget();
                 if (account == null) {
-                    var actual = boundAccount(work);
-                    account = actual == null ? budget : actual;
+                    account = initial;
                     if (account != budget) budget.checkpoint();
                 } else claimStage(account);
                 if (withdrawn() || account != budget && account.requestCancelled())

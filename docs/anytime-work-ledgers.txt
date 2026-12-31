@@ -190,6 +190,12 @@ checks model reuse, delivery and separation of purchase scopes.
 Retirement and review
 ---------------------
 
+Admission claims the initial account of each built-in cursor before
+queue pressure can retire another submission. A pending proof already
+owns its calculation budget. Staged work may still acquire a different
+account on the worker. ActualBudgetAliasTest checks both one scheduler
+and concurrent submissions to different schedulers.
+
 A worker owns its slice until it leaves the call. Withdrawal may release
 scheduler admission earlier. Pending suppliers must settle before reading
 their retained result, releasing shared buffers, disposing the work, or

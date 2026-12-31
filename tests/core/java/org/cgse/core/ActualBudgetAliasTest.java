@@ -40,8 +40,66 @@ public final class ActualBudgetAliasTest {
     static boolean refusal(Throwable e) {
         return e instanceof IllegalStateException || e instanceof IllegalArgumentException;
     }
+
+    // A queued proof already owns its actual account, even before it can
+    // enter its first worker scope or report activeBudget() to that worker.
+    static void proof(boolean separate) throws Exception {
+        var pool = new PlanningMemory(MEMORY);
+        var real = budget(pool);
+        var admission = budget(pool);
+        var rule = new GraphRecipe<>("r", "r", List.of(new GraphRecipe.Slot<>("raw", 1)), Map.of("T", 1L));
+        var target = CapturedProof.fixedTarget(new GraphCompiler<>(List.of(rule)), "T", 1, Map.of(), Set.of(),
+                Map.of(), false, true, GraphMode.FULL, true, 1_000_000, MEMORY);
+        var entered = new CountDownLatch(1);
+        var resume = new CountDownLatch(1);
+        real.reserve(64);
+        try (var proof = new CapturedProofWork(target, real, 1_000_000, MEMORY);
+             var main = new PlanningScheduler(1, 2, 16, Long.MAX_VALUE);
+             var other = new PlanningScheduler(1, 1, 16, Long.MAX_VALUE)) {
+            var blocker = main.submit(new PlanningScheduler.Work<Integer>() {
+                public boolean advance(PlanningScheduler.Slice slice) {
+                    entered.countDown();
+                    try {
+                        if (!resume.await(8, TimeUnit.SECONDS)) throw new AssertionError("Blocked worker");
+                    } catch (InterruptedException e) { throw new AssertionError(e); }
+                    return true;
+                }
+                public Integer result() { return 1; }
+            }, budget(pool));
+            if (!entered.await(8, TimeUnit.SECONDS)) throw new AssertionError("Did not hold worker");
+            var pending = main.submit(proof, admission);
+            long held = pool.used(), work = real.nodes();
+            try {
+                try {
+                    (separate ? other : main).submit(ordinary(), real).get(5, TimeUnit.SECONDS);
+                    throw new AssertionError("Queued proof budget accepted twice");
+                } catch (ExecutionException e) {
+                    if (!refusal(PlanRetention.cause(e))) throw new AssertionError("Wrong refusal", e);
+                }
+                if (pending.isDone() || pool.used() != held || real.nodes() != work)
+                    throw new AssertionError("Queued proof charged or retired");
+            } finally { resume.countDown(); }
+            blocker.get(8, TimeUnit.SECONDS);
+            var answer = pending.get(8, TimeUnit.SECONDS);
+            var replay = CapturedProof.verifyAgainst(answer, target, 1_000_000, MEMORY);
+            if (real.nodes() <= work || real.reservedBytes() != 64 || pool.used() != 64 ||
+                    !replay.anchored() || !replay.checked().contains(CapturedProof.Claim.ORIGINAL_INFEASIBLE))
+                throw new AssertionError("Unsettled proof or lost caller buffer " + replay);
+        } finally {
+            resume.countDown();
+            real.release(64);
+            real.closeMemory();
+            admission.closeMemory();
+        }
+        if (pool.used() != 0) throw new AssertionError("Proof reservation leaked");
+    }
+
     static void run(String mode) throws Exception {
         boolean separate = mode.endsWith("Other");
+        if (mode.startsWith("proof")) {
+            proof(separate);
+            return;
+        }
         boolean fresh = mode.startsWith("fresh");
         boolean reverse = mode.startsWith("reverse") || mode.startsWith("late");
         boolean late = mode.startsWith("late");
@@ -138,7 +196,7 @@ public final class ActualBudgetAliasTest {
     }
     public static void main(String[] args) throws Exception {
         if (args.length == 0) args = ("direct freshPrepared freshGraph freshRequest reverse reverseOther lateOther lateCancel " +
-                "request requestOther graphOther preparedOther compileOther captureOther catalystOther").split(" ");
+                "request requestOther graphOther preparedOther compileOther captureOther catalystOther proof proofOther").split(" ");
         for (var mode : args) run(mode);
     }
 }
