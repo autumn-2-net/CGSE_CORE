@@ -161,11 +161,16 @@ final class IntegerCountBranch<K> implements AutoCloseable {
     long memory, work;
     private long workspace;
 
+    long openingBytes() {
+        if (workspace != 0) return 0;
+        return source == Source.SEARCH ? CountBranchWorkspace.model(model, current.size()) :
+                CountBranchWorkspace.replay(source == Source.SCHEDULE ? 0 : counts.length);
+    }
+
     private boolean admitWorkspace() {
         if (state != State.OPEN) return false;
         if (workspace != 0) return true;
-        long bytes = source == Source.SEARCH ? CountBranchWorkspace.model(model, current.size()) :
-                CountBranchWorkspace.replay(source == Source.SCHEDULE ? 0 : counts.length);
+        long bytes = openingBytes();
         if (!budget.tryReserve(bytes)) {
             state = State.UNRESOLVED;
             return false;

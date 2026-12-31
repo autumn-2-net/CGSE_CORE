@@ -25,7 +25,7 @@ final class IntegerCountSearch<K> implements AutoCloseable {
     private final boolean preserve, force;
     private final boolean compileRecovery;
     private final PlanningBudget budget;
-    private final Deque<IntegerCountBranch<K>> pending = new ArrayDeque<>(), deferred = new ArrayDeque<>();
+    private final CountTreeFrontier<K> frontier = new CountTreeFrontier<>();
     final CountBounds.Checkpoints checkpoints = new CountBounds.Checkpoints();
     private final CountCutPool materialConflicts;
     private final CountConflictPool choiceConflicts;
@@ -330,9 +330,8 @@ final class IntegerCountSearch<K> implements AutoCloseable {
         // assembling or checking an execution word, without opening another
         // speculative tree or assigning a fixed improvement allowance.
         if (best != null) {
-            pending.removeIf(this::retireUnpriced);
-            deferred.removeIf(this::retireUnpriced);
-            if (pending.isEmpty() && deferred.isEmpty()) return finish(false);
+            frontier.keepReplays();
+            if (frontier.isEmpty()) return finish(false);
         }
         // The return path settles a previously won turn. Finish any
         // conclusive result above, but do not bypass the parent queue
@@ -354,7 +353,7 @@ final class IntegerCountSearch<K> implements AutoCloseable {
             }
         }
         if (best == null && !reachabilityAttempted &&
-                (executionBlocked || unresolved && pending.isEmpty() && deferred.isEmpty())) prepareReachability();
+                (executionBlocked || unresolved && frontier.isEmpty())) prepareReachability();
         if (best != null && shellLane != null) closeShell();
         if (best != null && reachability != null) closeReachability();
         var lane = lanes.select();
@@ -382,21 +381,14 @@ final class IntegerCountSearch<K> implements AutoCloseable {
         }
     }
 
-    private boolean retireUnpriced(IntegerCountBranch<K> branch) {
-        if (branch.replay != null) return false;
-        branch.close();
-        return true;
-    }
-
     private boolean stepTree(PlanningScheduler.Slice slice) {
-        int width = slice == null ? 1 : slice.parallelism();
         long setup = budget.threadTicks();
         try {
-            prepareDispatch();
+            prepareDispatch(slice == null ? 1 : slice.searchWidth());
         } finally {
             service.account(setup);
         }
-        if (pending.isEmpty() && deferred.isEmpty()) {
+        if (frontier.isEmpty()) {
             tree.finish();
             return shellLane == null && reachability == null && finish(!unresolved && best == null);
         }
@@ -406,7 +398,7 @@ final class IntegerCountSearch<K> implements AutoCloseable {
         // Publishing new cuts can consume the remaining visit. Snapshot
         // them while every branch is still queued, before sizing the wave.
         var guidance = new Guidance();
-        return dispatchWave(take(slice, Math.max(4, width * 2)), slice, guidance);
+        return dispatchWave(frontier.take(slice, budget, service), slice, guidance);
     }
 
     /** Transfer exclusive ownership of a mutable wave before the first
@@ -513,19 +505,12 @@ final class IntegerCountSearch<K> implements AutoCloseable {
             merge(List.of(branch), true);
             live.remove(branch);
             if (changed && !partitionComplete()) guidance = new Guidance();
-            if (branch.state == IntegerCountBranch.State.OPEN || pending.isEmpty() ||
+            if (branch.state == IntegerCountBranch.State.OPEN || frontier.isEmpty() ||
                     partitionComplete() || best != null) return null;
 
-            // The splitting worker keeps depth-first locality. A thief takes
-            // the oldest pending domain. Deferred and already-live visits keep
-            // their paid share through the normal coordinator dispatch.
-            var next = children ? pending.peekLast() : pending.peekFirst();
-            if (!next.ownsPartition || next.initialized) return null;
-            if (!canExpand(budget.availableBytes(), CountBranchWorkspace.model(model, next.current.size()))) return null;
-            if (!slice.tryDispatchWorker()) return null;
+            var next = frontier.transfer(slice, budget, children);
+            if (next == null) return null;
             live.add(next);
-            if (children) pending.removeLast();
-            else pending.removeFirst();
             if (children) descents++;
             else steals++;
             return next;
@@ -541,65 +526,6 @@ final class IntegerCountSearch<K> implements AutoCloseable {
     }
 
     void considerExecutionScout() { executionScoutRequested = true; }
-
-    private List<IntegerCountBranch<K>> take(PlanningScheduler.Slice slice, int residentLimit) {
-        List<IntegerCountBranch<K>> selected = new ArrayList<>();
-        long ready = (long) pending.size() + deferred.size();
-        budget.dispatch(ready);
-        int width = slice == null ? 1 : slice.searchWidth(ready);
-        int resident = 0;
-        boolean partition = false;
-        for (var branch : pending) if (branch.initialized) {
-            resident++;
-            partition |= branch.ownsPartition;
-        }
-        for (var branch : deferred) if (branch.initialized) {
-            resident++;
-            partition |= branch.ownsPartition;
-        }
-        // Children still own the proof after a root split. Leave them a
-        // residency slot even if every optional search can suspend forever.
-        boolean needPartition = !partition && outstanding.get() > 0;
-        // Both classes advance on actual service. A newly created sibling
-        // cannot dilute the credit of the retained continuation queue.
-        if (service.preferContinuation(!pending.isEmpty(), !deferred.isEmpty()))
-            selected.add(deferred.removeFirst());
-        // Charge nothing until admission. During selection, the new siblings
-        // have not yet opened their models, so they are absent from the ledger.
-        long available = budget.availableBytes();
-        int scanned = pending.size();
-        while (selected.size() < width && scanned-- > 0) {
-            var branch = pending.removeFirst();
-            // Retained split parents and already-initialized proposals
-            // can fill every nominal slot without owning any proof domain.
-            // Pace optional opens, but keep one funded proof lane live.
-            if (!branch.initialized && !(needPartition && branch.ownsPartition) &&
-                    resident >= residentLimit - (needPartition ? 1 : 0)) {
-                pending.addLast(branch);
-                continue;
-            }
-            if (!branch.initialized) {
-                long bytes = CountBranchWorkspace.model(model, branch.current.size());
-                if (resident > 0 && !canExpand(available, bytes)) {
-                    pending.addLast(branch);
-                    continue;
-                }
-                available -= bytes;
-                resident++;
-            }
-            if (branch.ownsPartition) needPartition = false;
-            selected.add(branch);
-        }
-        while (selected.size() < width && !deferred.isEmpty()) selected.add(deferred.removeFirst());
-        return selected;
-    }
-
-    // Opening another concurrent model also creates transient propagation
-    // and validation state. Pace only the extra opens. The last runnable
-    // branch always gets a normal, reclaiming allocation attempt.
-    private static boolean canExpand(long free, long bytes) {
-        return free - bytes >= bytes;
-    }
 
     private void harvest(boolean continueSearch) {
         var future = running;
@@ -814,8 +740,7 @@ final class IntegerCountSearch<K> implements AutoCloseable {
     private void suspend(IntegerCountBranch<K> branch) {
         suspensions++;
         // A resumed parent remains a continuation across worker grants.
-        if (branch.deferredVisit) deferred.addLast(branch);
-        else pending.addLast(branch);
+        frontier.add(branch);
     }
 
     // Consume a stopped worker. Resumable cursors keep their coverage.
@@ -859,36 +784,31 @@ final class IntegerCountSearch<K> implements AutoCloseable {
                 branch.state != IntegerCountBranch.State.OPEN && branch.state != IntegerCountBranch.State.UNRESOLVED)
             return false;
         branch.auxiliaryCompared = true;
-        for (var other : pending) if (branch.sameAuxiliarySearch(other)) return true;
-        for (var other : deferred) if (branch.sameAuxiliarySearch(other)) return true;
-        return false;
+        return frontier.duplicates(branch);
     }
 
-    private void prepareDispatch() {
+    private void prepareDispatch(int workers) {
         if (best != null) return;
-        enqueueSchedule();
-        if (pending.isEmpty() && deferred.isEmpty()) {
-            if (unresolved && best == null && !portfolioScheduled) enqueuePortfolio();
-            if (pending.isEmpty()) return;
+        if (scheduleContinuations.hasPending()) {
+            int slots = frontier.scheduleOpenings(workers, budget);
+            while (slots-- > 0 && scheduleContinuations.hasPending() && enqueueSchedule()) {}
         }
-        if (!portfolioScheduled && rootSplit) enqueuePortfolio();
+        if (!portfolioScheduled && (rootSplit || unresolved && frontier.isEmpty())) enqueuePortfolio();
     }
 
-    private void enqueueSchedule() {
-        if (!scheduleContinuations.hasPending()) return;
+    private boolean enqueueSchedule() {
         IntegerCountBranch<K> branch = null;
         try {
-            budget.dispatch((long) pending.size() + deferred.size());
-            if (pending.stream().filter(value -> value.autonomousSchedule()).count() +
-                    deferred.stream().filter(value -> value.autonomousSchedule()).count() >= 4) return;
+            budget.dispatch();
             branch = proposalOwner();
-            if (branch.state != IntegerCountBranch.State.OPEN) return;
+            if (branch.state != IntegerCountBranch.State.OPEN) return false;
             var schedule = scheduleContinuations.takePending();
-            if (schedule == null) return;
+            if (schedule == null) return false;
             branch.scheduledCandidate(schedule);
-            pending.addLast(branch);
+            frontier.add(branch);
             branch = null;
             branches++;
+            return true;
         } finally {
             if (branch != null) branch.close();
         }
@@ -1017,7 +937,7 @@ final class IntegerCountSearch<K> implements AutoCloseable {
         if (shellProposal == null) {
             // Fork and rendezvous also contribute a physical order. Only
             // suppress a duplicate generic projection of the active root.
-            var root = pending.size() == 1 && deferred.isEmpty() ? pending.peekFirst() : null;
+            var root = frontier.single();
             if (root != null && root.ownsPartition && root.current.isEmpty() && shell.alreadyFixed(root.lower, root.upper))
                 closeShell();
             else shellProposal = new CountShellSearch<>(model, shell);
@@ -1111,7 +1031,7 @@ final class IntegerCountSearch<K> implements AutoCloseable {
             if (branch.supportSearch.result() == CountSupportSearch.Result.UNKNOWN) return;
             // This is an optional witness/proof aid. The existing count branches
             // retain their original subspaces and prove nothing from its cutoff.
-            pending.addFirst(branch);
+            frontier.prioritize(branch);
             branches++;
             branch = null;
         } finally {
@@ -1139,7 +1059,7 @@ final class IntegerCountSearch<K> implements AutoCloseable {
             // Distinct algorithms, same explicit root scope. Their certified
             // conflicts and checked witnesses use the existing merge protocol;
             // a local cutoff cannot close the primary search's pending space.
-            pending.addLast(branch);
+            frontier.add(branch);
             branches++;
             offered++;
         }
@@ -1172,7 +1092,7 @@ final class IntegerCountSearch<K> implements AutoCloseable {
                 branch.publisher = this;
                 branch.ownsPartition = ordinary;
                 if (ordinary) outstanding.incrementAndGet();
-                pending.addLast(branch);
+                frontier.add(branch);
             } catch (RuntimeException | Error failure) {
                 branch.close();
                 throw failure;
@@ -1299,11 +1219,8 @@ final class IntegerCountSearch<K> implements AutoCloseable {
         waveOwner = null;
         closeShell();
         closeReachability();
-        pending.forEach(IntegerCountBranch::close);
-        deferred.forEach(IntegerCountBranch::close);
+        frontier.close();
         dispatched.forEach(IntegerCountBranch::close);
-        pending.clear();
-        deferred.clear();
         dispatched = List.of();
         if (!borrowed && model != null && (proofs == null || proofs.model != model)) model.close();
         if (execution != null) execution.close();
@@ -1327,8 +1244,8 @@ final class IntegerCountSearch<K> implements AutoCloseable {
 
     private CountPackingPopulation paymentSource() {
         if (complete || stopped.get() || released.get() || running != null ||
-                pending.size() + deferred.size() != 1) return null;
-        var branch = pending.isEmpty() ? deferred.peekFirst() : pending.peekFirst();
+                frontier.size() != 1) return null;
+        var branch = frontier.single();
         if (branch.state != IntegerCountBranch.State.OPEN || !branch.role.primary() || branch.viewSearch == null) return null;
         return branch.viewSearch.paymentSource();
     }
