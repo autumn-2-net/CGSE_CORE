@@ -72,6 +72,7 @@ final class CountViewSearch implements AutoCloseable, PlanningBudget.Reclaimable
         if (mode == CountPortfolioPolicy.Mode.PROOF) dropJumpStart();
         else for (var view : models.available())
             if (searches.stream().anyMatch(search -> search.view == view) && binary(view)) addSearch(view, Engine.JUMP);
+        for (var search : searches) if (!search.done) search.ticket.ready(search.eligible());
         families.forEach((engine, family) ->
                 family.ticket.ready((family.live > 0 || family.ticket == packingCompile) && eligible(engine)));
     }
@@ -119,7 +120,9 @@ final class CountViewSearch implements AutoCloseable, PlanningBudget.Reclaimable
             // coordinates of the same engine compete as one family.
             family = families.computeIfAbsent(engine, key -> new Family(key, estimate));
             ticket = family.variants.add(this, engine.id, estimate, 0);
-            if (family.live++ == 0) family.ticket.ready(eligible());
+            boolean ready = eligible();
+            if (!ready) ticket.ready(false);
+            if (family.live++ == 0) family.ticket.ready(ready);
         }
 
         boolean eligible() {
@@ -336,8 +339,8 @@ final class CountViewSearch implements AutoCloseable, PlanningBudget.Reclaimable
     TaskState advance() {
         if (candidateSource != null) return TaskState.WAITING;
         if (infeasible || counts != null) return TaskState.FINISHED;
-        if (discoveries == null) discoveries = queue.add(CountViewSearch.class, "count_view_discovery");
-        discoveries.ready(discovery.canDiscover(mode == CountPortfolioPolicy.Mode.PROOF));
+        if (discoveries == null) discoveries = queue.dormant(CountViewSearch.class, "count_view_discovery");
+        if (discoveries != null) discoveries.ready(discovery.canDiscover(mode == CountPortfolioPolicy.Mode.PROOF));
         var ticket = queue.select();
         if (ticket == null) return TaskState.FINISHED;
         long before = budget.threadTicks();
@@ -507,7 +510,8 @@ final class CountViewSearch implements AutoCloseable, PlanningBudget.Reclaimable
         // Exact arms may all have declined during the same memory shortage.
         // Only advertise the deferred scout once its next reservation fits.
         boolean proof = mode == CountPortfolioPolicy.Mode.PROOF;
-        return discovery.canDiscover(proof) || !proof && (discovery.partitionCanRetry() || packingCompile != null) ||
+        return budget.algorithmEnabled("count_view_discovery") && discovery.canDiscover(proof) ||
+                !proof && (discovery.partitionCanRetry() || packingCompile != null) ||
                 searches.stream().anyMatch(Search::eligible) ||
                 models.available().stream().anyMatch(this::unprepared);
     }
@@ -522,6 +526,6 @@ final class CountViewSearch implements AutoCloseable, PlanningBudget.Reclaimable
         families.clear();
         discovery.clear();
         dropJumpStart();
-        if (discoveries != null) discoveries.finish();
+        queue.finish();
     }
 }

@@ -29,25 +29,33 @@ final class CountBranchPortfolio {
         this.branch = branch;
         budget = branch.budget;
         queue = new AnytimeQueue(budget);
+        // Preserve the first-tie declaration order without counting potential
+        // algorithms as jobs. The primary slot only routes to the active leaf.
         for (var kind : KINDS) {
-            // Primary-only operations run inside the primary ticket.
-            // Additional separators are registered only for fractional LPs.
             if (kind == CountAlgorithm.EXACT || CountSeparation.SERVICES.contains(kind)) continue;
-            var ticket = kind == CountAlgorithm.PRIMARY ? queue.add(kind) : queue.add(kind, kind.id);
-            tickets[kind.ordinal()] = ticket;
-            ticket.ready(false);
+            tickets[kind.ordinal()] = queue.dormant(kind, kind == CountAlgorithm.PRIMARY ? null : kind.id);
         }
     }
 
+    // Register only admitted cursors. A temporarily blocked cursor keeps
+    // its instance; permanent withdrawal ends both its lease and wait clock.
     private void ready(CountAlgorithm kind, boolean value) {
         var ticket = tickets[kind.ordinal()];
-        if (ticket == null) {
-            if (value) tickets[kind.ordinal()] = queue.add(kind, kind.id);
-        } else ticket.ready(value);
+        if (ticket != null) ticket.ready(value);
+        else if (value) tickets[kind.ordinal()] = queue.add(kind, kind.id);
+    }
+
+    void finish(CountAlgorithm kind) {
+        var ticket = tickets[kind.ordinal()];
+        if (ticket != null) ticket.finish();
+        tickets[kind.ordinal()] = null;
     }
 
     void separators(CountSeparation round) {
-        for (var kind : CountSeparation.SERVICES) ready(kind, round != null && round.ready(kind));
+        for (var kind : CountSeparation.SERVICES) {
+            if (round != null && round.ready(kind)) ready(kind, true);
+            else finish(kind);
+        }
     }
 
     private CountCursor cursor(CountAlgorithm kind) {
@@ -76,7 +84,7 @@ final class CountBranchPortfolio {
     private void detach(CountAlgorithm kind) {
         tasks[kind.ordinal()] = null;
         openCursors--;
-        ready(kind, false);
+        finish(kind);
     }
 
     void originalBoolean(CountBoolean search) {
@@ -221,7 +229,7 @@ final class CountBranchPortfolio {
             boolean impossible = capacityProof.infeasible();
             capacityProof.close();
             capacityProof = null;
-            ready(kind, false);
+            finish(kind);
             if (impossible) budget.algorithmEvent(AlgorithmEvent.PROOF);
             return impossible ? Outcome.CONTRADICTION : Outcome.CONTINUE;
         }
@@ -251,6 +259,7 @@ final class CountBranchPortfolio {
     }
 
     void retire(CountMapping.Archive transfers) {
+        queue.finish();
         for (var task : tasks) if (task != null) {
             if (transfers != null && task.reducedConflicts() != null) transfers.abandon(task.cursor());
             task.close();

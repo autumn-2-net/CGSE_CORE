@@ -1722,6 +1722,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
         if (counts == null) {
             failureNeighborhood.close();
             failureNeighborhood = null;
+            peers.finish(CountAlgorithm.FAILURE);
         } else {
             offer(Return.FAILURE);
         }
@@ -1753,6 +1754,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
                     var body = recovery.witness();
                     recovery.close();
                     recovery = null;
+                    peers.finish(CountAlgorithm.RECOVERY);
                     if (body != null) {
                         var used = PlanCountComputation.of(body);
                         counts = model.recipes.stream().map(r -> used.getOrDefault(r.id(), BigInteger.ZERO))

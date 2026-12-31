@@ -15,12 +15,22 @@ have a separate `view_` namespace so an ablation can isolate a formulation.
 Disable all relevant entry points when removing a method from an experiment.
 A metric for common work such as `compile`, `bounds`, `assemble` or `verify`
 tracks required work. A metric cannot disable a correctness check.
-`quick`, `quick_bounds`, `quick_reduce`, `view_discovery` and
-`packing_compile` track shared work. `quick_congruence` names the optional
-modular check in a quick subproblem.
+`quick`, `quick_bounds`, `quick_reduce` and `packing_compile` track
+shared work. `quick_congruence` names the optional modular check in a quick
+subproblem. `view_discovery` controls optional discovery of additional
+views. Already registered services retain their individual controls.
 
 ## Ownership and evidence
 
+- Detailed tracing starts each independent instance at first activation.
+  A dormant declaration only resolves initial ties. Parking preserves the
+  service clock. Withdrawal ends that instance, including its wait time.
+  A request-level owner retires its queue after outstanding workers drain.
+- The first producer of a count vector keeps its instance ID across
+  inverse transforms, copies, physical replay and publication. A producer
+  can retire before adoption. See `CountProducerTransferTest` for equal
+  vectors on separate tickets and `CountQueueRetirementTest` for interrupted
+  branches and unselected repairs.
 - `CountCursor.Binding` binds a cursor to its inverse coordinates. Deferred
   factories receive the box on their first paid visit. An idle binding can
   be retired without opening it. A completed binding retains the lifted
