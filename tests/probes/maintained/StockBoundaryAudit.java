@@ -19,7 +19,7 @@ public final class StockBoundaryAudit {
         var b = new PlanningBudget(0, Long.MAX_VALUE, 16L << 20, () -> false, System::nanoTime);
         try (var view = new GraphStockViewWork<>(new GraphCompiler<>(recipes), "x0", 1000,
                 stock, Set.of(), Map.of(), Set.of(), true, true, new CatalystPolicy(4096, 64),
-                b, System.nanoTime(), 0, () -> null)) {
+                b, System.nanoTime(), GraphStockViewWork.Variant.CANONICAL, () -> null)) {
             int steps = 0;
             while (!view.step()) if (++steps > 10_000_000) throw new AssertionError("Nontermination");
             var plan = view.result();

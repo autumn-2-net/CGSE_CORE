@@ -14,7 +14,8 @@ final class GraphStockViewPortfolio<K> implements AutoCloseable, PlanningBudget.
     private final List<GraphStockViewWork<K>> views = new ArrayList<>();
     private final List<AnytimeQueue.Ticket> tickets = new ArrayList<>();
     private final PlanningBudget budget;
-    private final AnytimeQueue queue;
+    private final AnytimeQueue queue, rankings;
+    private final AnytimeQueue.Ticket family;
     private final AnytimeQueue.Ticket support;
     private AnytimeQueue.Ticket indexOwner;
     private GraphRecipeCatalog<K> indexing;
@@ -29,36 +30,55 @@ final class GraphStockViewPortfolio<K> implements AutoCloseable, PlanningBudget.
     private boolean complete, active, ranked;
     private final GraphSupportNeighborhood<K> neighborhood;
 
+    private static final String SUPPORT = "graph.stock.support";
+
+    static boolean enabled(PlanningBudget budget) {
+        if (budget.algorithmEnabled(SUPPORT)) return true;
+        for (var variant : GraphStockViewWork.Variant.values())
+            if (!variant.consumer() && budget.algorithmEnabled(variant.id)) return true;
+        return false;
+    }
+
     GraphStockViewPortfolio(GraphCompiler<K> compiler, K target, long amount, Map<K, Long> stock,
                             Set<K> external, Map<K, Long> seeds, Set<String> excluded, boolean preserve,
                             boolean force, CatalystPolicy policy, PlanningBudget budget, long started) {
         this.budget = budget;
-        neighborhood = new GraphSupportNeighborhood<>(compiler, target, amount, stock, external, seeds, excluded, preserve, force, budget, started);
         queue = new AnytimeQueue(budget);
-        support = queue.add("joint");
-        for (int variant : new int[] { 0, 4, 5, 3, 2, 1, 8, 9 }) {
+        rankings = AnytimeQueue.variants(budget);
+        support = queue.optional("joint", SUPPORT);
+        neighborhood = support == null ? null : new GraphSupportNeighborhood<>(compiler, target, amount,
+                stock, external, seeds, excluded, preserve, force, budget, started);
+        for (var variant : GraphStockViewWork.Variant.values()) {
+            if (variant.consumer() || !budget.algorithmEnabled(variant.id)) continue;
             addView(new GraphStockViewWork<>(compiler, target, amount,
-                    stock, external, seeds, excluded, preserve, force, policy, budget, started, variant, () -> {
-                        if (variant >= 8) {
-                            if (quantitativeRanking == null) quantitativeRanking = GraphSourceRanking.createQuantitative(compiler, stock, external, target,
-                                    force, budget);
-                            return quantitativeRanking;
+                    stock, external, seeds, excluded, preserve, force, policy, budget, started, variant,
+                    () -> switch (variant.ranking) {
+                        case QUANTITY -> {
+                            if (quantitativeRanking == null) quantitativeRanking = GraphSourceRanking.createQuantitative(
+                                    compiler, stock, external, target, force, budget);
+                            yield quantitativeRanking;
                         }
-                        if (variant >= 4) {
-                            if (localRanking == null) localRanking = GraphSourceRanking.createLocal(compiler, stock, external, target,
-                                    force, budget);
-                            return localRanking;
+                        case LOCAL -> {
+                            if (localRanking == null) localRanking = GraphSourceRanking.createLocal(
+                                    compiler, stock, external, target, force, budget);
+                            yield localRanking;
                         }
-                        if (ranking == null) ranking = GraphSourceRanking.create(compiler, stock, external, target, force,
-                                budget);
-                        return ranking;
+                        case GLOBAL -> {
+                            if (ranking == null) ranking = GraphSourceRanking.create(
+                                    compiler, stock, external, target, force, budget);
+                            yield ranking;
+                        }
+                        case CANONICAL -> null;
                     }).neighborhood(neighborhood));
-            if (variant != 0) tickets.get(tickets.size() - 1).ready(false);
+            // The first enabled view detects whether a ranking can change
+            // the selected graph. A disabled root cannot strand its peers.
+            if (tickets.size() > 1) tickets.get(tickets.size() - 1).ready(false);
         }
+        family = views.isEmpty() ? null : queue.add("ranked sources");
     }
 
     private void addView(GraphStockViewWork<K> view) {
-        tickets.add(queue.add(views.size()));
+        tickets.add(rankings.add(views.size(), view.serviceId()));
         views.add(view);
     }
 
@@ -78,15 +98,16 @@ final class GraphStockViewPortfolio<K> implements AutoCloseable, PlanningBudget.
     }
 
     void forward(PlanChannel<K> owner, PlanChannel.Scope scope) {
-        neighborhood.forward(owner, scope);
+        if (neighborhood != null) neighborhood.forward(owner, scope);
     }
 
-    boolean confirmedInfeasible() { return neighborhood.confirmedInfeasible(); }
+    boolean confirmedInfeasible() { return neighborhood != null && neighborhood.confirmedInfeasible(); }
 
     boolean step() {
         budget.checkpoint();
         if (complete || result != null) return true;
-        support.ready(neighborhood.ready());
+        if (support != null) support.ready(neighborhood.ready());
+        if (family != null) family.ready(rankings.readyPeers() != 0);
         var ticket = queue.select();
         if (ticket == null) return complete = true;
         active = true;
@@ -99,6 +120,18 @@ final class GraphStockViewPortfolio<K> implements AutoCloseable, PlanningBudget.
                 proposalView = -1;
                 return result != null;
             }
+            return stepRanking();
+        } finally {
+            searchTicks = add(searchTicks, budget.threadSearchTicks() - before);
+            active = false;
+        }
+    }
+
+    // These are equivalent source orderings on the same search frontier.
+    // Their collective service competes once with joint count repair.
+    private boolean stepRanking() {
+        var ticket = rankings.select();
+        try (var turn = ticket.begin()) {
             int id = (int) ticket.key();
             var view = views.get(id);
             boolean refined = view.refined();
@@ -136,10 +169,9 @@ final class GraphStockViewPortfolio<K> implements AutoCloseable, PlanningBudget.
                 return false;
             }
             proposalView = id;
+            if (budget.tracingAlgorithms() && budget.sourceOf(result) == null)
+                budget.attribute(result, view.serviceId());
             return true;
-        } finally {
-            searchTicks = add(searchTicks, budget.threadSearchTicks() - before);
-            active = false;
         }
     }
 
@@ -148,7 +180,7 @@ final class GraphStockViewPortfolio<K> implements AutoCloseable, PlanningBudget.
     }
 
     GraphPlan<K> verifiedSupport() {
-        return neighborhood.verifiedWitness();
+        return neighborhood == null ? null : neighborhood.verifiedWitness();
     }
 
     int proposalView() {
@@ -161,8 +193,11 @@ final class GraphStockViewPortfolio<K> implements AutoCloseable, PlanningBudget.
         if (ticks < 0) throw new IllegalArgumentException("Negative validation work");
         if (complete) return;
         searchTicks = add(searchTicks, ticks);
-        (view >= 0 ? tickets.get(view) : support).account(ticks);
-        if (view >= 0) views.get(view).validationTicks(ticks);
+        if (view >= 0) {
+            family.account(ticks);
+            tickets.get(view).account(ticks);
+            views.get(view).validationTicks(ticks);
+        } else support.account(ticks);
     }
 
     private static long add(long a, long b) {
@@ -189,7 +224,7 @@ final class GraphStockViewPortfolio<K> implements AutoCloseable, PlanningBudget.
                                          Map<K, Long> seeds, Set<K> external, Set<String> excluded,
                                          boolean preserve, boolean force, PlanningBudget budget, long started,
                                          OrderProofs<K> proofs) {
-        if (complete || active || result != null) return null;
+        if (neighborhood == null || complete || active || result != null) return null;
         active = true;
         try {
             return neighborhood.takeFullSearch(compiler, target, amount, stock, seeds, external, excluded,
@@ -208,7 +243,7 @@ final class GraphStockViewPortfolio<K> implements AutoCloseable, PlanningBudget.
             return;
         }
         boolean required = level == PlanningBudget.Pressure.CHECKPOINT;
-        if (!required) {
+        if (!required && neighborhood != null) {
             long pages = neighborhood.trimRankings(need);
             if (pages > 0) budget.note("stock_view", "reclaim_pages; bytes=" + pages);
         }
@@ -259,6 +294,6 @@ final class GraphStockViewPortfolio<K> implements AutoCloseable, PlanningBudget.
         localRanking = null;
         if (quantitativeRanking != null) quantitativeRanking.close();
         quantitativeRanking = null;
-        neighborhood.close();
+        if (neighborhood != null) neighborhood.close();
     }
 }

@@ -61,9 +61,16 @@ final class GraphSolve<K> implements AutoCloseable {
     static <K> GraphSolve<K> selected(GraphCompiler<K> compiler, GraphCompiler.Compiled<K> graph,
                                        CapturedBounds.Order<K> order, Map<K, Long> available, boolean preserve,
                                        CatalystPolicy policy, boolean allowTargetSeed, PlanningBudget budget, long started) {
+        return selected(compiler, graph, order, available, preserve, policy, allowTargetSeed, Set.of(), budget, started);
+    }
+
+    static <K> GraphSolve<K> selected(GraphCompiler<K> compiler, GraphCompiler.Compiled<K> graph,
+                                       CapturedBounds.Order<K> order, Map<K, Long> available, boolean preserve,
+                                       CatalystPolicy policy, boolean allowTargetSeed, Set<String> excluded,
+                                       PlanningBudget budget, long started) {
         return new GraphSolve<>(graph, order.target(), order.amount(), available, order.external(), order.required(),
                 preserve, order.force(), budget, started, policy, order.stock(), compiler.mode())
-                .startupCatalog(compiler.mode() == GraphMode.FULL ? compiler.verificationCatalog() : compiler.catalog(), Set.of())
+                .startupCatalog(compiler.mode() == GraphMode.FULL ? compiler.verificationCatalog() : compiler.catalog(), excluded)
                 .program(compiler.demandProgram(graph, budget)).allowTargetSeedConsumption(allowTargetSeed);
     }
 

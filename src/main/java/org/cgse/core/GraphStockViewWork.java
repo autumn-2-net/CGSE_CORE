@@ -46,7 +46,36 @@ final class GraphStockViewWork<K> implements AutoCloseable {
     private GraphStockViewWork<K> fork;
     private boolean forkTried;
     private long memory, graphMemory, compileMemory;
-    private final int variant;
+    enum Ranking { CANONICAL, LOCAL, GLOBAL, QUANTITY }
+
+    // The first eight are alternative rankings of the same stock frontier.
+    // A consumer repair is created only when an alternate producer exists.
+    enum Variant {
+        CANONICAL(Ranking.CANONICAL), LOCAL_COST(Ranking.LOCAL), LOCAL(Ranking.LOCAL),
+        BATCHES(Ranking.GLOBAL), COST(Ranking.GLOBAL), RANKED(Ranking.GLOBAL),
+        QUANTITY(Ranking.QUANTITY), ENTRY_COST(Ranking.QUANTITY),
+        CONSUMER_COST(Ranking.GLOBAL), CONSUMER(Ranking.GLOBAL);
+
+        final Ranking ranking;
+        final String id;
+        Variant(Ranking ranking) {
+            this.ranking = ranking;
+            id = "graph.stock." + name().toLowerCase(java.util.Locale.ROOT);
+        }
+        boolean byCost() { return this == LOCAL_COST || this == COST || this == CONSUMER_COST || this == ENTRY_COST; }
+        boolean consumer() { return this == CONSUMER_COST || this == CONSUMER; }
+        Variant sibling() {
+            return switch (this) {
+                case COST -> CONSUMER_COST;
+                case RANKED -> CONSUMER;
+                default -> null;
+            };
+        }
+    }
+
+    private final Variant variant;
+    String serviceId() { return variant.id; }
+
     private boolean multipleSources;
     private int rounds;
     private final PlanningBudget.Meter service = new PlanningBudget.Meter();
@@ -64,7 +93,7 @@ final class GraphStockViewWork<K> implements AutoCloseable {
     GraphStockViewWork(GraphCompiler<K> compiler, K target, long amount, Map<K, Long> stock,
                        Set<K> external, Map<K, Long> seeds, Set<String> excluded,
                        boolean preserve, boolean force, CatalystPolicy policy, PlanningBudget budget, long started,
-                       int variant, java.util.function.Supplier<GraphSourceRanking<K>> rankingFactory) {
+                       Variant variant, java.util.function.Supplier<GraphSourceRanking<K>> rankingFactory) {
         this.compiler = compiler;
         this.target = target;
         this.amount = amount;
@@ -116,7 +145,7 @@ final class GraphStockViewWork<K> implements AutoCloseable {
                     check();
                     excluded.add(id);
                 }
-                if (variant != 0) {
+                if (variant != Variant.CANONICAL) {
                     ranking = rankingFactory.get();
                     if (ranking == null) throw Stopped.INSTANCE;
                 }
@@ -147,10 +176,7 @@ final class GraphStockViewWork<K> implements AutoCloseable {
             if (compiler.mode() == GraphMode.FULL && !triedTargetSeedConsumption && force && !external.contains(target) &&
                     GraphSolve.canUseOpening(graph, target, stock, seeds, preserve)) {
                 triedTargetSeedConsumption = true;
-                solving = new GraphSolve<>(graph, target, amount, stock, external, seeds, preserve, force,
-                        budget, started, policy, stock, compiler.mode()).program(compiler.demandProgram(graph, budget))
-                        .startupCatalog(compiler.mode() == GraphMode.FULL ? compiler.verificationCatalog() : compiler.catalog(), baseExcluded)
-                        .scoutRegions().deferMissingStartup().allowTargetSeedConsumption(true);
+                solving = solveView(true);
                 budget.note("stock_view", "retry_rejected_witness; same_sources; variant=" + variant);
                 return false;
             }
@@ -172,9 +198,7 @@ final class GraphStockViewWork<K> implements AutoCloseable {
             if (!budget.tryReserve(bytes)) throw Stopped.INSTANCE;
             graphMemory = bytes;
             triedTargetSeedConsumption = false;
-            solving = new GraphSolve<>(graph, target, amount, stock, external, seeds, preserve, force,
-                    budget, started, policy, stock, compiler.mode()).program(compiler.demandProgram(graph, budget))
-                    .startupCatalog(compiler.mode() == GraphMode.FULL ? compiler.verificationCatalog() : compiler.catalog(), baseExcluded).scoutRegions().deferMissingStartup();
+            solving = solveView(false);
             return false;
         }
         if (compacted && solving == null && graph == null && route != null) {
@@ -272,25 +296,14 @@ final class GraphStockViewWork<K> implements AutoCloseable {
                 }
             }
             if (!refined && (candidate.result() == GraphPlan.Result.MISSING_INPUT ||
-                    candidate.result() == GraphPlan.Result.MISSING_SEED) && (variant < 6 || variant >= 8)) {
-                if (compiler.mode() == GraphMode.FULL && variant == 9 && !entryChecked) {
+                    candidate.result() == GraphPlan.Result.MISSING_SEED) && !variant.consumer()) {
+                if (compiler.mode() == GraphMode.FULL && variant == Variant.ENTRY_COST && !entryChecked) {
                     entryRepair = new GraphSeedEntries<>(compiler, graph, candidate.missingExact().keySet(), stock,
                             external, excluded, triedSources, budget);
                     repairCandidate = candidate;
                     return false;
                 }
-                if ((variant == 1 || variant == 2) && !forkTried) {
-                    forkTried = true;
-                    fork = forkConsumerRepair(candidate);
-                }
-                refined = changeMissingSources(candidate);
-                if (!refined && fork != null) {
-                    // No alternative producer: both children would take the
-                    // same consumer repair, so keep only the existing view.
-                    fork.close();
-                    fork = null;
-                    forkTried = false;
-                }
+                refined = repairMissing(candidate);
             }
             if (!refined) {
                 // A missing input only rejects this heuristic view. Trying a
@@ -330,7 +343,7 @@ final class GraphStockViewWork<K> implements AutoCloseable {
         }
         if (assignment == null) assignment = new GraphSourceAssignment<>(compiler, target, amount, stock,
                 seeds.keySet(), seeds, key -> stockLeaf(key) || external.contains(key), excluded, triedSources,
-                sourceHints, force, variant == 2 || variant == 4 || variant == 6 || variant == 9, variant == 3, budget);
+                sourceHints, force, variant.byCost(), variant == Variant.BATCHES, budget);
         boolean ready = assignment.step(ranking);
         multipleSources |= assignment.multipleSources();
         if (!ready) return false;
@@ -344,6 +357,12 @@ final class GraphStockViewWork<K> implements AutoCloseable {
         beginCompilation();
         rounds++;
         return false;
+    }
+
+    private GraphSolve<K> solveView(boolean useTargetSeed) {
+        var request = new CapturedBounds.Order<>(target, amount, stock, external, seeds, force);
+        return GraphSolve.selected(compiler, graph, request, stock, preserve, policy, useTargetSeed,
+                baseExcluded, budget, started).scoutRegions().deferMissingStartup();
     }
 
     private void beginCompilation() {
@@ -388,16 +407,43 @@ final class GraphStockViewWork<K> implements AutoCloseable {
         return true;
     }
 
+    private boolean repairMissing(GraphPlan<K> candidate) {
+        var sibling = variant.sibling();
+        if (forkTried || sibling == null || !budget.algorithmEnabled(sibling.id))
+            return changeMissingSources(candidate);
+        forkTried = true;
+        var pending = forkConsumerRepair(candidate, sibling);
+        if (pending == null) return changeMissingSources(candidate);
+        try {
+            // If there is no producer move, both branches would take the same
+            // consumer repair. The parent still owns the graph in that case.
+            if (!changeMissingSources(candidate)) {
+                forkTried = false;
+                return false;
+            }
+            // Parent now compiles a different graph. Transfer the immutable
+            // support and startup floor before exposing the new continuation.
+            pending.graphMemory = graphMemory;
+            graphMemory = 0;
+            pending.startupLoanMemory = startupLoanMemory;
+            pending.memory += startupLoanMemory;
+            memory -= startupLoanMemory;
+            startupLoanMemory = 0;
+            fork = pending;
+            return true;
+        } finally {
+            if (fork != pending) pending.close();
+        }
+    }
+
     /** Keep both repair choices without repeating their common expansion. */
-    private GraphStockViewWork<K> forkConsumerRepair(GraphPlan<K> candidate) {
+    private GraphStockViewWork<K> forkConsumerRepair(GraphPlan<K> candidate, Variant sibling) {
         var branch = new GraphStockViewWork<>(compiler, target, amount, stock, external, seeds, baseExcluded,
-                preserve, force, policy, budget, started, variant == 2 ? 6 : 7, rankingFactory).neighborhood(neighborhood);
+                preserve, force, policy, budget, started, sibling, rankingFactory).neighborhood(neighborhood);
         try {
             branch.reserve(1024L + 96L * (opened.size() + (long) seeds.size()) + 128L * excluded.size());
             branch.seeds = new LinkedHashMap<>(seeds);
             branch.startupLoans = startupLoans;
-            branch.startupLoanMemory = startupLoanMemory;
-            branch.reserve(startupLoanMemory);
             long copiedEntries = (long) opened.size() + excluded.size() + seeds.size();
             branch.opened.addAll(opened);
             branch.excluded.addAll(excluded);
@@ -413,9 +459,6 @@ final class GraphStockViewWork<K> implements AutoCloseable {
             // the quarter-unit copy cost into one charge, plus constant work
             // for retaining the immutable graph and repair metadata below.
             budget.charge(1 + (copiedEntries + 3) / 4);
-            long bytes = graph.estimatedBytes();
-            if (!budget.tryReserve(bytes)) throw Stopped.INSTANCE;
-            branch.graphMemory = bytes;
             branch.graph = graph;
             branch.repairCandidate = candidate;
             branch.ranking = ranking;

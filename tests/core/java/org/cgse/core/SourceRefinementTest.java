@@ -46,7 +46,7 @@ public final class SourceRefinementTest {
     private static GraphStockViewWork<String> view(GraphCompiler<String> compiler, Map<String, Long> stock, Set<String> excluded,
                                                    boolean preserve, PlanningBudget budget) {
         return new GraphStockViewWork<>(compiler, "T", 1, stock, Set.of(), Map.of(), excluded, preserve, true,
-                CatalystPolicy.MINIMAL, budget, System.nanoTime(), 0, () -> null);
+                CatalystPolicy.MINIMAL, budget, System.nanoTime(), GraphStockViewWork.Variant.CANONICAL, () -> null);
     }
 
     private static void seedProducer(int order, boolean preserve, long need) {

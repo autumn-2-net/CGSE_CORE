@@ -35,7 +35,7 @@ public final class LargeSourceSelectionTest {
                 "Full model omitted sources at order " + order);
         try (var ranking = GraphSourceRanking.createLocal(compiler, stock, Set.of(), "C", true, budget);
              var view = new GraphStockViewWork<>(compiler, "C", 1, stock, Set.of(), Map.of(), Set.of(), false, true,
-                     CatalystPolicy.STOCK, budget, System.nanoTime(), 2, () -> ranking)) {
+                     CatalystPolicy.STOCK, budget, System.nanoTime(), GraphStockViewWork.Variant.COST, () -> ranking)) {
             while (!view.step()) {}
             var result = view.result();
             check(result != null && result.feasible(), "Useful late source lost at order " + order + ": " + budget.diagnostics());

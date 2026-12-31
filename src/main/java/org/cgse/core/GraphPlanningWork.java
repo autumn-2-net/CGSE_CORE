@@ -2924,7 +2924,8 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
     // live stock question. It should not rescan the count closure, or run
     // ahead of a cheaper direct cover or material impossibility check.
     private void requestStockView() {
-        if (!stockViewTried && !stock.isEmpty() && budget.algorithmEnabled(Service.STOCK_VIEW.id)) stockViewDelayed = true;
+        if (!stockViewTried && !stock.isEmpty() && budget.algorithmEnabled(Service.STOCK_VIEW.id) &&
+                GraphStockViewPortfolio.enabled(budget)) stockViewDelayed = true;
     }
 
     private boolean startStockView() {

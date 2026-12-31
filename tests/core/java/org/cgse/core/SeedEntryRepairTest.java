@@ -98,7 +98,7 @@ public final class SeedEntryRepairTest {
         var budget = budget();
         try (var ranking = GraphSourceRanking.createQuantitative(compiler, stock, Set.of(), "T", true, budget);
              var view = new GraphStockViewWork<>(compiler, "T", 1, stock, Set.of(), Map.of(), Set.of(), preserve, true,
-                     CatalystPolicy.MINIMAL, budget, System.nanoTime(), 9, () -> ranking)) {
+                     CatalystPolicy.MINIMAL, budget, System.nanoTime(), GraphStockViewWork.Variant.ENTRY_COST, () -> ranking)) {
             while (!view.step()) {}
             var plan = view.result();
             verify(plan, stock, budget);

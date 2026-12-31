@@ -9,6 +9,7 @@ import java.util.*;
 /** Final validation feedback must preserve positive-only continuations and their owners. */
 public final class StockViewFeedbackTest {
     public static void main(String[] args) throws Exception {
+        disabledVariants();
         rejectedProposalContinues();
         sameViewChangesSource();
         sameSourcesDifferentExecution();
@@ -40,6 +41,34 @@ public final class StockViewFeedbackTest {
     private static GraphStockViewPortfolio<String> portfolio(GraphCompiler<String> compiler, PlanningBudget budget) {
         return new GraphStockViewPortfolio<>(compiler, "C", 1, Map.of("ore", 1L), Set.of(), Map.of(), Set.of(),
                 false, true, CatalystPolicy.STOCK, budget, System.nanoTime());
+    }
+
+    private static void disabledVariants() {
+        var blocked = new HashSet<String>();
+        blocked.add("graph.stock.support");
+        for (var view : GraphStockViewWork.Variant.values()) blocked.add(view.id);
+        var empty = budget().disableAlgorithms(blocked);
+        check(!GraphStockViewPortfolio.enabled(empty), "Disabled family still enters the service queue");
+        try (var work = portfolio(compiler(), empty)) {
+            check(work.step() && work.result() == null && !work.confirmedInfeasible(),
+                    "Disabling every proposal furnished a conclusion");
+            check(empty.nodes() == 0 && empty.reservedBytes() == 0, "Disabled proposal charged the order");
+        }
+        for (var view : GraphStockViewWork.Variant.values()) {
+            if (view.consumer()) continue;
+            var disabled = new HashSet<>(blocked);
+            disabled.remove(view.id);
+            var budget = budget().disableAlgorithms(disabled);
+            budget.enableAlgorithmMetrics();
+            try (var work = portfolio(compiler(), budget)) {
+                while (!work.step()) {}
+                var plan = work.result();
+                check(plan != null && view.id.equals(budget.sourceOf(plan)), "Orphaned alternative " + view);
+                verify(plan, budget);
+                work.feedback(CandidateFeedback.ACCEPTED);
+            }
+            check(budget.reservedBytes() == 0, "Disabled sibling retained workspace");
+        }
     }
 
     private static void rejectedProposalContinues() {
@@ -80,7 +109,7 @@ public final class StockViewFeedbackTest {
     private static void sameViewChangesSource() {
         var budget = budget();
         try (var work = new GraphStockViewWork<>(compiler(), "C", 1, Map.of("ore", 1L), Set.of(), Map.of(), Set.of(),
-                false, true, CatalystPolicy.STOCK, budget, System.nanoTime(), 0, () -> null)) {
+                false, true, CatalystPolicy.STOCK, budget, System.nanoTime(), GraphStockViewWork.Variant.CANONICAL, () -> null)) {
             while (!work.step()) {}
             var original = work.result().patternTimes();
             verify(work.result(), budget);
@@ -180,7 +209,7 @@ public final class StockViewFeedbackTest {
                 recipe("make", Map.of("A", 2L, "B", 3L), Map.of("A", 1L, "C", 3L)));
         var budget = budget();
         try (var work = new GraphStockViewWork<>(new GraphCompiler<>(recipes), "C", 3, Map.of("A", 1L, "B", 6L, "C", 1L),
-                Set.of(), Map.of(), Set.of(), false, true, CatalystPolicy.STOCK, budget, System.nanoTime(), 0, () -> null)) {
+                Set.of(), Map.of(), Set.of(), false, true, CatalystPolicy.STOCK, budget, System.nanoTime(), GraphStockViewWork.Variant.CANONICAL, () -> null)) {
             while (!work.step()) {}
             check(work.result() != null, "Missing initial cyclic proposal");
             verify(work.result(), budget);

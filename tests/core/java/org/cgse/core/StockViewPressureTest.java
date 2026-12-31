@@ -132,14 +132,14 @@ public final class StockViewPressureTest {
         stock.put(1, 0L);
         var b = new PlanningBudget(0, 100_000, 64L << 10, () -> false, System::nanoTime);
         try (var v = new GraphStockViewWork<>(chain(2), 2, 2, Map.copyOf(stock), Set.of(), Map.of(),
-                Set.of(), false, true, CatalystPolicy.STOCK, b, System.nanoTime(), 0, () -> null)) {
+                Set.of(), false, true, CatalystPolicy.STOCK, b, System.nanoTime(), GraphStockViewWork.Variant.CANONICAL, () -> null)) {
             stock.put(0, 100L);
             while (!v.step()) {}
             check(v.result() == null, "spent a forced target or invented raw stock");
         }
         stock.put(1, 1L);
         try (var v = new GraphStockViewWork<>(chain(2), 2, 2, Map.copyOf(stock), Set.of(), Map.of(),
-                Set.of(), false, true, CatalystPolicy.STOCK, b, System.nanoTime(), 0, () -> null)) {
+                Set.of(), false, true, CatalystPolicy.STOCK, b, System.nanoTime(), GraphStockViewWork.Variant.CANONICAL, () -> null)) {
             while (!v.step()) {}
             var plan = v.result();
             check(plan != null && plan.feasible() && plan.patternTimes().size() == 2, "failed to open a scarce leaf");

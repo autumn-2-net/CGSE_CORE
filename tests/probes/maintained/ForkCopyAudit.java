@@ -62,7 +62,7 @@ public final class ForkCopyAudit {
         long pressure = 0;
         try (var rank = GraphSourceRanking.create(compiler, stock, Set.of(), "T", true, b);
              var parent = new GraphStockViewWork<>(compiler, "T", 1, stock, Set.of(), Map.of(), excluded, true,
-                     true, CatalystPolicy.MINIMAL, b, 0, 1, () -> rank)) {
+                     true, CatalystPolicy.MINIMAL, b, 0, GraphStockViewWork.Variant.RANKED, () -> rank)) {
             for (int step = 1; ; step++) {
                 if (reference != null && step == reference.step()) {
                     if (stop == Stop.MEMORY) {
