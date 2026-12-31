@@ -397,7 +397,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
             if (searchDone) {
                 if (dispatch != null) dispatch.queue.finish();
                 dropReplay();
-            }
+            } else if (dispatch != null) dispatch.retireCompletedPayments();
             if (published != null && published == result) return true;
             if (completeDomain() && pendingWave() == null) {
                 var paid = searchDone && PlanRetention.usable(result) ? result : latest().plan();
@@ -613,6 +613,19 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
 
         void account(Service service, long before) {
             tasks.get(service).account(budget.turnTicks() - before);
+        }
+
+        // These two cursors can be opened only once. Settle the active turn
+        // before removing its ticket. A retained invoice or a prefix handed
+        // to mandatory expansion no longer waits for optional service.
+        void retireCompletedPayments() {
+            if (supplyTried && supplySearch == null) retire(Service.FUNDING);
+            if (earlyPayment == EarlyPayment.RETIRED || positiveRefillVerified != null) retire(Service.RECEIPT);
+        }
+
+        private void retire(Service service) {
+            var ticket = tasks.remove(service);
+            if (ticket != null) ticket.finish();
         }
 
         boolean next(PlanningScheduler.Slice slice, PlanningCostTrace.Scope costs, boolean waitingStock, boolean paying,

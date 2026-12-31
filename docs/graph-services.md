@@ -92,7 +92,9 @@ A request for an early payment makes `positive_refill` ready. Its first
 turn pays for the target and reserve scan and holds the resulting prefix.
 If a shortage proof needs that prefix for mandatory expansion, it takes
 ownership of the existing cursor and retires the optional ticket. When
-the ticket has yet to run, the expansion builds the prefix once.
+the ticket has yet to run, the expansion builds the prefix once. Once the
+last turn settles, a completed quote or payment stops accruing both queue
+and dependency wait time, even if the graph still owns its invoice.
 
 The separately switchable ranking IDs start with `graph.stock.`. They are
 `canonical`, `local_cost`, `local`, `batches`, `cost`, `ranked`, `quantity`

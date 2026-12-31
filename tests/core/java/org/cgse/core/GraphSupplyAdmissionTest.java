@@ -161,6 +161,7 @@ public final class GraphSupplyAdmissionTest {
     private static void stop(boolean cancel, boolean memory) {
         var order = order(true, false, 418);
         var b = TerminalBillHandoffTest.budget().disableAlgorithms(Set.of(BALANCE));
+        b.enableAlgorithmMetrics();
         var graph = new GraphPlanningWork<>(new GraphCompiler<>(order.rules), "goal", order.amount, order.stock, true, true, b)
                 .catalysts(CatalystPolicy.MINIMAL);
         try {
@@ -186,6 +187,36 @@ public final class GraphSupplyAdmissionTest {
         } finally {
             graph.close();
             if (b.reservedBytes() != 0) throw new AssertionError("Interrupted supplier retained memory");
+            if (graph.waitingFor() != null || !b.algorithmMetrics().instances().equals(b.algorithmMetrics().instances()))
+                throw new AssertionError("Interrupted supplier still waiting");
+        }
+    }
+
+    private static void retirement() {
+        var order = order(false, false, 418);
+        var b = TerminalBillHandoffTest.budget();
+        b.enableAlgorithmMetrics();
+        var graph = new GraphPlanningWork<>(new GraphCompiler<>(order.rules), "goal", order.amount, order.stock,
+                false, true, b).catalysts(CatalystPolicy.MINIMAL);
+        try {
+            while (!graph.latest().originalInfeasible())
+                if (graph.step()) throw new AssertionError("No continuation after the stock proof");
+            var retired = b.algorithmMetrics();
+            if (graph.latest().plan() == null || graph.waitingFor() != null)
+                throw new AssertionError("Pending stock proof or invoice");
+            while (!graph.step()) {}
+            var settled = b.algorithmMetrics();
+            for (var id : List.of(PAYMENT, QUOTES)) {
+                var before = retired.algorithms().get(id);
+                var after = settled.algorithms().get(id);
+                if (before == null || before.dispatches() != after.dispatches() ||
+                        before.queuedNanos() != after.queuedNanos() || before.waitingNanos() != after.waitingNanos())
+                    throw new AssertionError("Retired service still pending " + id);
+            }
+            if (!graph.result().missing().equals(Map.of("R", 1L))) throw new AssertionError("Lost improvement");
+        } finally {
+            graph.close();
+            if (b.reservedBytes() != 0) throw new AssertionError("Retired supplier retained memory");
         }
     }
 
@@ -224,6 +255,7 @@ public final class GraphSupplyAdmissionTest {
     }
 
     public static void main(String[] args) {
+        retirement();
         paymentAdmission();
         afterProof();
         dag();
