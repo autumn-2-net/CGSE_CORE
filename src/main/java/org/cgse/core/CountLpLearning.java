@@ -108,7 +108,8 @@ final class CountLpLearning {
                 numerical.close();
                 sparse = new CountNumericRelaxation.Projection(budget, false);
             }
-            if (sparse == null) return numerical.solve(cost.length, rows, cost, budget);
+            if (sparse == null)
+                return numerical.pending() ? numerical.resume() : numerical.begin(rows, cost, budget, null);
             var result = sparse.solve(rows, cost, p.entries());
             if (!sparse.pending()) {
                 sparse.close();

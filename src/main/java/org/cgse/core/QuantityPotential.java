@@ -68,7 +68,9 @@ final class QuantityPotential<K> implements AutoCloseable {
     boolean step() {
         if (phase == 6) return true;
         try {
-            if (original != null) budget.checkpoint();
+            // Resuming the forced-support walk or LP continues a paid
+            // operation. The LP visit may use only cache service.
+            if (original != null || phase == 2 || phase == 0 && forced != null) budget.checkpoint();
             else budget.check();
             return advance();
         } catch (ExactRational.PrecisionLimit limit) {
@@ -188,7 +190,7 @@ final class QuantityPotential<K> implements AutoCloseable {
                 projection = new CountNumericRelaxation.Projection(budget, false);
             }
             if (projection == null) {
-                candidate = numerical.solve(columns.length, rows, costs, budget, priorColumns);
+                candidate = numerical.pending() ? numerical.resume() : numerical.begin(rows, costs, budget, priorColumns);
                 priorColumns = null;
                 if (candidate == null) return numerical.pending() ? false : finish();
             } else {

@@ -240,35 +240,84 @@ final class CountLpMatch {
         return true;
     }
 
-    /** The projected old columns must occur in the same order. Check the
-     * entire restriction, including new nonzeros in formerly empty slots,
-     * before allocating a lifted tableau or adjusting any numerical value. */
-    static boolean extension(List<Constraint> saved, BigInteger[] objective, List<Constraint> current,
-                             BigInteger[] costs, int[] oldToNew, PlanningBudget budget) {
-        int last = -1;
-        for (int i = 0; i < oldToNew.length; i++) {
-            budget.cacheScan();
-            int next = oldToNew[i];
-            if (next <= last || next >= costs.length || !objective[i].equals(costs[next])) return false;
-            last = next;
+    /** Frozen projected inputs may span visits. For an enlarged projection,
+     * every old column must be present in order, including the old zeroes. */
+    static final class Projection {
+        final List<Constraint> rows;
+        final BigInteger[] costs;
+        final int[] oldToNew;
+        private int column, row, matched, slack;
+        private long slackEntries;
+        private Iterator<Map.Entry<Integer, BigInteger>> terms;
+        private boolean done, accepted;
+
+        Projection(List<Constraint> rows, BigInteger[] costs, int[] oldToNew) {
+            this.rows = rows;
+            this.costs = costs;
+            this.oldToNew = oldToNew;
         }
-        for (int r = 0; r < saved.size(); r++) {
-            budget.cacheScan();
-            var prior = saved.get(r);
-            var row = current.get(r);
-            if (!prior.upper().equals(row.upper()) || row.terms().size() < prior.terms().size()) return false;
-            int matched = 0;
-            for (var term : row.terms().entrySet()) {
+
+        boolean accepted() { return accepted; }
+        long slackEntries() { return slackEntries; }
+
+        boolean advance(List<Constraint> saved, BigInteger[] objective, int[] nonbasic,
+                        boolean sameBounds, boolean frozen, PlanningBudget budget) {
+            boolean grow = nonbasic != null;
+            while (!done) {
                 budget.cacheScan();
-                int column = term.getKey();
-                if (column < 0 || column >= costs.length) return false;
-                int old = Arrays.binarySearch(oldToNew, column);
-                if (old < 0) continue;
-                if (!term.getValue().equals(prior.terms().get(old))) return false;
-                matched++;
+                if (saved.size() != rows.size() || !grow && objective.length != costs.length) done = true;
+                else if (column < objective.length) {
+                    int next = grow ? oldToNew[column] : column;
+                    if (next < 0 || next >= costs.length || grow && column > 0 && oldToNew[column - 1] >= next ||
+                            !Objects.equals(objective[column], costs[next])) done = true;
+                    column++;
+                } else if (row == rows.size() && grow && slack < nonbasic.length) {
+                    // A nonbasic slack requires one scaled column addition
+                    // per new coefficient. Size the lift before allocating it.
+                    int index = nonbasic[slack++] - objective.length;
+                    if (index >= 0)
+                        slackEntries += rows.get(index).terms().size() - saved.get(index).terms().size();
+                } else if (row == rows.size() || !grow && rows == saved) {
+                    done = accepted = true;
+                } else checkRow(saved.get(row), rows.get(row), grow, sameBounds);
+                if (frozen && budget.yieldRequested()) return false;
             }
-            if (matched != prior.terms().size()) return false;
+            return true;
         }
-        return true;
+
+        private void checkRow(Constraint old, Constraint current, boolean grow, boolean sameBounds) {
+            var left = old.terms();
+            var right = current.terms();
+            if (terms == null) {
+                if ((grow || sameBounds) && !old.upper().equals(current.upper()) ||
+                        right.size() < left.size() || !grow && left.size() != right.size()) {
+                    done = true;
+                    return;
+                }
+                if (!grow && left == right) {
+                    row++;
+                    return;
+                }
+                terms = right.entrySet().iterator();
+                matched = 0;
+            } else {
+                var term = terms.next();
+                int column = term.getKey();
+                if (grow && (column < 0 || column >= costs.length)) {
+                    done = true;
+                    return;
+                }
+                int previous = grow ? Arrays.binarySearch(oldToNew, column) : column;
+                if (!grow || previous >= 0) {
+                    if (!term.getValue().equals(left.get(previous))) done = true;
+                    matched++;
+                }
+            }
+            if (!terms.hasNext()) {
+                if (matched != left.size()) done = true;
+                terms = null;
+                row++;
+            }
+        }
     }
 }

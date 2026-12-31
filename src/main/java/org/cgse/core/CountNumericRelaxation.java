@@ -31,6 +31,10 @@ final class CountNumericRelaxation {
         private long memory, reused, rebuilt, invalidated, fallbacks, restored;
         private boolean coldPending, warmPending, workspaceOnly;
         private long resumed, warmResumed;
+        private enum Candidate { ACTIVE, PREVIOUS, GROW }
+        private Candidate candidate;
+        private CountLpMatch.Projection reading;
+        private long slackEntries;
 
         Result solve(int variables, List<ExactLinearProgram.Constraint> rows, BigInteger[] costs,
                      PlanningBudget budget) {
@@ -39,6 +43,27 @@ final class CountNumericRelaxation {
 
         Result solve(int variables, List<ExactLinearProgram.Constraint> rows, BigInteger[] costs,
                      PlanningBudget budget, int[] oldToNew) {
+            // A caller may have edited its rows, RHS, map or objective since
+            // the last pivot. Validate mutable inputs within this invocation.
+            return advance(variables, rows, costs, budget, oldToNew, false);
+        }
+
+        /** The owner keeps these projected operands frozen while pending. */
+        Result begin(List<ExactLinearProgram.Constraint> rows, BigInteger[] costs,
+                     PlanningBudget budget, int[] oldToNew) {
+            if (pending()) throw new IllegalStateException("Unfinished LP projection");
+            return advance(costs.length, rows, costs, budget, oldToNew, true);
+        }
+
+        Result resume() {
+            if (reading != null)
+                return advance(reading.costs.length, reading.rows, reading.costs, budget, reading.oldToNew, true);
+            if (!pending()) throw new IllegalStateException("No suspended LP projection");
+            return advance(objective.length, matrix, objective, budget, null, true);
+        }
+
+        private Result advance(int variables, List<ExactLinearProgram.Constraint> rows, BigInteger[] costs,
+                               PlanningBudget budget, int[] oldToNew, boolean frozen) {
             if (this.budget != budget) {
                 clear();
                 this.budget = budget;
@@ -50,8 +75,14 @@ final class CountNumericRelaxation {
                     clear();
                     return null;
                 }
-                boolean matching = solver != null && matches(solver, matrix, objective, variables, rows, costs, pending());
-                if (pending()) {
+                if (!frozen && reading != null) {
+                    reading = null;
+                    invalidated++;
+                }
+                boolean solving = coldPending || warmPending;
+                boolean matching = solver != null && (solving && frozen ||
+                        matches(Candidate.ACTIVE, matrix, objective, rows, costs, oldToNew, solving, frozen));
+                if (solving) {
                     // A partial primal OR dual tableau belongs to one exact
                     // RHS. It is not a completed basis for a different branch.
                     if (matching) {
@@ -84,8 +115,8 @@ final class CountNumericRelaxation {
                     clearActive();
                     matching = false;
                 }
-                if (!matching && previous != null && matches(previous.solver(), previous.matrix(), previous.objective(),
-                        variables, rows, costs, false)) {
+                if (!matching && previous != null && matches(Candidate.PREVIOUS, previous.matrix(), previous.objective(),
+                        rows, costs, oldToNew, false, frozen)) {
                     var saved = previous;
                     previous = solver == null ? null : new Saved(solver, matrix, objective, memory);
                     solver = saved.solver();
@@ -124,7 +155,7 @@ final class CountNumericRelaxation {
                         growing = oldToNew != null && solver.coldPhase == 3 &&
                                 (solver.warmPhase == 0 || solver.warmPhase == 6) && variables > solver.variables &&
                                 oldToNew.length == solver.variables && rows.size() == solver.rowCount &&
-                                CountLpMatch.extension(matrix, objective, rows, costs, oldToNew, budget);
+                                matches(Candidate.GROW, matrix, objective, rows, costs, oldToNew, false, frozen);
                         if (!growing) invalidated++;
                         // A monotone projection never returns to the old size.
                         if (oldToNew != null && !growing) clear();
@@ -163,7 +194,7 @@ final class CountNumericRelaxation {
                 if (growing && previous != null) {
                     boolean rejected = false;
                     try {
-                        expanded = solver.extend(previous, rows, costs, oldToNew, terms);
+                        expanded = solver.extend(previous, rows, costs, oldToNew, terms, slackEntries);
                         if (expanded) reused++;
                         else fallbacks++;
                     } catch (Stop incompatible) {
@@ -199,33 +230,38 @@ final class CountNumericRelaxation {
                 if (!expanded) rebuilt++;
                 if (!coldPending && (workspaceOnly || result == null || result.phaseOneInfeasible())) clearActive();
                 return result == null ? null : accounted(result, started);
+            } catch (Pause paused) {
+                if (reading != null) return null;
+                clear();
+                throw paused;
             } catch (RuntimeException | Error failure) {
                 clear();
                 throw failure;
             }
         }
 
-        boolean pending() { return coldPending || warmPending; }
-        boolean borrowing() { return workspaceOnly; }
+        boolean pending() { return reading != null || coldPending || warmPending; }
+        boolean borrowing() { return reading != null || workspaceOnly; }
         long resumed() { return resumed; }
         long warmResumed() { return warmResumed; }
 
-        private boolean matches(CountNumericRelaxation solver, List<ExactLinearProgram.Constraint> matrix, BigInteger[] objective,
-                                int variables, List<ExactLinearProgram.Constraint> rows, BigInteger[] costs,
-                                boolean sameBounds) {
-            budget.cacheScan();
-            if (solver.variables != variables || matrix.size() != rows.size() ||
-                    !CountLpMatch.objective(objective, costs, budget)) return false;
-            // matrix is an immutable List.copyOf snapshot of immutable rows.
-            // An owned prepared projection can hand that very list back; no
-            // repeated row scan is needed to prove an unchanged pending scope.
-            if (matrix == rows) return true;
-            for (int r = 0; r < rows.size(); r++) {
-                budget.cacheScan();
-                if (sameBounds && !matrix.get(r).upper().equals(rows.get(r).upper())) return false;
-                if (!CountLpMatch.coefficients(matrix.get(r), rows.get(r), budget)) return false;
+        private boolean matches(Candidate which, List<ExactLinearProgram.Constraint> saved, BigInteger[] objective,
+                                List<ExactLinearProgram.Constraint> rows, BigInteger[] costs, int[] oldToNew,
+                                boolean sameBounds, boolean frozen) {
+            // Resume only the candidate that was being inspected. A miss on
+            // the active basis must not restart before checking the parked one.
+            if (reading != null && which != candidate) return false;
+            if (reading == null) {
+                candidate = which;
+                reading = new CountLpMatch.Projection(rows, costs, oldToNew);
             }
-            return true;
+            int[] nonbasic = which == Candidate.GROW ? solver.nonbasic : null;
+            if (!reading.advance(saved, objective, nonbasic, sameBounds, frozen, budget))
+                throw new Pause();
+            boolean matched = reading.accepted();
+            if (matched && nonbasic != null) slackEntries = reading.slackEntries();
+            reading = null;
+            return matched;
         }
 
         private Result accounted(Result result, long started) {
@@ -272,6 +308,7 @@ final class CountNumericRelaxation {
         }
 
         private void clear() {
+            reading = null;
             clearActive();
             clearPrevious();
         }
@@ -640,21 +677,13 @@ final class CountNumericRelaxation {
      * A column is admitted nonbasic at zero. Row scaling must remain that of B.
      * This is a proposal only. Exact checks on every original recipe are unchanged. */
     private boolean extend(Session.Saved saved, List<ExactLinearProgram.Constraint> rows,
-                        BigInteger[] objective, int[] oldToNew, long terms) {
+                           BigInteger[] objective, int[] oldToNew, long terms, long slackEntries) {
         var old = saved.solver();
         int prior = old.variables, next = prior + 1, copied = 0;
         // A nonbasic slack requires a scaled column addition. An incomplete
         // lift cannot be resumed, so decline before building a large one.
-        long estimate = (rowCount + 1L) * (prior + 2L) + terms * PlanningBudget.Operation.SCAN.ticks +
+        long estimate = (rowCount + 1L) * (prior + 2L + slackEntries) + terms * PlanningBudget.Operation.SCAN.ticks +
                 2L * variables + rowCount + 1;
-        for (int id : old.nonbasic) {
-            budget.cacheScan();
-            if (id < prior) continue;
-            int r = id - prior;
-            int added = rows.get(r).terms().size() - saved.matrix().get(r).terms().size();
-            if (added < 0) throw new Stop();
-            estimate += added * (rowCount + 1L);
-        }
         long needed = scalarUnits(estimate + operations) - scalarUnits(operations);
         if (needed > budget.remainingWork()) return false;
         objectiveScale = old.objectiveScale;
