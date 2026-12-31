@@ -185,7 +185,7 @@ public final class CapturedWearPublicationTest {
         rules.put(repair, List.of());
         try (var check = new CapturedStateReturnClosure<>(rules, budget)) {
             while (!check.step()) {}
-            if (!check.complete() || !check.cycles().hasNext() || !check.returns("tool/4"))
+            if (!check.complete() || !check.cycles().hasNext() || check.monotone() || !check.recordedReturn("tool/4"))
                 throw new AssertionError("Uncertified repair transition was skipped");
         }
         if (budget.reservedBytes() != 0) throw new AssertionError("Leaked closure memory");

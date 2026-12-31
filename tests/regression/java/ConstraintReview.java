@@ -12,6 +12,12 @@ public class ConstraintReview {
  static BigInteger[] vector(int n,int code,int base){var x=new BigInteger[n];for(int i=0;i<n;i++){x[i]=z(code%base);code/=base;}return x;}
  static boolean domain(BigInteger[] x,BigInteger[] lo,BigInteger[] hi){for(int i=0;i<x.length;i++)if(x[i].compareTo(lo[i])<0||hi[i]!=null&&x[i].compareTo(hi[i])>0)return false;return true;}
  public static void main(String[]args)throws Exception{reduction(); propagation(); inherited(); warm(); longBoundaries();System.out.println("PASS all constraint checks");}
+ static BigInteger dot(BigInteger[] a, BigInteger[] b) {
+  BigInteger sum = BigInteger.ZERO;
+  for (int i = 0; i < a.length; i++) sum = sum.add(a[i].multiply(b[i]));
+  return sum;
+ }
+
  static void reduction(){Random random=new Random(92627);long points=0,proofs=0;
   for(int t=0;t<700;t++){
    int n=2+random.nextInt(5);var rows=new ArrayList<ExactLinearProgram.Constraint>();var lo=new BigInteger[n];var hi=new BigInteger[n];Arrays.fill(lo,z(0));Arrays.fill(hi,z(3));
@@ -22,8 +28,35 @@ public class ConstraintReview {
    if(t%7==0){var factor=z(Long.MAX_VALUE).pow(2);for(int k=0;k<rows.size();k++){var old=rows.get(k);Map<Integer,BigInteger> terms=new HashMap<>();old.terms().forEach((i,c)->terms.put(i,c.multiply(factor)));rows.set(k,new ExactLinearProgram.Constraint(terms,old.upper().multiply(factor)));}}
    var costs=new BigInteger[n];for(int i=0;i<n;i++)costs[i]=z(random.nextInt(15)-7);
    var b=budget();try(var compiled=new CountReduction(rows,lo,hi,b)){while(!compiled.step()){}
-    BigInteger costBound=compiled.minimum(costs);
-    int limit=1<<(2*n);for(int code=0;code<limit;code++){var original=vector(n,code,4);if(!domain(original,lo,hi)||!holds(rows,original))continue;var small=new BigInteger[compiled.variables()];int[] ids=compiled.representatives();for(int i=0;i<ids.length;i++)small[i]=original[ids[i]];check(holds(compiled.rows(),small),"lost integer solution "+t);check(domain(small,compiled.lower(),compiled.upper()),"lost domain "+t);check(Arrays.equals(original,compiled.expand(small)),"bad recovery");BigInteger cost=z(0);for(int i=0;i<n;i++)cost=cost.add(costs[i].multiply(original[i]));check(costBound==null||costBound.compareTo(cost)<=0,"unsound objective bound");points++;}
+    // Compare the published affine objective with direct evaluation on
+    // every original point, including the constant lost by elimination.
+    var objective = compiled.objective(costs);
+    var zero = new BigInteger[objective.length];
+    Arrays.fill(zero, BigInteger.ZERO);
+    var constant = dot(costs, compiled.expand(zero));
+    var low = compiled.lower();
+    var high = compiled.upper();
+    BigInteger costBound = constant;
+    for (int i = 0; i < objective.length; i++) {
+     BigInteger end = objective[i].signum() < 0 ? high[i] : low[i];
+     if (end == null) { costBound = null; break; }
+     costBound = costBound.add(objective[i].multiply(end));
+    }
+    int[] ids = compiled.representatives();
+    int limit = 1 << (2 * n);
+    for (int code = 0; code < limit; code++) {
+     var original = vector(n, code, 4);
+     if (!domain(original, lo, hi) || !holds(rows, original)) continue;
+     var small = new BigInteger[compiled.variables()];
+     for (int i = 0; i < ids.length; i++) small[i] = original[ids[i]];
+     check(holds(compiled.rows(), small), "lost integer solution " + t);
+     check(domain(small, low, high), "lost domain " + t);
+     check(Arrays.equals(original, compiled.expand(small)), "bad recovery");
+     var cost = dot(costs, original);
+     check(constant.add(dot(objective, small)).equals(cost), "changed objective " + t);
+     check(costBound == null || costBound.compareTo(cost) <= 0, "unsound objective bound");
+     points++;
+    }
     int reducedLimit=1<<(2*compiled.variables());for(int code=0;code<reducedLimit;code++){var small=vector(compiled.variables(),code,4);if(!holds(compiled.rows(),small)||!domain(small,compiled.lower(),compiled.upper()))continue;var original=compiled.expand(small);check(domain(original,lo,hi)&&holds(rows,original),"invented solution "+t);points++;}
     for(var proof:compiled.proof()){var a=proof.first();var c=proof.second();check(a.upper().equals(c.upper().negate()),"equality RHS");for(var e:a.terms().entrySet())check(e.getValue().equals(c.terms().get(e.getKey()).negate()),"equality coefficient");check(a.terms().get(proof.eliminated()).multiply(proof.offset()).equals(a.upper()),"offset proof");check(a.terms().get(proof.eliminated()).multiply(proof.multiplier()).add(a.terms().get(proof.retained())).signum()==0,"sign proof");proofs++;}
    }
