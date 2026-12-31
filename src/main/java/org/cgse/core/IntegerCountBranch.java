@@ -104,7 +104,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
     CountNeighborhood neighborhood;
     CountNeighborhood failureNeighborhood;
     boolean failureNeighborhoodTried;
-    BigInteger[] incumbentCounts;
+    Map<String, BigInteger> incumbentCounts;
     boolean incumbentTried;
     ExactRational[] neighborhoodPoint;
     CountBranchProbe branchProbe;
@@ -116,8 +116,8 @@ final class IntegerCountBranch<K> implements AutoCloseable {
     CountReduction.Coordinates inheritedCoordinates;
     CountSchedule<K> scheduling;
     private CountSchedule<K> witnessSchedule;
-    private CountScheduleContinuations<K> scheduleContinuations;
-    private boolean sharedSchedules;
+    private final CountScheduleContinuations<K> scheduleContinuations;
+    private final boolean sharedSchedules;
     private PlanPreference<K> feedbackIncumbent;
     private CountPortfolioPolicy.Mode portfolioMode = CountPortfolioPolicy.Mode.FIRST_WITNESS;
     long commonCompilationWork;
@@ -190,6 +190,13 @@ final class IntegerCountBranch<K> implements AutoCloseable {
     IntegerCountBranch(RecipeCountModel<K> model, CountExecution<K> execution, K target, long amount, Map<K, Long> stock,
                        Map<K, Long> seeds, Set<K> external, boolean preserve, boolean force,
                        PlanningBudget budget, long started, List<ExactLinearProgram.Constraint> current) {
+        this(model, execution, target, amount, stock, seeds, external, preserve, force, budget, started, current, null);
+    }
+
+    IntegerCountBranch(RecipeCountModel<K> model, CountExecution<K> execution, K target, long amount, Map<K, Long> stock,
+                       Map<K, Long> seeds, Set<K> external, boolean preserve, boolean force,
+                       PlanningBudget budget, long started, List<ExactLinearProgram.Constraint> current,
+                       CountScheduleContinuations<K> pool) {
         this.model = model;
         this.execution = execution;
         this.target = target;
@@ -200,7 +207,8 @@ final class IntegerCountBranch<K> implements AutoCloseable {
         this.preserve = preserve;
         this.force = force;
         this.budget = budget;
-        scheduleContinuations = new CountScheduleContinuations<>(model, budget);
+        sharedSchedules = pool != null;
+        scheduleContinuations = sharedSchedules ? pool : new CountScheduleContinuations<>(model, budget);
         this.started = started;
         this.current = List.copyOf(current);
         long bytes = 512L + current.stream().mapToLong(row -> 192L + 48L * row.terms().size()).sum();
@@ -1244,7 +1252,8 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             int[] representatives = reduction.representatives();
             neighborhood = new CountNeighborhood(reduction.rows(), reduction.lower(), reduction.upper(),
                     Arrays.stream(representatives).mapToObj(i -> point[i]).toArray(ExactRational[]::new), budget)
-                    .incumbent(Arrays.stream(representatives).mapToObj(i -> incumbentCounts[i]).toArray(BigInteger[]::new),
+                    .incumbent(Arrays.stream(representatives).mapToObj(i ->
+                            incumbentCounts.getOrDefault(model.recipes.get(i).id(), BigInteger.ZERO)).toArray(BigInteger[]::new),
                             Arrays.stream(reduction.objective(model.objective(true))).map(BigInteger::negate).toArray(BigInteger[]::new));
             return;
         }
@@ -1454,14 +1463,6 @@ final class IntegerCountBranch<K> implements AutoCloseable {
         scheduling = witnessSchedule;
         witnessSchedule = null;
         return true;
-    }
-
-    IntegerCountBranch<K> shareSchedules(CountScheduleContinuations<K> pool) {
-        if (initialized || sharedSchedules) throw new IllegalStateException("Late schedule pool handoff");
-        scheduleContinuations.close();
-        scheduleContinuations = pool;
-        sharedSchedules = true;
-        return this;
     }
 
     /** Drop only the candidate pipeline, retaining the searches that proposed it. */

@@ -104,7 +104,7 @@ public final class CountCacheOwnershipTest {
         try (var m = model(b, stock); var execution = CountExecution.deferred(m, b);
              var pool = new CountScheduleContinuations<>(m, b);
              var branch = new IntegerCountBranch<>(m, execution, "part", 1, stock, Map.of(), Set.of(),
-                     false, true, b, 1L, List.of()).shareSchedules(pool)) {
+                     false, true, b, 1L, List.of(), pool)) {
             if (warm) {
                 pool.programs.put(WORD, new SummaryComputation.Fold<>(SequenceSummary.recipe(MAKE), BigInteger.ONE));
                 require(pool.programs.get(WORD) != null, "warm-up failed");

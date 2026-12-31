@@ -47,7 +47,7 @@ public final class CountWitnessCacheFaultTest {
              var execution = CountExecution.deferred(model, b);
              var pool = new CountScheduleContinuations<>(model, b);
              var branch = new IntegerCountBranch<>(model, execution, "part", 1, stock, Map.of(), Set.of(),
-                     false, true, b, 1L, List.of()).shareSchedules(pool)) {
+                     false, true, b, 1L, List.of(), pool)) {
             branch.scheduledCandidate(new CountSchedule<>(model, new BigInteger[]{BigInteger.ONE}, b).retainWitnessForAssembly());
             clock.owner = branch;
             Throwable hard = null;

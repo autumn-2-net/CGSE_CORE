@@ -36,7 +36,7 @@ public final class CountScheduleContinuationTest {
              var pool = new CountScheduleContinuations<>(model, budget);
              var execution = new CountExecution<>(model, budget);
              var branch = new IntegerCountBranch<>(model, execution, "k80", 1, Map.of("k0", 1L),
-                     Map.of(), Set.of(), false, true, budget, 0, List.of()).shareSchedules(pool)) {
+                     Map.of(), Set.of(), false, true, budget, 0, List.of(), pool)) {
             BigInteger[] counts = new BigInteger[model.recipes.size()];
             Arrays.fill(counts, BigInteger.ONE);
             var schedule = pool.acquire(counts);

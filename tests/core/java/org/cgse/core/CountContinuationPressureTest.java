@@ -72,7 +72,7 @@ public final class CountContinuationPressureTest {
                 check(!active.step() && pool.retain(active), "half-full account discarded a live schedule");
                 try (var execution = CountExecution.deferred(model, b);
                      var branch = new IntegerCountBranch<>(model, execution, N, 1, STOCK, Map.of(), Set.of(),
-                             false, true, b, 0, List.of()).shareSchedules(pool)) {
+                             false, true, b, 0, List.of(), pool)) {
                     branch.run(List.of(), List.of(), List.of(), null, () -> false);
                 }
                 try (var leased = worker.submit(() -> pool.acquire(counts(1))).get(10, TimeUnit.SECONDS)) {

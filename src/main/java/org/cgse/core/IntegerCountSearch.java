@@ -440,17 +440,23 @@ final class IntegerCountSearch<K> implements AutoCloseable {
         final List<CountGuard> support = materialConflicts.guards();
         final List<CountConflict> choices = choiceConflicts.snapshot();
         final PlanPreference<K> incumbent = best == null ? null : best.cost();
-        final BigInteger[] counts = best == null ? null : model.recipes.stream()
-                .map(recipe -> best.plan().patternTimesExact().getOrDefault(recipe.id(), BigInteger.ZERO)).toArray(BigInteger[]::new);
+        // Replaying an already admitted word must not materialize a
+        // catalog-wide vector or run an interruptible count pass. Only an
+        // actual neighborhood may read the known, sparse original counts.
+        final Map<String, BigInteger> counts = best == null ? null : best.plan().knownPatternTimes();
 
         void visit(IntegerCountBranch<K> branch) {
             if (!sameOrder(branch)) return;
             branch.publisher = IntegerCountSearch.this;
             branch.incumbentCounts = counts;
-            branch.run(materials, support, choices, incumbent,
-                    branch.role.proofOnly() ? CountPortfolioPolicy.Mode.PROOF :
-                    incumbent == null ? CountPortfolioPolicy.Mode.FIRST_WITNESS : CountPortfolioPolicy.Mode.IMPROVEMENT,
-                    stopped::get);
+            try {
+                branch.run(materials, support, choices, incumbent,
+                        branch.role.proofOnly() ? CountPortfolioPolicy.Mode.PROOF :
+                        incumbent == null ? CountPortfolioPolicy.Mode.FIRST_WITNESS : CountPortfolioPolicy.Mode.IMPROVEMENT,
+                        stopped::get);
+            } finally {
+                branch.incumbentCounts = null;
+            }
         }
     }
 
@@ -927,9 +933,9 @@ final class IntegerCountSearch<K> implements AutoCloseable {
 
     private IntegerCountBranch<K> proposalOwner() {
         var branch = new IntegerCountBranch<>(model, execution, target, amount, stock, seeds, external,
-                preserve, force, budget, started, List.of());
+                preserve, force, budget, started, List.of(), scheduleContinuations);
         branch.publisher = this;
-        return branch.shareSchedules(scheduleContinuations);
+        return branch;
     }
 
     private void retain(IntegerCountBranch<K> branch) {
@@ -1115,7 +1121,7 @@ final class IntegerCountSearch<K> implements AutoCloseable {
 
     private void enqueueRepair() {
         repairScheduled = true;
-        var branch = new IntegerCountBranch<>(model, execution, target, amount, stock, seeds, external, preserve, force, budget, started, List.of()).shareSchedules(scheduleContinuations);
+        var branch = new IntegerCountBranch<>(model, execution, target, amount, stock, seeds, external, preserve, force, budget, started, List.of(), scheduleContinuations);
         branch.compileRecovery = compileRecovery;
         try {
             if (branch.state != IntegerCountBranch.State.OPEN) return;
@@ -1144,7 +1150,7 @@ final class IntegerCountSearch<K> implements AutoCloseable {
         for (var role : CountBranchRole.COMPANIONS) {
             if (!budget.algorithmEnabled(role.id) || role.proofOnly() && !CountAlgorithm.VIEWS.enabled(budget)) continue;
             var branch = new IntegerCountBranch<>(model, execution, target, amount, stock, seeds, external,
-                    preserve, force, budget, started, List.of()).shareSchedules(scheduleContinuations);
+                    preserve, force, budget, started, List.of(), scheduleContinuations);
             if (branch.state != IntegerCountBranch.State.OPEN) {
                 branch.close();
                 continue;
@@ -1166,7 +1172,7 @@ final class IntegerCountSearch<K> implements AutoCloseable {
         // Pending assumptions are lightweight and explicitly memory charged.
         // Only a bounded number of workspaces are resident; the cumulative
         // number of already closed branches is not a reason to drop siblings.
-        var branch = new IntegerCountBranch<>(model, execution, target, amount, stock, seeds, external, preserve, force, budget, started, constraints).shareSchedules(scheduleContinuations);
+        var branch = new IntegerCountBranch<>(model, execution, target, amount, stock, seeds, external, preserve, force, budget, started, constraints, scheduleContinuations);
         branch.branchHistory = branchHistory;
         branch.commonCompilationWork = compilationWork;
         branch.compileRecovery = compileRecovery;
