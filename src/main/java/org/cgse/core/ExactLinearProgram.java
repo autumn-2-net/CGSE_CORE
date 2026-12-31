@@ -228,6 +228,10 @@ final class ExactLinearProgram implements AutoCloseable {
     private boolean feasibilityOnly;
     private boolean hot;
     private Basis savedBasis;
+    // Held across handoffs until a mutable child has copied its last row,
+    // or through verification when the completed table stays read-only.
+    private Basis parent;
+    private int copyRow = -2, copyColumn;
     private ExactRevisedProgram sparse;
     private ExactColumnProgram priced;
     private final boolean allowPricing;
@@ -453,6 +457,8 @@ final class ExactLinearProgram implements AutoCloseable {
                 entries += row.terms().size();
             }
             int size = ancestor.constraints.size() + additions.size();
+            if (additions.isEmpty() && ancestor.table != null && ancestor.budget == budget)
+                return matrix(ancestor.constraints, budget, false);
             long bytes = ancestor.revised == null ? denseBytes(ancestor.variables, size) :
                     ExactRevisedProgram.workspace(ancestor.variables, size, entries);
             if (bytes == Long.MAX_VALUE || bytes - scratch > budget.availableBytes()) return null;
@@ -511,6 +517,17 @@ final class ExactLinearProgram implements AutoCloseable {
     }
 
     private void startTable(Basis ancestor, ExactRevisedProgram.Match match) {
+        if (ancestor != null && ancestor.table != null && ancestor.budget == budget &&
+                rows == ancestor.constraints.size()) {
+            // Every submitted row is already present. The completed parent
+            // cannot need a pivot. Recheck the point and dual as usual.
+            warm(rows);
+            parent = ancestor.retain();
+            table = parent.table;
+            basic = parent.basic;
+            nonbasic = parent.nonbasic;
+            return;
+        }
         long bytes = denseBytes(variables, rows);
         long revised = ExactRevisedProgram.workspace(variables, rows, entries);
         boolean sparseFirst = ancestor != null ? ancestor.revised != null :
@@ -538,7 +555,7 @@ final class ExactLinearProgram implements AutoCloseable {
             basic = new int[rows];
             nonbasic = new int[variables + 1];
             if (ancestor != null) {
-                warm(ancestor);
+                parent = ancestor.retain();
                 return;
             }
             for (int i = 0; i < rows; i++) {
@@ -610,19 +627,33 @@ final class ExactLinearProgram implements AutoCloseable {
         return true;
     }
 
-    private void warm(Basis ancestor) {
-        int oldRows = ancestor.constraints.size();
-        budget.cacheScans(nonbasic.length);
-        System.arraycopy(ancestor.nonbasic, 0, nonbasic, 0, nonbasic.length);
-        budget.cacheScans(ancestor.basic.length);
-        System.arraycopy(ancestor.basic, 0, basic, 0, ancestor.basic.length);
-        for (int i = 0; i < oldRows; i++) {
-            budget.cacheScans(variables + 2);
-            System.arraycopy(ancestor.table[i], 0, table[i], 0, variables + 2);
+    private void copyParent() {
+        int oldRows = parent.constraints.size();
+        // The identifier vectors precede the old rows and objective. Never
+        // overwrite an ancestor row when the child later performs a pivot.
+        while (copyRow <= oldRows) {
+            int length = copyRow == -2 ? nonbasic.length : copyRow == -1 ? oldRows : variables + 2;
+            if (copyColumn < length) {
+                int n = budget.scanBatch(length - copyColumn);
+                if (copyRow == -2) System.arraycopy(parent.nonbasic, copyColumn, nonbasic, copyColumn, n);
+                else if (copyRow == -1) System.arraycopy(parent.basic, copyColumn, basic, copyColumn, n);
+                else System.arraycopy(parent.table[copyRow], copyColumn,
+                        table[copyRow == oldRows ? rows : copyRow], copyColumn, n);
+                copyColumn += n;
+                budget.recordCacheScans(n);
+                if (budget.yieldRequested()) return;
+            }
+            if (copyColumn == length) {
+                copyColumn = 0;
+                copyRow++;
+            }
         }
-        budget.cacheScans(variables + 2);
-        System.arraycopy(ancestor.table[oldRows], 0, table[rows], 0, variables + 2);
+        releaseParent();
         if (oldRows < rows) extendTable(oldRows);
+        warm(oldRows);
+    }
+
+    private void warm(int oldRows) {
         hot = true;
         phase = 4;
         budget.note("count_lp_reuse", "ancestor_rows=" + oldRows + "; added_rows=" + (rows - oldRows));
@@ -660,6 +691,14 @@ final class ExactLinearProgram implements AutoCloseable {
 
     boolean step() {
         if (result != null) { budget.checkCancellation(); return true; }
+        if (parent != null && !hot) {
+            try {
+                copyParent();
+                return false;
+            } catch (ExactRational.PrecisionLimit limit) {
+                return finish(Result.UNKNOWN);
+            }
+        }
         if (probe != null) return probeStep();
         if (proposal != null) return proposeStep();
         if (sparse == null) budget.check();
@@ -810,6 +849,7 @@ final class ExactLinearProgram implements AutoCloseable {
     }
 
     private void pivot(int row, int column) {
+        if (parent != null) throw new IllegalStateException("Cannot pivot a borrowed tableau");
         pivotRow = row;
         pivotColumn = column;
         divisor = table[row][column];
@@ -965,7 +1005,8 @@ final class ExactLinearProgram implements AutoCloseable {
         result = value;
         if (keepBasis && value == Result.OPTIMAL && Arrays.stream(basic).noneMatch(id -> id == -1)) {
             releaseFactor();
-            savedBasis = new Basis(this);
+            savedBasis = parent == null ? new Basis(this) : parent;
+            parent = null;
             table = null;
             memory = 0;
         } else releaseTable();
@@ -1072,10 +1113,17 @@ final class ExactLinearProgram implements AutoCloseable {
     }
 
     private void releaseTable() {
+        releaseParent();
         releaseFactor();
         table = null;
+        basic = nonbasic = null;
         budget.release(memory);
         memory = 0;
+    }
+
+    private void releaseParent() {
+        if (parent != null) parent.close();
+        parent = null;
     }
 
     private void releaseFactor() {

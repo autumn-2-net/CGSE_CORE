@@ -5,6 +5,8 @@ package org.cgse.core;
 
 import java.math.BigInteger;
 import java.util.*;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static java.math.BigInteger.*;
 import static org.cgse.core.ExactLinearProgram.Constraint;
@@ -15,11 +17,72 @@ public final class ExactParentBudgetTest {
 
     public static void main(String[] args) {
         preserveParkedFrontier();
+        for (boolean changed : new boolean[]{false, true}) {
+            transfer(changed, false);
+            transfer(changed, true);
+        }
         for (int n : new int[]{4, 8, 16}) {
             var cold = missedExtension(n, false, 1_000_000);
             var miss = missedExtension(n, true, cold.work());
             if (cold.paid() <= 0 || cold.paid() != miss.paid() || miss.access() <= cold.access())
                 throw new AssertionError("unaffordable parent cost " + cold + " / " + miss);
+        }
+    }
+
+    private static void transfer(boolean changed, boolean cancel) {
+        int n = 8;
+        long table = ExactLinearProgram.denseBytes(n, n);
+        long childTable = ExactLinearProgram.denseBytes(n, n + 1);
+        var cancelled = new AtomicBoolean();
+        var b = new PlanningBudget(0, 100_000, 100_000, 0, table + childTable, cancelled::get, System::nanoTime);
+        var rows = new ArrayList<Constraint>();
+        var cost = new BigInteger[n];
+        Arrays.fill(cost, ONE);
+        for (int i = 0; i < n; i++) rows.add(new Constraint(Map.of(i, ONE), TEN));
+        ExactLinearProgram child;
+        try (var solver = new ExactLinearProgram(n, rows, cost, b, null, true)) {
+            while (!solver.step()) {}
+            try (var basis = solver.takeBasis()) {
+                if (changed) rows.set(n - 1, new Constraint(Map.of(n - 1, ONE), TWO));
+                child = new ExactLinearProgram(n, rows, cost, b, basis, true);
+            }
+        }
+        // Production releases its reference immediately after construction.
+        // The suspended child must own everything it still reads.
+        try (child) {
+            rows.clear();
+            cost[0] = ZERO;
+            long paid = b.threadTicks(), access = 0;
+            boolean done;
+            do {
+                long start = b.serviceTicks(), search = b.threadTicks();
+                done = CountFrontierChecks.visit(b, 1, child::step);
+                long scans = b.serviceTicks() - start - (b.threadTicks() - search);
+                if (scans > PlanningBudget.WORK_SCALE) throw new AssertionError("unsliced read " + scans);
+                access += scans;
+                if (cancel && (!changed || b.reservedBytes() == table + childTable && scans != 0)) {
+                    cancelled.set(true);
+                    try {
+                        child.step();
+                        throw new AssertionError("ignored cancellation");
+                    } catch (CancellationException expected) {
+                        return;
+                    }
+                }
+            } while (!done);
+            if (cancel || !child.hot() || child.result() != ExactLinearProgram.Result.OPTIMAL ||
+                    !child.point()[0].equals(ExactRational.of(TEN)) ||
+                    !child.point()[n - 1].equals(ExactRational.of(changed ? TWO : TEN)) || b.threadTicks() == paid)
+                throw new AssertionError("stale point, lost basis or unpaid verification");
+            if (changed && access < (long) (n + 2) * n * PlanningBudget.Operation.SCAN.ticks)
+                throw new AssertionError("missing table transfer");
+            try (var saved = child.takeBasis()) {
+                if (saved == null || b.reservedBytes() != (changed ? childTable : table) ||
+                        !changed && b.peakBytes() >= table * 2)
+                    throw new AssertionError("duplicated or unfunded basis");
+            }
+        } finally {
+            if (b.reservedBytes() != 0) throw new AssertionError("leaked handoff");
         }
     }
 
