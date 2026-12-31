@@ -164,7 +164,7 @@ final class CountViewCuts extends CountViewFacts {
                     if (!visit.workspace(mapped)) break;
                     row = CountReduction.normalize(view.substitution().row(row, budget));
                 }
-                if (journal != null && !cursor.recorded(journal)) {
+                if (journal != null && !cursor.recorded(journal, receipts, 1)) {
                     if (fact.source == null ||
                             Arrays.stream(original.lower()).anyMatch(v -> v.signum() < 0) ||
                             Arrays.stream(view.lower()).anyMatch(v -> v.signum() < 0)) continue;
@@ -174,10 +174,11 @@ final class CountViewCuts extends CountViewFacts {
                             CountAffineProof.axioms(view), CountAffineProof.mapping(view), CountProof.row(row));
                     var verdict = CountProof.replay(proof, budget, CountAffineProof::verify);
                     if (verdict != CountProof.Verdict.VERIFIED || !new CountProof.Export(journal, budget).add(proof)) continue;
-                    cursor.recordedAt(journal);
+                    cursor.recordedAt(journal, 1);
                 }
                 if (accept.test(row)) imported++;
                 if (cursor.waiting()) break;
+                cursor.share(budget, journal, receipts, facts.size());
             }
         }
         return imported;

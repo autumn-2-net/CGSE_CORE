@@ -211,6 +211,7 @@ final class CountViewSearch implements AutoCloseable, PlanningBudget.Reclaimable
     @Override
     public void trim(long request, PlanningBudget.Pressure level) {
         if (level != PlanningBudget.Pressure.CACHE) return;
+        models.trimReceipts(request);
         if (candidateSource != null) for (var search : searches) {
             if (budget.shortage(request) == 0) return;
             if (search.cursor() instanceof CountPackingCore core) core.makeRoom(request);

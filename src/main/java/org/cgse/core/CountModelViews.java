@@ -83,6 +83,7 @@ final class CountModelViews implements AutoCloseable {
     private Domains directSnapshot;
     private long factVersion;
     private long[] updated;
+    private final CountFactCursor.Receipts boundReceipts = new CountFactCursor.Receipts();
     private int fixedColumns, finiteGains;
 
     /** A new finite upper bound can make an entire row admissible. */
@@ -640,10 +641,7 @@ final class CountModelViews implements AutoCloseable {
         long bytes = 1024L + 256L * terms;
         if (!cursor.reserve(budget, bytes)) return 0;
         try {
-            budget.charge(terms);
-            var originalAxioms = List.copyOf(CountAffineProof.axioms(original));
-            var targetAxioms = view == original ? originalAxioms : List.copyOf(CountAffineProof.axioms(view));
-            var targetMapping = CountAffineProof.mapping(view);
+            List<CountProof.Row> originalAxioms = null, targetAxioms = null, targetMapping = null;
             int imported = 0;
             int start = cursor.next;
             for (; cursor.next < 2 * original.lower.length; cursor.advance()) {
@@ -664,9 +662,16 @@ final class CountModelViews implements AutoCloseable {
                 boolean lowerBound = term.getValue().signum() < 0;
                 BigInteger endpoint = lowerBound ? target.upper().negate() : target.upper();
                 if (lowerBound ? endpoint.compareTo(view.lower[id]) <= 0 : view.upper[id] != null && endpoint.compareTo(view.upper[id]) >= 0) continue;
-                // Without a per-coordinate version (journal attached late),
-                // do not reuse a receipt across updates during this read.
-                if (!cursor.recorded(journal) || updated == null && cursor.reading != factVersion) {
+                // If a journal was attached late, any update invalidates
+                // the old receipt in the absence of per-side versions.
+                long revision = updated == null ? factVersion : updated[cursor.next];
+                if (!cursor.recorded(journal, boundReceipts, revision)) {
+                    if (originalAxioms == null) {
+                        budget.charge(terms);
+                        originalAxioms = List.copyOf(CountAffineProof.axioms(original));
+                        targetAxioms = view == original ? originalAxioms : List.copyOf(CountAffineProof.axioms(view));
+                        targetMapping = CountAffineProof.mapping(view);
+                    }
                     var originalClause = List.of(CountAffineProof.opposite(CountProof.row(row)));
                     var targetClause = view == original && target.equals(row) ? originalClause :
                             List.of(CountAffineProof.opposite(CountProof.row(target)));
@@ -675,13 +680,14 @@ final class CountModelViews implements AutoCloseable {
                             originalClause, view.lower.length, targetAxioms, targetMapping, targetClause);
                     var verdict = CountProof.replay(proof, budget, CountAffineConflictProof::verify);
                     if (verdict != CountProof.Verdict.VERIFIED || !new CountProof.Export(journal, budget).add(proof)) continue;
-                    cursor.recordedAt(journal);
+                    cursor.recordedAt(journal, revision);
                 }
                 if (solver.learn(target, cursor)) imported++;
                 if (cursor.waiting()) {
                     cursor.includeScratch(bytes);
                     return imported;
                 }
+                cursor.share(budget, journal, boundReceipts, 2 * original.lower.length);
             }
             cursor.next = 0;
             cursor.seen = cursor.reading;
@@ -826,6 +832,12 @@ final class CountModelViews implements AutoCloseable {
                 priced, unfixed > 0 && unitSupply >= unfixed && unitDemand >= unfixed, binary);
     }
 
+    void trimReceipts(long request) {
+        if (budget.shortage(request) > 0) boundReceipts.clear(budget);
+        if (cuts != null && budget.shortage(request) > 0) cuts.receipts.clear(budget);
+        if (conflicts != null && budget.shortage(request) > 0) conflicts.receipts.clear(budget);
+    }
+
     @Override
     public void close() {
         for (var structure : packingStructures.values()) structure.close();
@@ -842,6 +854,7 @@ final class CountModelViews implements AutoCloseable {
         initialStride = initialReduced = null;
         waitingView = null;
         updated = null;
+        boundReceipts.clear(budget);
         budget.release(memory);
         memory = 0;
     }

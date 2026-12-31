@@ -160,7 +160,7 @@ final class CountViewConflicts extends CountViewFacts {
                     value = canonical(view.substitution().conflict(value, budget).assumptions(), view.lower().length);
                     if (value == null) continue;
                 }
-                if (journal != null && !cursor.recorded(journal)) {
+                if (journal != null && !cursor.recorded(journal, receipts, 1)) {
                     if (fact.source == null || !archivable(original) || !archivable(view)
                             || value.assumptions().size() > ARCHIVE_ATOMS) continue;
                     if (!visit.workspace(proofBytes(original) + proofBytes(view))) break;
@@ -170,10 +170,11 @@ final class CountViewConflicts extends CountViewFacts {
                             value.assumptions().stream().map(CountProof::row).toList());
                     var verdict = CountProof.replay(proof, budget, CountAffineConflictProof::verify);
                     if (verdict != CountProof.Verdict.VERIFIED || !new CountProof.Export(journal, budget).add(proof)) continue;
-                    cursor.recordedAt(journal);
+                    cursor.recordedAt(journal, 1);
                 }
                 if (accept.test(value)) imported++;
                 if (cursor.waiting()) break;
+                cursor.share(budget, journal, receipts, facts.size());
             }
         }
         return imported;

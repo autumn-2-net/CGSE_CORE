@@ -12,6 +12,7 @@ abstract class CountViewFacts implements AutoCloseable {
     static final long OWNER_BYTES = 1024;
     final PlanningBudget budget;
     final CountModelViews.View original;
+    final CountFactCursor.Receipts receipts = new CountFactCursor.Receipts();
     private final Map<CountModelViews.View, Coordinate[]> lifts = new IdentityHashMap<>();
     private long memory = OWNER_BYTES;
 
@@ -119,6 +120,7 @@ abstract class CountViewFacts implements AutoCloseable {
 
     @Override public void close() {
         lifts.clear();
+        receipts.clear(budget);
         budget.release(memory);
         memory = 0;
     }

@@ -245,6 +245,24 @@ exports no proof. The expanding core may refute the box only after exact
 coverage of every free column. A tree that stops for lack of space leaves
 already admitted repairs runnable.
 
+`CountViewCursor` imports root bounds, guarded conflicts and linear cuts
+through three independently scoped streams. With a proof journal attached,
+the first reader verifies and archives the affine implication. Other
+readers of the same immutable destination can reuse that receipt. Each
+solver still checks the fact against its own premises before accepting
+it. A receipt belongs to one publishing pool, destination, journal and
+fact slot. Stronger bounds require a new revision. A blocked reader keeps
+its own receipt while the shared index can yield its memory to the runtime.
+
+`CountFactReadersTest` covers the implication `2x <= 3` → `x <= 1` with
+three independent readers and an 8 KiB journal. All three now import the
+fact after one export. The test also replaces the journal, tightens a
+side, switches models and reclaims the shared index. Across 144 comparisons
+with 1, 4 or 8 columns, both row orders and eight journal sizes, successful
+imports rose from 400 to 576. Independently replayed affine certificates
+fell from 400 to 192 and work fell from 311,180 to 280,840. The index held
+at most 288 bytes in these cases. Small journals can still truncate.
+
 `lattice_face` gates the lattice variants and their common preparation.
 The independent diving task remains eligible. Turning off `vector_repair`
 skips the projected affine searches while keeping both interior roundings
