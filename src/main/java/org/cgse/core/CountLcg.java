@@ -251,6 +251,7 @@ final class CountLcg implements CountCursor.Learning {
     private List<Literal> conflict;
     private BigInteger[] counts;
     private PointCheck checking;
+    private Selection selection;
     private int level, decisions, conflicts, jumps, restarts, nextRestart = 64;
     private long work, workTicks, memory, rootProgress, learnedProgress, relaxedReasons, lazyReasons, explainedReasons;
     private double increment = 1;
@@ -278,6 +279,11 @@ final class CountLcg implements CountCursor.Learning {
     private boolean finiteHintTried;
     private double[] finiteHint;
     private CountLpHint.Session finiteHintSession;
+    private int hintColumn;
+    private boolean integerHint;
+    private CountLpHint.Result hintResult;
+    private Rounding hintRounding;
+    private long hintWorkspace;
     private int fixedPeak;
     private boolean learnedRelaxation;
     private boolean integerRelaxation;
@@ -709,6 +715,10 @@ final class CountLcg implements CountCursor.Learning {
                 if (checking.current()) return checkAndBranch();
                 checking = null;
             }
+            if (selection != null) {
+                if (propagated()) return selectVariable();
+                selection = null;
+            }
             if (lockScores != null && lockScores.pending()) {
                 if (propagated()) return round();
                 // A peer imported a constraint while the vote was parked.
@@ -721,6 +731,11 @@ final class CountLcg implements CountCursor.Learning {
                 // A newly learned fact must still propagate first.
                 awaitingRelaxation = false;
                 if (propagated()) return branch(true);
+                // A new fact invalidates a partial eligibility scan or
+                // integer check. The frozen LP direction remains advisory.
+                hintColumn = 0;
+                integerHint = false;
+                hintRounding = null;
             }
             charge();
             if (conflict != null) {
@@ -810,9 +825,19 @@ final class CountLcg implements CountCursor.Learning {
     }
 
     private boolean branch(boolean resume) {
-        if (learnedRelaxation && (newRelaxation() || pendingRelaxation()) && visitRelaxation(resume))
-            return counts != null ? finish("verified_lp_rounding") : complete;
-        finiteHint();
+        if (learnedRelaxation && (newRelaxation() || pendingRelaxation())) {
+            if (visitRelaxation(resume)) return counts != null ? finish("verified_lp_rounding") : complete;
+            if (relaxationPoint != null) {
+                // Publish a usable direction before ranking the next branch.
+                // Its owner may start a repair immediately at any grant size.
+                awaitingRelaxation = true;
+                return false;
+            }
+        }
+        if (!finiteHint()) {
+            awaitingRelaxation = true;
+            return false;
+        }
         if (counts != null) return finish("verified_lp_rounding");
         if (!lockBranching) return decide(null);
         if (lockScores == null) lockScores = new CountLockBranch(budget);
@@ -833,41 +858,77 @@ final class CountLcg implements CountCursor.Learning {
     }
 
     private boolean decide(CountLockBranch.Decision preferred) {
-        int best = preferred == null ? -1 : preferred.variable();
-        if (best < 0) for (int i = 0; i < low.length; i++) {
-            charge();
-            if (!low[i].equals(high[i]) && (best < 0 || activity[i] > activity[best])) best = i;
+        if (preferred != null && preferred.variable() >= 0 && relaxationPoint == null)
+            return split(preferred.variable(), preferred);
+        selection = new Selection(preferred);
+        return selectVariable();
+    }
+
+    /** The LP reliability score needs the best fractional column first.
+     * Keep the tie order and defer all changes to the trail until both
+     * passes are complete. */
+    private final class Selection {
+        final CountLockBranch.Decision preferred;
+        final boolean rankActivity;
+        int next, best, candidate = -1, reconsidered;
+        double score = -1;
+
+        Selection(CountLockBranch.Decision preferred) {
+            this.preferred = preferred;
+            best = preferred == null ? -1 : preferred.variable();
+            rankActivity = best < 0;
         }
-        if (relaxationPoint != null) {
-            int candidate = -1;
-            double score = -1;
-            for (int i = 0; i < low.length; i++) if (!low[i].equals(high[i])) {
+
+        boolean step() {
+            while (next < low.length) {
+                if (budget.yieldRequested()) return false;
+                int i = next++;
+                if (rankActivity) charge();
+                if (low[i].equals(high[i])) continue;
+                if (rankActivity && (best < 0 || activity[i] > activity[best])) best = i;
+                if (relaxationPoint != null) {
+                    charge();
+                    double fraction = fraction(i);
+                    double merit = fraction * (1 + activity[i]);
+                    if (fraction > 1e-6 && merit > score) {
+                        candidate = i;
+                        score = merit;
+                    }
+                }
+            }
+            if (candidate < 0) return true;
+            if (reconsidered == 0) best = candidate;
+            if (reliability == null) return true;
+            while (reconsidered < low.length) {
+                if (budget.yieldRequested()) return false;
+                int i = reconsidered++;
+                if (low[i].equals(high[i])) continue;
                 charge();
-                double value = relaxationPoint[i];
-                double fraction = Math.min(Math.abs(value - Math.floor(value)), Math.abs(Math.ceil(value) - value));
-                double merit = fraction * (1 + activity[i]);
+                double fraction = fraction(i);
+                double merit = fraction * (1 + activity[i]) * reliability.factor(i, candidate, relaxationPoint);
                 if (fraction > 1e-6 && merit > score) {
-                    candidate = i;
+                    best = i;
                     score = merit;
                 }
             }
-            if (candidate >= 0) best = candidate;
-            if (candidate >= 0 && reliability != null) {
-                int baseline = candidate;
-                double adjusted = score;
-                for (int i = 0; i < low.length; i++) if (!low[i].equals(high[i])) {
-                    charge();
-                    double value = relaxationPoint[i];
-                    double fraction = Math.min(Math.abs(value - Math.floor(value)), Math.abs(Math.ceil(value) - value));
-                    double merit = fraction * (1 + activity[i]) * reliability.factor(i, baseline, relaxationPoint);
-                    if (fraction > 1e-6 && merit > adjusted) {
-                        best = i;
-                        adjusted = merit;
-                    }
-                }
-                reliability.chosen(best, baseline);
-            }
+            reliability.chosen(best, candidate);
+            return true;
         }
+
+        private double fraction(int i) {
+            double value = relaxationPoint[i];
+            return Math.min(Math.abs(value - Math.floor(value)), Math.abs(Math.ceil(value) - value));
+        }
+    }
+
+    private boolean selectVariable() {
+        if (!selection.step()) return false;
+        var selected = selection;
+        selection = null;
+        return split(selected.best, selected.preferred);
+    }
+
+    private boolean split(int best, CountLockBranch.Decision preferred) {
         if (best < 0) throw new IllegalStateException("Fixed integer assignment was not propagated");
         BigInteger middle = high[best] == null ? low[best].add(low[best].abs().max(BigInteger.ONE)) :
                 low[best].add(high[best].subtract(low[best]).shiftRight(1));
@@ -1094,6 +1155,8 @@ final class CountLcg implements CountCursor.Learning {
     // cannot alter either bound or supply a conflict explanation.
     void guide(double[] estimate) {
         if (complete || estimate.length != low.length) return;
+        if (finiteHintSession != null) finiteHintSession.close();
+        releaseHint();
         finiteHint = estimate;
         finiteHintTried = true;
     }
@@ -1105,50 +1168,72 @@ final class CountLcg implements CountCursor.Learning {
                 Math.toIntExact(Math.min(Integer.MAX_VALUE - 8L, rows.size() + Math.max(1L, rows.size() / 2L)));
     }
 
-    private void finiteHint() {
-        if (finiteHintTried || learnedRelaxation || lockBranching || low.length < 2) return;
-        finiteHintTried = true;
+    private boolean finiteHint() {
+        if (finiteHintTried || learnedRelaxation || lockBranching || low.length < 2) return true;
+        if (hintResult != null) return deliverHint();
         if (finiteHintSession == null) {
-            // Keep the extra finite hint for integer splits. Boolean propagation
-            // remains independent of any concurrent learned LP.
-            boolean integer = false;
-            for (int i = 0; i < low.length; i++) {
+            // Boolean propagation remains independent of any concurrent learned LP.
+            while (hintColumn < low.length) {
+                if (budget.yieldRequested()) return false;
                 charge();
-                if (high[i] == null) return;
-                integer |= !IntegerBounds.binary(low[i], high[i]);
+                int i = hintColumn++;
+                if (high[i] == null) return finiteHintTried = true;
+                integerHint |= !IntegerBounds.binary(low[i], high[i]);
             }
-            if (!integer) return;
+            if (!integerHint) return finiteHintTried = true;
+            if (budget.yieldRequested()) return false;
+            finiteHintSession = new CountLpHint.Session();
         }
         long before = budget.threadSearchTicks(), mark = nestedMark();
-        if (finiteHintSession == null) finiteHintSession = new CountLpHint.Session();
-        try (var result = finiteHintSession.pending() ? finiteHintSession.resume() :
-                finiteHintSession.start(rows, low, high, budget)) {
-            // A cold projection is a hint. A later integer domain can only use
-            // its coordinates after checking the new bounds and all current rows.
-            finiteHintTried = !finiteHintSession.pending();
-            budget.note("finite_hint", "n=" + low.length + "; rows=" + rows.size() + "; point=" + (result != null && result.point != null) + "; work=" + budget.searchSince(before));
-            if (result != null && result.point != null) {
-                long bytes = 64L + 88L * low.length;
-                if (budget.tryReserve(bytes)) {
-                    try {
-                        if (acceptRounding(result.point, null)) {
-                            memory += bytes;
-                            bytes = 0;
-                            return;
-                        }
-                    } finally {
-                        if (bytes != 0) budget.release(bytes);
-                    }
-                }
-                bytes = 64L + 8L * low.length;
-                if (budget.tryReserve(bytes)) {
-                    memory += bytes;
-                    finiteHint = result.point.clone();
-                }
+        try {
+            hintResult = finiteHintSession.pending() ? finiteHintSession.resume() :
+                    finiteHintSession.startFrozen(prefix(rows), low, high, budget);
+            // Projection and lifting may pause on the same decision. A pending
+            // numerical pass can continue alongside later integer decisions.
+            if (finiteHintSession.transferring()) return false;
+            budget.note("finite_hint", "n=" + low.length + "; rows=" + rows.size() + "; point=" +
+                    (hintResult != null) + "; work=" + budget.searchSince(before));
+            if (hintResult == null) {
+                finiteHintTried = !finiteHintSession.pending();
+                return true;
             }
+            return deliverHint();
         } finally {
             finishNested(mark);
         }
+    }
+
+    private boolean deliverHint() {
+        if (hintRounding == null) {
+            long bytes = 64L + 88L * low.length;
+            if (hintWorkspace != 0 || budget.tryReserve(bytes)) {
+                hintWorkspace = bytes;
+                hintRounding = new Rounding(hintResult.point, null);
+            }
+        }
+        if (hintRounding != null && !hintRounding.step(true)) return false;
+        if (counts != null) {
+            memory += hintWorkspace;
+            hintWorkspace = 0;
+        } else {
+            budget.release(hintWorkspace);
+            hintWorkspace = 0;
+            long bytes = 64L + 8L * low.length;
+            if (budget.tryReserve(bytes)) {
+                memory += bytes;
+                finiteHint = hintResult.point;
+            }
+        }
+        releaseHint();
+        return finiteHintTried = true;
+    }
+
+    private void releaseHint() {
+        if (hintResult != null) hintResult.close();
+        hintResult = null;
+        hintRounding = null;
+        budget.release(hintWorkspace);
+        hintWorkspace = 0;
     }
 
     private boolean newRelaxation() {
@@ -1240,23 +1325,43 @@ final class CountLcg implements CountCursor.Learning {
     // candidate. An old hint may span several visits: check current bounds
     // and every row and imported exclusion before publishing the result.
     private boolean acceptRounding(double[] point, BigInteger[] exact) {
-        var rounded = new BigInteger[low.length];
-        for (int i = 0; i < rounded.length; i++) {
-            charge();
-            if (integerRelaxation) {
-                rounded[i] = exact != null && exact[i] != null ? exact[i] : low[i];
-            } else {
-                if (!Double.isFinite(point[i])) return false;
-                long n = Math.round(point[i]);
-                rounded[i] = learnedRelaxation ? (n <= 0 ? BigInteger.ZERO : BigInteger.ONE) : BigInteger.valueOf(n);
-            }
-            BigInteger lo = learnedRelaxation ? rootLow[i] : low[i];
-            BigInteger hi = learnedRelaxation ? rootHigh[i] : high[i];
-            if (rounded[i].compareTo(lo) < 0 || hi != null && rounded[i].compareTo(hi) > 0) return false;
+        var rounding = new Rounding(point, exact);
+        rounding.step(false);
+        return counts != null;
+    }
+
+    private final class Rounding {
+        private final double[] point;
+        private final BigInteger[] exact, rounded = new BigInteger[low.length];
+        private PointCheck check;
+        private int next;
+
+        Rounding(double[] point, BigInteger[] exact) {
+            this.point = point;
+            this.exact = exact;
         }
-        if (!satisfies(rounded)) return false;
-        counts = rounded;
-        return true;
+
+        boolean step(boolean sliced) {
+            while (next < rounded.length) {
+                if (sliced && budget.yieldRequested()) return false;
+                charge();
+                int i = next++;
+                if (integerRelaxation) {
+                    rounded[i] = exact != null && exact[i] != null ? exact[i] : low[i];
+                } else {
+                    if (!Double.isFinite(point[i])) return true;
+                    long n = Math.round(point[i]);
+                    rounded[i] = learnedRelaxation ? (n <= 0 ? BigInteger.ZERO : BigInteger.ONE) : BigInteger.valueOf(n);
+                }
+                BigInteger lo = learnedRelaxation ? rootLow[i] : low[i];
+                BigInteger hi = learnedRelaxation ? rootHigh[i] : high[i];
+                if (rounded[i].compareTo(lo) < 0 || hi != null && rounded[i].compareTo(hi) > 0) return true;
+            }
+            if (check == null || sliced && !check.current()) check = new PointCheck(rounded);
+            if (!check.advance(sliced)) return false;
+            if (!check.rejected) counts = rounded;
+            return true;
+        }
     }
 
     private RowActivity activity(int rowId) {
@@ -2539,6 +2644,8 @@ final class CountLcg implements CountCursor.Learning {
         domainMasks = null; domainFull = null; holeReasons = null; holeTrail = null; holePending = null;
         resolution = null;
         finiteHint = null;
+        selection = null;
+        releaseHint();
         if (finiteHintSession != null) finiteHintSession.close();
         if (lockScores != null) lockScores.close();
         if (lpSession != null) lpSession.close();

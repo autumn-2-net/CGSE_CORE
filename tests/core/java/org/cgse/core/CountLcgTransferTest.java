@@ -14,10 +14,79 @@ public final class CountLcgTransferTest {
         relaxationIndex();
         setupTurns();
         pendingPoint();
+        pendingDecision();
+        pendingRounding();
         lateImports();
         longClause();
         wideRows();
         publishedHistory();
+    }
+
+    private static void pendingDecision() {
+        int n = 512;
+        var rows = List.of(new Constraint(Map.of(0, ONE.negate(), 1, ONE.negate()), ONE.negate()));
+        for (boolean guided : List.of(false, true)) {
+            var b = budget();
+            try (var solver = new CountLcg(rows, filled(n, ZERO), filled(n, ONE), b)) {
+                if (guided) solver.guide(new double[n]);
+                while (!solver.index()) {}
+                check(!solver.step(), "Initial bound unexpectedly closed");
+                for (int i = 0; i < 16; i++) {
+                    long before = b.threadTicks();
+                    check(!CountFrontierChecks.visit(b, 1, solver::step) &&
+                            b.threadTicks() - before <= 2L * PlanningBudget.WORK_SCALE, "Unsliced branch ranking");
+                }
+                check(solver.learn(new Constraint(Map.of(0, ONE.negate()), ONE.negate())), "Missed late decision bound");
+                CountFrontierChecks.finish(b, 1, solver::step);
+                var expected = filled(n, ZERO);
+                expected[0] = ONE;
+                check(Arrays.equals(solver.counts(), expected), "Stale branch committed after a new bound");
+            }
+            check(b.reservedBytes() == 0, "Pending selection leaked");
+        }
+    }
+
+    private static void pendingRounding() {
+        int n = 64;
+        var rows = new ArrayList<Constraint>();
+        rows.add(new Constraint(Map.of(0, TWO.negate(), 1, valueOf(-3)), valueOf(-6)));
+        for (int i = 0; i < n; i++) rows.add(new Constraint(Map.of(i, ONE), TEN));
+        long complete = 0;
+        BigInteger[] reference = null;
+        for (int trial = 0; trial < 4; trial++) {
+            var cancelled = new java.util.concurrent.atomic.AtomicBoolean();
+            var b = new PlanningBudget(0, 1_000_000, 32L << 20, cancelled::get, () -> 0);
+            try (var solver = new CountLcg(rows, filled(n, ZERO), filled(n, TEN), b)) {
+                while (!solver.index()) {}
+                for (int i = 0; i < rows.size(); i++) check(!solver.step(), "Expected initial propagation");
+                long start = b.threadTicks(), bytes = b.reservedBytes();
+                if (trial == 0) {
+                    check(solver.step(), "Expected a complete finite LP witness");
+                    complete = b.threadTicks() - start;
+                    reference = solver.counts();
+                    check(reference != null && reference[n - 1].equals(ZERO), "Unexpected reference direction");
+                } else {
+                    // Leave the last part of the exact row checks pending.
+                    long grant = complete / PlanningBudget.WORK_SCALE - n / 4;
+                    check(!CountFrontierChecks.visit(b, grant, solver::step) && solver.counts() == null &&
+                            b.threadTicks() - start <= grant * PlanningBudget.WORK_SCALE, "Unbounded candidate check");
+                    check(b.reservedBytes() - bytes <= 128L + 96L * n, "Point kept the entire LP projection");
+                    if (trial == 2) check(solver.learn(new Constraint(Map.of(n - 1, ONE.negate()), ONE.negate())),
+                            "Rejected late rounding bound");
+                    if (trial == 3) cancelled.set(true);
+                    try {
+                        CountFrontierChecks.finish(b, 1, solver::step);
+                        check(trial != 3, "Cancellation was ignored");
+                        if (trial == 1) check(Arrays.equals(solver.counts(), reference) &&
+                                b.threadTicks() - start == complete, "Rounding restarted or changed the witness");
+                        else check(solver.counts()[n - 1].signum() > 0, "Stale rounded point escaped");
+                    } catch (java.util.concurrent.CancellationException stopped) {
+                        check(trial == 3 && solver.counts() == null, "Cancellation published a point");
+                    }
+                }
+            }
+            check(b.reservedBytes() == 0, "Suspended LP result leaked");
+        }
     }
 
     private static void relaxationIndex() {

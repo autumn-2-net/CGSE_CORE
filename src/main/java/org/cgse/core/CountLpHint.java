@@ -125,8 +125,11 @@ final class CountLpHint {
                     point[i] = offsets[i].doubleValue() + (id < 0 ? 0 : ready.point()[id]);
                     if (lifted < point.length && budget.yieldRequested()) return null;
                 }
-                var result = new Result(point, budget, memory);
-                memory = 0;
+                // A later exact check may suspend. Only its direction array
+                // survives the projection and tableau, even on a tiny grant.
+                long retained = 64L + 8L * point.length;
+                var result = new Result(point, budget, retained);
+                memory -= retained;
                 close();
                 return result;
             } catch (RuntimeException | Error failure) {

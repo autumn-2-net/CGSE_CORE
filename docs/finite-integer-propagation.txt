@@ -115,3 +115,29 @@ same work and explanations retain their original bound prefix.
 
 CountLcgFiniteTest checks both sides of this boundary against exact
 endpoint arithmetic and includes the full signed long interval.
+
+Resuming an integer search
+--------------------------
+Owners that count stored coefficients during model construction pass that
+count to CountLcg for admission. The search takes its own bound snapshots.
+It initializes variables and builds signed incidence lists during paid
+indexing, so a peer can send an unconditional cut before the first turn.
+The original row list stays fixed for the life of the search. Each relaxation
+holds its own suffix of new cuts. An index built during the coefficient scan
+can reject duplicate rows. Identical hashes still require exact equality.
+
+The tree retains the current low-point check and branch ranking on a yield.
+A newly queued fact requires propagation before a branch can be committed.
+For a finite LP direction, the hint session retains the original bounds and
+a fixed row prefix. Its size scan, exact shift, lifted coordinates and the
+tree's subsequent integer checks can resume independently. Optional numerical
+work may still span multiple branches. A returned direction has no authority
+to exclude a count vector. The tree checks any rounded candidate on the
+live bounds, rows and imported exclusions, repeating a stale check after a
+new fact. Only the direction array survives transfer from the LP session.
+
+CountLcgTransferTest covers pre-index imports, suspended checks, late facts,
+hash collisions and cancellation. NeighborhoodQuantumTest tracks the cost
+of projection and lifting separately from numerical visits. A small grant
+can require more visits at unchanged total work. Individual propagation and
+conflict analysis operations can still exceed a single scheduling unit.
