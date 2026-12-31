@@ -213,11 +213,13 @@ its inputs until its visit exits and the group then retires all readers.
 TaskGroupTransitionTest covers cancellation, reentrant close, failed
 cleanup and an uninterrupted visit.
 
-At quiescence, a waiting reader can still pin shared input. Retire waits
-whose workspace shortfall exceeds the account's entire reservation first.
-Recheck surviving readers after that release and any end-of-stream
-notifications. TaskGroupWorkspaceTest covers local and global limits with
-both retained-input retries and suspended local work.
+At quiescence, retire waits whose workspace shortfall exceeds the
+reservation that could be freed before the reader resumes. Its current
+inputs and pending FIFO versions stay pinned even if all peers release
+them. A live writer can still replace a pending latest version. Recheck
+surviving readers after release and end-of-stream notifications.
+TaskGroupWorkspaceTest covers local and global limits, retained-input
+retries, suspended local work and replacement by a smaller input.
 
 Use AnytimeScopeTest and PlanChannelSeedJoinTest for scope changes,
 CountAnytimeParallelTest and ForeignPublicationTest for handoff authority,

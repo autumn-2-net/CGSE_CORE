@@ -112,6 +112,7 @@ final class TaskGroup implements AutoCloseable {
         final Dependency role;
         final ArrayDeque<Shared<T>> pending = new ArrayDeque<>(1);
         Shared<T> current;
+        long held;
 
         Reader(Topic<T> topic, Cursor cursor, Dependency role) {
             this.role = role;
@@ -121,9 +122,10 @@ final class TaskGroup implements AutoCloseable {
 
         void accept(Shared<T> value) {
             if (cursor.task == null) return;
-            if (topic.latest && !pending.isEmpty()) pending.remove().drop();
+            if (topic.latest && !pending.isEmpty()) release(pending.remove());
             pending.add(value);
             value.readers++;
+            held += value.bytes;
             cursor.refresh();
         }
 
@@ -146,14 +148,27 @@ final class TaskGroup implements AutoCloseable {
         void drop() {
             var old = current;
             current = null;
-            if (old != null) old.drop();
+            if (old != null) release(old);
+        }
+
+        private void release(Shared<T> value) {
+            held -= value.bytes;
+            value.drop();
+        }
+
+        // Only a still-live writer can replace pending latest input.
+        // Every current loan and all FIFO messages survive until this
+        // reader runs again, even if all other subscribers release them.
+        long pinnedBytes() {
+            if (!topic.latest || topic.writers == 0) return held;
+            return current == null ? 0 : current.bytes;
         }
 
         void close() {
             topic.listeners--;
             try { drop(); }
             finally {
-                try { finishAll(pending, Shared::drop); }
+                try { finishAll(pending, this::release); }
                 finally { pending.clear(); }
             }
         }
@@ -351,6 +366,14 @@ final class TaskGroup implements AutoCloseable {
             ticket.ready(!value);
         }
 
+        private boolean impossibleWait() {
+            long reclaimable = budget.reservedBytes();
+            // Each version belongs to one topic and a cursor subscribes
+            // only once per topic. Count its pinned bytes only once here.
+            for (var input : inputs) reclaimable -= input.pinnedBytes();
+            return budget.shortage(space) > reclaimable;
+        }
+
         private void park() {
             waiting = true;
             refresh();
@@ -441,11 +464,11 @@ final class TaskGroup implements AutoCloseable {
             if (ticket == null) {
                 // A blocked reader can pin an input needed by a smaller
                 // sibling. First retire waits that would still fail after
-                // releasing this account's entire balance. Their disposers
+                // freeing everything this reader can release. Their disposers
                 // may free space or close the last writer of another input.
                 boolean retired = false;
                 for (var cursor : deferred) {
-                    if (cursor.task == null || budget.shortage(cursor.space) <= budget.reservedBytes()) continue;
+                    if (cursor.task == null || !cursor.impossibleWait()) continue;
                     cursor.finish();
                     retired = true;
                 }
