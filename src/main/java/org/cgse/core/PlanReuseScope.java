@@ -50,30 +50,6 @@ record PlanReuseScope<K>(K target, long amount, boolean preserve, boolean craftL
         boolean exact() { return exact; }
         CapturedDeclarations declarations() { return declarations; }
 
-        private static boolean same(BigInteger before, BigInteger after) {
-            return before.getClass() == BigInteger.class && after.getClass() == BigInteger.class && before.equals(after);
-        }
-
-        /** Compare ordinary transfer views directly. Only a saturated value
-         * can conceal differences in the exact captured stock. */
-        private boolean sameStock(Map<K, Long> stock, PlanningBudget budget) {
-            int limit = budget.scanBatch(16);
-            int visits = 0;
-            try {
-                do {
-                    visits++;
-                    K key = inventory.next();
-                    Long priorAmount = verified.stock.get(key);
-                    if (!priorAmount.equals(stock.get(key)) || priorAmount == Long.MAX_VALUE &&
-                            !same(PlanningInventory.exactAmount(verified.stock, key),
-                                    PlanningInventory.exactAmount(stock, key))) return false;
-                } while (visits < limit && inventory.hasNext());
-                return true;
-            } finally {
-                budget.recordCacheScans(visits);
-            }
-        }
-
         boolean step(PlanReuseScope<K> current, Object source, Map<K, Long> stock, BigInteger targetStock,
                      boolean expandAllocations, GraphPlan<K> plan, PlanningBudget budget) {
             try {
@@ -89,8 +65,7 @@ record PlanReuseScope<K>(K target, long amount, boolean preserve, boolean craftL
                     } else if (seeds.hasNext()) {
                         budget.cacheScan();
                         K key = seeds.next();
-                        if (!PlanningInventory.exactAmount(current.requiredSeeds, key)
-                                .equals(PlanningInventory.exactAmount(prior.requiredSeeds, key))) return true;
+                        if (!PlanningInventory.matchesEntry(prior.requiredSeeds, current.requiredSeeds, key)) return true;
                     } else if (!accepted) {
                         // Different inventory or catalog still permits a paid
                         // replay, never transfer of the old verification.
@@ -106,12 +81,12 @@ record PlanReuseScope<K>(K target, long amount, boolean preserve, boolean craftL
                             return true;
                         }
                         if (verified.expandAllocations != expandAllocations ||
-                                verified.stock.size() != stock.size() || !same(verified.targetStock, targetStock)) return true;
+                                verified.stock.size() != stock.size() || !PlanningInventory.sameExact(verified.targetStock, targetStock)) return true;
                         if (verified.stock != stock || PlanningInventory.hasWideAmounts(stock))
                             inventory = verified.stock.keySet().iterator();
                         initial = plan.initialExact().entrySet().iterator();
                     } else if (inventory != null && inventory.hasNext()) {
-                        if (!sameStock(stock, budget)) return true;
+                        if (!PlanningInventory.matchesBatch(verified.stock, stock, inventory, budget)) return true;
                     } else if (initial.hasNext()) {
                         // A paid proposal can carry a caller-supplied Number.
                         // Never attest a mutable BigInteger subclass.

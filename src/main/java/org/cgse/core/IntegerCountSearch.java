@@ -297,25 +297,11 @@ final class IntegerCountSearch<K> implements AutoCloseable {
                 model.graphMode != destination.mode()) return Handoff.DECLINED;
         if (!prepareTransfer(destination, excluded)) return Handoff.PENDING;
         if (!coversSources()) return Handoff.DECLINED;
-        budget.cacheScan();
-        if (this.stock != stock) budget.cacheScans(stock.size());
-        if (!PlanningInventory.sameAmounts(this.stock, stock)) return Handoff.DECLINED;
-        if (this.seeds != seeds) budget.cacheScans(seeds.size());
-        if (!PlanningInventory.sameAmounts(this.seeds, seeds)) return Handoff.DECLINED;
-        if (this.external != external) budget.cacheScans(external.size());
-        if (!this.external.equals(external)) return Handoff.DECLINED;
-        boolean sameOrder = sources.ordered();
-        if (sameOrder && this.seeds != seeds) {
-            int next = 1; // The target always precedes the additional goals.
-            for (K seed : seeds.keySet()) {
-                budget.cacheScan();
-                if (!target.equals(seed) && !seed.equals(model.keys.get(next++))) {
-                    sameOrder = false;
-                    break;
-                }
-            }
-        }
+        var agreement = sources.request(target, this.stock, this.seeds, this.external, stock, seeds, external);
+        if (agreement == CountSourceMatch.Agreement.PENDING) return Handoff.PENDING;
         releaseSources();
+        if (agreement == CountSourceMatch.Agreement.DECLINED) return Handoff.DECLINED;
+        boolean sameOrder = agreement == CountSourceMatch.Agreement.EXACT;
         // Keep this model's columns, branches, cuts and execution continuations
         // together. No live state is remapped into a different recipe order.
         this.compiler = destination;

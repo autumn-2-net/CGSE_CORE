@@ -3,6 +3,7 @@
 
 package org.cgse.core;
 
+import java.math.BigInteger;
 import java.util.*;
 import java.util.concurrent.CancellationException;
 
@@ -15,6 +16,60 @@ public final class CountTransferTurnsTest {
 
     public static void main(String[] args) {
         for (var mode : Mode.values()) run(mode);
+        for (var resource : Resource.values()) {
+            compare(resource, false);
+            compare(resource, true);
+        }
+    }
+
+    private enum Resource { INVENTORY, GOALS, EXTERNAL }
+
+    /** A copied scope is a cache comparison, including exact wide values.
+     * Neither the match nor a last-key mismatch may transfer a checked prefix. */
+    private static void compare(Resource kind, boolean change) {
+        var compiler = new GraphCompiler<>(List.of(source(1)));
+        var values = new LinkedHashMap<String, BigInteger>();
+        for (int i = 0; i < WIDTH; i++) values.put("m" + i, BigInteger.ONE);
+        var last = "m" + (WIDTH - 1);
+        if (kind == Resource.INVENTORY) values.put(last, BigInteger.ONE.shiftLeft(72));
+        var inventory = kind == Resource.INVENTORY ? PlanningInventory.exactSnapshot(values) : STOCK;
+        var goals = kind == Resource.GOALS ? PlanningInventory.exactSnapshot(values) : EMPTY;
+        var external = kind == Resource.EXTERNAL ? Set.copyOf(values.keySet()) : Set.<String>of();
+        if (change) {
+            if (kind == Resource.EXTERNAL) {
+                values.remove(last);
+                values.put("other", BigInteger.ONE);
+            } else values.put(last, values.get(last).add(BigInteger.ONE));
+        }
+        var copiedInventory = kind == Resource.INVENTORY ? PlanningInventory.exactSnapshot(values) : inventory;
+        var copiedGoals = kind == Resource.GOALS ? PlanningInventory.exactSnapshot(values) : goals;
+        var copiedExternal = kind == Resource.EXTERNAL
+                ? Collections.unmodifiableSet(new LinkedHashSet<>(values.keySet())) : external;
+        var b = new PlanningBudget(0, 100_000, 100_000, 0, 1L << 20, () -> false, System::nanoTime);
+        try (var search = new IntegerCountSearch<>(compiler, "T", 1, inventory, goals, external, Set.of(),
+                     false, true, b, 0); var proofs = new OrderProofs<String>(null, b)) {
+            check(search.prepare() && search.admitted(), "Missing scout");
+            b.compilationCharge(b.remainingCompilationWork());
+            b.charge(b.remainingWork());
+            long start = b.threadTicks();
+            var result = new IntegerCountSearch.Handoff[1];
+            for (int i = 0; ; i++) {
+                long before = b.serviceTicks();
+                boolean done = CountFrontierChecks.visit(b, 1, () -> {
+                    result[0] = search.joinFullSearch(compiler, "T", 1, copiedInventory, copiedGoals, copiedExternal,
+                            Set.of(), false, true, b, 0, proofs);
+                    return result[0] != IntegerCountSearch.Handoff.PENDING;
+                });
+                check(b.serviceTicks() - before <= 2L * PlanningBudget.WORK_SCALE, "Unsplit " + kind);
+                check(start == b.threadTicks() && !b.workRejected(), "Paid comparison on " + kind);
+                if (done) break;
+                check(proofs.model == null && i <= 2 * WIDTH, "Premature adoption or repeated comparison");
+            }
+            check(result[0] == (change ? IntegerCountSearch.Handoff.DECLINED : IntegerCountSearch.Handoff.TRANSFERRED),
+                    "Incorrect scope for " + kind);
+            check((proofs.model == null) == change && b.cacheAccessWork() > 0, "Invalid proof exchange");
+        }
+        check(b.reservedBytes() == 0, "Retained " + kind);
     }
 
     private static GraphRecipe<String> source(int i) {

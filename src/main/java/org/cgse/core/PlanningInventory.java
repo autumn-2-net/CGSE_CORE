@@ -74,8 +74,44 @@ public final class PlanningInventory {
     }
 
     static <K> boolean sameAmounts(Map<K, Long> left, Map<K, Long> right) {
-        return left == right || left.equals(right) &&
-                (!(hasWideAmounts(left) || hasWideAmounts(right)) || exactAmounts(left).equals(exactAmounts(right)));
+        if (left == right) return true;
+        if (!left.equals(right)) return false;
+        // FrozenAmounts contains precisely the corrections to the capped
+        // transfer view. Never materialize both inventories for one overflow.
+        if (!hasWideAmounts(left)) return !hasWideAmounts(right);
+        return right instanceof FrozenAmounts<?> other && ((FrozenAmounts<?>) left).wide.equals(other.wide);
+    }
+
+    /** A saturated transfer can hide different physical amounts. Do not
+     * certify a mutable BigInteger subclass across a handoff. */
+    static boolean sameExact(BigInteger left, BigInteger right) {
+        return left.getClass() == BigInteger.class && right.getClass() == BigInteger.class && left.equals(right);
+    }
+
+    static <K> boolean matchesEntry(Map<K, Long> prior, Map<K, Long> current, K key) {
+        Long value = prior.get(key);
+        return value != null && value.equals(current.get(key)) && (value != Long.MAX_VALUE ||
+                sameExact(exactAmount(prior, key), exactAmount(current, key)));
+    }
+
+    /** Caller owns the two frozen snapshots and has checked the sizes.
+     * Charge only entries reached, including a throwing or mismatching key. */
+    static <K> boolean matchesBatch(Map<K, Long> prior, Map<K, Long> current, Iterator<K> keys,
+                                    PlanningBudget budget) {
+        // A key can call back into the host. Poll at least once per unit
+        // even when the active grant is much larger than one unit.
+        int limit = budget.scanBatch(PlanningBudget.WORK_SCALE /
+                PlanningBudget.operationTicks(PlanningBudget.Operation.SCAN, 0));
+        int visits = 0;
+        try {
+            do {
+                visits++;
+                if (!matchesEntry(prior, current, keys.next())) return false;
+            } while (visits < limit && keys.hasNext());
+            return true;
+        } finally {
+            budget.recordCacheScans(visits);
+        }
     }
 
     static <K> Map<K, Long> withAmount(Map<K, Long> source, K key, BigInteger amount) {

@@ -17,6 +17,11 @@ final class CountSourceMatch<K> implements AutoCloseable {
     private int[] visited;
     private int key, count;
     private long memory;
+    private Map<K, Long> stock, seeds;
+    private Set<K> external;
+    private Iterator<K> inventory, requestedGoals, supply;
+    private int nextGoal;
+    private boolean sameOrder;
     private boolean done, accepted, ordered = true, refused;
 
     CountSourceMatch(RecipeCountModel<K> model, GraphCompiler<K> origin, GraphCompiler<K> destination, Set<String> excluded,
@@ -34,7 +39,6 @@ final class CountSourceMatch<K> implements AutoCloseable {
     }
 
     boolean accepted() { return accepted; }
-    boolean ordered() { return accepted && ordered; }
     boolean refused() { return refused; }
 
     boolean step() {
@@ -102,16 +106,79 @@ final class CountSourceMatch<K> implements AutoCloseable {
         }
     }
 
+    enum Agreement { PENDING, DECLINED, PERMUTED, EXACT }
+
+    /** Admission owns the original order's frozen views. Normally the
+     * destination shares all three. A copied view must match in full before
+     * proof exchange, including values wider than a single transfer. */
+    Agreement request(K target, Map<K, Long> priorStock, Map<K, Long> priorGoals, Set<K> priorExternal,
+                      Map<K, Long> stock, Map<K, Long> goals, Set<K> external) {
+        try {
+            if (inventory == null) {
+                budget.cacheScan();
+                if (priorStock.size() != stock.size() || priorGoals.size() != goals.size() ||
+                        priorExternal.size() != external.size()) return Agreement.DECLINED;
+                if (priorStock == stock && priorGoals == goals && priorExternal == external)
+                    return ordered ? Agreement.EXACT : Agreement.PERMUTED;
+                // Only iterators and references are retained; the inventories
+                // and goal ordering already belong to the two request scopes.
+                long bytes = 256L;
+                if (!budget.tryReserveSpare(bytes)) return Agreement.DECLINED;
+                memory = bytes;
+                this.stock = stock;
+                this.seeds = goals;
+                this.external = external;
+                inventory = priorStock == stock ? Collections.emptyIterator() : priorStock.keySet().iterator();
+                requestedGoals = priorGoals == goals ? Collections.emptyIterator() : goals.keySet().iterator();
+                supply = priorExternal == external ? Collections.emptyIterator() : external.iterator();
+                sameOrder = ordered;
+                nextGoal = 1; // The target precedes all additional goals.
+            } else if (this.stock != stock || seeds != goals || this.external != external) {
+                // A different destination cannot inherit a checked prefix.
+                return Agreement.DECLINED;
+            }
+            while (!budget.yieldRequested()) {
+                if (inventory.hasNext()) {
+                    if (!PlanningInventory.matchesBatch(priorStock, stock, inventory, budget)) return Agreement.DECLINED;
+                } else if (requestedGoals.hasNext()) {
+                    budget.cacheScan();
+                    var key = requestedGoals.next();
+                    if (!PlanningInventory.matchesEntry(goals, priorGoals, key)) return Agreement.DECLINED;
+                    if (sameOrder && !target.equals(key)) sameOrder = key.equals(model.keys.get(nextGoal++));
+                } else if (supply.hasNext()) {
+                    budget.cacheScan();
+                    if (!priorExternal.contains(supply.next())) return Agreement.DECLINED;
+                } else {
+                    budget.checkpoint();
+                    return sameOrder ? Agreement.EXACT : Agreement.PERMUTED;
+                }
+            }
+            return Agreement.PENDING;
+        } catch (RuntimeException failure) {
+            budget.failedLookup("count_transfer", failure);
+            return Agreement.DECLINED;
+        }
+    }
+
     private boolean finish(boolean matched) {
         accepted = matched;
-        close();
+        done = true;
+        releaseCheck();
         return true;
     }
 
     @Override public void close() {
         done = true;
+        accepted = false;
+        releaseCheck();
+    }
+
+    private void releaseCheck() {
         startup = verification = sources = local = null;
         visited = null;
+        inventory = requestedGoals = supply = null;
+        stock = seeds = null;
+        external = null;
         budget.release(memory);
         memory = 0;
     }
