@@ -823,7 +823,7 @@ final class ExactLinearProgram implements AutoCloseable {
             factorAttempted = true;
             // One reduced 2048-bit fraction, retained only by this tableau.
             // Declining optional scratch must not change LP admission.
-            if (budget.tryReserve(768)) factorMemory = 768;
+            if (budget.tryReserveSpare(768)) factorMemory = 768;
         }
         int columns = variables + 2;
         long end = (rows + 2L) * columns;

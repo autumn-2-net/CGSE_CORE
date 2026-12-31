@@ -14,12 +14,32 @@ public final class ExactParentBudgetTest {
     private record Cost(long paid, long access, long work) {}
 
     public static void main(String[] args) {
+        preserveParkedFrontier();
         for (int n : new int[]{4, 8, 16}) {
             var cold = missedExtension(n, false, 1_000_000);
             var miss = missedExtension(n, true, cold.work());
             if (cold.paid() <= 0 || cold.paid() != miss.paid() || miss.access() <= cold.access())
                 throw new AssertionError("unaffordable parent cost " + cold + " / " + miss);
         }
+    }
+
+    private static void preserveParkedFrontier() {
+        var rows = List.of(new Constraint(Map.of(0, ONE), TWO));
+        long table = ExactLinearProgram.denseBytes(1, 1);
+        var b = new PlanningBudget(0, 10_000, table + 768, () -> false, System::nanoTime);
+        b.reserve(768);
+        var prior = b.parked(shortage -> {
+            throw new AssertionError("optional factor requested " + shortage + " parked bytes");
+        });
+        try (var lp = new ExactLinearProgram(1, rows, new BigInteger[]{ONE}, b)) {
+            while (!lp.step()) {}
+            if (lp.result() != ExactLinearProgram.Result.OPTIMAL || !lp.point()[0].equals(ExactRational.of(TWO)))
+                throw new AssertionError("lost uncached optimum");
+        } finally {
+            b.parked(prior);
+            b.release(768);
+        }
+        if (b.reservedBytes() != 0) throw new AssertionError("leaked pivot factor");
     }
 
     private static Cost missedExtension(int n, boolean offered, long work) {
