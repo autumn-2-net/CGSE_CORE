@@ -35,6 +35,9 @@ public final class GraphRecipe<K> {
     static final class Assembly<K> {
         private final List<Slot<K>> slots;
         private final Map<K, Long> outputs;
+        // A projected word has one debit/credit pair per distinct material.
+        // Its final input count is known only after the last pair.
+        private static final int BY_MATERIAL = -1;
         private final int arity;
         private Map<K, Long> inputs, configuration, reusable, actual;
         private boolean returns, grows, sealed;
@@ -46,7 +49,8 @@ public final class GraphRecipe<K> {
             this.outputs = outputs;
             // The number of distinct keys is at most the arity, and may
             // be far smaller. Never preallocate a wide table for repeats.
-            if (arity != 1) inputs = new LinkedHashMap<>((int) Math.min(16, (4L * arity + 2) / 3));
+            if (arity == BY_MATERIAL) inputs = new LinkedHashMap<>();
+            else if (arity != 1) inputs = new LinkedHashMap<>((int) Math.min(16, (4L * arity + 2) / 3));
         }
 
         private Assembly(List<Slot<K>> frozen, Map<K, Long> products) {
@@ -70,8 +74,28 @@ public final class GraphRecipe<K> {
             this(arity, new ArrayList<>(arity), new LinkedHashMap<>());
         }
 
+        static <K> Assembly<K> byMaterial() {
+            return new Assembly<>(BY_MATERIAL, new ArrayList<>(), new LinkedHashMap<>());
+        }
+
+        void material(K key, long before, long after) {
+            if (arity != BY_MATERIAL || sealed) throw new IllegalStateException("Not an open material projection");
+            Objects.requireNonNull(key);
+            if (before < 0 || after < 0) throw new IllegalArgumentException("Negative port");
+            if (before > 0) {
+                if (inputs.putIfAbsent(key, before) != null) throw new IllegalArgumentException("Duplicate debit");
+                slots.add(new Slot<>(key, before));
+            }
+            if (after > 0) {
+                if (outputs.putIfAbsent(key, after) != null) throw new IllegalArgumentException("Duplicate credit");
+                if (before > 0) classify(before, after);
+            }
+        }
+
+        boolean hasOutput() { return !outputs.isEmpty(); }
+
         void input(Slot<K> slot) {
-            if (sealed || slots.size() == arity) throw new IllegalStateException("Closed input list");
+            if (sealed || slots.size() >= arity) throw new IllegalStateException("Closed input list");
             slots.add(slot);
             aggregate(slot);
         }
@@ -115,7 +139,8 @@ public final class GraphRecipe<K> {
         }
 
         GraphRecipe<K> finish(String id, String binding) {
-            if (sealed || slots.size() != arity) throw new IllegalStateException("Incomplete or closed recipe assembly");
+            if (sealed || arity != BY_MATERIAL && slots.size() != arity)
+                throw new IllegalStateException("Incomplete or closed recipe assembly");
             sealed = true;
             return new GraphRecipe<>(id, binding, this, true);
         }

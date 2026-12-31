@@ -169,11 +169,23 @@ public record SequenceSummary<K>(Map<K, BigInteger> required, Map<K, BigInteger>
 
     // A single table per sequence keeps each key's three prefix quantities
     // together. Published child tables are read-only, including shared bodies.
-    private static final class Row {
+    static final class Row {
         private long left, right, top;
         private Wide wide;
 
         BigInteger need() { return wide == null ? BigInteger.valueOf(left) : wide.need; }
+
+        /** Only the two endpoints must fit an ordinary macro port. Internal peaks can be wider. */
+        <K> boolean emit(GraphRecipe.Assembly<K> target, K key) {
+            if (wide == null) {
+                target.material(key, left, right);
+            } else {
+                var end = wide.need.add(wide.net);
+                if (wide.need.bitLength() > 63 || end.bitLength() > 63) return false;
+                target.material(key, wide.need.longValueExact(), end.longValueExact());
+            }
+            return true;
+        }
         BigInteger net() { return wide == null ? BigInteger.valueOf(right - left) : wide.net; }
         BigInteger peak() { return wide == null ? BigInteger.valueOf(top - left) : wide.peak; }
         boolean balanced() { return wide == null ? left == right : wide.net.signum() == 0; }

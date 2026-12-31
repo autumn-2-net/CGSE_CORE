@@ -14,6 +14,8 @@ import java.util.*;
  */
 final class CountMacroCompilation<K> implements AutoCloseable {
     private record Signature<K>(Map<K, Long> inputs, Map<K, Long> outputs) {}
+    // A non-representable join is a fact about these two columns only.
+    private record Refusal(String source, String exit) {}
     private record Macro<K>(GraphRecipe<K> recipe, PlanStep body) {}
 
     private final RecipeCountModel<K> model;
@@ -27,6 +29,7 @@ final class CountMacroCompilation<K> implements AutoCloseable {
     enum View { BUILDING, UNAVAILABLE, UNCHANGED, CONTRACTED, EXTENDED }
     private View view = View.BUILDING;
     private boolean reusable = true;
+    private boolean mayReturnInputs;
     private Pass pass;
     private Preference preference;
 
@@ -38,6 +41,7 @@ final class CountMacroCompilation<K> implements AutoCloseable {
     Map<String, PlanStep> bodies() { return bodies; }
     List<GraphRecipe<K>> recipes() { return recipes; }
     List<GraphRecipe<K>> preferred() { return preferred; }
+    boolean mayReturnInputs() { return template == null ? mayReturnInputs : template.mayReturnInputs; }
     View view() { return view; }
 
     CountDerivedCompiler<K> compiler(Collection<GraphRecipe<K>> view) {
@@ -86,12 +90,12 @@ final class CountMacroCompilation<K> implements AutoCloseable {
         if (!pass.step()) return false;
         if (pass.opening) {
             int calls = pass.compiled.size() - recipes.size();
-            recipes = calls == 0 ? null : List.copyOf(pass.compiled.values());
+            recipes = calls == 0 ? null : FrozenRecipes.owned(pass.order);
             if (calls > 0) budget.note("count_recovery_interfaces", "optional_calls=" + calls + "; primitive_phases_retained");
             template = null;
             return finish(calls > 0 ? View.EXTENDED : View.UNAVAILABLE);
         }
-        recipes = List.copyOf(pass.compiled.values());
+        recipes = FrozenRecipes.owned(pass.order);
         if (bodies.isEmpty() && pass.aliases == 0) return finish(View.UNCHANGED);
         budget.note("count_recovery", "recipes=" + model.recipes.size() + "->" + recipes.size() +
                 "; macros=" + bodies.size() + "; aliases=" + pass.aliases);
@@ -125,10 +129,13 @@ final class CountMacroCompilation<K> implements AutoCloseable {
 
     private final class Pass {
         private final Map<String, GraphRecipe<K>> compiled = new LinkedHashMap<>();
+        private List<GraphRecipe<K>> order = new ArrayList<>();
         private final Map<K, Integer> producers = new HashMap<>();
         private final Map<K, List<GraphRecipe<K>>> consumers = new HashMap<>();
         private final Map<Integer, List<GraphRecipe<K>>> ordered = new TreeMap<>();
         private final boolean opening;
+        private final Set<String> originalIds = new HashSet<>();
+        private final Map<K, Refusal> refusals = new HashMap<>();
         private Set<Signature<K>> unique;
         private Iterator<GraphRecipe<K>> input;
         private Iterator<List<GraphRecipe<K>>> groups;
@@ -152,6 +159,7 @@ final class CountMacroCompilation<K> implements AutoCloseable {
                         budget.check();
                         var recipe = input.next();
                         if (unique != null) {
+                            if (recipe.id().startsWith("@recovery/")) originalIds.add(recipe.id());
                             if (ordinary(recipe) && !unique.add(new Signature<>(recipe.inputs(), recipe.outputs())))
                                 aliases++;
                             else compiled.put(recipe.id(), recipe);
@@ -174,6 +182,8 @@ final class CountMacroCompilation<K> implements AutoCloseable {
                     sources = groups.next().iterator();
                 } else if (!opening && compiled.size() < initialSize) {
                     // Stale incidences are retried only in a strictly smaller graph.
+                    order = new ArrayList<>(compiled.size());
+                    mayReturnInputs = false;
                     producers.clear();
                     consumers.clear();
                     ordered.clear();
@@ -184,6 +194,8 @@ final class CountMacroCompilation<K> implements AutoCloseable {
         }
 
         private void index(GraphRecipe<K> recipe) {
+            order.add(recipe);
+            mayReturnInputs |= recipe.hasInputReturns();
             if (opening) compiled.put(recipe.id(), recipe);
             recipe.inputs().keySet().forEach(key -> consumers.computeIfAbsent(key, unused -> new ArrayList<>()).add(recipe));
             if (!opening) recipe.outputs().keySet().forEach(key -> producers.merge(key, 1, Integer::sum));
@@ -199,8 +211,9 @@ final class CountMacroCompilation<K> implements AutoCloseable {
             private final List<Macro<K>> calls = new ArrayList<>();
             private K seam;
             private List<GraphRecipe<K>> exits;
-            private int next;
-            private long start, extra;
+            private int next, inspected, installed;
+            private long start, extra, copy;
+            private CountMacroLink<K> joining;
 
             Links(GraphRecipe<K> first) {
                 this.first = first;
@@ -208,6 +221,7 @@ final class CountMacroCompilation<K> implements AutoCloseable {
             }
 
             boolean step() {
+                if (joining != null) return join();
                 if (exits == null) {
                     if (!ports.hasNext()) return true;
                     seam = ports.next();
@@ -218,88 +232,128 @@ final class CountMacroCompilation<K> implements AutoCloseable {
                     if (opening) {
                         if (model.stock.getOrDefault(seam, 0L) == 0 && model.goal(seam).signum() == 0 &&
                                 consumersHere.size() < 2) return false;
-                    } else if (model.goal(seam).signum() != 0 || model.external.contains(seam) || producers.get(seam) != 1)
-                        return false;
+                    } else {
+                        if (model.goal(seam).signum() != 0 || model.external.contains(seam) || producers.get(seam) != 1)
+                            return false;
+                        var refused = refusals.get(seam);
+                        if (refused != null && first.id().equals(refused.source()) && compiled.containsKey(refused.exit()))
+                            return false;
+                    }
                     exits = consumersHere;
-                    next = 0;
+                    inspected = next = 0;
                     start = memory;
                     extra = -ports(first);
                     return false;
                 }
-                budget.check();
+                // A prior contraction may have removed a later exit in this
+                // sweep. Do not build any body until the entire fan is live.
+                if (!opening && inspected < exits.size()) {
+                    budget.check();
+                    var last = exits.get(inspected++);
+                    if (!compiled.containsKey(last.id())) exits = null;
+                    else if (!ordinary(last) || last.outputs().containsKey(seam)) refuse(last);
+                    return false;
+                }
+                if (next == exits.size()) return install();
                 var last = exits.get(next++);
                 if (opening) {
-                    if (ordinary(last) && !last.outputs().containsKey(seam) &&
-                            !Collections.disjoint(last.outputs().keySet(), first.inputs().keySet()) && seen.add(last.id())) {
-                        long before = memory;
-                        var call = link(first, last, seam, "@recovery/interface/" + stages++);
-                        if (call != null) {
-                            add(call);
-                            releaseTo(before + 896L + 384L * ports(call.recipe()));
-                        }
+                    budget.check();
+                    if (!ordinary(last) || last.outputs().containsKey(seam) ||
+                            Collections.disjoint(last.outputs().keySet(), first.inputs().keySet()) || !seen.add(last.id())) {
+                        if (next == exits.size()) exits = null;
+                        return false;
                     }
+                    start = memory;
+                }
+                // Detach shared expansion entries only when installing a real extension.
+                copy = opening && template != null && bodies == template.bodies ? 96L * bodies.size() : 0;
+                if (!reserve(copy + 1536L + 768L * (ports(first) + ports(last)))) {
+                    // Memory pressure says nothing about the join itself.
+                    reusable = false;
+                    discard();
+                    return false;
+                }
+                String id = opening ? "@recovery/interface/" + stages++ : "@recovery/" + stages + "/" + calls.size();
+                while (originalIds.contains(id) || compiled.containsKey(id)) id += "/";
+                joining = new CountMacroLink<>(first, last, seam, id);
+                return false;
+            }
+
+            private boolean join() {
+                if (!joining.step(budget)) return false;
+                var last = exits.get(next - 1);
+                var row = joining.product();
+                if (row == null) {
+                    joining = null;
+                    refuse(last);
+                    return false;
+                }
+                if (opening && !writable()) return false;
+                var call = new Macro<>(row, new PlanStep.Sequence(List.of(
+                        invoke(first.id(), joining.starts), invoke(last.id(), joining.finishes))));
+                joining = null;
+                if (opening) {
+                    add(call);
+                    order.add(row);
+                    mayReturnInputs |= row.hasInputReturns();
+                    releaseTo(start + copy + 896L + 384L * ports(row));
                     if (next == exits.size()) exits = null;
-                    return false;
+                } else {
+                    calls.add(call);
+                    extra += ports(row) - ports(last);
                 }
-                var call = !ordinary(last) || !compiled.containsKey(last.id()) || last.outputs().containsKey(seam) ?
-                        null : link(first, last, seam, "@recovery/" + stages + "/" + calls.size());
-                if (call == null) {
-                    releaseTo(start);
-                    calls.clear();
-                    exits = null;
-                    return false;
-                }
-                calls.add(call);
-                extra += ports(call.recipe()) - ports(last);
-                if (next != exits.size()) return false;
-                // Commit only a complete replacement. A partial fan is not a view.
-                compiled.remove(first.id());
-                for (var exit : exits) compiled.remove(exit.id());
-                for (var replacement : calls) add(replacement);
+                return false;
+            }
+
+            private void refuse(GraphRecipe<K> last) {
+                if (!opening) refusals.put(seam, new Refusal(first.id(), last.id()));
+                discard();
+            }
+
+            private void discard() {
+                releaseTo(start);
+                calls.clear();
+                if (!opening || next == exits.size()) exits = null;
+            }
+
+            // The index remains private until all replacements have landed.
+            private boolean install() {
+                budget.operation(PlanningBudget.Operation.SCAN, 0);
+                if (installed == 0) compiled.remove(first.id());
+                compiled.remove(exits.get(installed).id());
+                add(calls.get(installed++));
+                if (installed < calls.size()) return false;
                 stages++;
                 releaseTo(start + 384L * (calls.size() + Math.max(0, extra)));
                 return true;
             }
         }
 
-        private void add(Macro<K> call) {
-            if (template != null && bodies == template.bodies) {
-                // Opening a view often finds no new calls. Detach only for
-                // the first mutation, keeping the cached expansion immutable.
-                budget.cacheScans(bodies.size());
-                bodies = new LinkedHashMap<>(bodies);
+        private Iterator<Map.Entry<String, PlanStep>> copying;
+        private Map<String, PlanStep> detached;
+
+        private boolean writable() {
+            // A hit without an extension shares the immutable body table.
+            if (template == null || bodies != template.bodies) return true;
+            if (copying == null) {
+                copying = bodies.entrySet().iterator();
+                detached = new LinkedHashMap<>();
             }
-            compiled.put(call.recipe().id(), call.recipe());
-            bodies.put(call.recipe().id(), call.body());
+            while (copying.hasNext()) {
+                budget.cacheScan();
+                var entry = copying.next();
+                detached.put(entry.getKey(), entry.getValue());
+                if (!budget.continueTurn()) return false;
+            }
+            bodies = detached;
+            copying = null;
+            detached = null;
+            return true;
         }
 
-        private Macro<K> link(GraphRecipe<K> first, GraphRecipe<K> last, K seam, String id) {
-            long start = memory;
-            if (!reserve(1536L + 768L * (ports(first) + ports(last)))) {
-                reusable = false;
-                return null;
-            }
-            long produced = first.outputs().get(seam), consumed = last.inputs().get(seam);
-            long gcd = BigInteger.valueOf(produced).gcd(BigInteger.valueOf(consumed)).longValueExact();
-            long starts = consumed / gcd, finishes = produced / gcd;
-            var summary = SequenceSummary.recipe(first).repeat(starts).then(SequenceSummary.recipe(last).repeat(finishes));
-            var inputs = new ArrayList<GraphRecipe.Slot<K>>();
-            Map<K, Long> outputs = new LinkedHashMap<>();
-            for (K key : summary.keys()) {
-                budget.check();
-                var input = summary.required(key);
-                var output = input.add(summary.delta(key));
-                if (input.compareTo(ExactAmounts.LONG_MAX) > 0 || output.compareTo(ExactAmounts.LONG_MAX) > 0) {
-                    releaseTo(start);
-                    return null;
-                }
-                if (input.signum() > 0) inputs.add(new GraphRecipe.Slot<>(key, input.longValueExact()));
-                if (output.signum() > 0) outputs.put(key, output.longValueExact());
-            }
-            if (outputs.isEmpty()) { releaseTo(start); return null; }
-            while (compiled.containsKey(id)) id += "/";
-            var body = new PlanStep.Sequence(List.of(invoke(first.id(), starts), invoke(last.id(), finishes)));
-            return new Macro<>(new GraphRecipe<>(id, id, inputs, outputs), body);
+        private void add(Macro<K> call) {
+            compiled.put(call.recipe().id(), call.recipe());
+            bodies.put(call.recipe().id(), call.body());
         }
 
         private PlanStep invoke(String id, long times) {
@@ -319,9 +373,16 @@ final class CountMacroCompilation<K> implements AutoCloseable {
         private GraphRecipe<K> first;
         private Iterator<GraphRecipe<K>> peers;
 
+        private List<GraphRecipe<K>> filtered;
+
         boolean step() {
             do {
-                if (peers != null && peers.hasNext()) {
+                if (filtered != null) {
+                    if (position == recipes.size()) return true;
+                    budget.operation(PlanningBudget.Operation.SCAN, 0);
+                    var row = recipes.get(position++);
+                    if (!omitted.contains(row.id())) filtered.add(row);
+                } else if (peers != null && peers.hasNext()) {
                     budget.check();
                     var other = peers.next();
                     if (first == other || omitted.contains(other.id()) || first.outputs().equals(other.outputs())) continue;
@@ -330,7 +391,10 @@ final class CountMacroCompilation<K> implements AutoCloseable {
                         peers = null;
                     }
                 } else if (position == recipes.size()) {
-                    if (indexed) return true;
+                    if (indexed) {
+                        if (omitted.isEmpty()) return true;
+                        filtered = new ArrayList<>(recipes.size() - omitted.size());
+                    }
                     indexed = true;
                     position = 0;
                 } else {
@@ -358,7 +422,7 @@ final class CountMacroCompilation<K> implements AutoCloseable {
         List<GraphRecipe<K>> preferred() {
             if (omitted.isEmpty()) return recipes;
             budget.note("count_recovery", "returning_candidate; optional_exits_deferred=" + omitted.size());
-            return recipes.stream().filter(recipe -> !omitted.contains(recipe.id())).toList();
+            return FrozenRecipes.owned(filtered);
         }
     }
 
