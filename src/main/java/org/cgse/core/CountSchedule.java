@@ -1414,6 +1414,14 @@ final class CountSchedule<K> implements AutoCloseable {
                 var count = reverseExact ? state.counts.get(i) : original[i].subtract(state.counts.get(i));
                 if (count.signum() != 0) apply(summaries.get(i), count);
             }
+            // Reverse execution starts at the exact final inventory. An
+            // inverse of a pure debit could otherwise credit a negative
+            // balance without ever testing that port as an input.
+            if (reverseExact && state.parent == null) for (var port : held.entrySet()) {
+                budget.operation(PlanningBudget.Operation.SCAN, 0);
+                if (port.getValue().signum() < 0 && !model.external.contains(port.getKey()))
+                    return finish(Result.DEAD);
+            }
         }
         exactMarking = state;
         expanding = new Expansion(state);
