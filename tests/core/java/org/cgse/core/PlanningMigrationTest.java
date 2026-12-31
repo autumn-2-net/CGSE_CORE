@@ -127,7 +127,7 @@ public final class PlanningMigrationTest {
                 for (int turn = 0; ; turn++) {
                     if (turn == 5000) throw new AssertionError("stalled lower");
                     boolean hot = hotFirst ^ (turn != 0 && migrate);
-                    if (hot ? worker.submit(search::step).get(30, TimeUnit.SECONDS) : search.step()) break;
+                    if (hot ? worker.submit(() -> search.step()).get(30, TimeUnit.SECONDS) : search.step()) break;
                 }
                 var plan = search.result();
                 if (plan == null || !plan.feasible() || !plan.patternTimesExact().equals(Map.of(
