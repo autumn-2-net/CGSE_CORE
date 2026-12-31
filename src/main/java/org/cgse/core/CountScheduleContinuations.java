@@ -142,35 +142,44 @@ final class CountScheduleContinuations<K> implements AutoCloseable, PlanningBudg
 
         boolean step() {
             while (phase != Phase.DONE) {
-                try {
-                    // Poll cancellation before entering the registry. Hold
-                    // its lock for at most one coordinate or one transfer.
-                    budget.cacheScan();
-                    if (phase == Phase.HASH) hashColumn();
-                    else synchronized (CountScheduleContinuations.this) {
-                        switch (phase) {
-                            case START -> {
-                                phase = witnesses.isEmpty() || counts.length != model.recipes.size() ?
-                                        next() : Phase.HASH;
-                                through = serial;
-                            }
-                            case WORD -> matchWord();
-                            case QUEUE -> {
-                                id = column = 0;
-                                through = serial;
-                                phase = paused.isEmpty() ? Phase.DONE : Phase.LEASE;
-                            }
-                            case LEASE -> matchLease();
-                            default -> throw new IllegalStateException("Inactive schedule lookup");
-                        }
-                    }
-                } catch (RuntimeException failure) {
-                    budget.failedLookup(REUSE, failure);
-                    phase = phase == Phase.QUEUE || phase == Phase.LEASE ? Phase.DONE : next();
-                }
+                advance();
                 if (phase != Phase.DONE && budget.yieldRequested()) return false;
             }
             return true;
+        }
+
+        private void advance() {
+            try {
+                // Poll cancellation before entering the registry. Hold
+                // its lock for at most one coordinate or one transfer.
+                budget.cacheScan();
+                if (phase == Phase.HASH) hashColumn();
+                else synchronized (CountScheduleContinuations.this) {
+                    switch (phase) {
+                        case START -> {
+                            through = serial;
+                            if (!witnesses.isEmpty() && counts.length == model.recipes.size()) phase = Phase.HASH;
+                            else if (leases) {
+                                budget.recordCacheScans(1);
+                                queue();
+                            } else phase = Phase.DONE;
+                        }
+                        case WORD -> matchWord();
+                        case QUEUE -> queue();
+                        case LEASE -> matchLease();
+                        default -> throw new IllegalStateException("Inactive schedule lookup");
+                    }
+                }
+            } catch (RuntimeException failure) {
+                budget.failedLookup(REUSE, failure);
+                phase = phase == Phase.QUEUE || phase == Phase.LEASE ? Phase.DONE : next();
+            }
+        }
+
+        private void queue() {
+            id = column = 0;
+            through = serial;
+            phase = paused.isEmpty() ? Phase.DONE : Phase.LEASE;
         }
 
         private void hashColumn() {
@@ -255,7 +264,13 @@ final class CountScheduleContinuations<K> implements AutoCloseable, PlanningBudg
         }
     }
 
-    Lookup lookup(BigInteger[] counts) { return new Lookup(counts, true, true); }
+    Lookup lookup(BigInteger[] counts) {
+        var query = new Lookup(counts, true, true);
+        // Inspect both empty tables on admission. There is no matching
+        // service to schedule until a word or a live lease is present.
+        query.advance();
+        return query;
+    }
 
     // Standalone probes have no queue owner. Branches use lookup() so a
     // short grant never authorizes cold scheduling after a partial match.

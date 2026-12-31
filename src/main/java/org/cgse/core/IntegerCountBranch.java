@@ -1488,6 +1488,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
         // cursor may already have recorded a more specific producer.
         CountCursor.produced(counts, budget, null);
         scheduleLookup = scheduleContinuations.lookup(counts);
+        if (scheduleLookup.miss()) advanceLookup();
     }
 
     boolean pendingSchedule() { return scheduleLookup != null || scheduling != null; }
