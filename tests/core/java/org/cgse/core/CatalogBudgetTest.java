@@ -94,6 +94,36 @@ public final class CatalogBudgetTest {
             throw new AssertionError("Catalog charged the order");
     }
 
+    // A peer can finish from its private traversal while the publisher is
+    // suspended. Closing either traversal must leave an immutable index or
+    // allow a fresh attempt to build one.
+    private static void interleaved(boolean abandon) {
+        int n = 96;
+        var c = new GraphCompiler<>(chain(n));
+        var first = budget(100_000, 100_000, 10_000, 4L << 20);
+        var peer = budget(100_000, 100_000, 10_000, 4L << 20);
+        try (var blocked = new MissingStockAnalysis<>(c, n, Map.of(), Set.of(), Set.of(), Set.of(), true, first);
+             var compile = c.begin(n, Map.of(), Set.of(), peer)) {
+            while (first.cachePreparationWork() == 0)
+                if (blocked.step()) throw new AssertionError("Did not exercise concurrent preparation");
+            long held = first.reservedBytes();
+            while (!compile.step()) {}
+            if (compile.result().recipes().size() != n || peer.cachePreparationWork() != 0 ||
+                    first.reservedBytes() != held || c.catalogIndex() != null)
+                throw new AssertionError("Peer duplicated, published or took over partial work");
+            if (!abandon) {
+                while (!blocked.step()) {}
+                if (!blocked.blocked()) throw new AssertionError("Peer changed an inventory verdict");
+            }
+        }
+        if (first.reservedBytes() != 0 || peer.reservedBytes() != 0 || abandon == (c.catalogIndex() != null))
+            throw new AssertionError("Builder ownership leaked");
+        var later = budget(50_000, 1, 10_000, 4L << 20);
+        closure(c, n, true, later);
+        if (c.catalogIndex() == null || (later.cachePreparationWork() > 0) != abandon)
+            throw new AssertionError("Abandonment or completed index not visible");
+    }
+
     private static void cancel() {
         var rows = chain(12);
         int interruptions = 0;
@@ -110,6 +140,8 @@ public final class CatalogBudgetTest {
             } catch (CancellationException expected) {
                 if (c.catalogIndex() != null) throw new AssertionError("Partial publication");
                 interruptions++;
+                closure(c, rows.size(), false, budget(50_000, 1, 2_000, 1L << 20));
+                if (c.catalogIndex() == null) throw new AssertionError("Cancelled publisher still owns preparation");
             }
         }
         if (interruptions == 0) throw new AssertionError("No cancellation inside preparation");
@@ -117,6 +149,8 @@ public final class CatalogBudgetTest {
 
     public static void main(String[] args) {
         independent();
+        interleaved(true);
+        interleaved(false);
         wide();
         cancel();
     }

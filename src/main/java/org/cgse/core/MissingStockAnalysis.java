@@ -178,11 +178,10 @@ final class MissingStockAnalysis<K> implements AutoCloseable {
     // order. A cache miss can prepare structure for a future request
     // only after the current verdict no longer needs more workspace.
     private boolean finish() {
-        if (building != null || sharedIndex == null && sharedSources == null && compiler.reuseCatalogIndex()) {
-            if (building == null) building = new GraphCatalogIndex.Builder<>(recipes, budget);
-            if (!building.prepare(compiler)) return false;
-            building = null;
-        }
+        if (building == null && sharedIndex == null && sharedSources == null)
+            building = GraphCatalogIndex.Builder.start(compiler, budget);
+        if (building != null && !building.prepare()) return false;
+        building = null;
         complete = true;
         return true;
     }

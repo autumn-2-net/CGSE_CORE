@@ -79,6 +79,7 @@ final class GraphCatalogIndex<K> {
         private final List<List<Integer>> consumers = new ArrayList<>(), producers = new ArrayList<>();
         private int[][] frozenConsumers, frozenProducers;
         private GraphCatalogIndex<K> result;
+        private GraphCompiler<K> owner;
         private int recipes, freezing;
         private long memory, entries, retained = 256;
         private boolean declined;
@@ -89,16 +90,27 @@ final class GraphCatalogIndex<K> {
             if (!budget.tryCacheScan(1) || !reserve(256L + 32L * catalog.size())) decline();
         }
 
+        static <K> Builder<K> start(GraphCompiler<K> compiler, PlanningBudget budget) {
+            if (!compiler.claimCatalogIndex()) return null;
+            Builder<K> builder = null;
+            try {
+                builder = new Builder<>(compiler.catalog(), budget);
+                if (builder.declined) return null;
+                builder.owner = compiler;
+                return builder;
+            } finally {
+                if (builder == null || builder.declined) compiler.finishCatalogIndex(null);
+            }
+        }
+
         // Prepare at most one catalog row or freeze one resource.
         // Publication can use only a complete immutable index.
-        boolean prepare(GraphCompiler<K> owner) {
+        boolean prepare() {
             if (!declined && recipes < catalog.size()) {
                 add(catalog.get(recipes), recipes);
                 return false;
             }
-            if (!step()) return false;
-            if (result != null) owner.rememberCatalogIndex(result);
-            return true;
+            return step();
         }
 
         private boolean scan() {
@@ -248,6 +260,10 @@ final class GraphCatalogIndex<K> {
             frozenConsumers = frozenProducers = null;
             budget.release(memory);
             memory = 0;
+            if (owner != null) {
+                owner.finishCatalogIndex(result);
+                owner = null;
+            }
         }
     }
 }

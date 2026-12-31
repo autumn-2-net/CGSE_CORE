@@ -212,7 +212,7 @@ public final class GraphCompilation<K> implements PlanningScheduler.Cursor<Graph
         // A reusable index is optional and may be declined. Finish
         // all mandatory graph work before allocating its scratch.
         if (indexing != null) {
-            if (!indexing.prepare(compiler)) return false;
+            if (!indexing.prepare()) return false;
             indexing = null;
         }
         budget.compilationCheck();
@@ -691,8 +691,7 @@ public final class GraphCompilation<K> implements PlanningScheduler.Cursor<Graph
                 return;
             }
             if (finishRoot < 0) {
-                if (catalogIndex == null && compiler.reuseCatalogIndex())
-                    indexing = new GraphCatalogIndex.Builder<>(compiler.catalog(), budget);
+                if (catalogIndex == null) indexing = GraphCatalogIndex.Builder.start(compiler, budget);
                 phase = 6;
                 return;
             }
