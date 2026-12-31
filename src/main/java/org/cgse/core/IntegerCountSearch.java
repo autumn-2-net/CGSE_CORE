@@ -121,7 +121,10 @@ final class IntegerCountSearch<K> implements AutoCloseable {
             this.amount = amount;
             this.outcomes = new PlanChannel<>(amount, budget);
             this.stock = PlanningInventory.snapshot(stock);
-            this.seeds = shared == null ? Map.copyOf(seeds) : seeds;
+            // Seed traversal contributes to the closure key. Keep the order
+            // supplied by this request and preserve immutable exact amounts.
+            this.seeds = shared != null || PlanningInventory.hasWideAmounts(seeds) ?
+                    seeds : PlanningInventory.orderedCopy(seeds);
             this.external = Set.copyOf(external);
             this.preserve = preserve;
             this.force = force;
@@ -196,23 +199,31 @@ final class IntegerCountSearch<K> implements AutoCloseable {
                     Map<K, Long> seeds, Set<K> external, Set<String> excluded, boolean preserve, boolean force,
                     PlanningBudget budget, long started, OrderProofs<K> proofs) {
         if (model == null || complete || stopped.get() || running != null || !dispatched.isEmpty() ||
-                this.proofs != null || proofs == null || !compileRecovery || this.budget != budget || this.started != started ||
-                !this.target.equals(target) || this.amount != amount || this.preserve != preserve || this.force != force ||
-                !PlanningInventory.sameAmounts(this.stock, stock) || !this.seeds.equals(seeds) || !this.external.equals(external)) return Handoff.DECLINED;
+                this.proofs != null || proofs == null || !compileRecovery || this.budget != budget || this.started != started)
+            return Handoff.DECLINED;
+        budget.cacheScan();
+        if (!this.target.equals(target) || this.amount != amount || this.preserve != preserve || this.force != force ||
+                model.graphMode != destination.mode()) return Handoff.DECLINED;
+        if (this.stock != stock) budget.cacheScans(stock.size());
+        if (!PlanningInventory.sameAmounts(this.stock, stock)) return Handoff.DECLINED;
+        if (this.seeds != seeds) budget.cacheScans(seeds.size());
+        if (!PlanningInventory.sameAmounts(this.seeds, seeds)) return Handoff.DECLINED;
+        if (this.external != external) budget.cacheScans(external.size());
+        if (!this.external.equals(external)) return Handoff.DECLINED;
         // Equal dimensions or matching ids do not establish complete supply.
         // Check the destination's whole backward closure, including seed goals
         // and exclusions. Object identity also covers bindings and slot semantics.
         // The selected columns alone cannot tell whether consuming the last
         // unit still leaves a legal restart source. Check before sharing cuts.
-        if (model.graphMode != destination.mode()) return Handoff.DECLINED;
         if (preserve && model.graphMode == GraphMode.FULL) {
+            if (model.verificationExcluded != excluded) budget.cacheScans(excluded.size());
             if (!model.verificationExcluded.equals(excluded)) return Handoff.DECLINED;
             var sources = destination.verificationCatalog();
             if (model.verificationRecipes != sources) {
                 if (model.verificationRecipes == null || model.verificationRecipes.size() != sources.size()) return Handoff.DECLINED;
                 var other = sources.iterator();
                 for (var recipe : model.verificationRecipes) {
-                    budget.compilationCheck();
+                    budget.cacheScan();
                     if (recipe != other.next()) return Handoff.DECLINED;
                 }
             }
@@ -220,16 +231,24 @@ final class IntegerCountSearch<K> implements AutoCloseable {
         // Account for the destination's immutable closure during handoff.
         // The source index already belongs to this order.
         long workspace = 512L + 96L * model.recipes.size() + 16L * model.keys.size();
-        if (!budget.tryReserve(workspace)) return Handoff.DECLINED;
+        if (!budget.tryReserveSpare(workspace)) return Handoff.DECLINED;
         boolean sameOrder;
         try {
             var closure = destination.countClosure(target, seeds.keySet(), excluded, budget);
             if (closure == null || closure.recipes().size() != model.recipes.size()) return Handoff.DECLINED;
+            sameOrder = closure.keys().size() == model.keys.size();
+            int index = 0;
             for (var recipe : closure.recipes()) {
-                budget.compilationCheck();
+                budget.cacheScan();
                 if (model.closure.bindings().get(recipe.id()) != recipe) return Handoff.DECLINED;
+                sameOrder &= model.recipes.get(index++) == recipe;
             }
-            sameOrder = closure.recipes().equals(model.recipes) && closure.keys().equals(model.keys);
+            if (sameOrder && closure.keys() != model.keys) {
+                for (int i = 0; i < model.keys.size(); i++) {
+                    budget.cacheScan();
+                    if (!Objects.equals(closure.keys().get(i), model.keys.get(i))) { sameOrder = false; break; }
+                }
+            }
         } finally {
             budget.release(workspace);
         }
@@ -560,7 +579,7 @@ final class IntegerCountSearch<K> implements AutoCloseable {
         // probe must match it before being attached or sharing feedback.
         if (branch.publisher != null) return branch.publisher == this;
         return branch.amount == amount && branch.force == force && branch.preserve == preserve &&
-                Objects.equals(branch.target, target) && branch.seeds.equals(seeds) &&
+                Objects.equals(branch.target, target) && PlanningInventory.sameAmounts(branch.seeds, seeds) &&
                 branch.external.equals(external) && PlanningInventory.sameAmounts(branch.stock, stock);
     }
 

@@ -18,6 +18,7 @@ public final class CountSearchOwnershipTest {
             handoff(order, fuel, true);
         }
         scopeGuards();
+        orderedScopes();
         soleOwner();
         cancellation();
         System.out.println("Count search ownership: 36 ordered/full-scope controls, independent firing, scope guards, sole ownership and cancellation passed");
@@ -31,6 +32,29 @@ public final class CountSearchOwnershipTest {
                     Map.of(i == 8 ? "G" : "A" + (i + 1), 1L)));
         Collections.shuffle(result, new Random(order));
         return result;
+    }
+
+    private static void orderedScopes() {
+        var compiler = new GraphCompiler<>(recipes(0));
+        var stock = PlanningInventory.exactSnapshot(Map.of("F", BigInteger.ONE.shiftLeft(64), "A0", BigInteger.ONE));
+        var different = PlanningInventory.exactSnapshot(Map.of("F", BigInteger.ONE.shiftLeft(65), "A0", BigInteger.ONE));
+        for (boolean reverse : new boolean[] {false, true}) {
+            var seeds = new LinkedHashMap<String, Long>();
+            for (int i = 1; i <= 6; i++) seeds.put("A" + (reverse ? 7 - i : i), 1L);
+            var budget = budget(new AtomicBoolean());
+            try (var search = new IntegerCountSearch<>(compiler, "G", 1, stock, seeds, Set.of(), Set.of(),
+                    false, true, budget, STARTED); var proofs = new OrderProofs<String>(null, budget)) {
+                check(search.joinFullSearch(compiler, "G", 1, different, seeds, Set.of(), Set.of(),
+                        false, true, budget, STARTED, proofs) == IntegerCountSearch.Handoff.DECLINED,
+                        "Equal capped stock hid a different planning amount");
+                check(search.joinFullSearch(compiler, "G", 1, stock, seeds, Set.of(), Set.of(),
+                        false, true, budget, STARTED, proofs) == IntegerCountSearch.Handoff.TRANSFERRED,
+                        "Capturing seeds reordered an unchanged closure");
+                check(proofs.model.keys.subList(1, seeds.size() + 1).equals(List.copyOf(seeds.keySet())),
+                        "The transferred model lost seed traversal order");
+            }
+            check(budget.reservedBytes() == 0, "Ordered handoff leaked");
+        }
     }
 
     private static PlanningBudget budget(AtomicBoolean cancelled) {
@@ -65,8 +89,11 @@ public final class CountSearchOwnershipTest {
             check(!search.step(), "No paid frontier for the handoff");
             long global = budget.searchWork(), local = budget.threadSearchTicks();
             proofs.publish(proofs.model, List.of(requiredTransition(proofs.model, 8)));
+            long compiled = budget.compilationWork(), access = budget.cacheAccessWork();
             var joined = search.joinFullSearch(full, "G", 1, stock, Map.of(), Set.of(), Set.of(),
                     false, true, budget, STARTED, proofs);
+            check(budget.compilationWork() == compiled && budget.cacheAccessWork() > access,
+                    "A known closure was compiled a second time during transfer");
             check(joined == (differentOrder ? IntegerCountSearch.Handoff.SHARED : IntegerCountSearch.Handoff.TRANSFERRED),
                     "Different recipe order lost its independent search: " + joined);
             check(search.admitted() && budget.threadSearchTicks() >= local && budget.searchWork() >= global,
@@ -118,8 +145,13 @@ public final class CountSearchOwnershipTest {
                 if (change == 1) slots.set(0, new GraphRecipe.Slot<>("F", 1, 7, true));
                 replacement.set(0, new GraphRecipe<>(first.id(), change == 0 ? "new/binding" : first.binding(), slots,
                         change == 2 ? Map.of(first.outputs().keySet().iterator().next(), 2L) : first.outputs()));
-                check(join(search, new GraphCompiler<>(replacement), stock, budget, proofs) == IntegerCountSearch.Handoff.DECLINED,
+                var changed = new GraphCompiler<>(replacement);
+                changed.countClosure("G", Set.of(), Set.of(), budget);
+                long work = budget.threadTicks(), service = budget.serviceTicks();
+                check(join(search, changed, stock, budget, proofs) == IntegerCountSearch.Handoff.DECLINED,
                         "Recipe id hid a semantic change");
+                check(work == budget.threadTicks() && service < budget.serviceTicks(),
+                        "A failed scope match consumed order work");
             }
             check(proofs.model == null, "Declined scope attached proofs");
             long held = budget.availableBytes() - 1;
