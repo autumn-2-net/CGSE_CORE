@@ -152,10 +152,26 @@ final class OrderProofs<K> implements AutoCloseable, PlanningBudget.Reclaimable 
 
     // Unlike a count clause, ordinal choices cannot be remapped by recipe id.
     boolean sameSources(GraphCompiler<K> compiler, K target, Set<K> additional, Set<String> excluded) {
-        return model != null && model.sourceCatalog == compiler.catalog() && model.graphMode == compiler.mode() &&
-                model.verificationExcluded.equals(excluded) && model.goals.containsKey(target) &&
-                model.goals.size() == additional.size() + (additional.contains(target) ? 0 : 1) &&
-                model.goals.keySet().containsAll(additional);
+        budget.cacheScan();
+        if (model == null || model.sourceScope != compiler.sourceScope || model.sourceCatalog != compiler.catalog() ||
+                model.graphMode != compiler.mode() || !sameSet(model.verificationExcluded, excluded) ||
+                !model.keys.get(0).equals(target) || !model.goals.containsKey(target) ||
+                model.goals.size() != additional.size() + (additional.contains(target) ? 0 : 1)) return false;
+        for (K key : additional) {
+            budget.cacheScan();
+            if (!model.goals.containsKey(key)) return false;
+        }
+        return true;
+    }
+
+    private boolean sameSet(Set<?> left, Set<?> right) {
+        if (left == right) return true;
+        if (left.size() != right.size()) return false;
+        for (var key : left) {
+            budget.cacheScan();
+            if (!right.contains(key)) return false;
+        }
+        return true;
     }
 
     CountConflict rejectedSupport(Set<String> allowed) {

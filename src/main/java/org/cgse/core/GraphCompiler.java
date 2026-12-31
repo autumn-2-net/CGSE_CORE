@@ -23,6 +23,9 @@ public final class GraphCompiler<K> {
     private final GraphMode mode;
     private final List<GraphRecipe<K>> verificationCatalog;
     private final Map<K, List<GraphRecipe<K>>> producers;
+    // One immutable producer ordering. Derived compilers may borrow the
+    // physical catalog while filtering or reordering its source lists.
+    final Object sourceScope = new Object();
     // One LRU by entry identity. A reader may pause over a collision bucket
     // without a monitor or a copy of the graph, its roots or preferences.
     private final Map<CachedGraph<K>, Boolean> cache = new LinkedHashMap<>(16, 0.75f, true);

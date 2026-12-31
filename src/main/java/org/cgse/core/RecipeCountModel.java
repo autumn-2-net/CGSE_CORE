@@ -15,6 +15,7 @@ final class RecipeCountModel<K> extends CountScheduleInput<K> {
     // Producer ordinals belong to this exact ordered source catalog. A
     // terminal, regional or funded projection has no authority to export them.
     List<GraphRecipe<K>> sourceCatalog;
+    Object sourceScope;
     // Only graph-derived models own the complete binding domain. Pure row
     // relaxations (Region and forShell) never authorize physical replay.
     GraphCompiler.CountClosure<K> closure;
@@ -105,7 +106,10 @@ final class RecipeCountModel<K> extends CountScheduleInput<K> {
                     Map.of(), closure.incidences(), closure.ids());
             model.closure = closure;
             model.attach(compiler, excluded);
-            if (!terminal) model.sourceCatalog = compiler.catalog();
+            if (!terminal) {
+                model.sourceCatalog = compiler.catalog();
+                model.sourceScope = compiler.sourceScope;
+            }
             model.memory = bytes;
             bytes = 0;
             return model;

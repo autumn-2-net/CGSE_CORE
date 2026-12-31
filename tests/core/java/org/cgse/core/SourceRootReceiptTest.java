@@ -60,7 +60,43 @@ public final class SourceRootReceiptTest {
         }
     }
 
+    private static void producerScope() {
+        var missing = press("A", "ore");
+        var funded = press("B", "dust");
+        var full = new GraphCompiler<>(List.of(missing, funded));
+        var subset = new GraphCompiler<>(full.catalog(), Map.of("plate", List.of(missing)),
+                GraphMode.FULL, full.verificationCatalog());
+        var reverse = new GraphCompiler<>(full.catalog(), Map.of("plate", List.of(funded, missing)),
+                GraphMode.FULL, full.verificationCatalog());
+        var b = new PlanningBudget(0, WIDE, WIDE, 0, 16L << 20, () -> false, () -> 1L);
+        var stock = Map.of("dust", 1L);
+        var choices = Map.of("plate", full.producers("plate").indexOf(funded));
+        var graph = full.compile("plate", choices, Set.of(), b);
+        PlanVerifier.verifyRuntimeInventory(new GraphPlan<>("plate", 1, false, new PlanStep.Batch("B", 1),
+                graph.recipes(), stock, Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0));
+        var reduced = RecipeCountModel.forProofs(subset, "plate", 1, stock, Map.of(), Set.of(), Set.of(), true, b);
+        try (var proofs = new OrderProofs<>(reduced, b);
+             var why = new SourceExplanation<>(proofs, full, "plate", Set.of(), Set.of(), graph, choices, b)) {
+            if (subset.catalog() != full.catalog() || !proofs.sameSources(subset, "plate", Set.of(), Set.of()))
+                throw new AssertionError("source fixture");
+            while (!why.step()) {}
+            if (why.result() != null || proofs.rootBlocked() || proofs.sourceConflict(choices) != null)
+                throw new AssertionError("a restricted producer list rejected a verified execution");
+        }
+        var both = RecipeCountModel.forProofs(full, "plate", 1, stock, Map.of("dust", 1L), Set.of(), Set.of(), true, b);
+        try (var proofs = new OrderProofs<>(both, b)) {
+            if (!proofs.sameSources(full, "plate", Set.of("dust"), Set.of()) ||
+                    proofs.sameSources(reverse, "plate", Set.of("dust"), Set.of()) ||
+                    proofs.sameSources(full, "dust", Set.of("plate"), Set.of()) ||
+                    proofs.sameSources(full, "plate", Set.of("ore"), Set.of()) ||
+                    proofs.sameSources(full, "plate", Set.of("dust"), Set.of("A")))
+                throw new AssertionError("ordinal source scope changed");
+        }
+        if (b.reservedBytes() != 0) throw new AssertionError("source proof memory leaked");
+    }
+
     public static void main(String[] args) {
+        producerScope();
         for (String mode : args.length == 0 ? "control work restricted supplied catalog".split(" ") : args)
             sample(mode);
     }
