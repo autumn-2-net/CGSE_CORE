@@ -88,6 +88,17 @@ public final class PlanningBudget {
         return scope == null ? null : scope.name();
     }
 
+    void attribute(Object candidate) {
+        if (algorithmTrace != null) algorithmTrace.attribute(candidate, (AlgorithmTrace.Probe) null);
+    }
+
+    void attribute(Object candidate, AnytimeQueue.Ticket service) {
+        if (algorithmTrace != null && service != null && service.probe() != null)
+            algorithmTrace.attribute(candidate, service.probe());
+    }
+
+    boolean hasSource(Object candidate) { return sourceOf(candidate) != null; }
+
     void attribute(Object candidate, String algorithm) {
         if (algorithmTrace != null) algorithmTrace.attribute(candidate, algorithm);
     }

@@ -11,9 +11,47 @@ import java.util.concurrent.TimeUnit;
 /** Provenance follows each instance, even when two algorithms agree. */
 public final class AlgorithmTraceTest {
     public static void main(String[] arguments) throws Exception {
+        instances();
         divisions();
         provenance();
         publication();
+    }
+
+    private static void instances() {
+        var b = new PlanningBudget(0, 1000, () -> false);
+        b.enableAlgorithmMetrics();
+        var q = new AnytimeQueue(b);
+        var first = q.add("A", "branch");
+        var second = q.add("B", "branch");
+        var intermediate = new long[]{1, 2, 3};
+        try (var turn = q.select().begin()) { b.check(); }
+        try (var turn = q.select().begin()) {
+            b.charge(2);
+            b.attribute(intermediate);
+        }
+        var approval = intermediate.clone();
+        b.inherit(approval, intermediate);
+        var lifted = new Object();
+        b.attribute(lifted, second);
+        if (!b.hasSource(approval) || !b.hasSource(lifted)) throw new AssertionError("Missing producer");
+        try (var turn = q.select().begin()) {
+            b.attribute(approval, b.currentAlgorithmName());
+            var recipe = new GraphRecipe<>("P", "P", java.util.List.of(new GraphRecipe.Slot<>(0, 1)),
+                    Map.of(1, 1L));
+            for (var from : java.util.List.of(approval, lifted)) {
+                var plan = new GraphPlan<>(1, 1, false, new PlanStep.Batch("P", 1), Map.of("P", recipe),
+                        Map.of(0, 1L), Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                b.inherit(plan, from);
+                new PlanChannel<Integer>(1, b).select(plan);
+            }
+        }
+        first.finish();
+        second.finish();
+        var stats = b.algorithmMetrics();
+        long owner = stats.instances().stream().filter(i -> i.usage().searchTicks() == 2L * AlgorithmMetrics.TICKS_PER_WORK)
+                .findFirst().orElseThrow().id();
+        if (owner == 0 || stats.changes().size() != 2 || stats.changes().stream().anyMatch(a -> a.instance() != owner))
+            throw new AssertionError("Attribution changed during handoff " + stats.changes());
     }
 
     private static void provenance() {

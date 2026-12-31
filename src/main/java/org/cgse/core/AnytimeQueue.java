@@ -149,6 +149,7 @@ final class AnytimeQueue {
         }
 
         Object key() { return key; }
+        AlgorithmTrace.Probe probe() { return probe; }
 
         /** Attribute completed child work from another worker, exactly once.
          * The worker has already paid the request ledger. */

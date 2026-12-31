@@ -82,6 +82,10 @@ final class AlgorithmTrace {
         if (value != null && owner != null) sources.put(new Identity(value, retired), owner);
     }
 
+    synchronized void attribute(Object value, Probe probe) {
+        remember(value, probe != null ? probe : producer(null));
+    }
+
     synchronized void attribute(Object value, String name) {
         if (name == null || value == null) return;
         var old = find(value);
