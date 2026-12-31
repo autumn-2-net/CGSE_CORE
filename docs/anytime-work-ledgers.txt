@@ -168,8 +168,15 @@ their retained result, releasing shared buffers, disposing the work, or
 closing its shared memory account. Expose a dependent notification with
 PlanRetention.observe so cancelling a listener cannot settle the owner's
 join. ProgramObservationTest exercises this boundary.
-Cleanup must observe cancellation,
-fatal failures and release signals before completing the job.
+
+Explicit budget cancellation withdraws the request even while its future
+is awaiting cleanup. Check withdrawal before another RUNNABLE visit and
+before asking for or registering a wake notification. An in-progress
+registration keeps ownership through its return. The drain still includes
+every issued supplier and release action. SchedulerCancellationTransitionTest
+and SchedulerWaitRegistrationOwnershipTest exercise both sides of this
+boundary. Cleanup must observe cancellation, fatal failures and release
+signals before completing the job.
 
 Use AnytimeScopeTest and PlanChannelSeedJoinTest for scope changes,
 CountAnytimeParallelTest and ForeignPublicationTest for handoff authority,

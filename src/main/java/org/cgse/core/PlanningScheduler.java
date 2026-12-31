@@ -33,7 +33,9 @@ public final class PlanningScheduler implements AutoCloseable {
 
         /** Compatibility boundary for host work written against the original boolean API. */
         default TaskTransition resume(Slice slice) {
-            return advance(slice) ? TaskTransition.FINISHED : TaskTransition.suspended(waitingFor());
+            if (advance(slice)) return TaskTransition.FINISHED;
+            if (slice != null) slice.checkOwner();
+            return TaskTransition.suspended(waitingFor());
         }
 
         T result();
@@ -268,7 +270,7 @@ public final class PlanningScheduler implements AutoCloseable {
         // independent stage may also outlive cancellation of the admission
         // account. Check both before taking more work on any partition.
         private void checkOwner() {
-            if (owner.future.isDone())
+            if (owner.withdrawn())
                 throw new java.util.concurrent.CancellationException();
         }
 
@@ -542,10 +544,16 @@ public final class PlanningScheduler implements AutoCloseable {
 
         public Job<?> owner() { return this; }
 
+        // An explicit budget cancellation withdraws admission immediately.
+        // Its public future can stay open until this visit and its children drain.
+        private boolean withdrawn() {
+            return future.isDone() || budget.explicitlyCancelled();
+        }
+
         // Publish and withdraw under the same owner lock. A cancellation
         // during partition capture cannot refill the queue after withdrawal.
         private synchronized boolean schedule(QueuedTask task) {
-            if (future.isDone() || retiring || budget.explicitlyCancelled()) return false;
+            if (retiring || withdrawn()) return false;
             executor.execute(task);
             return true;
         }
@@ -603,7 +611,7 @@ public final class PlanningScheduler implements AutoCloseable {
                     account = actual == null ? budget : actual;
                     if (account != budget) budget.checkpoint();
                 } else claimStage(account);
-                if (future.isDone() || budget.explicitlyCancelled())
+                if (withdrawn())
                     throw new java.util.concurrent.CancellationException();
                 try (var timing = account.work(account.phase());
                      var visit = progress.begin(account)) {
@@ -613,7 +621,7 @@ public final class PlanningScheduler implements AutoCloseable {
                     if (waiting != null) {
                         // advance() can switch accounts and park before another slice.
                         // Bind the new cancellation source before leaving the worker.
-                        if (!waiting.isDone() && !future.isDone()) {
+                        if (!withdrawn() && !waiting.isDone()) {
                             var parked = work.activeBudget();
                             if (parked != null && parked != account) claimStage(parked);
                         }
@@ -625,7 +633,7 @@ public final class PlanningScheduler implements AutoCloseable {
             } finally {
                 leave(start);
             }
-            if (!terminal && waiting != null && !future.isDone()) {
+            if (!terminal && waiting != null && !withdrawn() && releaseStop == null) {
                 await(waiting);
                 return;
             }
@@ -634,7 +642,7 @@ public final class PlanningScheduler implements AutoCloseable {
                 return;
             }
             queued.set(false);
-            if (future.isDone() || budget.explicitlyCancelled() || releaseStop != null) retire(releaseStop);
+            if (withdrawn() || releaseStop != null) retire(releaseStop);
             else enqueue();
         }
 
@@ -648,7 +656,7 @@ public final class PlanningScheduler implements AutoCloseable {
                 // Bound such chains by the same visit as charged transitions.
                 boolean implicit = visit.admissions() == before;
                 if (implicit) visit.admitted();
-                if (visit.finished()) return TaskTransition.YIELDED;
+                if (visit.finished() || withdrawn() || releaseStop != null) return TaskTransition.YIELDED;
                 var next = work.activeBudget();
                 if (next != null && next != slice.account) return TaskTransition.YIELDED;
                 slice.checkOwner();
@@ -676,7 +684,7 @@ public final class PlanningScheduler implements AutoCloseable {
                 return;
             }
             queued.set(false);
-            if (future.isDone() || budget.explicitlyCancelled() || releaseStop != null) retire(releaseStop);
+            if (withdrawn() || releaseStop != null) retire(releaseStop);
             else if (!state.compareAndSet(WaitState.REGISTERING, WaitState.ARMED)) enqueue();
         }
 
