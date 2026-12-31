@@ -8,6 +8,9 @@ import java.util.*;
 
 /** Inventory-constrained seed search and checked tradeoffs between loans and purchases. */
 final class SeedPortfolio<K> implements AutoCloseable {
+    private static final String RESCHEDULE = "graph.seeds.reschedule";
+    private static final String DIRECT = "graph.seeds.direct";
+    private static final String FLEXIBLE = "graph.seeds.flexible";
     private final GraphCompiler<K> compiler;
     private final Map<K, Long> stock, mandatory;
     private final Set<K> external;
@@ -79,10 +82,14 @@ final class SeedPortfolio<K> implements AutoCloseable {
         if (!rescheduleTried) {
             rescheduleTried = true;
             boolean missingSeed = !best.feasible() && best.seeds().keySet().stream().anyMatch(best.missingExact()::containsKey);
-            if (missingSeed) beginReschedule();
+            if (missingSeed && budget.algorithmEnabled(RESCHEDULE)) {
+                try (var scope = budget.algorithm(RESCHEDULE)) { beginReschedule(); }
+            }
         }
         if (rescheduling != null) {
-            if (!rescheduling.step()) return false;
+            try (var scope = budget.algorithm(RESCHEDULE)) {
+                if (!rescheduling.step()) return false;
+            }
             var word = rescheduling.result();
             rescheduling.close(); rescheduling = null;
             if (word != null)
@@ -133,31 +140,36 @@ final class SeedPortfolio<K> implements AutoCloseable {
                 // Reuse a matching arithmetic fold but still check the bill,
                 // recipe bindings, physical prefixes and any production claim.
                 proposal = p;
+                budget.attribute(proposal, direct == null ? RESCHEDULE : DIRECT);
                 replay = new RefillWitnessCheck<>(compiler, stock, external, mandatory, excluded, force, budget);
                 replay.fromAssembly(assembling);
             }
             assembling.close(); assembling = null;
             return false;
         }
-        if (direct != null) return directTrade();
+        if (direct != null) {
+            try (var scope = budget.algorithm(DIRECT)) { return directTrade(); }
+        }
         // Rescheduling precedes the first support trial. Start it once,
         // with the checked primary and all retained alternatives in scope.
         if (search == null) search = searchFor(best);
-        if (!search.step()) return false;
+        try (var scope = flexible ? budget.algorithm(FLEXIBLE) : null) {
+            if (!search.step()) return false;
+        }
         best = takeSearchResult();
         boolean sameDomain = search.unchangedPurchaseDomain();
         search.close();
         search = null;
         // Never turn a runnable order into a refill request. Fixed-material
         // search already considers all actual inventory on feasible orders.
-        if (!flexible && !best.feasible() && !best.seeds().isEmpty()) {
+        if (!flexible && !best.feasible() && !best.seeds().isEmpty() && budget.algorithmEnabled(FLEXIBLE)) {
             flexible = true;
             if (!sameDomain) {
                 search = searchFor(best);
                 return false;
             }
         }
-        if (!best.feasible() && compiler.producers(best.target()).size() > 1) {
+        if (!best.feasible() && budget.algorithmEnabled(DIRECT) && compiler.producers(best.target()).size() > 1) {
             direct = compiler.producers(best.target()).iterator();
             return false;
         }

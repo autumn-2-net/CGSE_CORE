@@ -9,7 +9,7 @@ import java.util.function.BiPredicate;
 
 /** Exact backward antichain; budgets return UNKNOWN, a checked fixpoint proves absence. */
 final class BackwardCoverability<K> implements AutoCloseable {
-    private final PlanningBudget.Charges charges = new PlanningBudget.Charges();
+    private final PlanningBudget.Meter service = new PlanningBudget.Meter();
 
     enum Result {
         WITNESS,
@@ -53,7 +53,6 @@ final class BackwardCoverability<K> implements AutoCloseable {
     private int priced = -1;
     private BigInteger floor;
     private Node reached, resumeNode;
-    private long work, stepStarted;
     private Node active;
     private boolean retain, rejected, singlePending, promoted;
     private BiPredicate<? super K, BigInteger> restricted;
@@ -65,7 +64,10 @@ final class BackwardCoverability<K> implements AutoCloseable {
     private long memory, expanded;
     private Result result;
     private PlanStep witness;
-    private enum Arm { BACKWARD, FORWARD, PDR, INDUCTION }
+    private enum Arm {
+        BACKWARD, FORWARD, PDR, INDUCTION;
+        final String id = "cover." + name().toLowerCase(java.util.Locale.ROOT);
+    }
     private AnytimeQueue portfolio;
     private PdrCoverability<K> pdr;
     private ForwardCoverability<K> forward;
@@ -82,7 +84,6 @@ final class BackwardCoverability<K> implements AutoCloseable {
         this.recipes = List.copyOf(recipes);
         this.budget = budget;
         this.witnessOnly = witnessOnly;
-        stepStarted = budget.threadTicks();
         Set<K> all = new LinkedHashSet<>(stock.keySet());
         all.addAll(goals.keySet());
         for (var recipe : recipes) {
@@ -101,7 +102,7 @@ final class BackwardCoverability<K> implements AutoCloseable {
         }
         actions.addAll(macros);
         for (var recipe : recipes) actions.add(new Action<>(new PlanStep.Batch(recipe.id(), 1), SequenceSummary.recipe(recipe)));
-        try {
+        try (var active = service.enter(budget); var scope = budget.algorithm(Arm.BACKWARD.id)) {
             remember(new Node(goal, null, null, 0, 0), false);
         } catch (NoMemory limit) {
             finish(Result.UNKNOWN);
@@ -109,8 +110,6 @@ final class BackwardCoverability<K> implements AutoCloseable {
             // Admission can fail after the first antichain node was reserved.
             // A throwing constructor cannot be closed by its caller.
             close(); throw failure;
-        } finally {
-            work += charges.add(budget, stepStarted);
         }
     }
 
@@ -205,28 +204,25 @@ final class BackwardCoverability<K> implements AutoCloseable {
     }
 
     boolean step() {
-        stepStarted = budget.threadTicks();
-        try {
-            if (result != null) return true;
+        if (result != null) return true;
+        try (var measuring = service.enter(budget)) {
             // First perform the startup check and the immediate predecessors.
             // A rejected marking or a witness-only model never opens proof arms.
             if (!portfolioStarted && !witnessOnly && !rejected && active == null &&
                     expanded > 0 && !pending.isEmpty()) {
                 portfolioStarted = true;
-                portfolio = new AnytimeQueue(budget);
-                portfolio.add(Arm.BACKWARD);
-                portfolio.add(Arm.FORWARD);
-                portfolio.add(Arm.PDR);
-                portfolio.add(Arm.INDUCTION);
+                for (var arm : Arm.values()) {
+                    if (arm == Arm.BACKWARD || !budget.algorithmEnabled(arm.id)) continue;
+                    if (portfolio == null) {
+                        portfolio = new AnytimeQueue(budget);
+                        portfolio.add(Arm.BACKWARD, Arm.BACKWARD.id);
+                    }
+                    portfolio.add(arm, arm.id);
+                }
             }
-            return portfolio == null ? advance() : visit();
-        } finally {
-            work += charges.add(budget, stepStarted);
+            if (portfolio != null) return visit();
+            try (var scope = budget.algorithm(Arm.BACKWARD.id)) { return advance(); }
         }
-    }
-
-    private long usedWork() {
-        return work + charges.pending(budget, stepStarted);
     }
 
     private boolean visit() {
@@ -267,6 +263,7 @@ final class BackwardCoverability<K> implements AutoCloseable {
             // Each arm validates and archives its own original-arc closure.
             // A child result cannot certify the unfinished backward antichain.
             witness = path;
+            if (witness != null) budget.attribute(witness, ((Arm) ticket.key()).id);
             result = outcome;
             if (retain && outcome == Result.WITNESS) {
                 childWitness = true;
@@ -524,7 +521,8 @@ final class BackwardCoverability<K> implements AutoCloseable {
                     initial, goal, inputs, outputs, basis.stream().map(Node::required).toList(), startupVerifying ? unbounded.stream().boxed().collect(java.util.stream.Collectors.toSet()) : Set.of()));
         });
         result = value;
-        budget.note("backward_cover", "result=" + value + "; antichain=" + basis.size() + "; expanded=" + expanded + "; work=" + usedWork());
+        if (value == Result.WITNESS) budget.attribute(witness, Arm.BACKWARD.id);
+        budget.note("backward_cover", "result=" + value + "; antichain=" + basis.size() + "; expanded=" + expanded + "; work=" + service.work());
         if (!retain || value != Result.WITNESS) close();
         else closePortfolio();
         return true;
