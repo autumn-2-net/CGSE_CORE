@@ -34,8 +34,12 @@ public final class CompilerCacheMetricsTest {
                 while (!lookup.step()) {}
                 check(lookup.result() == null, "Empty cache matched a template");
             }
-            var template = compiler.recoveryTemplates.remember(model, model.recipes, model.recipes,
-                    Map.of("macro", new PlanStep.Batch("r159", 1)));
+            CountRecoveryTemplates.Template<String> template;
+            try (var writing = compiler.recoveryTemplates.prepare(model, model.recipes, model.recipes,
+                    Map.of("macro", new PlanStep.Batch("r159", 1)))) {
+                while (!writing.step()) {}
+                template = writing.result();
+            }
             check(template != null && compiler.cacheMetrics().compilers() == 1, "Stored an unused compiler");
             try (var child = new CountDerivedCompiler<>(model, template.recipes, template)) {
                 while (!child.step()) {}

@@ -166,14 +166,6 @@ final class CountRecoveryTemplates<K> {
         return new Preparation(model, recipes, retained, bodies);
     }
 
-    Template<K> remember(RecipeCountModel<K> model, Collection<GraphRecipe<K>> recipes,
-                         Collection<GraphRecipe<K>> retained, Map<String, PlanStep> bodies) {
-        try (var writing = prepare(model, recipes, retained, bodies)) {
-            while (!writing.step()) {}
-            return writing.result();
-        }
-    }
-
     /** Visit each row once, taking a snapshot only when the caller did not transfer ownership. */
     private static final class Rows<K> {
         final Iterator<GraphRecipe<K>> cursor;

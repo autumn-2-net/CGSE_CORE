@@ -52,7 +52,10 @@ public final class RecoveryCacheFaultTest {
         try (var source = RecipeCountModel.forShell(rows, Map.of("out", BigInteger.ONE), Map.of(), Set.of(old), b);
              var fresh = RecipeCountModel.forShell(rows, Map.of("out", BigInteger.ONE), Map.of(), Set.of(new Boundary()), b)) {
             prime(cache, source); prime(cache, source);
-            check(cache.remember(source, rows, rows, Map.of()) != null, "Missing cancelled-read fixture");
+            try (var writing = cache.prepare(source, rows, rows, Map.of())) {
+                CountFrontierChecks.finish(b, 1, writing::step);
+                check(writing.result() != null, "Missing cancelled-read fixture");
+            }
             var lookup = cache.match(fresh);
             old.failure = signal(true);
             try { CountFrontierChecks.finish(b, 1, lookup::step); throw new AssertionError("Ignored read stop"); }

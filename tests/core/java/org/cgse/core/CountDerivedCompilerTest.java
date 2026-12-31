@@ -24,7 +24,10 @@ public final class CountDerivedCompilerTest {
         try (var model = model(b)) {
             lookup(cache, model);
             lookup(cache, model);
-            saved = cache.remember(model, RECIPES, RECIPES.subList(0, 4), Map.of());
+            try (var writing = cache.prepare(model, RECIPES, RECIPES.subList(0, 4), Map.of())) {
+                CountFrontierChecks.finish(b, 1, writing::step);
+                saved = writing.result();
+            }
             check(saved != null && cache.cacheMetrics().compilers().isEmpty(), "Premature child index");
             check(b.compilationWork() == required, "Saving a view built its index");
             model.graphMode = GraphMode.FULL;
