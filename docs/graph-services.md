@@ -179,13 +179,28 @@ When a host clock or cancellation callback wraps a terminal signal in
 propagates that signal before any candidate can be rejected or retried.
 Asynchronous `CompletionException` values retain their original identity.
 
+`PlanReuseVerification` and `CapturedPlanReuse` look up the saved source
+IDs and host bindings in the current physical catalog before checking
+funding. A static miss uses cache access work. Scanning additional names
+does not launch ordinary search. Current stock, required seeds, physical
+contracts, execution prefixes, production and startup remain paid checks.
+`RecipeContract` compares slots in order and outputs by material, including
+configuration returns. It can yield between ports. Extended comparisons,
+extra decoding attempts and expanded execution words can still compete
+with search. Capture charges compilation for fresh ordinal decoding and
+holds the resolved binding's memory after its temporary domain closes.
+
 On a replan, `ReplanProposal` can hold the saved suffix's bindings before
 the main search cursor exists. If the first attempt stops here, the
 request releases the partial proposal before starting ACYCLIC. The two
 attempts have independent work limits and share the host's memory pool.
 
 Rebinding uses physical outputs, so a returned configuration tool cannot
-hide its provider. A sparse saved word can name a dormant template that
+hide its provider. The original ID and binding take priority. If the
+contract fails or that source disappeared, the first compatible provider
+in the existing order can replace it. A captured repair skips a rejected
+ordinal but can still use the sole choice in a replacement domain.
+A sparse saved word can name a dormant template that
 is absent from its execution counts. Only the bindings in that suffix are
 needed. The first fixed trial can take the freshly assembled prefix summary
 once when the compiler, budget and proposal are identical. It still checks
@@ -236,6 +251,9 @@ work even if the executor wraps them in a rejection.
 - `ReplanFallbackHandoffTest` checks interruption during rebinding on
   GRAPH and JIT, before and after restoring the job. It limits the pool
   to the measured recovery peak and checks the installed inventory.
+- `ReplayBindingBudgetTest` compares the same cold and refresh limits,
+  reverses provider order, interrupts wide comparisons and checks stale
+  host keys, terminal signals and binding reservations.
 - `ReplanPhysicalBindingTest`, `ReplanDormantBindingTest` and
   `ReplanFoldHandoffTest` cover provider order, renamed and retired
   bindings, and ownership of prefix arithmetic under tight budgets.

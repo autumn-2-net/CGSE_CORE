@@ -4,8 +4,8 @@
 package org.cgse.core;
 
 import java.math.BigInteger;
-import java.util.HashSet;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -48,6 +48,47 @@ final class PlanReuseVerification<K> implements AutoCloseable {
         }
     }
 
+    /** Funding belongs to this order. Even after a static hit, each current
+     * inventory lookup and seed obligation is paid validation work. */
+    static final class Funding<K> {
+        private final GraphPlan<K> previous;
+        private final Iterator<Map.Entry<K, BigInteger>> inputs;
+        private final Iterator<Map.Entry<K, Long>> seeds;
+        private final Iterator<K> retainedSeeds;
+        private String rejection;
+
+        Funding(GraphPlan<K> previous, Map<K, Long> required) {
+            this.previous = previous;
+            inputs = previous.initialExact().entrySet().iterator();
+            seeds = required.entrySet().iterator();
+            retainedSeeds = previous.seeds().keySet().iterator();
+        }
+
+        String rejection() { return rejection; }
+
+        boolean step(Map<K, Long> stock, Set<K> external, PlanningBudget budget) {
+            boolean retained = retainedSeeds.hasNext();
+            if (retained) budget.cacheScan();
+            else budget.check();
+            try {
+                if (retained) RecipeContract.indexKey(retainedSeeds.next());
+                else if (inputs.hasNext()) {
+                    var input = inputs.next();
+                    var key = RecipeContract.indexKey(input.getKey());
+                    if (!external.contains(key) && input.getValue().compareTo(
+                            PlanningInventory.exactAmount(stock, key)) > 0) rejection = "stock";
+                } else if (seeds.hasNext()) {
+                    var seed = seeds.next();
+                    if (previous.seeds().getOrDefault(seed.getKey(), 0L) < seed.getValue()) rejection = "required_seeds";
+                } else return true;
+            } catch (RuntimeException failure) {
+                budget.failedLookup("plan_reuse", failure);
+                rejection = "stale_input";
+            }
+            return rejection != null;
+        }
+    }
+
     private final GraphPlan<K> proposed;
     private final GraphCompiler<K> compiler;
     private final K target;
@@ -58,13 +99,12 @@ final class PlanReuseVerification<K> implements AutoCloseable {
     private final boolean preserve, forceCraft;
     private final PlanningBudget budget;
     private final long started;
-    private final Set<String> matched = new HashSet<>();
-    private Iterator<Map.Entry<K, BigInteger>> inputs;
-    private Iterator<Map.Entry<K, Long>> seeds;
+    private final Map<String, GraphRecipe<K>> matched = new LinkedHashMap<>();
+    private Funding<K> funding;
+    private RecipeContract<K> contract;
     private Iterator<GraphRecipe<K>> selected, producers;
     private String anchor;
     private Map<K, List<GraphRecipe<K>>> physical;
-    private long probes;
     private PlanVerification<K> verification;
     private PlanVerification.Fold<K> assembled;
     private ForceCraftProof<K> production;
@@ -116,10 +156,57 @@ final class PlanReuseVerification<K> implements AutoCloseable {
         return budget.tryReserve(bytes);
     }
 
-    // The first extra lookup or non-linear fold admits ordinary search.
-    // Neither the index nor this scheduling signal validates a binding.
+    // An extended physical comparison or non-linear fold admits ordinary
+    // search. Scanning static IDs alone must not launch a competing solve.
     boolean expanded() {
-        return probes > proposed.recipes().size() || verification != null && verification.expanded();
+        return contract != null && contract.expanded() || verification != null && verification.expanded();
+    }
+
+    // A missing ID or changed host binding has no physical word to verify.
+    // Find the entire set in the current physical catalog before pricing it.
+    private boolean lookup() {
+        budget.cacheScan();
+        try {
+            if (phase == 0) {
+                if (!proposed.feasible() || !proposed.missingExact().isEmpty() || proposed.steps() == null ||
+                        !RecipeContract.indexKey(proposed.target()).equals(target) || amount != proposed.amount() ||
+                        preserve != proposed.preserveSeeds()) return reject("request_semantics");
+                long bytes = 512L + 128L * proposed.recipes().size() +
+                        192L * (proposed.initialExact().size() + (long) proposed.seeds().size());
+                if (!admit(bytes)) return reject("memory_admission");
+                memory = bytes;
+                if (compiler.catalog() instanceof GraphRecipeCatalog<K> catalog && catalog.producerIndexAvailable()) {
+                    physical = catalog.producerIndex();
+                    selected = proposed.recipes().values().iterator();
+                } else producers = compiler.catalog().iterator();
+                phase = 1;
+            } else if (matched.size() == proposed.recipes().size() && (selected != null || !producers.hasNext())) {
+                funding = new Funding<>(proposed, requiredSeeds);
+                selected = matched.values().iterator();
+                phase = 2;
+            } else if (producers != null && producers.hasNext()) {
+                var current = producers.next();
+                var previous = proposed.recipes().get(current.id());
+                if (previous == null) return false;
+                if (excluded.contains(current.id())) return reject("recipe_excluded");
+                if (!previous.id().equals(current.id()) || !previous.binding().equals(current.binding()))
+                    return reject("recipe_semantics");
+                var seen = matched.putIfAbsent(current.id(), current);
+                if (seen != null && seen != current) return reject("recipe_semantics");
+            } else {
+                if (selected == null || anchor != null && !matched.containsKey(anchor) || !selected.hasNext())
+                    return reject("recipe_removed");
+                var recipe = selected.next();
+                if (matched.containsKey(recipe.id())) return false;
+                anchor = recipe.id();
+                var output = recipe.executionOutputs().keySet().iterator().next();
+                producers = physical.getOrDefault(output, List.of()).iterator();
+            }
+            return false;
+        } catch (RuntimeException failure) {
+            budget.failedLookup("plan_reuse", failure);
+            return reject("stale_binding");
+        }
     }
 
     boolean step() {
@@ -129,71 +216,35 @@ final class PlanReuseVerification<K> implements AutoCloseable {
         long work = observing == null ? 0 : budget.threadTicks();
         long nanos = observing == null ? 0 : System.nanoTime();
         try (var costs = budget.trace(PlanningCostTrace.Origin.PLAN_REUSE, PlanningCostTrace.Stage.VERIFY)) {
-            budget.check();
             budget.phase(PlanningBudget.Phase.VERIFY);
+            if (phase < 2) return lookup();
+            if (phase == 2) {
+                if (!funding.step(stock, external, budget)) return false;
+                if (funding.rejection() != null) return reject(funding.rejection());
+                phase = 3;
+                return false;
+            }
+            if (contract != null) {
+                var comparison = contract.step(budget, false);
+                if (comparison == RecipeContract.Result.MORE) return false;
+                if (comparison != RecipeContract.Result.MATCH) return reject("recipe_semantics");
+                contract = null;
+                return false;
+            }
+            budget.check();
             switch (phase) {
-                case 0 -> {
-                    if (!proposed.feasible() || !proposed.missingExact().isEmpty() ||
-                            !target.equals(proposed.target()) || amount != proposed.amount() ||
-                            preserve != proposed.preserveSeeds()) return reject("request_semantics");
-                    // Charge matching and replay workspace. The accepted word
-                    // reuses immutable maps and does not retain a search cache.
-                    long bytes = 512L + 128L * proposed.recipes().size() +
-                            192L * (proposed.initialExact().size() + (long) proposed.seeds().size());
-                    if (!admit(bytes)) return reject("memory_admission");
-                    memory = bytes;
-                    inputs = proposed.initialExact().entrySet().iterator();
-                    seeds = requiredSeeds.entrySet().iterator();
-                    phase = 1;
-                }
-                case 1 -> {
-                    if (inputs.hasNext()) {
-                        var input = inputs.next();
-                        if (!external.contains(input.getKey()) && input.getValue().compareTo(
-                                PlanningInventory.exactAmount(stock, input.getKey())) > 0)
-                            return reject("stock");
-                    } else phase = 2;
-                }
-                case 2 -> {
-                    if (seeds.hasNext()) {
-                        var seed = seeds.next();
-                        if (proposed.seeds().getOrDefault(seed.getKey(), 0L) < seed.getValue())
-                            return reject("required_seeds");
-                    } else {
-                        if (compiler.catalog() instanceof GraphRecipeCatalog<K> catalog && catalog.producerIndexAvailable()) {
-                            physical = catalog.producerIndex();
-                            selected = proposed.recipes().values().iterator();
-                        } else producers = compiler.catalog().iterator();
-                        phase = 3;
-                    }
-                }
                 case 3 -> {
-                    // One physical output identifies a complete bucket in this compiler.
-                    // Only an exact match for every requested binding authorizes replay.
-                    if (matched.size() == proposed.recipes().size() &&
-                            (selected != null || !producers.hasNext())) {
-                        if (assembled == null) verification = PlanVerification.delivery(proposed, budget, forceCraft);
-                        else if (forceCraft) verification = assembled.verify(proposed, budget);
-                        else verification = PlanVerification.refillFolded(proposed, budget,
-                                assembled.word(), assembled.summary());
-                        phase = 4;
-                    } else if (producers != null && producers.hasNext()) {
-                        probes++;
-                        var recipe = producers.next();
-                        var previous = proposed.recipes().get(recipe.id());
-                        if (previous == null) return false;
-                        if (excluded.contains(recipe.id())) return reject("recipe_excluded");
-                        if (!previous.equals(recipe)) return reject("recipe_semantics");
-                        matched.add(recipe.id());
-                    } else {
-                        if (selected == null || anchor != null && !matched.contains(anchor) || !selected.hasNext())
-                            return reject("recipe_removed");
-                        var recipe = selected.next();
-                        if (matched.contains(recipe.id())) return false;
-                        anchor = recipe.id();
-                        var output = recipe.executionOutputs().keySet().iterator().next();
-                        producers = physical.getOrDefault(output, List.of()).iterator();
+                    if (selected.hasNext()) {
+                        var current = selected.next();
+                        var previous = proposed.recipes().get(current.id());
+                        if (previous != current) contract = new RecipeContract<>(previous, current);
+                        return false;
                     }
+                    if (assembled == null) verification = PlanVerification.delivery(proposed, budget, forceCraft);
+                    else if (forceCraft) verification = assembled.verify(proposed, budget);
+                    else verification = PlanVerification.refillFolded(proposed, budget,
+                            assembled.word(), assembled.summary());
+                    phase = 4;
                 }
                 case 4 -> {
                     if (!verification.step()) return false;
@@ -217,6 +268,7 @@ final class PlanReuseVerification<K> implements AutoCloseable {
             }
             return false;
         } catch (IllegalArgumentException invalid) {
+            PlanRetention.checkStop(invalid);
             // A supplied witness may be malformed or no longer executable.
             // Reject only this candidate, never learn a stock-dependent failure.
             return reject("invalid_witness");
@@ -278,8 +330,8 @@ final class PlanReuseVerification<K> implements AutoCloseable {
         matched.clear();
         producers = selected = null;
         physical = null;
-        inputs = null;
-        seeds = null;
+        funding = null;
+        contract = null;
         budget.release(memory);
         memory = 0;
     }

@@ -14,6 +14,10 @@ import java.util.Map;
 final class CapturedPlanReuse<K> implements AutoCloseable {
 
     private record Source(String id, BigInteger total, boolean complete, List<BigInteger> ordinals) {}
+    private record Selection<K>(GraphRecipe<K> expected, BigInteger ordinal, CapturedCatalog.Entry<K> original,
+                                List<Integer> alternatives) {}
+    private record Decoded<K>(String source, BigInteger ordinal, BigInteger total, boolean complete,
+                              RecipeContract<K> contract) {}
 
     private final GraphPlan<K> previous;
     private final List<CapturedCatalog.Entry<K>> entries;
@@ -26,12 +30,16 @@ final class CapturedPlanReuse<K> implements AutoCloseable {
     private final Map<String, Source> sources = new LinkedHashMap<>();
     private final PlanningTelemetry.Observation observation;
 
-    private Iterator<Map.Entry<K, BigInteger>> inputs;
-    private Iterator<Map.Entry<K, Long>> seeds;
+    private final List<Selection<K>> selected = new ArrayList<>();
+    private PlanReuseVerification.Funding<K> funding;
     private Iterator<Map.Entry<String, GraphRecipe<K>>> recipes;
-    private Iterator<Integer> providers;
+    private List<Integer> bucket;
+    private Iterator<Integer> providers, repair;
     private GraphRecipe<K> expected;
-    private boolean repair;
+    private Iterator<Selection<K>> pending;
+    private Selection<K> selection;
+    private Decoded<K> decoded;
+    private long pendingBytes;
     private final Map<String, GraphRecipe<K>> bindings = new LinkedHashMap<>();
     private final Map<String, String> renamed = new LinkedHashMap<>();
     private PlanRewrite.Cursor rewrite;
@@ -41,7 +49,7 @@ final class CapturedPlanReuse<K> implements AutoCloseable {
     private PlanVerification<K> verification;
     private ForceCraftProof<K> production;
     private CapturedStartupVerification<K> startup;
-    private long memory, probes;
+    private long memory, decodes;
     private int phase;
 
     CapturedPlanReuse(GraphPlan<K> previous, List<CapturedCatalog.Entry<K>> entries, Map<K, List<Integer>> producers,
@@ -63,7 +71,64 @@ final class CapturedPlanReuse<K> implements AutoCloseable {
     }
 
     boolean expanded() {
-        return rewrite != null || probes > previous.recipes().size() || verification != null && verification.expanded();
+        return rewrite != null || decodes > previous.recipes().size() ||
+                decoded != null && decoded.contract().expanded() || verification != null && verification.expanded();
+    }
+
+    // Look up the complete set of static bindings before charging current
+    // funding or expanding any domain. Explicit repairs may use other providers.
+    private boolean lookup() {
+        budget.cacheScan();
+        try {
+            if (recipes == null) {
+                if (!previous.feasible() || !previous.missingExact().isEmpty() || previous.steps() == null ||
+                        !RecipeContract.indexKey(previous.target()).equals(order.target()) || order.amount() != previous.amount() ||
+                        preserve != previous.preserveSeeds()) return decline("request_semantics", false);
+                long keys = previous.initialExact().size() + (long) previous.seeds().size();
+                long bytes = 2048L + 640L * previous.recipes().size() + 192L * keys;
+                if (!budget.tryReserveSpare(bytes)) return decline("memory_admission", true);
+                memory = bytes;
+                recipes = previous.recipes().entrySet().iterator();
+            } else if (providers != null) {
+                CapturedCatalog.Entry<K> entry = null;
+                if (providers.hasNext()) {
+                    entry = entries.get(providers.next());
+                    if (!source.equals(entry.id())) return false;
+                    if (!expected.binding().equals(entry.binding())) {
+                        if (!allowRebind) return decline("recipe_binding", false);
+                        entry = null;
+                    } else if (allowRebind && ordinal.signum() != 0 && entry.recipe().size() == 1) {
+                        // The original ordinal is absent. A singleton may
+                        // still supply #0 in normal replacement order.
+                        entry = null;
+                    }
+                } else if (!allowRebind || bucket.isEmpty()) return decline("recipe_removed", false);
+                selected.add(new Selection<>(expected, ordinal, entry, bucket));
+                providers = null;
+            } else if (recipes.hasNext()) {
+                var next = recipes.next();
+                String id = next.getKey();
+                expected = next.getValue();
+                if (expected == null || !expected.id().equals(id)) return decline("recipe_id", false);
+                int split = id.lastIndexOf('#');
+                if (split < 0 || id.length() - split > 1025) return decline("recipe_id", false);
+                source = id.substring(0, split);
+                try { ordinal = new BigInteger(id.substring(split + 1)); }
+                catch (NumberFormatException malformed) { return decline("recipe_id", false); }
+                if (ordinal.signum() < 0 || !id.equals(source + "#" + ordinal)) return decline("recipe_id", false);
+                K product = expected.executionOutputs().keySet().iterator().next();
+                bucket = producers.getOrDefault(product, List.of());
+                providers = bucket.iterator();
+            } else {
+                pending = selected.iterator();
+                funding = new PlanReuseVerification.Funding<>(previous, order.required());
+                phase = 1;
+            }
+            return false;
+        } catch (RuntimeException failure) {
+            budget.failedLookup("plan_reuse", failure);
+            return decline("stale_binding", false);
+        }
     }
 
     boolean step() {
@@ -71,63 +136,46 @@ final class CapturedPlanReuse<K> implements AutoCloseable {
         long nanos = observation == null ? 0 : System.nanoTime();
         try (var costs = budget.trace(PlanningCostTrace.Origin.PLAN_REUSE, PlanningCostTrace.Stage.VERIFY)) {
             budget.phase(PlanningBudget.Phase.VERIFY);
+            if (phase == 0) return lookup();
+            if (phase == 1) {
+                if (!funding.step(order.stock(), order.external(), budget)) return false;
+                if (funding.rejection() != null) return decline(funding.rejection(), false);
+                phase = 2;
+                return false;
+            }
+            if (decoded != null) return compare();
+            if (repair != null) {
+                budget.cacheScan();
+                if (!repair.hasNext()) return decline("recipe_removed", false);
+                var entry = entries.get(repair.next());
+                // The same ordinal in the same immutable domain cannot
+                // repair a contract we just rejected.
+                if (entry == selection.original()) return false;
+                return decode(entry);
+            }
+            if (phase == 2 && pending.hasNext()) {
+                selection = pending.next();
+                if (selection.original() == null) {
+                    budget.cacheScan();
+                    return retry();
+                }
+                return decode(selection.original());
+            }
             budget.check();
             switch (phase) {
-                case 0 -> {
-                    if (!previous.feasible() || !previous.missingExact().isEmpty() || previous.steps() == null ||
-                            !order.target().equals(previous.target()) || order.amount() != previous.amount() ||
-                            preserve != previous.preserveSeeds()) return decline("request_semantics", false);
-                    long keys = previous.initialExact().size() + (long) previous.seeds().size();
-                    long bytes = 2048L + 640L * previous.recipes().size() + 192L * keys;
-                    if (!budget.tryReserveSpare(bytes)) return decline("memory_admission", true);
-                    memory = bytes;
-                    inputs = previous.initialExact().entrySet().iterator();
-                    seeds = order.required().entrySet().iterator();
-                    recipes = previous.recipes().entrySet().iterator();
-                    phase = 1;
-                }
-                case 1 -> {
-                    if (inputs.hasNext()) {
-                        var input = inputs.next();
-                        if (!order.external().contains(input.getKey()) &&
-                                input.getValue().compareTo(PlanningInventory.exactAmount(order.stock(), input.getKey())) > 0)
-                            return decline("stock", false);
-                    } else if (seeds.hasNext()) {
-                        var seed = seeds.next();
-                        if (previous.seeds().getOrDefault(seed.getKey(), 0L) < seed.getValue())
-                            return decline("required_seeds", false);
-                    } else phase = 2;
-                }
                 case 2 -> {
-                    if (providers != null) return match();
-                    if (recipes.hasNext()) {
-                        var next = recipes.next();
-                        String id = next.getKey();
-                        expected = next.getValue();
-                        if (expected == null || !expected.id().equals(id)) return decline("recipe_id", false);
-                        int split = id.lastIndexOf('#');
-                        if (split < 0 || id.length() - split > 1025) return decline("recipe_id", false);
-                        source = id.substring(0, split);
-                        ordinal = new BigInteger(id.substring(split + 1));
-                        if (ordinal.signum() < 0 || !id.equals(source + "#" + ordinal)) return decline("recipe_id", false);
-                        K product = expected.executionOutputs().keySet().iterator().next();
-                        repair = false;
-                        providers = producers.getOrDefault(product, List.of()).iterator();
-                    } else {
-                        // All immutable recipes now equal freshly decoded bindings.
-                        // Drop old proof flags, counts, alternative plans and execution caches.
-                        var steps = previous.steps();
-                        if (!renamed.isEmpty()) {
-                            if (rewrite == null) rewrite = ReplanProposal.rename(steps, renamed, budget);
-                            if (!rewrite.step()) return false;
-                            steps = rewrite.take(bytes -> memory += bytes);
-                        }
-                        word = new GraphPlan<>(order.target(), order.amount(), preserve, steps, bindings,
-                                previous.initialExact(), previous.seeds(), Map.of(),
-                                GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL, 0, 0);
-                        verification = PlanVerification.delivery(word, budget, order.force());
-                        phase = 3;
+                    // Drop old proof flags, counts, alternative plans and execution caches.
+                    var steps = previous.steps();
+                    if (!renamed.isEmpty()) {
+                        if (rewrite == null) rewrite = ReplanProposal.rename(steps, renamed, budget);
+                        if (!rewrite.step()) return false;
+                        steps = rewrite.take(bytes -> memory += bytes);
                     }
+                    word = new GraphPlan<>(order.target(), order.amount(), preserve, steps, bindings,
+                            previous.initialExact(), previous.seeds(), Map.of(),
+                            GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL, 0, 0);
+                    verification = PlanVerification.delivery(word, budget, order.force());
+                    phase = 3;
                 }
                 case 3 -> {
                     if (!verification.step()) return false;
@@ -151,6 +199,7 @@ final class CapturedPlanReuse<K> implements AutoCloseable {
             }
             return false;
         } catch (IllegalArgumentException | ArithmeticException invalid) {
+            PlanRetention.checkStop(invalid);
             return decline("invalid_witness", false);
         } catch (PlanningBudget.Exhausted limit) {
             if (limit.limit() == PlanningBudget.Limit.MEMORY_LIMIT) return decline("memory_limit", true);
@@ -160,46 +209,60 @@ final class CapturedPlanReuse<K> implements AutoCloseable {
         }
     }
 
-    private boolean match() {
-        // Enumerate only providers of an actual machine output, including container returns.
-        if (!providers.hasNext()) {
-            if (!allowRebind || repair) return decline("recipe_removed", false);
-            repair = true;
-            K product = expected.executionOutputs().keySet().iterator().next();
-            providers = producers.getOrDefault(product, List.of()).iterator();
-            return false;
-        }
-        probes++;
-        var entry = entries.get(providers.next());
-        if (!repair && !source.equals(entry.id())) return false;
-        if (!repair && !expected.binding().equals(entry.binding()))
-            return allowRebind ? false : decline("recipe_binding", false);
+    private boolean retry() {
+        if (!allowRebind) return decline("recipe_semantics", false);
+        if (repair == null) repair = selection.alternatives().iterator();
+        return false;
+    }
+
+    private boolean decode(CapturedCatalog.Entry<K> entry) {
+        budget.check();
+        decodes++;
         try (var domain = entry.recipe().domain(budget)) {
-            // Retain the selected alternative. A single-choice replacement
-            // has only the zero ordinal. Never enumerate a Cartesian domain.
-            var selected = repair && domain.size().equals(BigInteger.ONE) ? BigInteger.ZERO : ordinal;
-            if (selected.compareTo(domain.size()) >= 0)
-                return allowRebind ? false : decline("recipe_semantics", false);
-            var current = domain.bind(selected, entry.id() + "#" + selected, entry.binding());
-            if (repair ? !ReplanProposal.sameContract(expected, current) : !expected.equals(current))
-                return allowRebind ? false : decline("recipe_semantics", false);
-            if (!current.id().equals(expected.id())) renamed.put(expected.id(), current.id());
-            if (bindings.putIfAbsent(current.id(), current) != null) {
-                providers = null;
-                return false;
-            }
-            // The sparse receipt outlives the temporary domain. Include wide
-            // ordinals and cardinalities in addition to the per-recipe records.
-            long digits = (selected.bitLength() + 7L) / 8;
+            // Keep the proposed alternative except on a singleton repair.
+            // Never enumerate a Cartesian domain to find a new ordinal.
+            var choice = repair != null && domain.size().equals(BigInteger.ONE) ? BigInteger.ZERO : selection.ordinal();
+            if (choice.compareTo(domain.size()) >= 0) return retry();
+            long mark = domain.markResolved();
+            var current = domain.bind(choice, entry.id() + "#" + choice, entry.binding());
+            // The domain may retire before the first port comparison. Keep
+            // the whole resolved binding charged until discarded or delivered.
+            pendingBytes = domain.transferResolved(mark);
+            long digits = (choice.bitLength() + 7L) / 8;
             if (!sources.containsKey(entry.id())) digits += (domain.size().bitLength() + 7L) / 8;
             if (digits > 128) {
                 if (!budget.tryReserveSpare(digits)) return decline("memory_admission", true);
-                memory += digits;
+                pendingBytes += digits;
             }
-            sources.computeIfAbsent(entry.id(), key -> new Source(key, domain.size(), domain.captureComplete(),
-                    new ArrayList<>())).ordinals().add(selected);
+            decoded = new Decoded<>(entry.id(), choice, domain.size(), domain.captureComplete(),
+                    new RecipeContract<>(selection.expected(), current));
         }
-        providers = null;
+        return false;
+    }
+
+    private boolean compare() {
+        var result = decoded.contract().step(budget, false);
+        if (result == RecipeContract.Result.MORE) return false;
+        var candidate = decoded;
+        decoded = null;
+        if (result != RecipeContract.Result.MATCH) {
+            budget.release(pendingBytes);
+            pendingBytes = 0;
+            return result == RecipeContract.Result.STALE ? decline("stale_binding", false) : retry();
+        }
+        var current = candidate.contract().current();
+        String prior = selection.expected().id();
+        if (!current.id().equals(prior)) renamed.put(prior, current.id());
+        if (bindings.putIfAbsent(current.id(), current) == null) {
+            memory += pendingBytes;
+            pendingBytes = 0;
+            sources.computeIfAbsent(candidate.source(), key -> new Source(key, candidate.total(),
+                    candidate.complete(), new ArrayList<>())).ordinals().add(candidate.ordinal());
+        } else {
+            budget.release(pendingBytes);
+            pendingBytes = 0;
+        }
+        repair = null;
         return false;
     }
 
@@ -237,7 +300,8 @@ final class CapturedPlanReuse<K> implements AutoCloseable {
         if (startup != null) startup.close();
         if (production != null) production.close();
         if (verification != null) verification.close();
-        budget.release(memory);
-        memory = 0;
+        budget.release(memory + pendingBytes);
+        memory = pendingBytes = 0;
+        decoded = null;
     }
 }

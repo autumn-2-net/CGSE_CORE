@@ -30,8 +30,13 @@ final class ReplanProposal<K> implements AutoCloseable {
     private WordBindings structure;
     private Set<String> encountered;
     private long traversalBytes;
+    private Iterator<K> symbolicInputs, symbolicOutputs;
+    private List<GraphRecipe<K>> bucket;
     private Iterator<GraphRecipe<K>> producers;
-    private GraphRecipe<K> expected, substitute;
+    private GraphRecipe<K> expected;
+    private RecipeContract<K> contract;
+    private BigInteger runs;
+    private boolean repair;
     private PlanStep word;
     private PlanRewrite.Cursor rewrite;
     private PlanAssembly<K> assembly;
@@ -79,12 +84,55 @@ final class ReplanProposal<K> implements AutoCloseable {
             if (limit.limit() != PlanningBudget.Limit.MEMORY_LIMIT) throw limit;
             return true;
         } catch (IllegalArgumentException | ArithmeticException stale) {
+            PlanRetention.checkStop(stale);
             return true;
         }
     }
 
     private boolean bind() {
-        if (producers == null && structure != null && structure.hasNext()) {
+        if (symbolicInputs != null) {
+            // A symbolic suffix is priced before its current ordinals are
+            // decoded. Its old aggregate keys must still be usable as indices.
+            if (symbolicInputs.hasNext() || symbolicOutputs.hasNext()) {
+                budget.cacheScan();
+                try {
+                    RecipeContract.indexKey(symbolicInputs.hasNext() ? symbolicInputs.next() : symbolicOutputs.next());
+                } catch (RuntimeException failure) {
+                    budget.failedLookup("plan_reuse", failure);
+                    return true;
+                }
+            } else {
+                symbolicInputs = symbolicOutputs = null;
+                accept(expected);
+            }
+            return false;
+        }
+        if (contract != null) {
+            var comparison = contract.step(budget, true);
+            if (comparison == RecipeContract.Result.MORE) return false;
+            if (comparison == RecipeContract.Result.STALE) return true;
+            if (comparison == RecipeContract.Result.MATCH) accept(contract.current());
+            contract = null;
+            return false;
+        }
+        if (producers != null) {
+            // Consult the ordered bucket for the saved binding first. A
+            // different provider needs a real contract check only on repair.
+            budget.cacheScan();
+            if (!producers.hasNext()) {
+                if (repair || bucket.isEmpty()) return true;
+                repair = true;
+                producers = bucket.iterator();
+                return false;
+            }
+            var current = producers.next();
+            boolean original = expected.id().equals(current.id()) && expected.binding().equals(current.binding());
+            if (repair ? original : !original) return false;
+            if (expected == current) accept(current);
+            else contract = new RecipeContract<>(expected, current);
+            return false;
+        }
+        if (structure != null && structure.hasNext()) {
             // The checkpoint owns the word. Charge an identity mark and
             // possible traversal frame per visited node until binding ends.
             long bytes = 192L * structure.pendingNodes();
@@ -98,49 +146,55 @@ final class ReplanProposal<K> implements AutoCloseable {
             if (batch.runs() > 0 && order.previous().counts().getOrDefault(id, BigInteger.ZERO).signum() <= 0)
                 return true;
             if (!encountered.add(id)) return false;
-            budget.compilationCheck();
             return lookup(id, null);
         }
-        budget.compilationCheck();
-        if (producers != null) {
-            if (producers.hasNext()) {
-                var current = producers.next();
-                if (expected.equals(current)) {
-                    substitute = current;
-                } else {
-                    if (substitute == null && sameContract(expected, current)) substitute = current;
-                    return false;
-                }
-            }
-            if (substitute == null) return true;
-            if (!substitute.id().equals(expected.id())) renamed.put(expected.id(), substitute.id());
-            bindings.put(substitute.id(), substitute);
-            substitute = null;
-            producers = null;
-        } else if (active != null && active.hasNext()) {
+        if (active != null && active.hasNext()) {
+            budget.cacheScan();
             var entry = active.next();
             if (entry.getValue().signum() <= 0) return false;
             return lookup(entry.getKey(), entry.getValue());
-        } else {
-            releaseTraversal();
-            if (word == null) word = FrozenPlanSteps.owned(dag);
-            if (!renamed.isEmpty()) rewrite = rename(word, renamed, budget);
-            bound = true;
         }
+        budget.compilationCheck();
+        releaseTraversal();
+        if (word == null) word = FrozenPlanSteps.owned(dag);
+        if (!renamed.isEmpty()) rewrite = rename(word, renamed, budget);
+        bound = true;
         return false;
     }
 
     private boolean lookup(String id, BigInteger runs) {
+        budget.cacheScan();
         if (!budget.tryReserveSpare(256)) return true;
         memory += 256;
         expected = order.previous().source().recipes().get(id);
-        if (expected == null) return true;
-        if (word == null) dag.add(PlanStep.batch(expected.id(), runs));
+        if (expected == null || !expected.id().equals(id)) return true;
+        this.runs = runs;
         // The symbolic front end verifies the captured ordinal later.
-        // Automatically returned tools have no physical producer bucket.
-        if (compiler == null) bindings.put(expected.id(), expected);
-        else producers = compiler.producers(expected.executionOutputs().keySet().iterator().next()).iterator();
+        if (compiler == null) {
+            symbolicInputs = expected.inputs().keySet().iterator();
+            symbolicOutputs = expected.outputs().keySet().iterator();
+        } else {
+            try {
+                // Automatically returned tools have no physical producer bucket.
+                var key = expected.executionOutputs().keySet().iterator().next();
+                bucket = compiler.producers(key);
+                producers = bucket.iterator();
+                repair = false;
+            } catch (RuntimeException failure) {
+                budget.failedLookup("plan_reuse", failure);
+                return true;
+            }
+        }
         return false;
+    }
+
+    private void accept(GraphRecipe<K> current) {
+        budget.compilationCheck();
+        if (word == null) dag.add(PlanStep.batch(current.id(), runs));
+        else if (!current.id().equals(expected.id())) renamed.put(expected.id(), current.id());
+        bindings.put(current.id(), current);
+        producers = null;
+        bucket = null;
     }
 
     private void releaseTraversal() {
@@ -148,10 +202,6 @@ final class ReplanProposal<K> implements AutoCloseable {
         encountered = null;
         budget.release(traversalBytes);
         traversalBytes = 0;
-    }
-
-    static boolean sameContract(GraphRecipe<?> old, GraphRecipe<?> current) {
-        return old.slots().equals(current.slots()) && old.outputs().equals(current.outputs());
     }
 
     static PlanRewrite.Cursor rename(PlanStep word, Map<String, String> names, PlanningBudget budget) {
@@ -180,6 +230,10 @@ final class ReplanProposal<K> implements AutoCloseable {
 
     @Override public void close() {
         releaseTraversal();
+        symbolicInputs = symbolicOutputs = null;
+        contract = null;
+        producers = null;
+        bucket = null;
         if (rewrite != null) rewrite.close();
         if (assembly != null) assembly.close();
         rewrite = null;
