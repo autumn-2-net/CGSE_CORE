@@ -87,14 +87,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
     private PlanningBudget.CandidateOrigin candidateOrigin = PlanningBudget.CandidateOrigin.SOURCE_GRAPH;
     private ForceCraftProof<K> productionProof;
     private GraphPlan<K> productionVerified, alternativesVerified, supplyReceipt, retainedSupply, published;
-    private PlanVerification<K> finalVerification;
-    private ForceCraftProof<K> finalProductionProof;
-    private GraphPlan<K> finalProductionPlan;
-    private boolean finalPrimaryDone;
-    private int finalAlternativeIndex;
-    private ReceiptOptions<K> finalApprovedAlternatives;
-    private Iterator<Map.Entry<K, Long>> finalMandatorySeeds;
-    private boolean finalSeedsChecked;
+    private GraphDeliveryReview<K> deliveryReview;
     private AllocationSearch<K> allocating;
     private IntegerCountSearch<K> countSearch;
     private boolean terminalLots;
@@ -2688,85 +2681,36 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
     }
 
     private boolean verifyFinalProduction() {
-        result = retainWitness(result);
-        if (!needsProductionProof(result)) return true;
-        if (finalProductionPlan == null) {
-            if (productionApproved(result) && (result.alternatives().isEmpty() || alternativesApproved(result))) return true;
-            finalProductionPlan = result;
-            finalPrimaryDone = productionApproved(result);
-            finalAlternativeIndex = 0;
-            finalSeedsChecked = false; finalMandatorySeeds = null;
-            finalApprovedAlternatives = ReceiptOptions.empty();
-            if (finalPrimaryDone) approve(result.withAlternatives(List.of()));
+        if (deliveryReview == null) {
+            result = retainWitness(result);
+            if (!needsProductionProof(result)) return true;
+            boolean primaryApproved = productionApproved(result);
+            if (primaryApproved && (result.alternatives().isEmpty() || alternativesApproved(result))) return true;
+            deliveryReview = new GraphDeliveryReview<>(result, primaryApproved, target, amount, preserve,
+                    requiredSeeds, budget, this::verifyWithAssembly);
+            if (primaryApproved) approve(deliveryReview.prefix());
         }
-        if (finalPrimaryDone && finalAlternativeIndex == finalProductionPlan.alternatives().size()) {
-            result = verified.withAlternatives(finalApprovedAlternatives);
-            approve(alternativesVerified = result);
-            finalProductionPlan = null; finalApprovedAlternatives = null;
-            return true;
+        var previous = deliveryReview.prefix();
+        var state = deliveryReview.advance();
+        var reviewed = deliveryReview.prefix();
+        if (reviewed != previous) {
+            if (previous == null) admitBill(approve(reviewed));
+            else if ((reviewed.feasible() || missingPreview) && refillBoundaryReady(verified))
+                outcomes.selectArchive(reviewed, false);
         }
-        var subject = finalPrimaryDone ? finalProductionPlan.alternatives().get(finalAlternativeIndex) : finalProductionPlan;
-        if (!subject.target().equals(target) || subject.amount() != amount || subject.preserveSeeds() != preserve ||
-                !needsProductionProof(subject)) return rejectFinalSubject("request_scope");
-        if (!finalSeedsChecked) {
-            if (finalMandatorySeeds == null) finalMandatorySeeds = requiredSeeds.entrySet().iterator();
-            for (int inspected = 0; inspected < 32 && finalMandatorySeeds.hasNext(); inspected++) {
-                budget.check();
-                var seed = finalMandatorySeeds.next();
-                if (subject.seeds().getOrDefault(seed.getKey(), 0L) < seed.getValue())
-                    return rejectFinalSubject("mandatory_seed");
-            }
-            if (finalMandatorySeeds.hasNext()) return false;
-            finalMandatorySeeds = null; finalSeedsChecked = true;
-        }
-        if (finalVerification == null) {
-            finalVerification = verifyWithAssembly(subject.fundedForVerification());
-        }
-        try {
-            if (!finalVerification.step()) return false;
-        } catch (IllegalArgumentException invalid) {
-            if (!finalPrimaryDone) throw invalid;
-            finalVerification.close(); finalVerification = null;
-            return rejectFinalSubject("physical_verification");
-        }
-        if (finalProductionProof == null) finalProductionProof = new ForceCraftProof<>(subject, finalVerification, requiredSeeds, budget);
-        if (!finalProductionProof.step()) return false;
-        boolean productive = finalProductionProof.proved();
-        var outcome = finalProductionProof.outcome();
-        if (productive && finalVerification.verifiedDelta(target).compareTo(BigInteger.valueOf(amount)) >= 0)
-            subject.markNetProductionVerified(finalVerification);
-        finalProductionProof.close(); finalProductionProof = null;
-        finalVerification.close(); finalVerification = null;
-        if (!finalPrimaryDone) {
-            if (!productive) return rejectFinalSubject(outcome.toString());
-            // The main manufacturing word is already safe even when optional
-            // alternative validation reaches the remaining budget boundary.
-            approve(subject.withAlternatives(List.of()));
-            admitBill(verified);
-            finalPrimaryDone = true;
-            finalSeedsChecked = false;
-        } else {
-            if (productive) {
-                finalApprovedAlternatives = finalApprovedAlternatives.append(subject.withAlternatives(List.of()));
-                if ((verified.feasible() || missingPreview) && refillBoundaryReady(verified))
-                    outcomes.selectArchive(verified.withAlternatives(finalApprovedAlternatives), false);
-            } else budget.note("force_craft", "alternative_rejected; reason=" + outcome);
-            finalAlternativeIndex++;
-            finalSeedsChecked = false;
-        }
-        return false;
-    }
+        if (state != TaskState.FINISHED) return false;
 
-    private boolean rejectFinalSubject(String reason) {
-        budget.note("force_craft", (finalPrimaryDone ? "alternative_rejected; reason=" : "final_refill_rejected; reason=") + reason);
-        finalMandatorySeeds = null; finalSeedsChecked = false;
-        if (finalPrimaryDone) { finalAlternativeIndex++; return false; }
-        result = originalProofComplete() ? withoutMissingPreview(reason) :
-                failure(graphMode == GraphMode.ACYCLIC ? GraphPlan.Result.INCOMPLETE_MODEL : GraphPlan.Result.UNKNOWN);
-        finalProductionPlan = null; finalApprovedAlternatives = null;
-        result = retainWitness(result);
+        String rejection = deliveryReview.rejection();
+        abandonFinalProduction();
+        if (rejection == null) result = approve(alternativesVerified = reviewed);
+        else {
+            result = originalProofComplete() ? withoutMissingPreview(rejection) :
+                    failure(graphMode == GraphMode.ACYCLIC ? GraphPlan.Result.INCOMPLETE_MODEL : GraphPlan.Result.UNKNOWN);
+            result = retainWitness(result);
+        }
         return true;
     }
+
 
     // Keep these cold preview phases out of the coordinator's hot method. Its
     // bytecode must stay small enough for ordinary JVM compilation policies.
@@ -3445,7 +3389,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
     @Override
     public GraphPlan<K> result() {
         if (published != null && result == published) return published;
-        if (result == null || finalProductionPlan != null || refillPublication != null || selection != null || display != null || needsProductionProof(result) &&
+        if (result == null || deliveryReview != null || refillPublication != null || selection != null || display != null || needsProductionProof(result) &&
                 (!productionApproved(result) || !result.alternatives().isEmpty() && !alternativesApproved(result)))
             throw new IllegalStateException("Search is incomplete");
         return publish(publishDomainResult(result));
@@ -3518,8 +3462,8 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
     private GraphPlan<K> approvedPrefix(GraphPlan<K> plan) {
         // The two sources of a merge may be at different validation stages.
         // Apply each scope check before joining either list.
-        if (finalProductionPlan != null && finalPrimaryDone && PlanRetention.sameWitness(verified, plan))
-            return plan.withAlternatives(finalApprovedAlternatives);
+        if (deliveryReview != null && PlanRetention.sameWitness(deliveryReview.prefix(), plan))
+            return plan.withAlternatives(deliveryReview.prefix().alternatives());
         if (needsProductionProof(plan) && !plan.alternatives().isEmpty() && !alternativesApproved(plan))
             return plan.withAlternatives(List.of());
         return plan;
@@ -3547,7 +3491,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
             // proof. Retain only the incumbent whose full request was checked.
             if (verified != null && productionApproved(verified) && refillBoundaryReady(verified)) retained = verified;
             else if (inventoryBlocked()) retained = withoutMissingPreview("production proof interrupted");
-            else if (finalProductionPlan != null && graphMode == GraphMode.ACYCLIC)
+            else if (deliveryReview != null && graphMode == GraphMode.ACYCLIC)
                 retained = failure(GraphPlan.Result.INCOMPLETE_MODEL);
             else retained = failure(reason);
         }
@@ -3573,12 +3517,8 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
     }
 
     private void abandonFinalProduction() {
-        if (finalProductionProof != null) finalProductionProof.close();
-        finalProductionProof = null;
-        if (finalVerification != null) finalVerification.close();
-        finalVerification = null;
-        finalProductionPlan = null; finalApprovedAlternatives = null; finalMandatorySeeds = null;
-        finalSeedsChecked = false;
+        if (deliveryReview != null) deliveryReview.close();
+        deliveryReview = null;
     }
 
     /** Same admission set as beginVerifiedProposal. These children already
