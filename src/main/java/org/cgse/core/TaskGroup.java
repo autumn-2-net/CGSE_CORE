@@ -85,7 +85,9 @@ final class TaskGroup implements AutoCloseable {
             input = new Input<>(scope, source.id, source.instance, ++topic.version, value);
             this.bytes = bytes;
             this.release = release;
-            readers = topic.listeners;
+            // Publisher loan. A wake-up may immediately retire a subscriber
+            // (closed join), or a disposer may fail partway through fan-out.
+            readers = 1;
         }
 
         void drop() {
@@ -113,6 +115,7 @@ final class TaskGroup implements AutoCloseable {
             if (cursor.task == null) return;
             if (topic.latest && !pending.isEmpty()) pending.remove().drop();
             pending.add(value);
+            value.readers++;
             cursor.refresh();
         }
 
@@ -131,8 +134,11 @@ final class TaskGroup implements AutoCloseable {
 
         void close() {
             topic.listeners--;
-            drop();
-            while (!pending.isEmpty()) pending.remove().drop();
+            try { drop(); }
+            finally {
+                try { finishAll(pending, Shared::drop); }
+                finally { pending.clear(); }
+            }
         }
     }
 
@@ -244,12 +250,14 @@ final class TaskGroup implements AutoCloseable {
             active();
             var borrowed = source.reader(this).current;
             if (borrowed == null) throw new IllegalArgumentException("Missing source");
-            if (!offer(channel, 0, snapshot, child -> {
+            return offer(channel, 0, () -> {
+                T child = snapshot.get();
+                if (child != null) borrowed.readers++;
+                return child;
+            }, child -> {
                 try { release.accept(child); }
                 finally { borrowed.drop(); }
-            })) return false;
-            borrowed.readers++;
-            return true;
+            });
         }
 
         // The factory may also acquire an independently accounted cursor.
@@ -264,8 +272,10 @@ final class TaskGroup implements AutoCloseable {
                 if (data == null) return false;
                 var event = new Shared<>(this, topic, data, bytes, release);
                 bytes = 0;
-                for (var reader : topic.readers) reader.accept(event);
-                return true;
+                try {
+                    for (var reader : topic.readers) reader.accept(event);
+                    return true;
+                } finally { event.drop(); }
             } finally {
                 budget.release(bytes);
             }
@@ -309,13 +319,15 @@ final class TaskGroup implements AutoCloseable {
             try {
                 owner.close();
             } finally {
-                for (var input : inputs) input.close();
+                finishAll(inputs, Reader::close);
                 if (!closed) for (var output : outputs) output.finishWriter();
             }
         }
     }
 
-    synchronized TaskState step() {
+    TaskState step() { return stepFocused(0); }
+
+    synchronized TaskState stepFocused(long choices) {
         if (closed) return TaskState.FINISHED;
         try {
             budget.checkpoint();
@@ -327,6 +339,7 @@ final class TaskGroup implements AutoCloseable {
             if (ticket == null) return live == 0 ? TaskState.FINISHED : TaskState.WAITING;
             var cursor = (Cursor) ticket.key();
             try (var turn = ticket.begin()) {
+                if (choices > 0) turn.focus(choices);
                 cursor.turn = turn;
                 TaskState state;
                 do {
@@ -340,7 +353,10 @@ final class TaskGroup implements AutoCloseable {
                 cursor.turn = null;
             }
         } catch (RuntimeException | Error failure) {
-            close();
+            try { close(); }
+            catch (RuntimeException | Error cleanup) {
+                if (cleanup != failure) failure.addSuppressed(cleanup);
+            }
             throw failure;
         }
     }
@@ -348,7 +364,21 @@ final class TaskGroup implements AutoCloseable {
     @Override public synchronized void close() {
         if (closed) return;
         closed = true;
-        for (var cursor : tasks) cursor.finish();
-        tasks.clear();
+        try { finishAll(tasks, Cursor::finish); }
+        finally { tasks.clear(); }
+    }
+
+    // A faulty service or payload disposer cannot strand sibling resources.
+    private static <T> void finishAll(Iterable<T> items, Consumer<T> finish) {
+        Throwable first = null;
+        for (var item : items) {
+            try { finish.accept(item); }
+            catch (RuntimeException | Error failure) {
+                if (first == null) first = failure;
+                else if (first != failure) first.addSuppressed(failure);
+            }
+        }
+        if (first instanceof RuntimeException e) throw e;
+        if (first instanceof Error e) throw e;
     }
 }

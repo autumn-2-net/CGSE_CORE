@@ -515,7 +515,7 @@ final class CountPackingPopulation implements CountContinuation {
         if (counts != null) return true;
         long start = budget.threadTicks();
         try {
-            var state = tasks.step();
+            var state = tasks.step(mature && n > Long.SIZE ? coverage : 0);
             return counts != null || state == TaskState.FINISHED;
         } finally {
             work += charges.add(budget, start);

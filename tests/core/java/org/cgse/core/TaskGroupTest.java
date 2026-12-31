@@ -206,7 +206,42 @@ public final class TaskGroupTest {
         }
     }
 
+    private static void releaseFailure() {
+        var b = budget(new AtomicBoolean());
+        var disposed = new ArrayList<Integer>();
+        try (var group = new TaskGroup(b, "leases")) {
+            var input = group.<Integer>latest();
+            var out = group.<Integer>topic();
+            group.add("producer", c -> {
+                c.offer(out, 32, () -> 3, value -> {
+                    disposed.add(value);
+                    throw new IllegalStateException("cleanup");
+                });
+                c.offer(out, 32, () -> 4, disposed::add);
+                c.offer(input, 32, () -> 1, value -> {
+                    disposed.add(value);
+                    throw new IllegalArgumentException("replaced");
+                });
+                c.offer(input, 32, () -> 2, disposed::add);
+                return FINISHED;
+            }).writes(input, out);
+            group.add("first", c -> FINISHED).reads(input);
+            group.add("second", c -> FINISHED).reads(input);
+            group.add("last", c -> FINISHED).reads(out);
+            try {
+                group.step();
+                throw new AssertionError("expected disposer failure");
+            } catch (IllegalArgumentException e) {
+                check("replaced".equals(e.getMessage()) && e.getSuppressed().length == 1, "hidden release error");
+            }
+        }
+        disposed.sort(Integer::compare);
+        check(disposed.equals(List.of(1, 2, 3, 4)), "partial broadcast leak");
+        check(b.reservedBytes() == 0, "failed disposer stranded sibling resources");
+    }
+
     public static void main(String[] args) throws Exception {
+        releaseFailure();
         fanout();
         restart();
         cancellation(false);

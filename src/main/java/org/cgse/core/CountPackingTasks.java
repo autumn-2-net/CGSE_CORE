@@ -54,7 +54,7 @@ final class CountPackingTasks implements AutoCloseable {
         group.add("count_packing_consensus", new Consensus()).joins(layouts, completion);
     }
 
-    TaskState step() { return group.step(); }
+    TaskState step(long choices) { return group.stepFocused(choices); }
     @Override public void close() { group.close(); }
 
     private final class Sampler implements TaskGroup.Task {
