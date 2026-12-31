@@ -28,8 +28,15 @@ final class ConservationElimination implements AutoCloseable {
         pivots = new int[Math.min(matrix.length, columns)];
     }
 
-    // Array, list entry, references and two magnitude words per coefficient.
-    static long vectorBytes(int n) { return 48L + 72L * n; }
+    // Every slot needs a reference, but the zero slots share BigInteger.ZERO.
+    // Nonzero coefficients include the object and two magnitude words.
+    static final long COEFFICIENT_BYTES = 64L;
+
+    static long rowBytes(int columns, long entries) {
+        return 48L + 8L * columns + COEFFICIENT_BYTES * Math.min(columns, entries);
+    }
+
+    static long vectorBytes(int n) { return rowBytes(n, n); }
 
     static long extra(BigInteger value) {
         return 8L * (value.bitLength() / 64);
@@ -45,7 +52,13 @@ final class ConservationElimination implements AutoCloseable {
     }
 
     private boolean put(BigInteger[] values, int index, BigInteger value) {
-        growth += extra(value) - extra(values[index]);
+        var previous = values[index];
+        growth += extra(value) - extra(previous);
+        if (previous.signum() == 0) growth += COEFFICIENT_BYTES;
+        if (value.signum() == 0) {
+            value = BigInteger.ZERO;
+            growth -= COEFFICIENT_BYTES;
+        }
         if (growth > peakGrowth) {
             if (!reserve(growth - peakGrowth)) return false;
             peakGrowth = growth;
@@ -134,7 +147,7 @@ final class ConservationElimination implements AutoCloseable {
                 free++;
                 return;
             }
-            if (!reserve(vectorBytes(columns))) return;
+            if (!reserve(rowBytes(columns, 1))) return;
             budget.operations(SCAN, 0, columns);
             vector = new BigInteger[columns];
             Arrays.fill(vector, BigInteger.ZERO);

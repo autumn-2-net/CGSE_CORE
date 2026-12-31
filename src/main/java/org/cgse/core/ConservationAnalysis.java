@@ -37,7 +37,7 @@ final class ConservationAnalysis<K> implements AutoCloseable {
     private BigInteger largestOutput = BigInteger.ZERO;
 
     private boolean probing;
-    private long memory, probeMemory;
+    private long memory, probeMemory, matrixPorts;
 
     /** A stock view can select only one sole-output producer per key.
      * This is local to those views. A mixture can still fund the request. */
@@ -79,6 +79,7 @@ final class ConservationAnalysis<K> implements AutoCloseable {
             if (index < recipes.size()) {
                 int id = index++;
                 GraphRecipe<K> recipe = recipes.get(id);
+                matrixPorts += ports(recipe);
                 for (K key : recipe.outputs().keySet()) {
                     budget.check();
                     ids.computeIfAbsent(key, k -> ids.size());
@@ -157,12 +158,17 @@ final class ConservationAnalysis<K> implements AutoCloseable {
             return beginElimination();
         }
         if (phase == 2) {
-            if (matrix == null && !tryWorkspace()) return finish(false);
+            if (matrix == null) {
+                if (workspaceBytes() > budget.availableBytes() || !tryWorkspace(fixedBytes())) return finish(false);
+                matrix = new BigInteger[recipes.size()][];
+            }
             if (index < recipes.size()) {
+                GraphRecipe<K> recipe = recipes.get(index);
+                if (!tryWorkspace(ConservationElimination.rowBytes(keys.size(), ports(recipe)))) return finish(false);
                 budget.operations(PlanningBudget.Operation.SCAN, 0, keys.size());
                 BigInteger[] values = matrix[index] = new BigInteger[keys.size()];
                 Arrays.fill(values, BigInteger.ZERO);
-                GraphRecipe<K> recipe = recipes.get(index++);
+                index++;
                 for (K key : recipe.outputs().keySet()) {
                     budget.check();
                     values[ids.get(key)] = RecipeCountModel.delta(recipe, key);
@@ -210,20 +216,29 @@ final class ConservationAnalysis<K> implements AutoCloseable {
         return 32L + 8L * keys.size() + ConservationElimination.vectorBytes(keys.size());
     }
 
-    long workspaceBytes() {
+    private long fixedBytes() {
         long rows = recipes.size();
-        long fixed = 128L + 8L * rows + 4L * Math.min(rows, keys.size()) + validationBytes();
-        long rowBytes = ConservationElimination.vectorBytes(keys.size());
-        if (rows > (Long.MAX_VALUE - fixed) / rowBytes) return Long.MAX_VALUE;
-        return fixed + rows * rowBytes;
+        return 128L + 8L * rows + 4L * Math.min(rows, keys.size()) + validationBytes();
     }
 
-    // A parked analysis has not touched or reserved a dense row yet.
-    private boolean tryWorkspace() {
-        long workspace = workspaceBytes();
+    private static long ports(GraphRecipe<?> recipe) {
+        return recipe.outputs().size() + (long) recipe.inputs().size();
+    }
+
+    long workspaceBytes() {
+        long fixed = fixedBytes();
+        long rowBytes = ConservationElimination.rowBytes(keys.size(), 0);
+        if (recipes.size() > (Long.MAX_VALUE - fixed) / rowBytes) return Long.MAX_VALUE;
+        long arrays = fixed + recipes.size() * rowBytes;
+        long coefficient = ConservationElimination.COEFFICIENT_BYTES;
+        return matrixPorts > (Long.MAX_VALUE - arrays) / coefficient ? Long.MAX_VALUE : arrays + matrixPorts * coefficient;
+    }
+
+    // Charge rows only as they are built. If a sibling consumes the remaining
+    // room, discard this partial matrix without exporting a proof.
+    private boolean tryWorkspace(long workspace) {
         if (!budget.tryReserveSpare(workspace)) return false;
         memory += workspace;
-        matrix = new BigInteger[recipes.size()][];
         return true;
     }
 

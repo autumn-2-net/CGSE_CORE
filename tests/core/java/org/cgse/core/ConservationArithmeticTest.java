@@ -72,6 +72,8 @@ public final class ConservationArithmeticTest {
         }
         check(wide > 20 && nonzero > 2000, "Insufficient exact/precision coverage");
         supplyChanges();
+        sparseRing();
+        fillIn();
         System.out.println("Conservation arithmetic: 8192 exact row/vector comparisons, original nullspace equations, wide coefficients and changed supply passed");
     }
 
@@ -85,6 +87,40 @@ public final class ConservationArithmeticTest {
             if (random.nextInt(4) == 0) values[j] = BigInteger.ZERO;
         }
         return values;
+    }
+
+    private static void sparseRing() {
+        int size = 128;
+        var recipes = new ArrayList<GraphRecipe<String>>();
+        for (int i = 0; i < size; i++) {
+            String id = "r" + i;
+            recipes.add(new GraphRecipe<>(id, id, List.of(new GraphRecipe.Slot<>("k" + i, 1)),
+                    Map.of("k" + ((i + 1) % size), 1L)));
+        }
+        for (int n : new int[]{1, 2}) {
+            var b = new PlanningBudget(0, 1_000_000, 384L << 10, () -> false, System::nanoTime);
+            try (var pass = new ConservationAnalysis<>(new GraphCompiler<>(recipes), "k1", n,
+                    Map.of("k0", 1L), Set.of(), Map.of(), Set.of(), b)) {
+                while (!pass.step()) {}
+                check(pass.blocked() == (n > 1), "ring conserves exactly one token");
+            }
+            check(b.reservedBytes() == 0, "sparse matrix leaked");
+        }
+    }
+
+    private static void fillIn() {
+        // A dense pivot fills the previously empty tail of a singleton row.
+        // The caller already owns the input. Only growth is charged here.
+        var matrix = new BigInteger[2][64];
+        Arrays.fill(matrix[0], BigInteger.ONE);
+        Arrays.fill(matrix[1], BigInteger.ZERO);
+        matrix[1][0] = BigInteger.ONE;
+        var b = new PlanningBudget(0, 1_000_000, 1024, () -> false, System::nanoTime);
+        try (var pass = new ConservationElimination(matrix, 64, b)) {
+            while (!pass.step()) {}
+            check(pass.basis() == null && b.peakBytes() > 0, "uncharged fill-in or partial basis");
+        }
+        check(b.reservedBytes() == 0, "declined elimination leaked");
     }
 
     private static void supplyChanges() {
