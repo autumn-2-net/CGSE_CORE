@@ -129,6 +129,7 @@ final class CountPackingLpProjection implements AutoCloseable {
     }
 
     boolean warm(Root source) {
+        budget.cacheScan();
         if (source == null || source.rows() != rows ||
                 source.bounds() != bounds || source.budget() != budget ||
                 source.free().length != n || source.basis().length != m ||
@@ -139,38 +140,46 @@ final class CountPackingLpProjection implements AutoCloseable {
         long bytes = 256L + 4L * width + 16L * total;
         if (!budget.tryReserveSpare(bytes)) return false;
         try {
+            // Index membership first. A missing or duplicated basic column is
+            // a cache miss, with no projection or scale conversion to pay for.
+            budget.cacheScans(width);
             var mapping = new int[width];
-            budget.charge(width);
-            Arrays.fill(mapping, -1);
-            var factors = new double[total];
-            Arrays.fill(factors, 1);
             for (int j = 0; j < n; j++) {
-                budget.check();
+                budget.cacheScan();
                 int column = source.free()[j];
-                if (column < 0 || column >= width || mapping[column] >= 0) return false;
-                mapping[column] = j;
+                if (column < 0 || column >= width || mapping[column] != 0) return false;
+                mapping[column] = j + 1;
             }
+            var basic = new boolean[total];
             for (int r = 0; r < m; r++) {
-                budget.check();
+                budget.cacheScan();
                 // The parent capacities are the projection's leading rows.
                 // Equal row counts alone also admit a dropped empty row plus
                 // an added aggregate, which is a different relaxation.
                 if (capacity[r] != rows[r] || source.tableau()[r].length != width + m ||
                         !Double.isFinite(source.scales()[r]) || source.scales()[r] <= 0) return false;
-                factors[n + r] = scales[r] / source.scales()[r];
-                if (!Double.isFinite(factors[n + r]) || factors[n + r] <= 0) return false;
                 int column = source.basis()[r];
                 // Removing a basic column requires another factorization.
                 // Keep the cold entry for that structure, without guessing.
-                if (column < 0 || column >= width + m || column < width && mapping[column] < 0) return false;
+                if (column < 0 || column >= width + m) return false;
+                int id = column < width ? mapping[column] - 1 : n + column - width;
+                if (id < 0 || basic[id]) return false;
+                basic[id] = true;
             }
             // Never mutate the cold root until the complete projection has
             // been validated. The extra frame can later serve both children.
             var next = acquire(1);
             if (next == null) return false;
-            Arrays.fill(next.basic, false);
+            var factors = new double[total];
+            Arrays.fill(factors, 1);
+            for (int r = 0; r < m; r++) {
+                budget.check();
+                factors[n + r] = scales[r] / source.scales()[r];
+                if (!Double.isFinite(factors[n + r]) || factors[n + r] <= 0) return false;
+            }
             for (int j = 0; j < total; j++) {
                 budget.check();
+                next.basic[j] = basic[j];
                 int from = j < n ? source.free()[j] : width + j - n;
                 double point = source.point()[from] / factors[j];
                 double cost = source.cost()[from] * factors[j] * source.objectiveScale() / objectiveScale;
@@ -178,15 +187,14 @@ final class CountPackingLpProjection implements AutoCloseable {
                 next.point[j] = point; next.cost[j] = cost;
             }
             for (int r = 0; r < m; r++) {
-                int from = source.basis()[r], id = from < width ? mapping[from] : n + from - width;
-                if (next.basic[id]) return false;
-                next.basis[r] = id; next.basic[id] = true;
+                int from = source.basis()[r], id = from < width ? mapping[from] - 1 : n + from - width;
+                next.basis[r] = id;
                 double point = source.point()[from];
                 // Exterior substitutions use the actual proposed seed, including
                 // small numerical departures from a nonbasic bound.
                 for (int j = 0; j < width; j++) {
                     budget.check();
-                    if (mapping[j] < 0)
+                    if (mapping[j] == 0)
                         point -= source.tableau()[r][j] * ((source.seed()[j] ? 1 : 0) - source.point()[j]);
                 }
                 point /= factors[id];
@@ -244,6 +252,7 @@ final class CountPackingLpProjection implements AutoCloseable {
         // Boolean box. Round only the prices; build the certificate with integers.
         // No floating LP status, tableau value or reduced-cost tolerance proves it.
         budget.charge(m);
+        budget.cacheScans(m);
         for (int r = 0; r < m; r++) {
             double price = -cost[n + r] * objectiveScale / scales[r];
             long weight = Double.isFinite(price) && price > 0 ? Math.min(1_000_000_000_000L, Math.round(price * 65536)) : 0;
@@ -253,12 +262,19 @@ final class CountPackingLpProjection implements AutoCloseable {
         // complete integer price vector, not on this node's fixed box. Keep
         // them through implications/sibling handoffs; never keep the box gap
         // or its inferred literals. Publish only after every product completes.
-        if (certificate == 0) {
-            if (narrowCertificate()) buildNarrowCertificate();
-            if (certificate == 0) buildExactCertificate();
+        int kind = certificate;
+        if (kind == 0) {
+            if (narrowCertificate() && buildNarrowCertificate()) kind = 1;
+            else {
+                buildExactCertificate();
+                kind = 2;
+            }
+            // All products are already in the active projection. Retaining
+            // them only requires publishing a complete key for the next box.
+            if (budget.tryCacheScan(1)) certificate = kind;
             priceBuilds++;
         } else priceReuses++;
-        if (certificate == 2) return tightenExact(fixed, ones);
+        if (kind == 2) return tightenExact(fixed, ones);
         long upper = weightedRhs;
         for (int j = 0; j < n; j++) {
             budget.operation(PlanningBudget.Operation.SCAN, 64);
@@ -278,7 +294,7 @@ final class CountPackingLpProjection implements AutoCloseable {
         return new Box(fixed, ones);
     }
 
-    private void buildNarrowCertificate() {
+    private boolean buildNarrowCertificate() {
         try {
             long upper = 0;
             for (int r = 0; r < m; r++) {
@@ -293,11 +309,12 @@ final class CountPackingLpProjection implements AutoCloseable {
                 }
                 reducedCosts[j] = reduced;
             }
-            weightedRhs = upper; certificate = 1;
+            weightedRhs = upper;
+            return true;
         } catch (ArithmeticException overflow) {
             // No domain changes or reusable state have been published.
             // Retry at wider precision, never with saturated/partial products.
-            certificate = 0;
+            return false;
         }
     }
 
@@ -331,7 +348,7 @@ final class CountPackingLpProjection implements AutoCloseable {
             }
             exactReducedCosts[j] = reduced;
         }
-        exactWeightedRhs = upper; certificate = 2;
+        exactWeightedRhs = upper;
     }
 
     private Box tightenExact(long fixed, long ones) {

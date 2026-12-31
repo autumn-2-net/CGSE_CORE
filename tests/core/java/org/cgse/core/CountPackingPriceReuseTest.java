@@ -13,11 +13,35 @@ public final class CountPackingPriceReuseTest {
     private static int checks;
 
     public static void main(String[] args) throws Exception {
+        retention();
         for (int trial = 0; trial < 72; trial++) certificates(trial);
         for (boolean wide : new boolean[] {false, true}) {
             for (boolean cancel : new boolean[] {false, true}) interrupted(wide, cancel);
         }
         System.out.println("Packing price reuse: " + checks + " exact box/lifecycle checks");
+    }
+
+    private static void retention() {
+        long[][] rows = {{2, 1}, {-1, -1}};
+        long[] bounds = {2, -1};
+        for (boolean save : new boolean[] {false, true}) {
+            var b = new PlanningBudget(0, 512, 512, save ? 64 : 0, 1L << 20, () -> false, System::nanoTime);
+            try (var model = CountPackingLpProjection.create(rows, bounds, b)) {
+                check(model != null, "Small price model declined");
+                var cost = prices(model, new long[] {65536});
+                var first = model.tighten(cost, 0, 0);
+                long paid = b.threadTicks(), preparation = b.cachePreparationWork(), service = b.serviceTicks();
+                var repeated = model.tighten(cost, 0, 0);
+                check(first != null && first.equals(repeated), "Wrong retained product");
+                check(model.priceReuses == (save ? 1 : 0) && model.priceBuilds == (save ? 1 : 2),
+                        "Price products ignored preparation allowance");
+                check(b.threadTicks() > paid && b.cacheAccessWork() > 0 &&
+                        b.serviceTicks() - service > b.threadTicks() - paid &&
+                        (preparation > 0) == save && b.cachePreparationWork() == preparation,
+                        "Price reuse mixed matching, preparation and box deductions");
+            }
+            check(b.reservedBytes() == 0, "Price retention leaked");
+        }
     }
 
     private static void certificates(int trial) throws Exception {
