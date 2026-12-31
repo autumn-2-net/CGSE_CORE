@@ -139,8 +139,9 @@ final class GraphStockViewWork<K> implements AutoCloseable {
         String previousFailure = budget.failureDetail();
         try (var visit = service.enter(budget)) {
             if (done) return true;
-            if (compiling == null && assignment == null) check();
-            if (!initialized) {
+            boolean starting = !initialized;
+            if (starting) {
+                check();
                 reserve(1024L + 96L * seeds.size() + 128L * baseExcluded.size());
                 seeds = new LinkedHashMap<>(seeds);
                 for (String id : baseExcluded) {
@@ -154,6 +155,9 @@ final class GraphStockViewWork<K> implements AutoCloseable {
                 initialized = true;
             }
             if (ranking != null && !ranking.step()) return false;
+            // Shared ranking visits already pay for every port. Charge
+            // the view only when it enters its own work.
+            if (!starting && compiling == null && assignment == null) check();
             return advance();
         } catch (Stopped ignored) {
             done = true;

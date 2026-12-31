@@ -81,7 +81,8 @@ public final class HistoricalCompilerFusionTest {
         var c=new GraphCompiler<>(List.of(bad,good,growth));var b=budget(10_000_000);
         try(var rank=GraphSourceRanking.createQuantitative(c,Map.of("A",1L,"B",1L),Set.of(),"T",true,b)) {
             while (!rank.step()) {}
-            require(rank.score("T",good,false,1,false).compareTo(rank.score("T",bad,false,1,false)) < 0,
+            require(GraphSourceSliceTest.score(rank, "T", good, false, 1, false)
+                            .compareTo(GraphSourceSliceTest.score(rank, "T", bad, false, 1, false)) < 0,
                     "presence mistaken for full batch");
             require(c.producers("T").size()==2,"ranking deleted provider");
         }

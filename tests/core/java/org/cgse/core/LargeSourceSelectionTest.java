@@ -75,7 +75,7 @@ public final class LargeSourceSelectionTest {
                 try (var ranking = GraphSourceRanking.createQuantitative(compiler, Map.of("X", initial),
                         Set.of(), "T", true, b)) {
                     while (!ranking.step()) {}
-                    var score = ranking.score("T", consumer, true, 1L, false);
+                    var score = GraphSourceSliceTest.score(ranking, "T", consumer, true, 1L, false);
                     check(Double.isFinite(score.cost()) == (initial >= 1000), "Incorrect growth reachability");
                 }
                 check(b.reservedBytes() == 0, "Growth ranking leaked");
@@ -100,7 +100,7 @@ public final class LargeSourceSelectionTest {
                 try (var ranking = GraphSourceRanking.createQuantitative(compiler, Map.of("X", held),
                         Set.of(), "T", true, budget)) {
                     while (!ranking.step()) {}
-                    var score = ranking.score("T", last, true, 1L, false);
+                    var score = GraphSourceSliceTest.score(ranking, "T", last, true, 1L, false);
                     check(Double.isFinite(score.cost()) == (held == 1), "Lost the funded wave or invented a seed");
                 }
                 check(budget.reservedBytes() == 0, "Wide growth wave leaked");

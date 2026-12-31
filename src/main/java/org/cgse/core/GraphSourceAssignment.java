@@ -24,9 +24,11 @@ final class GraphSourceAssignment<K> implements AutoCloseable {
     private final Deque<K> pending = new ArrayDeque<>();
     private final Map<K, Integer> choices = new LinkedHashMap<>();
     private K key;
-    private long memory, needed;
-    private GraphRecipe<K> chosen, hint;
+    private long memory, needed, runs;
+    private GraphRecipe<K> chosen, hint, option;
     private GraphSourceRanking.Score best;
+    private GraphSourceRanking.Scoring<K> scoring;
+    private final GraphSourceRanking.Inputs<K> inputs = new GraphSourceRanking.Inputs<>();
     private Set<String> skipped;
     private Iterator<GraphRecipe<K>> producers;
     private int index, ordinal;
@@ -54,6 +56,16 @@ final class GraphSourceAssignment<K> implements AutoCloseable {
 
     boolean step(GraphSourceRanking<K> ranking) {
         if (done) return true;
+        if (inputs.hasNext()) return expand();
+        if (option != null) {
+            // A sibling can retire the labels while this cursor is parked.
+            // Keep the same eligible ordinal for the unranked fallback.
+            if (ranking == null) {
+                budget.checkpoint();
+                scoring.reset();
+            }
+            return consider(ranking);
+        }
         budget.check();
         if (memory == 0 && !require(target, amount)) return done = true;
         if (seedKeys.hasNext()) {
@@ -76,40 +88,68 @@ final class GraphSourceAssignment<K> implements AutoCloseable {
             skipped = tried.getOrDefault(key, Set.of());
         }
         if (producers.hasNext()) {
-            var option = producers.next();
-            if (excluded.contains(option.id())) return false;
+            var source = producers.next();
+            if (excluded.contains(source.id())) return false;
             int current = index++;
-            if (skipped.contains(option.id())) return false;
-            if (option == hint) {
-                chosen = option;
+            if (skipped.contains(source.id())) return false;
+            if (source == hint) {
+                chosen = source;
                 ordinal = current;
-            } else if (ranking != null) {
-                var score = ranking.score(key, option, byCost, needed, batches);
-                if (best == null || score.compareTo(best) < 0) {
-                    best = score;
-                    chosen = option;
-                    ordinal = current;
-                }
-                return false;
             } else {
-                if (chosen == null) {
-                    chosen = option;
-                    ordinal = current;
+                option = source;
+                if (ranking != null) {
+                    if (scoring == null) scoring = new GraphSourceRanking.Scoring<>();
+                    scoring.start(key, option, byCost, needed, batches);
+                    if (!source.inputs().isEmpty() && budget.yieldRequested()) return false;
                 }
-                if (hint != null) return false;
+                return consider(ranking);
             }
         }
+        return select();
+    }
+
+    private boolean consider(GraphSourceRanking<K> ranking) {
+        if (ranking != null) {
+            var score = scoring.step(ranking);
+            if (score == null) return false;
+            if (best == null || score.compareTo(best) < 0) {
+                best = score;
+                chosen = option;
+                ordinal = index - 1;
+            }
+            option = null;
+            return false;
+        }
+        if (chosen == null) {
+            chosen = option;
+            ordinal = index - 1;
+        }
+        option = null;
+        if (hint != null) return false;
+        return select();
+    }
+
+    private boolean select() {
         producers = null;
         if (chosen == null) return false;
         if (ordinal != 0) choices.put(key, ordinal);
         long output = Math.max(1, chosen.executionOutputs().getOrDefault(key, 0L) - chosen.inputs().getOrDefault(key, 0L));
-        long runs = needed / output + (needed % output == 0 ? 0 : 1);
-        for (var input : chosen.inputs().entrySet()) {
+        runs = needed / output + (needed % output == 0 ? 0 : 1);
+        inputs.start(chosen);
+        if (inputs.hasNext() && budget.yieldRequested()) return false;
+        return expand();
+    }
+
+    private boolean expand() {
+        while (inputs.hasNext()) {
             budget.check();
+            inputs.next();
             // Saturation only ranks sources. The model and physical replay use exact amounts.
-            long estimate = runs > Long.MAX_VALUE / input.getValue() ? Long.MAX_VALUE : runs * input.getValue();
-            if (!require(input.getKey(), estimate)) return done = true;
+            long estimate = runs > Long.MAX_VALUE / inputs.amount ? Long.MAX_VALUE : runs * inputs.amount;
+            if (!require(inputs.key, estimate)) return done = true;
+            if (inputs.hasNext() && !budget.continueTurn()) return false;
         }
+        inputs.reset();
         return false;
     }
 
@@ -130,6 +170,9 @@ final class GraphSourceAssignment<K> implements AutoCloseable {
     long bytes() { return memory; }
 
     @Override public void close() {
+        if (scoring != null) scoring.reset();
+        inputs.reset();
+        option = null;
         budget.release(memory);
         memory = 0;
         done = true;
