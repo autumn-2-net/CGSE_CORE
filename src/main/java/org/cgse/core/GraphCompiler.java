@@ -426,89 +426,32 @@ public final class GraphCompiler<K> {
      * full output binding and never cache this projection as the full graph. */
     CountClosure<K> countClosure(K target, Set<K> additional, Set<String> excluded,
                                  PlanningBudget budget, Set<K> supplied) {
-        boolean cacheable = supplied.isEmpty() && additional.size() <= 256 && excluded.size() <= 256;
-        ClosureKey<K> scope = null;
-        if (cacheable) try {
-            budget.cacheScans(1 + additional.size() + excluded.size());
-            scope = new ClosureKey<>(target, List.copyOf(additional), Set.copyOf(excluded));
-            CountClosure<K> known;
-            synchronized (this) {
-                known = lookup("count_closure", countClosures.get(scope));
-            }
-            if (known != null) {
-                budget.note("count_closure", "reused; recipes=" + known.recipes().size() + "; materials=" + known.keys().size());
-                return known;
-            }
-        } catch (RuntimeException failure) {
-            budget.failedLookup("count_closure", failure);
-            scope = null;
-        }
-
-        // The ordered key list is also the FIFO frontier. Charge the temporary
-        // sets and lists as they grow, including while a row is being read.
-        long bytes = 512L + 96L * (1L + additional.size());
-        if (!budget.tryReserve(bytes)) return null;
-        try {
-            var found = new LinkedHashMap<String, GraphRecipe<K>>();
-            var keys = new ArrayList<K>();
-            var queued = new HashSet<K>();
-            queued.add(target);
-            keys.add(target);
-            for (K key : additional) {
-                budget.compilationScan();
-                if (!supplied.contains(key) && queued.add(key)) keys.add(key);
-            }
-            long incidences = 0;
-            for (int cursor = 0; cursor < keys.size(); cursor++) {
-                budget.compilationCheck();
-                for (var recipe : producers(keys.get(cursor))) {
-                    budget.compilationCheck();
-                    if (excluded.contains(recipe.id()) || found.containsKey(recipe.id())) continue;
-                    if (found.size() == Integer.MAX_VALUE - 8 || !budget.tryReserve(96)) return null;
-                    bytes += 96;
-                    found.put(recipe.id(), recipe);
-                    incidences += recipe.inputs().size() + (long) recipe.outputs().size();
-                    for (K input : recipe.inputs().keySet()) {
-                        budget.compilationScan();
-                        if (supplied.contains(input) || queued.contains(input)) continue;
-                        if (keys.size() == Integer.MAX_VALUE - 8 || !budget.tryReserve(96)) return null;
-                        bytes += 96;
-                        queued.add(input);
-                        keys.add(input);
-                    }
-                }
-            }
-            // Transfer the exact ID index as well as the immutable column
-            // order. The search, terminal overlays and replay all borrow it.
-            var result = new CountClosure<>(List.copyOf(found.values()), List.copyOf(keys), incidences,
-                    Collections.unmodifiableMap(found), supplied.size());
-            long weight = result.weight();
-            if (scope != null && weight <= 32_768) try {
-                budget.cacheScans(1 + scope.additional.size() + scope.excluded.size());
-                synchronized (this) {
-                    var previous = countClosures.put(scope, result);
-                    countClosureWeight += weight - (previous == null ? 0 : previous.weight());
-                    while (countClosures.size() > 16 || countClosureWeight > 32_768)
-                        countClosureWeight -= evictOldest(countClosures, "count_closure").getValue().weight();
-                }
-            } catch (RuntimeException failure) {
-                PlanRetention.secondaryFailure(budget, "count_closure", failure);
-            }
-            return result;
-        } finally {
-            budget.release(bytes);
+        try (var work = new CountClosureCompilation<>(this, target, additional, excluded, budget, supplied)) {
+            while (!work.step()) { /* Synchronous support queries use the same traversal. */ }
+            return work.result();
         }
     }
 
+    synchronized CountClosure<K> cachedCountClosure(ClosureKey<K> scope) {
+        return lookup("count_closure", countClosures.get(scope));
+    }
+
+    synchronized void rememberCountClosure(ClosureKey<K> scope, CountClosure<K> result) {
+        var previous = countClosures.put(scope, result);
+        countClosureWeight += result.weight() - (previous == null ? 0 : previous.weight());
+        while (countClosures.size() > 16 || countClosureWeight > 32_768)
+            countClosureWeight -= evictOldest(countClosures, "count_closure").getValue().weight();
+    }
+
     record CountClosure<K>(List<GraphRecipe<K>> recipes, List<K> keys, long incidences,
-                           Map<String, GraphRecipe<K>> bindings, int suppliedKeys) {
+                           Map<String, GraphRecipe<K>> bindings, Map<K, Integer> ids, int suppliedKeys) {
 
         long weight() {
             return incidences + recipes.size() + keys.size();
         }
     }
 
-    private record ClosureKey<K>(K target, List<K> additional, Set<String> excluded) {}
+    record ClosureKey<K>(K target, List<K> additional, Set<String> excluded) {}
 
 
     synchronized GraphCatalogIndex<K> catalogIndex() {
