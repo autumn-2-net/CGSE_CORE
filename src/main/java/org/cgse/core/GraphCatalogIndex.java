@@ -7,7 +7,7 @@ import java.math.BigInteger;
 import java.util.*;
 
 /** Immutable catalog coordinates and packed ports. Quantities keep exact long/BigInteger semantics. */
-final class GraphCatalogIndex<K> {
+final class GraphCatalogIndex<K> implements GraphConsumers<K> {
 
     /** Internal read-only arrays; masks, stock and requirements never live here. */
     record Ports(int[] inputs, long[] inputAmounts, long[] configurationAmounts, long[] reusableAmounts,
@@ -56,7 +56,7 @@ final class GraphCatalogIndex<K> {
         return ports.get(recipe);
     }
 
-    int[] consumers(K key) {
+    @Override public int[] consumers(K key) {
         Integer id = resourceIds.get(key);
         return id == null ? EMPTY : consumers[id];
     }

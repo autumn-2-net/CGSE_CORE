@@ -23,8 +23,7 @@ import java.util.Set;
 final class MissingStockAnalysis<K> implements AutoCloseable {
 
     private final GraphCompiler<K> compiler;
-    private final GraphCatalogIndex<K> sharedIndex;
-    private final GraphSourceIndex<K> sharedSources;
+    private final GraphConsumers<K> sharedIndex;
     private GraphCatalogIndex.Builder<K> building;
     private final Map<K, Long> stock;
     private final Set<K> external, required;
@@ -52,10 +51,7 @@ final class MissingStockAnalysis<K> implements AutoCloseable {
                          Set<K> required, Set<String> excluded, boolean force, PlanningBudget budget) {
         this.compiler = compiler;
         recipes = compiler.catalog();
-        budget.cacheScan();
-        sharedIndex = compiler.catalogIndex();
-        if (sharedIndex == null) budget.cacheScan();
-        sharedSources = sharedIndex == null ? compiler.sourceIndex() : null;
+        sharedIndex = compiler.consumers(budget);
         this.target = target;
         this.stock = stock;
         this.external = external;
@@ -74,7 +70,6 @@ final class MissingStockAnalysis<K> implements AutoCloseable {
         external = domain.external;
         budget = domain.budget;
         sharedIndex = null;
-        sharedSources = null;
         target = null;
         excluded = Set.of();
         required = Set.of();
@@ -115,7 +110,7 @@ final class MissingStockAnalysis<K> implements AutoCloseable {
                 budget.operation(PlanningBudget.Operation.SCAN, 1);
                 K key = input.getKey();
                 if (!available(key, input.getValue())) {
-                    if (sharedIndex == null && sharedSources == null) {
+                    if (sharedIndex == null) {
                         reserve(80);
                         consumers.computeIfAbsent(key, ignored -> new ArrayList<>()).add(id);
                     }
@@ -146,9 +141,9 @@ final class MissingStockAnalysis<K> implements AutoCloseable {
                 // A finite initial stock may satisfy some, but not all, consumers.
                 if (!external.contains(key)) {
                     wakingKey = key;
-                    if (sharedIndex == null && sharedSources == null) waking = consumers.getOrDefault(key, List.of()).iterator();
+                    if (sharedIndex == null) waking = consumers.getOrDefault(key, List.of()).iterator();
                     else {
-                        indexedWaking = sharedIndex != null ? sharedIndex.consumers(key) : sharedSources.consumers.get(key);
+                        indexedWaking = sharedIndex.consumers(key);
                         wakeCursor = 0;
                     }
                 }
@@ -180,7 +175,7 @@ final class MissingStockAnalysis<K> implements AutoCloseable {
     // order. A cache miss can prepare structure for a future request
     // only after the current verdict no longer needs more workspace.
     private boolean finish() {
-        if (building == null && sharedIndex == null && sharedSources == null)
+        if (building == null && sharedIndex == null)
             building = GraphCatalogIndex.Builder.start(compiler, budget);
         if (building != null && !building.prepare()) return false;
         building = null;
@@ -192,7 +187,7 @@ final class MissingStockAnalysis<K> implements AutoCloseable {
         if (waiting[id] > 0) {
             // The shared index includes already funded ports. The private
             // index contains only deficient ports and needs no second test.
-            if ((sharedIndex != null || sharedSources != null) && stock.getOrDefault(wakingKey, 0L) >= recipes.get(id).inputs().get(wakingKey)) return;
+            if (sharedIndex != null && stock.getOrDefault(wakingKey, 0L) >= recipes.get(id).inputs().get(wakingKey)) return;
             if (--waiting[id] == 0) ready.add(id);
         }
     }

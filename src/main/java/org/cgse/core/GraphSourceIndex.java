@@ -6,9 +6,10 @@ package org.cgse.core;
 import java.util.*;
 
 /** Immutable consumer adjacency. A visible index always covers the complete catalog in source order. */
-final class GraphSourceIndex<K> {
+final class GraphSourceIndex<K> implements GraphConsumers<K> {
+    private static final int[] EMPTY = new int[0];
     final List<GraphRecipe<K>> recipes;
-    final Map<K, int[]> consumers;
+    private final Map<K, int[]> consumers;
     final long bytes;
 
     private GraphSourceIndex(List<GraphRecipe<K>> recipes, Map<K, int[]> consumers, long entries) {
@@ -16,6 +17,8 @@ final class GraphSourceIndex<K> {
         this.consumers = Collections.unmodifiableMap(consumers);
         bytes = 1024L + 80L * consumers.size() + 4L * entries;
     }
+
+    @Override public int[] consumers(K key) { return consumers.getOrDefault(key, EMPTY); }
 
     /** Each step consumes one input or freezes one completed adjacency list.
      * Until the last step no other request can observe the partial index. */

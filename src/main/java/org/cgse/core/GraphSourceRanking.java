@@ -26,8 +26,7 @@ final class GraphSourceRanking<K> implements AutoCloseable {
     private List<GraphRecipe<K>> recipes;
     private Iterator<GraphRecipe<K>> discovering;
     private GraphSourceIndex.Builder<K> building;
-    private GraphSourceIndex<K> index;
-    private GraphCatalogIndex<K> catalog;
+    private GraphConsumers<K> index;
     private int[] pending;
     private int head, tail;
     private int first;
@@ -50,12 +49,7 @@ final class GraphSourceRanking<K> implements AutoCloseable {
             visited.add(target);
         } else {
             recipes = compiler.catalog();
-            budget.cacheScan();
-            catalog = compiler.catalogIndex();
-            if (catalog == null) {
-                budget.cacheScan();
-                index = compiler.sourceIndex();
-            }
+            index = compiler.consumers(budget);
         }
     }
 
@@ -90,14 +84,20 @@ final class GraphSourceRanking<K> implements AutoCloseable {
         budget.checkpoint();
         if (!indexed) {
             if (discovering != null || !frontier.isEmpty()) return discover();
-            if (index == null && catalog == null) {
+            if (index == null) {
                 if (building == null) building = new GraphSourceIndex.Builder<>(recipes, budget);
                 if (!building.step()) return false;
-                index = building.result();
+                var built = building.result();
                 building.close();
                 building = null;
-                if (index == null) return finish();
-                if (!local) compiler.rememberSourceIndex(index);
+                if (built == null) return finish();
+                if (local) {
+                    if (!temporary(built.bytes)) return finish();
+                    index = built;
+                } else {
+                    budget.cacheScan();
+                    index = compiler.rememberSourceIndex(built);
+                }
             }
             indexed = true;
         }
@@ -108,7 +108,7 @@ final class GraphSourceRanking<K> implements AutoCloseable {
         if (missing == null) {
             // A recipe enters the worklist only on its unique transition
             // to zero missing inputs, including initially funded recipes.
-            if (!temporary(512L + 8L * recipes.size() + (index == null ? 0 : index.bytes))) return finish();
+            if (!temporary(512L + 8L * recipes.size())) return finish();
             missing = new int[recipes.size()];
             pending = new int[recipes.size()];
         }
@@ -198,8 +198,7 @@ final class GraphSourceRanking<K> implements AutoCloseable {
             labels.put(key, new Label(nextDepth, cheaper ? unit : previous, growing));
             if (repricing) continue;
             if (quantitative ? !growing || old != null && old.growing() : seeded(key) || old != null) continue;
-            var consumers = index == null ? catalog.consumers(key) : index.consumers.get(key);
-            if (consumers == null) continue;
+            var consumers = index.consumers(key);
             for (int next : consumers) {
                 scan();
                 // Only a port counted above needs this wake-up. Stock can
@@ -244,7 +243,6 @@ final class GraphSourceRanking<K> implements AutoCloseable {
         missing = null;
         recipes = null;
         index = null;
-        catalog = null;
         discovering = null;
         // Ranking labels may outlive the scan by many turns. Drop the
         // table storage as well as its entries before refunding scratch.

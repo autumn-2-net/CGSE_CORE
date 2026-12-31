@@ -388,20 +388,26 @@ public final class GraphCompiler<K> {
 
     // Borrow existing catalog coordinates without requesting a new index
     // or changing cache preparation policy. A null answer means unknown.
-    synchronized int[] knownConsumers(K key) {
-        if (catalogIndex != null) return catalogIndex.consumers(key);
-        if (sourceIndex == null) return null;
-        return sourceIndex.consumers.getOrDefault(key, NO_CONSUMERS);
+    int[] knownConsumers(K key) {
+        GraphConsumers<K> index;
+        synchronized (this) { index = catalogIndex != null ? catalogIndex : sourceIndex; }
+        // A material hash can call into the host. Never run it under the compiler lock.
+        return index == null ? null : index.consumers(key);
     }
 
-    private static final int[] NO_CONSUMERS = {};
-
-    synchronized GraphSourceIndex<K> sourceIndex() {
-        return lookup("source_index", sourceIndex);
+    GraphConsumers<K> consumers(PlanningBudget budget) {
+        budget.cacheScan();
+        synchronized (this) {
+            var complete = catalogIndex();
+            return complete != null ? complete : lookup("source_index", sourceIndex);
+        }
     }
 
-    synchronized void rememberSourceIndex(GraphSourceIndex<K> index) {
-        if (sourceIndex == null && index.recipes == catalog) sourceIndex = index;
+    synchronized GraphConsumers<K> rememberSourceIndex(GraphSourceIndex<K> index) {
+        if (index.recipes != catalog) throw new IllegalArgumentException("Foreign source index");
+        if (catalogIndex != null) return catalogIndex;
+        if (sourceIndex == null) sourceIndex = index;
+        return sourceIndex;
     }
 
     /**
@@ -526,7 +532,15 @@ public final class GraphCompiler<K> {
     synchronized void rememberCatalogIndex(GraphCatalogIndex<K> index) {
         // Only immutable structure is retained. Inventory, active exclusions
         // and reachability conclusions always belong to the current analysis.
-        if (catalogIndex == null && index.belongsTo(catalog)) catalogIndex = index;
+        if (catalogIndex == null && index.belongsTo(catalog)) {
+            catalogIndex = index;
+            // New borrowers use the packed coordinates. Running cursors
+            // can finish on the original immutable rows.
+            if (sourceIndex != null) {
+                sourceIndex = null;
+                evicted("source_index");
+            }
+        }
     }
 
     synchronized CountCatalog<K> countCatalog(K target, Set<K> seeds, Set<String> excluded, Set<K> external) {
