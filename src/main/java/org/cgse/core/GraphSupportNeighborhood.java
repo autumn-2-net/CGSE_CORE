@@ -35,7 +35,7 @@ final class GraphSupportNeighborhood<K> implements AutoCloseable {
         this.target = target;
         this.amount = amount;
         this.stock = PlanningInventory.snapshot(stock);
-        this.external = Set.copyOf(external);
+        this.external = PlanningInventory.externalSnapshot(external, target);
         this.excluded = Set.copyOf(excluded);
         this.seeds = PlanningInventory.seeds(seeds);
         this.preserve = preserve;
@@ -263,13 +263,16 @@ final class GraphSupportNeighborhood<K> implements AutoCloseable {
                 // This compiler owns its arithmetic cuts and continuations.
                 // The scope is frozen for this child even if offers later grow the pool.
                 var compiler = new GraphCompiler<>(recipes, sourceCompiler.mode(), sourceCompiler.verificationCatalog());
-                exactSearch = owner != null && coversOrder(compiler);
                 search = new IntegerCountSearch<>(compiler, target, amount, stock, seeds, external, excluded,
                         preserve, force, budget, started);
                 admitting = true;
             }
             if (admitting) {
                 if (!search.prepare()) return false;
+                if (search.admitted() && !search.prepareTransfer(sourceCompiler, excluded)) return false;
+                exactSearch = owner != null && parentScope == PlanChannel.Scope.EXACT &&
+                        sourceCompiler.mode() == GraphMode.FULL && excluded.isEmpty() &&
+                        sourceCompiler.catalog() == sourceCompiler.verificationCatalog() && search.coversSources();
                 admitting = false;
                 if (!search.admitted() && residual.releaseRankings() > 0) {
                     releaseSearch();
@@ -320,24 +323,6 @@ final class GraphSupportNeighborhood<K> implements AutoCloseable {
     }
 
     long work() { return service.search(); }
-
-    private boolean coversOrder(GraphCompiler<K> local) {
-        if (parentScope != PlanChannel.Scope.EXACT || sourceCompiler.mode() != GraphMode.FULL ||
-                !excluded.isEmpty() || sourceCompiler.catalog() != sourceCompiler.verificationCatalog()) return false;
-        // Both indexes contain only the original recipe objects. A subset
-        // with equal producer counts at every reachable key is complete.
-        // Check a conservative superset of countClosure's backward edges.
-        if (!sameSources(local, target)) return false;
-        for (K key : seeds.keySet()) if (!sameSources(local, key)) return false;
-        for (var recipe : local.catalog())
-            for (K key : recipe.inputs().keySet()) if (!sameSources(local, key)) return false;
-        return true;
-    }
-
-    private boolean sameSources(GraphCompiler<K> local, K key) {
-        budget.compilationCheck();
-        return sourceCompiler.producers(key).size() == local.producers(key).size();
-    }
 
     boolean confirmedInfeasible() {
         return proved || exactSearch && search != null && search.confirmedInfeasible();

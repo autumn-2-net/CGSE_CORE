@@ -16,6 +16,7 @@ final class IntegerCountSearch<K> implements AutoCloseable {
 
     private CountModelCompilation<K> building;
     private CountOrderModel<K> orderModel;
+    private CountSourceMatch<K> sources;
     private RecipeCountModel<K> model;
     private final boolean borrowed;
     private GraphCompiler<K> compiler;
@@ -136,9 +137,9 @@ final class IntegerCountSearch<K> implements AutoCloseable {
         this.stock = PlanningInventory.snapshot(stock);
         // Seed traversal contributes to the closure key. Keep the order
         // supplied by this request and preserve immutable exact amounts.
-        this.seeds = shared != null || orderModel != null || PlanningInventory.hasWideAmounts(seeds) ?
+        this.seeds = shared != null || orderModel != null || seeds instanceof PlanningInventory.FrozenAmounts<?> ?
                 seeds : PlanningInventory.orderedCopy(seeds);
-        this.external = orderModel != null ? external : Set.copyOf(external);
+        this.external = orderModel != null ? external : PlanningInventory.externalSnapshot(external, target);
         this.preserve = preserve;
         this.force = force;
         this.budget = budget;
@@ -231,7 +232,27 @@ final class IntegerCountSearch<K> implements AutoCloseable {
 
     boolean admitted() { return tree != null && model != null; }
 
-    enum Handoff { DECLINED, SHARED, TRANSFERRED }
+    enum Handoff { PENDING, DECLINED, SHARED, TRANSFERRED }
+
+    /** A support owner can prepare this during its normal visits. The
+     * destination still checks the exact request before taking ownership. */
+    boolean prepareTransfer(GraphCompiler<K> destination, Set<String> excluded) {
+        if (borrowed || !admitted()) return true;
+        if (sources == null || !sources.applies(destination, excluded)) {
+            releaseSources();
+            sources = new CountSourceMatch<>(model, compiler, destination, excluded, preserve, budget);
+        }
+        if (!sources.step()) return false;
+        if (sources.refused()) releaseSources();
+        return true;
+    }
+
+    boolean coversSources() { return sources != null && sources.accepted(); }
+
+    private void releaseSources() {
+        if (sources != null) sources.close();
+        sources = null;
+    }
 
     /** Join an idle scout to its own order; preserve differently ordered searches. */
     Handoff joinFullSearch(GraphCompiler<K> destination, K target, long amount, Map<K, Long> stock,
@@ -240,58 +261,31 @@ final class IntegerCountSearch<K> implements AutoCloseable {
         if (complete || stopped.get() || running != null || !dispatched.isEmpty() ||
                 this.proofs != null || proofs == null || !compileRecovery || this.budget != budget || this.started != started)
             return Handoff.DECLINED;
-        if (!admitted()) return Handoff.DECLINED;
-        budget.cacheScan();
+        if (!admitted() || borrowed) return Handoff.DECLINED;
+        budget.checkpoint();
         if (!this.target.equals(target) || this.amount != amount || this.preserve != preserve || this.force != force ||
                 model.graphMode != destination.mode()) return Handoff.DECLINED;
+        if (!prepareTransfer(destination, excluded)) return Handoff.PENDING;
+        if (!coversSources()) return Handoff.DECLINED;
+        budget.cacheScan();
         if (this.stock != stock) budget.cacheScans(stock.size());
         if (!PlanningInventory.sameAmounts(this.stock, stock)) return Handoff.DECLINED;
         if (this.seeds != seeds) budget.cacheScans(seeds.size());
         if (!PlanningInventory.sameAmounts(this.seeds, seeds)) return Handoff.DECLINED;
         if (this.external != external) budget.cacheScans(external.size());
         if (!this.external.equals(external)) return Handoff.DECLINED;
-        // Equal dimensions or matching ids do not establish complete supply.
-        // Check the destination's whole backward closure, including seed goals
-        // and exclusions. Object identity also covers bindings and slot semantics.
-        // The selected columns alone cannot tell whether consuming the last
-        // unit still leaves a legal restart source. Check before sharing cuts.
-        if (preserve && model.graphMode == GraphMode.FULL) {
-            if (model.verificationExcluded != excluded) budget.cacheScans(excluded.size());
-            if (!model.verificationExcluded.equals(excluded)) return Handoff.DECLINED;
-            var sources = destination.verificationCatalog();
-            if (model.verificationRecipes != sources) {
-                if (model.verificationRecipes == null || model.verificationRecipes.size() != sources.size()) return Handoff.DECLINED;
-                var other = sources.iterator();
-                for (var recipe : model.verificationRecipes) {
-                    budget.cacheScan();
-                    if (recipe != other.next()) return Handoff.DECLINED;
-                }
-            }
-        }
-        // Account for the destination's immutable closure during handoff.
-        // The source index already belongs to this order.
-        long workspace = 512L + 96L * model.recipes.size() + 16L * model.keys.size();
-        if (!budget.tryReserveSpare(workspace)) return Handoff.DECLINED;
-        boolean sameOrder;
-        try {
-            var closure = destination.countClosure(target, seeds.keySet(), excluded, budget);
-            if (closure == null || closure.recipes().size() != model.recipes.size()) return Handoff.DECLINED;
-            sameOrder = closure.keys().size() == model.keys.size();
-            int index = 0;
-            for (var recipe : closure.recipes()) {
+        boolean sameOrder = sources.ordered();
+        if (sameOrder && this.seeds != seeds) {
+            int next = 1; // The target always precedes the additional goals.
+            for (K seed : seeds.keySet()) {
                 budget.cacheScan();
-                if (model.closure.bindings().get(recipe.id()) != recipe) return Handoff.DECLINED;
-                sameOrder &= model.recipes.get(index++) == recipe;
-            }
-            if (sameOrder && closure.keys() != model.keys) {
-                for (int i = 0; i < model.keys.size(); i++) {
-                    budget.cacheScan();
-                    if (!Objects.equals(closure.keys().get(i), model.keys.get(i))) { sameOrder = false; break; }
+                if (!target.equals(seed) && !seed.equals(model.keys.get(next++))) {
+                    sameOrder = false;
+                    break;
                 }
             }
-        } finally {
-            budget.release(workspace);
         }
+        releaseSources();
         // Keep this model's columns, branches, cuts and execution continuations
         // together. No live state is remapped into a different recipe order.
         this.compiler = destination;
@@ -1276,6 +1270,7 @@ final class IntegerCountSearch<K> implements AutoCloseable {
     private void release() {
         if (!released.compareAndSet(false, true)) return;
         lanes.finish();
+        releaseSources();
         orderModel = null;
         if (building != null) {
             building.close();
