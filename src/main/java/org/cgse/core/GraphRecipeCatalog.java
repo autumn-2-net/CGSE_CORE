@@ -15,7 +15,7 @@ final class GraphRecipeCatalog<K> extends AbstractList<GraphRecipe<K>> implement
     record Startup<K>(Map<K, List<GraphRecipe<K>>> growing, Map<K, List<GraphRecipe<K>>> returned,
                       Set<K> transfers, Set<K> lotGains) {}
     private volatile Startup<K> startup;
-    private long startupBytes;
+    private long startupBytes, startupHits, startupMisses;
 
     GraphRecipeCatalog(List<GraphRecipe<K>> recipes, Map<K, List<GraphRecipe<K>>> index) {
         this.recipes = List.copyOf(recipes);
@@ -45,7 +45,22 @@ final class GraphRecipeCatalog<K> extends AbstractList<GraphRecipe<K>> implement
         return recipes != null && !recipes.isEmpty();
     }
 
-    Startup<K> startup() { return startup; }
+    Startup<K> startup(PlanningBudget budget) {
+        try {
+            budget.cacheScan();
+            return startup;
+        } catch (RuntimeException failure) {
+            budget.failedLookup("startup_index", failure);
+            return null;
+        }
+    }
+
+    // Count a guard's first probe and actual borrows. Polling a builder
+    // or releasing a waiting view is service, not another cache miss.
+    synchronized void recordStartup(boolean hit) {
+        if (hit) startupHits++;
+        else startupMisses++;
+    }
 
     /** The caller transfers a completed index and must never mutate it again. */
     synchronized Startup<K> rememberStartup(Map<K, List<GraphRecipe<K>>> index,
@@ -60,6 +75,7 @@ final class GraphRecipeCatalog<K> extends AbstractList<GraphRecipe<K>> implement
 
     synchronized GraphCompiler.CacheEntry startupMetrics() {
         return new GraphCompiler.CacheEntry(startup == null ? 0 : 1,
-                startup == null ? 0 : startup.growing.size() + startup.returned.size(), startupBytes, 0, 0, 0);
+                startup == null ? 0 : startup.growing.size() + startup.returned.size(), startupBytes,
+                startupHits, startupMisses, 0);
     }
 }

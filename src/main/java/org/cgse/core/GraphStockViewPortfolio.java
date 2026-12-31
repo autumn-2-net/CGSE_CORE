@@ -90,7 +90,7 @@ final class GraphStockViewPortfolio<K> implements AutoCloseable, PlanningBudget.
 
     private void releaseIndexWaiters() {
         // If the cache declined the index, let each guard continue on its own.
-        indexDeclined = indexing.startup() == null;
+        indexDeclined = indexing.startup(budget) == null;
         indexOwner = null;
         indexing = null;
         for (var waiting : indexWaiters) waiting.ready(true);

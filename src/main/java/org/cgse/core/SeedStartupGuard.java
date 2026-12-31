@@ -25,6 +25,8 @@ final class SeedStartupGuard<K> implements AutoCloseable {
     private Map<K, List<GraphRecipe<K>>> producers = new LinkedHashMap<>();
     private Map<K, List<GraphRecipe<K>>> returned = new LinkedHashMap<>();
     private final GraphRecipeCatalog<K> catalog;
+    private final boolean shareIndex;
+    private boolean firstLookup = true;
     private boolean borrowedIndex;
     private long indexMemory;
     private final Map<K, Long> lost = new LinkedHashMap<>();
@@ -81,8 +83,9 @@ final class SeedStartupGuard<K> implements AutoCloseable {
         this.retained = retained; this.external = external; this.target = target;
         this.amount = amount; this.budget = budget;
         catalog = excluded.isEmpty() && available instanceof GraphRecipeCatalog<K> indexed ? indexed : null;
+        shareIndex = catalog != null && budget.algorithmEnabled("startup_index");
         recipes = available.iterator();
-        if (catalog != null && catalog.producerIndexAvailable() && catalog.startup() == null) {
+        if (catalog != null && catalog.producerIndexAvailable()) {
             phase = Phase.PROBE;
             keys = summary.required().keySet().iterator();
         }
@@ -99,10 +102,21 @@ final class SeedStartupGuard<K> implements AutoCloseable {
 
     /** Only the stock-independent, unfiltered cold scan can be shared. */
     GraphRecipeCatalog<K> pendingIndex() {
-        return phase == Phase.INDEX && catalog != null && catalog.startup() == null ? catalog : null;
+        return phase == Phase.INDEX && shareIndex ? catalog : null;
     }
 
     private boolean advance() {
+        // Poll for an immutable donor at recipe boundaries. Borrowing
+        // must not add an otherwise empty step to the enclosing replay.
+        if (shareIndex && (firstLookup || phase == Phase.INDEX && indexing == null)) {
+            var known = catalog.startup(budget);
+            if (firstLookup || known != null) catalog.recordStartup(known != null);
+            firstLookup = false;
+            if (known != null) {
+                borrowIndex(known);
+                finishIndex();
+            }
+        }
         budget.check();
         if (finite != null) {
             inspectConversions();
@@ -155,11 +169,6 @@ final class SeedStartupGuard<K> implements AutoCloseable {
             return false;
         }
         if (phase == Phase.INDEX) {
-            if (catalog != null && catalog.startup() != null) {
-                borrowIndex(catalog.startup());
-                finishIndex();
-                return false;
-            }
             if (debits != null) {
                 K input = debits.next();
                 long delta = balance(indexing, input);
@@ -201,10 +210,13 @@ final class SeedStartupGuard<K> implements AutoCloseable {
                 indexedDebits = false;
                 indexedOutputs = indexing.outputs().keySet().iterator();
             } else {
-                if (catalog != null) {
+                // The current guard needs the computed tables even with
+                // retention disabled. Only the immutable transfer is optional.
+                if (shareIndex) budget.prepareCache("startup_index", () -> {
+                    if (!budget.tryCacheScan(1)) return;
                     var known = catalog.rememberStartup(producers, returned, transfers, lotGains, indexMemory);
                     if (known != null) borrowIndex(known);
-                }
+                });
                 finishIndex();
             }
         } else if (phase == Phase.PROBE || phase == Phase.ROOTS) {
