@@ -44,6 +44,7 @@ public final class GraphCompiler<K> {
     final CountRowTemplates rowTemplates = new CountRowTemplates();
     final CountRecoveryTemplates<K> recoveryTemplates = new CountRecoveryTemplates<>();
     private final List<DemandEntry<K>> demandPrograms = new ArrayList<>();
+    private long demandInsertions;
     private static final long DEMAND_CACHE_BYTES = 8L << 20;
     private boolean preparingDemand;
     private final Map<String, long[]> cacheCounters = new LinkedHashMap<>();
@@ -193,53 +194,69 @@ public final class GraphCompiler<K> {
     /** Only a complete program can be consumed by a solver. Lease unfinished
      * work outside the lock. An optional refusal cannot poison a later request. */
     GraphDemandProgram<K> demandProgram(Compiled<K> graph, PlanningBudget budget) {
+        return demandProgram(graph, budget, !budget.yieldRequested());
+    }
+
+    GraphDemandProgram<K> demandProgram(Compiled<K> graph, PlanningBudget budget, boolean admitted) {
         if (graph.regions().isEmpty() || graph.regions().size() > 8192 ||
                 256L + 72L * graph.recipes().size() + 64L * graph.regions().size() > DEMAND_CACHE_BYTES) return null;
-        DemandEntry<K> entry;
+        DemandEntry<K> entry = null;
         GraphDemandProgram<K> hit = null;
         GraphDemandProgram.Preparation<K> preparation = null;
+        boolean eligible = admitted && budget.remainingCachePreparationTicks() > 0;
+        boolean lease = false;
+        long version;
         int scans;
         synchronized (this) {
+            version = demandInsertions;
             int found = 0;
             while (found < demandPrograms.size() && demandPrograms.get(found).regions != graph.regions()) found++;
             scans = found + 1;
             if (found == demandPrograms.size()) {
                 lookup("demand_program", null);
-                entry = new DemandEntry<>(graph);
-                demandPrograms.add(0, entry);
-                trimDemandPrograms();
             } else {
                 entry = demandPrograms.remove(found);
                 demandPrograms.add(0, entry);
                 hit = lookup("demand_program", entry.program);
-                if (hit == null && !preparingDemand && !entry.unsupported) {
-                    preparation = entry.pending == null ? new GraphDemandProgram.Preparation<>(entry.regions) : entry.pending;
+                if (eligible && hit == null && !preparingDemand && !entry.unsupported) {
+                    preparation = entry.pending;
                     entry.pending = null;
-                    preparingDemand = true;
+                    lease = preparingDemand = true;
                 }
             }
         }
         // Account outside the compiler monitor. In particular a cancellation
         // callback may inspect this compiler or submit another order.
-        if (preparation == null) {
+        if (!lease) {
             budget.cacheScans(scans);
+            // Only an admitted observation can warm or evict a topology. If
+            // another request inserted one during the callback, let it win.
+            if (entry == null) synchronized (this) {
+                if (version == demandInsertions) {
+                    demandInsertions++;
+                    demandPrograms.add(0, new DemandEntry<>(graph));
+                    trimDemandPrograms();
+                }
+            }
             return hit;
         }
         GraphDemandProgram<K> program = null;
         boolean paused = false;
         try {
             budget.cacheScans(scans);
+            if (preparation == null) preparation = new GraphDemandProgram.Preparation<>(entry.regions);
             program = preparation.resume(budget);
             paused = program == null && !preparation.unsupported;
-        } catch (PlanningBudget.Exhausted | CancellationException interrupted) {
+        } catch (RuntimeException interrupted) {
             // Checkpoints precede cursor advances. Preserve earlier orders'
-            // work on the immutable catalog, and propagate this order's stop.
-            paused = true;
+            // work even when the host wrapped this order's stop.
+            paused = PlanRetention.cause(interrupted) instanceof CancellationException ||
+                    PlanRetention.exhaustion(interrupted) != null;
             throw interrupted;
         } finally {
             synchronized (this) {
                 preparingDemand = false;
-                if (demandPrograms.contains(entry)) {
+                if (preparation != null && preparation.started() && demandPrograms.contains(entry)) {
                     entry.program = program;
                     entry.unsupported = preparation.unsupported;
                     if (paused) entry.pending = preparation;

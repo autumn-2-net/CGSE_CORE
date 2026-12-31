@@ -10,10 +10,128 @@ import java.util.concurrent.atomic.*;
 public final class DemandCacheBudgetTest {
     public static void main(String[] args) throws Exception {
         accounts();
+        declinedBeforeStart();
+        check(headerBytes(1) == headerBytes(4096), "Unpaid ports inflated cache residency");
+        wrappedStops();
+        shortOrders();
         boundaries();
         limits();
         concurrency();
         System.out.println("Demand cache: independent accounts, quota/refusal/retry, topology identity, current inventory and concurrent preparation passed");
+    }
+
+    private static GraphCompiler.CacheEntry resident(GraphCompiler<?> compiler) {
+        return compiler.cacheMetrics().caches().get("demand_program");
+    }
+
+    private static void declinedBeforeStart() {
+        var compiler = compiler();
+        var graph = compiler.compile("k64", Map.of(), Set.of(), budget());
+        var cancelled = new PlanningBudget(0, 1, () -> true);
+        try { compiler.demandProgram(graph, cancelled); throw new AssertionError("Cold cancellation"); }
+        catch (CancellationException expected) {}
+        check(resident(compiler).entries() == 0, "Cancelled lookup warmed a new topology");
+        var zero = new PlanningBudget(0, 1, 1, 0, 1, () -> false, System::nanoTime);
+        check(compiler.demandProgram(graph, zero) == null, "Premature program");
+        var before = resident(compiler);
+        check(compiler.demandProgram(graph, zero) == null, "Zero allowance published a program");
+        for (int cut = 1; cut <= 2; cut++) {
+            var polls = new AtomicInteger();
+            int stop = cut;
+            var b = new PlanningBudget(0, 1, () -> polls.incrementAndGet() >= stop);
+            try { compiler.demandProgram(graph, b); throw new AssertionError("Preparation cancellation"); }
+            catch (CancellationException expected) {}
+            check(b.cachePreparationWork() == 0, "Cancelled before first payment");
+        }
+        var spent = budget();
+        try (var visit = new WorkerVisit(1, Long.MAX_VALUE).begin(spent)) {
+            spent.check();
+            check(compiler.demandProgram(graph, spent) == null, "Started on a spent visit");
+        }
+        var after = resident(compiler);
+        check(zero.cacheAccessWork() > 0 && zero.cachePreparationWork() == 0 && spent.cachePreparationWork() == 0 &&
+                after.estimatedBytes() == before.estimatedBytes() && after.weight() == before.weight(),
+                "Declined preparation retained unpaid storage");
+        check(compiler.demandProgram(graph, budget()) != null, "Decline poisoned a later request");
+    }
+
+    /** Pay just the region header, then let a later order read the actual ports. */
+    private static long headerBytes(int width) {
+        var inputs = new ArrayList<GraphRecipe.Slot<Integer>>();
+        for (int i = 1; i <= width; i++) inputs.add(new GraphRecipe.Slot<>(i, 1));
+        var row = new GraphRecipe<>("r", "r", inputs, Map.of(0, 1L));
+        var compiler = new GraphCompiler<>(List.of(row));
+        var graph = new GraphCompiler.Compiled<>(Map.of("r", row), Map.of(0, row),
+                List.of(new GraphCompiler.Region<>(List.of(row), false)));
+        var b = new PlanningBudget(0, 1, 1, 1, 1, () -> false, System::nanoTime);
+        compiler.demandProgram(graph, b);
+        var before = resident(compiler);
+        check(b.tryCacheScan(3) && compiler.demandProgram(graph, b) == null && b.remainingCachePreparationTicks() == 0,
+                "First order should afford only the region header");
+        var after = resident(compiler);
+        check(after.weight() == before.weight() + 1, "Unpaid ports increased eviction weight");
+        var next = budget();
+        long room = next.remainingCachePreparationTicks();
+        var ready = compiler.demandProgram(graph, next);
+        check(ready != null && ready.region(0).inputs() == width &&
+                room - next.remainingCachePreparationTicks() == 2L * (width + 1) * PlanningBudget.Operation.SCAN.ticks,
+                "A later order should pay for only the remaining ports");
+        return after.estimatedBytes() - before.estimatedBytes();
+    }
+
+    private static void wrappedStops() {
+        for (var stop : List.of(new CancellationException(), new PlanningBudget.Exhausted(PlanningBudget.Limit.TIMEOUT))) {
+            var compiler = compiler();
+            var graph = compiler.compile("k64", Map.of(), Set.of(), budget());
+            var first = new PlanningBudget(0, 1, 1, 40, 1, () -> false, System::nanoTime);
+            compiler.demandProgram(graph, first);
+            check(compiler.demandProgram(graph, first) == null, "Unexpected full program");
+            var polls = new AtomicInteger();
+            var cut = new PlanningBudget(0, 1, 1, 40, 1, () -> {
+                if (polls.incrementAndGet() == 5) throw new CompletionException(new IllegalStateException(stop));
+                return false;
+            }, System::nanoTime);
+            try { compiler.demandProgram(graph, cut); throw new AssertionError("Lost wrapped stop"); }
+            catch (RuntimeException failure) {
+                check(PlanRetention.cause(failure) == stop || PlanRetention.exhaustion(failure) == stop,
+                        "Changed stop identity");
+            }
+            var next = new PlanningBudget(0, 1, 1, 41, 1, () -> false, System::nanoTime);
+            check(compiler.demandProgram(graph, next) != null, "Wrapped stop discarded another order's work");
+            long left = first.remainingCachePreparationTicks() + cut.remainingCachePreparationTicks() +
+                    next.remainingCachePreparationTicks();
+            check((40 + 40 + 41) * PlanningBudget.WORK_SCALE - left == 320 * PlanningBudget.Operation.SCAN.ticks,
+                    "Rebuilt a previously paid region or port");
+        }
+    }
+
+    private static void shortOrders() throws Exception {
+        int n = 4;
+        var rows = new ArrayList<GraphRecipe<Integer>>();
+        for (int i = 1; i <= n; i++) rows.add(new GraphRecipe<>("r" + i, "r" + i,
+                List.of(new GraphRecipe.Slot<>(i - 1, 1)), Map.of(i, 1L)));
+        var compiler = new GraphCompiler<>(rows);
+        var graph = compiler.compile(n, Map.of(), Set.of(), budget());
+        var reader = new PlanningBudget(0, 1, 1, 0, 1, () -> false, System::nanoTime);
+        check(compiler.demandProgram(graph, reader) == null, "First observation");
+        long ticks = 0;
+        GraphDemandProgram<Integer> ready = null;
+        try (var scheduler = new PlanningScheduler(1, 1, 1, Long.MAX_VALUE)) {
+            // One paid region and two paid ports per recipe, across separate orders.
+            for (int i = 0; i < 3 * n && ready == null; i++) {
+                var b = budget();
+                long available = b.remainingCachePreparationTicks();
+                var order = new GraphPlanningWork<>(compiler, n, 1, Map.of(0, 1L), false, true, b);
+                var plan = scheduler.submit(order, b).get(5, TimeUnit.SECONDS);
+                check(plan.feasible() && b.reservedBytes() == 0, "Short visit lost current order");
+                PlanVerifier.verifyRuntimeInventory(plan);
+                ticks += available - b.remainingCachePreparationTicks();
+                ready = compiler.demandProgram(graph, reader);
+            }
+        }
+        check(ready != null && ticks == 5L * n * PlanningBudget.Operation.SCAN.ticks &&
+                reader.cachePreparationWork() == 0 && compiler.demandProgram(graph, reader) == ready,
+                "One-step orders lost their cursor or charged a port twice, ticks=" + ticks);
     }
 
     private static void accounts() {

@@ -50,6 +50,17 @@ Transferring verification cost to the proposing ticket affects fairness only.
 Candidate ancestry uses identity and follows the selected word through
 restoration. It does not retain the graph or the queue.
 
+`PreparedCatalog.Build` charges the builder's account for each probe and
+for publishing the completed compiler by reference. A separate scheduler
+admission account keeps its own deadline and cancellation checks.
+
+`GraphSolve` checks the shared demand program on its first admitted
+step. A hit costs cache access work even with preparation disabled. On a
+repeated topology, preparation can read a region header or the next port
+before yielding. Only paid entries grow the retained table. A cancelled
+order leaves the last completed port available for the next order.
+Evaluating demand against current stock always uses search work.
+
 ## Concrete graph
 
 Use the `graph.` prefix for these services.
@@ -224,6 +235,9 @@ work even if the executor wraps them in a rejection.
 
 ## Targeted checks
 
+- `PreparedCatalogDeadlineTest` checks the builder and admission accounts.
+  `DemandCacheBudgetTest` and `DemandHandoffTest` check single-step orders,
+  wide recipes, evictions and resumed preparation after cancellation.
 - `AllocationFrontierTest` checks independent prefix ablation, cancellation,
   memory pressure, replay and algorithm attribution.
 - `GraphServiceIsolationTest` and `CapturedServiceIsolationTest` compare

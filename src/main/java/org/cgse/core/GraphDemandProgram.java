@@ -8,8 +8,8 @@ import java.util.*;
 
 /** Immutable ordinary-region instructions. Counts, remainders and stock remain request-local. */
 final class GraphDemandProgram<K> {
-    /** Inputs precede outputs. Arrays and lists are private to the builder until publication. */
-    record Ports<K>(List<K> keys, BigInteger[] amounts, int inputs) {}
+    /** Inputs precede outputs. Lists are private to the builder until publication. */
+    record Ports<K>(List<K> keys, List<BigInteger> amounts, int inputs) {}
 
     static final long MAX_BYTES = 4L << 20;
     final List<GraphCompiler.Region<K>> topology;
@@ -32,26 +32,31 @@ final class GraphDemandProgram<K> {
      */
     static final class Preparation<K> {
         private final List<GraphCompiler.Region<K>> topology;
-        private final List<Ports<K>> ports;
+        private final List<Ports<K>> ports = new ArrayList<>();
         private Iterator<Map.Entry<K, Long>> cursor;
         private Ports<K> active;
         private boolean outputs;
         private int ordinary;
-        long weight, bytes;
+        long weight, bytes = 256;
         boolean unsupported;
 
         Preparation(List<GraphCompiler.Region<K>> topology) {
             this.topology = topology;
-            ports = new ArrayList<>(topology.size());
-            weight = topology.size();
-            bytes = 256L + 32L * weight;
         }
 
+        boolean started() { return weight > 0; }
+
         GraphDemandProgram<K> resume(PlanningBudget budget) {
+            // The lease was admitted before the lookup. Complete one paid
+            // transition even if that lookup used the tail of a short visit.
+            boolean first = true;
             while (ports.size() < topology.size()) {
-                var region = topology.get(ports.size());
                 if (active == null) {
-                    if (budget.yieldRequested() || !budget.tryCacheScan(1)) return null;
+                    if ((!first && budget.yieldRequested()) || !budget.tryCacheScan(1)) return null;
+                    first = false;
+                    bytes += 32;
+                    weight++;
+                    var region = topology.get(ports.size());
                     if (region.cyclic() || region.recipes().size() != 1 || region.recipes().get(0).hasInputReturns()) {
                         ports.add(null);
                         continue;
@@ -60,13 +65,15 @@ final class GraphDemandProgram<K> {
                     int inputs = recipe.inputs().size(), produced = recipe.outputs().size();
                     long entries = inputs + (long) produced;
                     long needed = 128L + 192L * entries;
-                    if (needed > MAX_BYTES - bytes || weight + entries > 32768) {
+                    // Keep the full structural bound, but grow storage and
+                    // eviction weight only as the owner pays for each port.
+                    int remaining = topology.size() - ports.size() - 1;
+                    if (needed > MAX_BYTES - bytes - 32L * remaining || weight + entries + remaining > 32768) {
                         unsupported = true;
                         return null;
                     }
-                    bytes += needed;
-                    weight += entries;
-                    active = new Ports<>(new ArrayList<>((int) entries), new BigInteger[(int) entries], inputs);
+                    bytes += 128;
+                    active = new Ports<>(new ArrayList<>(), new ArrayList<>(), inputs);
                     cursor = recipe.inputs().entrySet().iterator();
                     outputs = false;
                 }
@@ -74,20 +81,18 @@ final class GraphDemandProgram<K> {
                 var amounts = active.amounts();
                 while (cursor.hasNext()) {
                     // Charge the key and the exact amount before advancing the cursor.
-                    if (budget.yieldRequested() || !budget.tryCacheScan(2)) return null;
+                    if ((!first && budget.yieldRequested()) || !budget.tryCacheScan(2)) return null;
+                    first = false;
                     var entry = cursor.next();
-                    // Reserve the full per-recipe workspace before starting it.
-                    // A canonical unit needs neither an integer nor its magnitude
-                    // retained against the cache after that port is written.
-                    if (entry.getValue() == 1L) {
-                        amounts[keys.size()] = BigInteger.ONE;
-                        bytes -= 64L;
-                    } else amounts[keys.size()] = BigInteger.valueOf(entry.getValue());
+                    long amount = entry.getValue();
+                    amounts.add(amount == 1 ? BigInteger.ONE : BigInteger.valueOf(amount));
                     keys.add(entry.getKey());
+                    bytes += amount == 1 ? 128 : 192;
+                    weight++;
                 }
                 if (!outputs) {
                     outputs = true;
-                    cursor = region.recipes().get(0).outputs().entrySet().iterator();
+                    cursor = topology.get(ports.size()).recipes().get(0).outputs().entrySet().iterator();
                 } else {
                     ordinary++;
                     ports.add(active);

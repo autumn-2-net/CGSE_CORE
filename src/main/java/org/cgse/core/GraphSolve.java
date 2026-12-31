@@ -43,6 +43,7 @@ final class GraphSolve<K> implements AutoCloseable {
     private BigInteger ordinaryCount;
     private int ordinaryPhase;
     private GraphDemandProgram<K> demandProgram;
+    private GraphCompiler<K> demandOwner;
     private GraphDemandProgram.Ports<K> ordinaryPorts;
     private int ordinaryPort;
     private Iterator<K> applying;
@@ -68,10 +69,13 @@ final class GraphSolve<K> implements AutoCloseable {
                                        CapturedBounds.Order<K> order, Map<K, Long> available, boolean preserve,
                                        CatalystPolicy policy, boolean allowTargetSeed, Set<String> excluded,
                                        PlanningBudget budget, long started) {
-        return new GraphSolve<>(graph, order.target(), order.amount(), available, order.external(), order.required(),
+        var solve = new GraphSolve<>(graph, order.target(), order.amount(), available, order.external(), order.required(),
                 preserve, order.force(), budget, started, policy, order.stock(), compiler.mode())
                 .startupCatalog(compiler.mode() == GraphMode.FULL ? compiler.verificationCatalog() : compiler.catalog(), excluded)
-                .program(compiler.demandProgram(graph, budget)).allowTargetSeedConsumption(allowTargetSeed);
+                .allowTargetSeedConsumption(allowTargetSeed);
+        // The selecting cursor can already have spent its entire visit.
+        solve.demandOwner = compiler;
+        return solve;
     }
 
     GraphSolve(GraphCompiler.Compiled<K> graph, K target, long amount, Map<K, Long> stock, Set<K> external, Map<K, Long> requiredSeeds,
@@ -161,6 +165,7 @@ final class GraphSolve<K> implements AutoCloseable {
     GraphSolve<K> program(GraphDemandProgram<K> program) {
         if (program != null && program.topology != graph.regions()) throw new IllegalArgumentException("Foreign demand program");
         if (regionIndex != 0) throw new IllegalStateException("Graph solve already started");
+        demandOwner = null;
         demandProgram = program;
         return this;
     }
@@ -172,6 +177,12 @@ final class GraphSolve<K> implements AutoCloseable {
     boolean step() {
         if (result != null) { budget.checkCancellation(); return true; }
         budget.phase(PlanningBudget.Phase.SOLVE);
+        if (demandOwner != null) {
+            // This step was admitted. On a one-step visit the caller's relay
+            // can already have used its grant, so finish only this transition.
+            program(demandOwner.demandProgram(graph, budget, true));
+            if (budget.yieldRequested()) return false;
+        }
         if (assembly != null) {
             if (assembly.step()) {
                 result = assembly.result();
@@ -273,9 +284,9 @@ final class GraphSolve<K> implements AutoCloseable {
         if (ordinaryPorts != null) {
             boolean input = ordinaryPhase == 1;
             int at = input ? ordinaryPort : ordinaryPorts.inputs() + ordinaryPort;
-            int end = input ? ordinaryPorts.inputs() : ordinaryPorts.amounts().length;
+            int end = input ? ordinaryPorts.inputs() : ordinaryPorts.amounts().size();
             if (at < end) {
-                ordinaryValue(ordinaryPorts.keys().get(at), ordinaryPorts.amounts()[at]);
+                ordinaryValue(ordinaryPorts.keys().get(at), ordinaryPorts.amounts().get(at));
                 ordinaryPort++;
                 return;
             }
@@ -355,6 +366,7 @@ final class GraphSolve<K> implements AutoCloseable {
 
     @Override
     public void close() {
+        demandOwner = null;
         assembled = null;
         if (selection != null) selection.close();
         selection = null;
