@@ -74,10 +74,13 @@ public final class ReusableProofReview {
         System.out.println("READ_SEEDS 2->0 and RETURNED_SEEDS 2->1 certified; LONG token=1; consumed configuration remains UNKNOWN");
         budget=budget();try(var proofs=new OrderProofs<String>(null,budget)){
             proofs.learnSource(Map.of("x",0,"y",2));
-            check(proofs.sourceConflict(Map.of("y",2))==null,"partial assignment inferred absent choice");
-            check(proofs.sourceConflict(Map.of("y",2),true)!=null,"default source not recognized before compile");
-            check(proofs.sourceConflict(Map.of("x",1,"y",2),true)==null,"different source forbidden");
-            check(proofs.sourceConflict(Map.of("y",1),true)==null,"different co-choice forbidden");
+            var sparse = Map.of("y", 2);
+            check(proofs.sourceConflict(sparse) == null, "partial assignment inferred absent choice");
+            check(proofs.sourceConflict(sparse, null) != null, "default source not recognized before compile");
+            check(proofs.sourceConflict(Map.of("x", 1, "y", 2), null) == null, "different source forbidden");
+            check(proofs.sourceConflict(Map.of("y", 1), null) == null, "different co-choice forbidden");
+            check(proofs.sourceConflict(sparse, Set.of("y")) == null, "unused default rejected the graph");
+            check(proofs.sourceConflict(sparse, Set.of("x", "y")) != null, "active default lost after compile");
         }
         System.out.println("SOURCE precompile matching distinguishes omitted defaults from partial assignments");
     }
