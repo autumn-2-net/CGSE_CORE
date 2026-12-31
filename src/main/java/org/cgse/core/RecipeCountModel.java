@@ -72,72 +72,44 @@ final class RecipeCountModel<K> extends CountScheduleInput<K> {
     private static <K> RecipeCountModel<K> create(GraphCompiler<K> compiler, K target, long amount, Map<K, Long> stock,
                                                   Map<K, Long> seeds, Set<K> external, Set<String> excluded, boolean force,
                                                   PlanningBudget budget, boolean terminal) {
-        long workspace = 0;
+        try (var work = new CountModelCompilation<>(compiler, target, amount, stock, seeds, external, excluded,
+                force, terminal, budget)) {
+            while (!work.step()) { /* Synchronous users drain the same builder. */ }
+            return work.take();
+        }
+    }
+
+    static <K> RecipeCountModel<K> admit(GraphCompiler<K> compiler, GraphCompiler.CountClosure<K> closure,
+                                         K target, long amount, Map<K, Long> stock, Map<K, Long> seeds,
+                                         Set<K> external, Set<String> excluded, boolean force, boolean terminal,
+                                         PlanningBudget budget) {
+        // Active requests own the same sparse allowance even when immutable
+        // rows are borrowed. Eviction cannot change their admission.
+        long fixed = BASE_WORKSPACE + 96L * (1L + seeds.size() + closure.recipes().size()) +
+                384L * closure.keys().size();
+        if (closure.incidences() > (Long.MAX_VALUE - fixed) / 128L) return null;
+        long bytes = fixed + 128L * closure.incidences();
+        if (force) {
+            var goal = PlanningInventory.exactAmount(seeds, target).add(BigInteger.valueOf(amount));
+            long extra = productionBytes(closure.recipes().size(), PlanningInventory.exactAmount(stock, target),
+                    amount, goal, external.contains(target));
+            if (bytes > Long.MAX_VALUE - extra) return null;
+            bytes += extra;
+        }
+        if (!budget.tryReserve(bytes)) {
+            budget.note("count_model", "skipped; sparse_bytes=" + bytes + "; insufficient memory");
+            return null;
+        }
         try {
-            CountCatalog<K> cached = null;
-            boolean cacheable = !terminal && GraphCompiler.cacheableCountCatalog(0, seeds.size(), excluded.size(), external.size());
-            int keyScans = cacheable ? 1 + seeds.size() + excluded.size() + external.size() : 0;
-            if (cacheable) {
-                budget.cacheScans(keyScans);
-                try {
-                    cached = compiler.countCatalog(target, seeds.keySet(), excluded, external);
-                } catch (RuntimeException failure) {
-                    budget.failedLookup("count_lookup", failure);
-                }
-            }
-            var closure = cached != null ? cached.closure() :
-                    compiler.countClosure(target, seeds.keySet(), excluded, budget,
-                            terminal ? external : Set.of());
-            if (closure == null) return null;
-            var recipes = closure.recipes();
-            var keys = closure.keys();
-            // The overlay borrows external in both paths. Its immutable cache
-            // key is charged to the catalog, never to the sparse workspace.
-            // Reserve the complete sparse model even if some immutable rows
-            // are shared. A concurrent cache eviction must not shrink the
-            // active request's memory charge or change its admission.
-            // Include the ordered binding index transferred by countClosure.
-            long fixed = BASE_WORKSPACE + 96L * (1L + seeds.size() + recipes.size()) + 384L * keys.size();
-            if (closure.incidences() > (Long.MAX_VALUE - fixed) / 128L) return null;
-            long sparseBytes = fixed + 128L * closure.incidences();
-            if (force) {
-                BigInteger goal = PlanningInventory.exactAmount(seeds, target).add(BigInteger.valueOf(amount));
-                long extra = productionBytes(recipes.size(), PlanningInventory.exactAmount(stock, target),
-                        amount, goal, external.contains(target));
-                if (sparseBytes > Long.MAX_VALUE - extra) return null;
-                sparseBytes += extra;
-            }
-            if (!budget.tryReserve(sparseBytes)) {
-                budget.note("count_model", "skipped; sparse_bytes=" + sparseBytes + "; insufficient memory");
-                return null;
-            }
-            workspace += sparseBytes;
-            var goals = goals(target, amount, seeds);
-            boolean borrowRows = cached != null && cached.borrowRows;
-            if (!borrowRows) budget.cacheScan();
-            var model = borrowRows ? new RecipeCountModel<>(cached, stock, external, budget, goals) :
-                    new RecipeCountModel<>(recipes, keys, stock, external, budget, goals, closure.incidences(),
-                            compiler.catalogIndex(), cached == null && !terminal && compiler.reuseCountCatalogs() ? compiler : null);
+            var model = new RecipeCountModel<>(closure.recipes(), closure.keys(), stock, external, budget,
+                    goals(target, amount, seeds), closure.incidences(), closure.ids());
             model.closure = closure;
             model.attach(compiler, excluded);
             if (!terminal) model.sourceCatalog = compiler.catalog();
-            if (force) model.requireProduction(target, amount);
-            if (cached != null) {
-                budget.note("count_catalog", "reused; recipes=" + recipes.size() + "; materials=" + keys.size() +
-                        (borrowRows ? "" : "; closure_only"));
-            } else if (cacheable && compiler.reuseCountCatalogs() && GraphCompiler.cacheableCountCatalog(
-                    closure.weight() + external.size(), seeds.size(), excluded.size(), external.size())) {
-                budget.prepareCache("count_publish", () -> {
-                    var snapshot = budget.tryCacheScan(keyScans) ? CountCatalog.snapshot(model, closure.incidences(), budget) : null;
-                    if (snapshot != null) compiler.rememberCountCatalog(target, seeds.keySet(), excluded, external, snapshot);
-                });
-            }
-            model.memory = workspace;
-            workspace = 0;
+            model.memory = bytes;
+            bytes = 0;
             return model;
-        } finally {
-            budget.release(workspace);
-        }
+        } finally { budget.release(bytes); }
     }
 
     /** A selected region is a local relaxation. Keep upstream ports and projected
@@ -334,8 +306,12 @@ final class RecipeCountModel<K> extends CountScheduleInput<K> {
         for (BigInteger goal : goals.values()) bytes += 64L + (goal.bitLength() + 7L) / 8;
         if (!budget.tryReserve(bytes)) return null;
         try {
+            var ids = new LinkedHashMap<K, Integer>();
+            for (K key : keys) ids.put(key, ids.size());
             var result = new RecipeCountModel<>(List.copyOf(recipes), List.copyOf(keys), stock, external, budget, goals,
-                    entries, null, null);
+                    entries, Collections.unmodifiableMap(ids));
+            var rows = new CountMaterialRows<>(result, null, null, Map.of());
+            while (!rows.step()) { /* Synchronous suffix view. */ }
             result.memory = bytes;
             bytes = 0;
             return result;
@@ -351,39 +327,73 @@ final class RecipeCountModel<K> extends CountScheduleInput<K> {
      * witness still passes the independent scheduling and candidate checks.
      */
     void requireProduction(K target, long amount) {
-        // An emitter can fund startup but supplies no manufacturing
-        // credit. Its material balance row alone cannot require any gain.
-        boolean positiveGain = external.contains(target) || PlanningInventory.exactAmount(stock, target).compareTo(goal(target)) >= 0;
-        // Unit flows decompose into paths and cycles. Omit cycles, paths that
-        // export existing target stock into optional products, and matching
-        // surplus target paths: the same target gain then needs only that many
-        // fresh outputs. All read arcs are fixed funded tools and no second
-        // flow goal may require an exported target token. This is not true for
-        // general startup/growth recipes; check the complete model's sources.
-        boolean requireNet = amount > 1 && stock.getOrDefault(target, 0L) > 0 &&
-                CountUnitFlow.requiresNetProduction(this, target);
-        Map<Integer, BigInteger> terms = new LinkedHashMap<>();
-        Map<Integer, BigInteger> gain = positiveGain || requireNet ? new LinkedHashMap<>() : null;
-        for (int i = 0; i < recipes.size(); i++) {
-            budget.check();
-            long output = recipes.get(i).executionOutputs().getOrDefault(target, 0L);
-            if (output != 0) terms.put(i, BigInteger.valueOf(output).negate());
-            if (gain != null) {
-                budget.check();
-                // Match the final ForceCraftProof's strictly positive gain.
-                // delta() deliberately omits per-push configuration charges:
-                // this remains a necessary bound when pushes combine runs.
-                BigInteger coefficient = delta(recipes.get(i), target).negate();
-                if (coefficient.signum() != 0) gain.put(i, coefficient);
-            }
+        try (var production = new Production(target, amount)) {
+            while (!production.step()) { /* Direct bound check. */ }
         }
-        productionGoals.put(target, BigInteger.valueOf(amount));
-        constraints.add(new ExactLinearProgram.Constraint(terms, BigInteger.valueOf(amount).negate()));
-        // If stock is below the final goal, the material row already requires
-        // positive gain. Otherwise reject unproductive turnover here instead
-        // of enumerating counts that candidate verification always rejects.
-        if (gain != null) constraints.add(new ExactLinearProgram.Constraint(gain,
-                requireNet ? BigInteger.valueOf(amount).negate() : BigInteger.ONE.negate()));
+    }
+
+    final class Production implements AutoCloseable {
+        private final K target;
+        private final BigInteger demand;
+        private final ExactLinearProgram.RowBuilder terms = new ExactLinearProgram.RowBuilder();
+        private ExactLinearProgram.RowBuilder gain;
+        private CountUnitFlow<K> flow;
+        private int column;
+        private boolean requireNet, gainPending, done;
+
+        Production(K target, long amount) {
+            this.target = target;
+            demand = BigInteger.valueOf(amount);
+            // An emitter can fund startup but supplies no manufacturing credit.
+            if (external.contains(target) || PlanningInventory.exactAmount(stock, target).compareTo(goal(target)) >= 0)
+                gain = new ExactLinearProgram.RowBuilder();
+            // Stronger net production follows only from a complete unit-flow
+            // certificate. General growth or a second flow goal may need to
+            // export existing target stock to start up.
+            if (amount > 1 && stock.getOrDefault(target, 0L) > 0)
+                flow = new CountUnitFlow<>(RecipeCountModel.this, target);
+        }
+
+        boolean step() {
+            if (done) return true;
+            if (flow != null) {
+                if (!flow.step()) return false;
+                requireNet = flow.required();
+                flow.close();
+                flow = null;
+                if (requireNet && gain == null) gain = new ExactLinearProgram.RowBuilder();
+                if (budget.yieldRequested()) return false;
+            }
+            while (column < recipes.size()) {
+                budget.check();
+                var recipe = recipes.get(column);
+                if (!gainPending) {
+                    long output = recipe.executionOutputs().getOrDefault(target, 0L);
+                    if (output != 0) terms.add(column, BigInteger.valueOf(output).negate());
+                    gainPending = gain != null;
+                } else {
+                    // delta() omits per-push configuration charges, so this
+                    // remains a necessary bound when pushes combine runs.
+                    BigInteger value = delta(recipe, target).negate();
+                    if (value.signum() != 0) gain.add(column, value);
+                    gainPending = false;
+                }
+                if (!gainPending) column++;
+                if (budget.yieldRequested()) return false;
+            }
+            productionGoals.put(target, demand);
+            constraints.add(terms.build(demand.negate()));
+            // When stock falls short, the material row already requires gain.
+            if (gain != null) constraints.add(gain.build(requireNet ? demand.negate() : BigInteger.ONE.negate()));
+            done = true;
+            return true;
+        }
+
+        @Override public void close() {
+            if (flow != null) flow.close();
+            flow = null;
+            done = true;
+        }
     }
 
     private static long productionBytes(int recipes, BigInteger stock, long amount, BigInteger goal, boolean emitted) {
@@ -393,76 +403,10 @@ final class RecipeCountModel<K> extends CountScheduleInput<K> {
 
     private RecipeCountModel(List<GraphRecipe<K>> recipes, List<K> keys, Map<K, Long> stock,
                              Set<K> external, PlanningBudget budget, Map<K, BigInteger> goals, long incidences,
-                             GraphCatalogIndex<K> index, GraphCompiler<K> rowOwner) {
+                             Map<K, Integer> ids) {
         super(recipes, keys, stock, external, budget, goals);
         this.incidences = incidences;
-        var indices = new LinkedHashMap<K, Integer>();
-        for (K key : keys) indices.put(key, indices.size());
-        ids = Collections.unmodifiableMap(indices);
-        if (rowOwner != null) budget.cacheScan();
-        var donor = rowOwner == null ? null : rowOwner.countRowDonor();
-        if (donor != null) {
-            var shared = donor.unchangedRows(recipes, keys, external, budget, index);
-            rowOwner.countOverlap(!shared.isEmpty());
-            if (!shared.isEmpty()) {
-                for (K key : keys) {
-                    budget.check();
-                    if (external.contains(key)) continue;
-                    var terms = shared.get(key);
-                    if (terms == null) {
-                        terms = new LinkedHashMap<>();
-                        for (int i = 0; i < recipes.size(); i++) {
-                            // A new goal or a previously supplied material can
-                            // lack a donor row. Inspect both ports before any
-                            // configuration arithmetic or exact term allocation.
-                            var recipe = recipes.get(i);
-                            budget.operations(PlanningBudget.Operation.SCAN, 0, 2);
-                            if (!recipe.inputs().containsKey(key) && !recipe.outputs().containsKey(key)) continue;
-                            budget.check();
-                            BigInteger value = coefficient(recipe, key);
-                            if (value.signum() != 0) terms.put(i, value);
-                        }
-                    }
-                    constraints.add(new ExactLinearProgram.Constraint(terms,
-                            PlanningInventory.exactAmount(stock, key).subtract(goal(key))));
-                    rowKeys.add(key);
-                }
-                return;
-            }
-        }
-        Map<K, ExactLinearProgram.RowBuilder> rows = new LinkedHashMap<>();
-        for (K key : keys) if (!external.contains(key))
-            rows.put(key, new ExactLinearProgram.RowBuilder());
-        // Cold construction and unshared regions keep the original sparse
-        // incidence pass. A completed request may lend its immutable row terms
-        // to the catalog cache; no second matrix is constructed for that cache.
-        for (int i = 0; i < recipes.size(); i++) {
-            GraphRecipe<K> recipe = recipes.get(i);
-            if (index != null) budget.cacheScan();
-            var ports = index == null ? null : index.ports(recipe);
-            if (ports != null) {
-                for (int p = 0; p < ports.changed().length; p++) {
-                    budget.check();
-                    var terms = rows.get(index.resource(ports.changed()[p]));
-                    if (terms != null) terms.add(i, ports.changes()[p].negate());
-                }
-                continue;
-            }
-            Set<K> used = new LinkedHashSet<>(recipe.inputs().keySet());
-            used.addAll(recipe.outputs().keySet());
-            for (K key : used) {
-                budget.check();
-                var terms = rows.get(key);
-                if (terms == null) continue;
-                BigInteger value = coefficient(recipe, key);
-                if (value.signum() != 0) terms.add(i, value);
-            }
-        }
-        for (var row : rows.entrySet()) {
-            K key = row.getKey();
-            constraints.add(row.getValue().build(PlanningInventory.exactAmount(stock, key).subtract(goal(key))));
-            rowKeys.add(key);
-        }
+        this.ids = ids;
     }
 
     private RecipeCountModel(RecipeCountModel<K> source, Set<K> relaxed) {
@@ -496,23 +440,6 @@ final class RecipeCountModel<K> extends CountScheduleInput<K> {
             bytes = 0;
             return view;
         } finally { budget.release(bytes); }
-    }
-
-    private RecipeCountModel(CountCatalog<K> structure, Map<K, Long> stock,
-                             Set<K> external, PlanningBudget budget, Map<K, BigInteger> goals) {
-        super(structure.recipes, structure.keys, stock, external, budget, goals);
-        ids = structure.ids;
-        incidences = structure.incidences;
-        for (int i = 0; i < keys.size(); i++) {
-            budget.cacheScan();
-            K key = keys.get(i);
-            if (external.contains(key)) continue;
-            // The immutable coefficient map is borrowed by reference. Stock
-            // and goals still produce a fresh RHS for each constrained key.
-            budget.check();
-            constraints.add(new ExactLinearProgram.Constraint(structure.terms.get(i), PlanningInventory.exactAmount(stock, key).subtract(goal(key))));
-            rowKeys.add(key);
-        }
     }
 
     static <K> BigInteger delta(GraphRecipe<K> recipe, K key) {

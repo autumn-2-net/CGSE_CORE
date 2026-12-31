@@ -70,6 +70,15 @@ public final class RecoveryCacheBudgetTest {
             external.add("s" + i);
         }
         goals.put("unused", BigInteger.ZERO);
+        // These independent balance rows have no charged recipe incidence.
+        // They must consume order work before any template lookup can start.
+        var small = new PlanningBudget(0, 64, 64, 0, 1L << 20, () -> false, System::nanoTime);
+        try (var ignored = RecipeCountModel.forShell(RECIPES, goals, Map.of(), external, small)) {
+            throw new AssertionError("Independent goals were free");
+        } catch (PlanningBudget.Exhausted limit) {
+            check(limit.limit() == PlanningBudget.Limit.SEARCH_LIMIT && small.reservedBytes() == 0,
+                    "Incorrect stop or leaked partial model");
+        }
         try (var model = RecipeCountModel.forShell(RECIPES, goals, Map.of(), external, budget())) {
             lookup(cache, model); lookup(cache, model);
             check(cache.remember(model, MACROS, MACROS, BODIES) != null, "Missing wide template");
@@ -81,7 +90,7 @@ public final class RecoveryCacheBudgetTest {
             if (change == 1) targets.put("g95", BigInteger.ZERO);
             if (change == 2) { supplied.remove("s95"); supplied.add("other"); }
             if (change == 3) recipes.set(1, recipe("b", "other", "out"));
-            var b = new PlanningBudget(0, 64, 64, 0, 1L << 20, () -> false, System::nanoTime);
+            var b = new PlanningBudget(0, 64 + targets.size(), 64, 0, 1L << 20, () -> false, System::nanoTime);
             try (var model = RecipeCountModel.forShell(recipes, targets, Map.of(), supplied, b)) {
                 b.charge(b.remainingWork());
                 long before = b.threadTicks(), service = b.serviceTicks();
