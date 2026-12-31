@@ -17,6 +17,7 @@ public final class DemandCacheBudgetTest {
         boundaries();
         limits();
         concurrency();
+        service();
         System.out.println("Demand cache: independent accounts, quota/refusal/retry, topology identity, current inventory and concurrent preparation passed");
     }
 
@@ -33,8 +34,10 @@ public final class DemandCacheBudgetTest {
         check(resident(compiler).entries() == 0, "Cancelled lookup warmed a new topology");
         var zero = new PlanningBudget(0, 1, 1, 0, 1, () -> false, System::nanoTime);
         check(compiler.demandProgram(graph, zero) == null, "Premature program");
-        var before = resident(compiler);
         check(compiler.demandProgram(graph, zero) == null, "Zero allowance published a program");
+        check(resident(compiler).entries() == 0, "Read-only misses evicted or retained a topology");
+        check(compiler.demandProgram(graph, budget()) == null, "First paid observation built a program");
+        var before = resident(compiler);
         for (int cut = 1; cut <= 2; cut++) {
             var polls = new AtomicInteger();
             int stop = cut;
@@ -113,7 +116,8 @@ public final class DemandCacheBudgetTest {
         var compiler = new GraphCompiler<>(rows);
         var graph = compiler.compile(n, Map.of(), Set.of(), budget());
         var reader = new PlanningBudget(0, 1, 1, 0, 1, () -> false, System::nanoTime);
-        check(compiler.demandProgram(graph, reader) == null, "First observation");
+        check(compiler.demandProgram(graph, reader) == null && resident(compiler).entries() == 0, "Read-only probe");
+        check(compiler.demandProgram(graph, budget()) == null, "First observation");
         long ticks = 0;
         GraphDemandProgram<Integer> ready = null;
         try (var scheduler = new PlanningScheduler(1, 1, 1, Long.MAX_VALUE)) {
@@ -214,6 +218,42 @@ public final class DemandCacheBudgetTest {
         check(wideCompiler.cacheMetrics().caches().get("demand_preparation").estimatedBytes() == 0, "Timed preparation leaked");
     }
 
+    private static void service() {
+        var inputs = new ArrayList<GraphRecipe.Slot<Integer>>();
+        var stock = new LinkedHashMap<Integer, Long>();
+        for (int i = 0; i < 1024; i++) {
+            inputs.add(new GraphRecipe.Slot<>(i, 1));
+            stock.put(i, 1L);
+        }
+        int target = inputs.size();
+        var compiler = new GraphCompiler<>(List.of(new GraphRecipe<>("wide", "wide", inputs, Map.of(target, 1L))));
+        var graph = compiler.compile(target, Map.of(), Set.of(), budget());
+        compiler.demandProgram(graph, budget());
+        var cached = compiler.demandProgram(graph, budget());
+        check(cached != null, "No program for paid-visit comparison");
+        long cold = 0;
+        for (boolean warm : List.of(false, true)) {
+            var b = warm ? new PlanningBudget(0, cold, 1, 0, 128L << 20, () -> false, System::nanoTime) : budget();
+            var program = warm ? compiler.demandProgram(graph, b) : null;
+            check(!warm || program == cached && b.nodes() == 0 && b.cacheAccessWork() > 0, "Charged a direct hit");
+            try (var solve = new GraphSolve<>(graph, target, 1, stock, Set.of(), Map.of(), false, true,
+                    b, System.nanoTime(), CatalystPolicy.MINIMAL, stock).program(program)) {
+                boolean done;
+                do {
+                    long before = b.serviceTicks();
+                    done = CountFrontierChecks.visit(b, 1, solve::step);
+                    check(b.serviceTicks() - before <= PlanningBudget.WORK_SCALE, "Overran the service grant");
+                } while (!done);
+                check(solve.result().feasible(), "Lost a paid plan");
+                PlanVerifier.verify(solve.result());
+                PlanVerifier.verifyRuntimeInventory(solve.result());
+            }
+            check(b.reservedBytes() == 0 && b.searchWork() >= inputs.size(), "Skipped live demand");
+            if (!warm) cold = b.searchWork();
+            else check(b.searchWork() == cold, "Inconsistent propagation work");
+        }
+    }
+
     private static void concurrency() throws Exception {
         var compiler = compiler(); var graph = compiler.compile("k64", Map.of(), Set.of(), budget());
         compiler.demandProgram(graph, budget()); var entered = new CountDownLatch(1); var release = new CountDownLatch(1);
@@ -228,9 +268,15 @@ public final class DemandCacheBudgetTest {
             var first = pool.submit(() -> compiler.demandProgram(graph, b));
             check(entered.await(5, TimeUnit.SECONDS), "Preparation never began");
             var second = pool.submit(() -> {
-                check(compiler.cacheMetrics().caches().get("demand_preparation").estimatedBytes() > 0, "Unaccounted preparation memory");
+                long active = compiler.cacheMetrics().caches().get("demand_preparation").estimatedBytes();
+                check(active > 0 && active < GraphDemandProgram.MAX_BYTES, "Wrong preparation footprint " + active);
                 var other = budget(); check(compiler.demandProgram(graph, other) == null && other.cachePreparationWork() == 0,
                         "Concurrent preparation repeated the same topology");
+                for (int i = 0; i < 20; i++) {
+                    var view = new GraphCompiler.Compiled<>(graph.recipes(), graph.selected(),
+                            List.copyOf(new ArrayList<>(graph.regions())));
+                    check(compiler.demandProgram(view, other) == null, "Consumed a foreign program");
+                }
             });
             second.get(5, TimeUnit.SECONDS); release.countDown(); var program = first.get(5, TimeUnit.SECONDS);
             check(program != null && compiler.demandProgram(graph, budget()) == program, "Complete publication was lost");

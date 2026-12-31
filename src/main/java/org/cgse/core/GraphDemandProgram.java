@@ -37,7 +37,8 @@ final class GraphDemandProgram<K> {
         private Ports<K> active;
         private boolean outputs;
         private int ordinary;
-        long weight, bytes = 256;
+        long weight;
+        volatile long bytes = 256; // observable while leased, without reading the writer's lists
         boolean unsupported;
 
         Preparation(List<GraphCompiler.Region<K>> topology) {
@@ -45,6 +46,7 @@ final class GraphDemandProgram<K> {
         }
 
         boolean started() { return weight > 0; }
+        boolean owns(List<GraphCompiler.Region<K>> regions) { return topology == regions; }
 
         GraphDemandProgram<K> resume(PlanningBudget budget) {
             // The lease was admitted before the lookup. Complete one paid

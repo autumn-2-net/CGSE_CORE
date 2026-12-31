@@ -195,13 +195,12 @@ final class GraphSolve<K> implements AutoCloseable {
             return result != null;
         }
         if (ordinary != null) {
-            // Like MAX_FAST's compiled ordinary-node path, advance a small batch
-            // of deterministic arithmetic without re-entering the whole planner
-            // for every input/output. Keep the frontier and per-operation limits.
-            for (int operation = 0; operation < 32 && ordinary != null; operation++) {
+            // The cached and direct forms both perform live demand
+            // arithmetic. Advance the same port cursor to the owner's grant.
+            do {
                 budget.check();
                 ordinaryStep();
-            }
+            } while (ordinary != null && budget.continueTurn());
             return false;
         }
         if (applying != null) {

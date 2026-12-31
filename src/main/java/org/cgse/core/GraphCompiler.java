@@ -45,7 +45,9 @@ public final class GraphCompiler<K> {
     private final List<DemandEntry<K>> demandPrograms = new ArrayList<>();
     private long demandInsertions;
     private static final long DEMAND_CACHE_BYTES = 8L << 20;
-    private boolean preparingDemand;
+    // A single leased structural writer. Its pending bytes move out of
+    // residency until it publishes or hands a partial cursor back.
+    private GraphDemandProgram.Preparation<K> preparingDemand;
     private final Map<String, long[]> cacheCounters = new LinkedHashMap<>();
     private long activeSearches;
 
@@ -125,8 +127,8 @@ public final class GraphCompiler<K> {
             demandBytes += demand.bytes();
         }
         values.put("demand_program", entry("demand_program", demandPrograms.size(), demandWeight, demandBytes));
-        values.put("demand_preparation", entry("demand_preparation", preparingDemand ? 1 : 0,
-                0, preparingDemand ? GraphDemandProgram.MAX_BYTES : 0));
+        values.put("demand_preparation", entry("demand_preparation", preparingDemand == null ? 0 : 1,
+                0, preparingDemand == null ? 0 : preparingDemand.bytes));
         quantityReceipts.metrics(values);
         conservation.metrics(values);
         // Catalog recipes and user keys are shared immutable inputs. Count the
@@ -193,7 +195,6 @@ public final class GraphCompiler<K> {
         GraphDemandProgram<K> hit = null;
         GraphDemandProgram.Preparation<K> preparation = null;
         boolean eligible = admitted && budget.remainingCachePreparationTicks() > 0;
-        boolean lease = false;
         long version;
         int scans;
         synchronized (this) {
@@ -207,20 +208,20 @@ public final class GraphCompiler<K> {
                 entry = demandPrograms.remove(found);
                 demandPrograms.add(0, entry);
                 hit = lookup("demand_program", entry.program);
-                if (eligible && hit == null && !preparingDemand && !entry.unsupported) {
-                    preparation = entry.pending;
+                if (eligible && hit == null && preparingDemand == null && !entry.unsupported) {
+                    preparation = entry.pending != null ? entry.pending : new GraphDemandProgram.Preparation<>(entry.regions);
                     entry.pending = null;
-                    lease = preparingDemand = true;
+                    preparingDemand = preparation;
                 }
             }
         }
         // Account outside the compiler monitor. In particular a cancellation
         // callback may inspect this compiler or submit another order.
-        if (!lease) {
+        if (preparation == null) {
             budget.cacheScans(scans);
             // Only an admitted observation can warm or evict a topology. If
             // another request inserted one during the callback, let it win.
-            if (entry == null) synchronized (this) {
+            if (entry == null && eligible) synchronized (this) {
                 if (version == demandInsertions) {
                     demandInsertions++;
                     demandPrograms.add(0, new DemandEntry<>(graph));
@@ -233,7 +234,6 @@ public final class GraphCompiler<K> {
         boolean paused = false;
         try {
             budget.cacheScans(scans);
-            if (preparation == null) preparation = new GraphDemandProgram.Preparation<>(entry.regions);
             program = preparation.resume(budget);
             paused = program == null && !preparation.unsupported;
         } catch (RuntimeException interrupted) {
@@ -244,8 +244,8 @@ public final class GraphCompiler<K> {
             throw interrupted;
         } finally {
             synchronized (this) {
-                preparingDemand = false;
-                if (preparation != null && preparation.started() && demandPrograms.contains(entry)) {
+                preparingDemand = null;
+                if (preparation.started()) {
                     entry.program = program;
                     entry.unsupported = preparation.unsupported;
                     if (paused) entry.pending = preparation;
@@ -265,7 +265,21 @@ public final class GraphCompiler<K> {
             bytes += entry.bytes();
         }
         while (!demandPrograms.isEmpty() && (demandPrograms.size() > 8 || weight > 65536 || bytes > DEMAND_CACHE_BYTES)) {
-            var removed = demandPrograms.remove(demandPrograms.size() - 1);
+            // Rotate old one-off observations before evicting useful work.
+            // A borrowed cursor still owns its place even when many other
+            // topologies arrive before the order gives the lease back.
+            int oldest = -1;
+            for (int i = demandPrograms.size() - 1; i >= 0; i--) {
+                var candidate = demandPrograms.get(i);
+                if (preparingDemand != null && preparingDemand.owns(candidate.regions)) continue;
+                if (oldest < 0) oldest = i;
+                if (i > 0 && candidate.program == null && candidate.pending == null && !candidate.unsupported) {
+                    oldest = i;
+                    break;
+                }
+            }
+            if (oldest < 0) break;
+            var removed = demandPrograms.remove(oldest);
             evicted("demand_program");
             weight -= removed.weight();
             bytes -= removed.bytes();
