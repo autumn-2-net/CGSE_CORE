@@ -40,7 +40,7 @@ public final class GraphCompiler<K> {
     private long indexMinimumTicks;
     final QuantityReceipts<K> quantityReceipts = new QuantityReceipts<>(this);
     private final Map<ConservationKey<K>, ConservationEntry<K>> conservationBases = new LinkedHashMap<>(16, 0.75f, true);
-    private boolean preparingConservation;
+    private long preparingConservation;
     final CountSessions countSessions = new CountSessions();
     final CountRowTemplates rowTemplates = new CountRowTemplates();
     final CountRecoveryTemplates<K> recoveryTemplates = new CountRecoveryTemplates<>();
@@ -138,8 +138,8 @@ public final class GraphCompiler<K> {
         }
         values.put("conservation_basis", entry("conservation_basis", conservationBases.size(), conservationWeight, conservationBytes));
         values.put("conservation_overlap", entry("conservation_overlap", 0, 0, 0));
-        values.put("conservation_preparation", entry("conservation_preparation", preparingConservation ? 1 : 0,
-                0, preparingConservation ? ConservationKernel.MAX_BYTES : 0));
+        values.put("conservation_preparation", entry("conservation_preparation", preparingConservation > 0 ? 1 : 0,
+                0, preparingConservation));
         // Catalog recipes and user keys are shared immutable inputs. Count the
         // index containers here, not arbitrary host objects reachable from them.
         long catalogWeight = catalog.size() + producers.size() + producers.values().stream().mapToLong(List::size).sum();
@@ -521,17 +521,18 @@ public final class GraphCompiler<K> {
     synchronized ConservationKernel.Capture<K> retainBasis(K target, Set<String> excluded, List<K> keys,
                                                                List<BigInteger[]> basis) {
         var entry = conservationBases.get(new ConservationKey<>(target, excluded));
-        if (entry == null || !entry.repeated || entry.kernel != null || preparingConservation) return null;
+        if (entry == null || !entry.repeated || entry.kernel != null || preparingConservation != 0) return null;
+        long workspace = ConservationKernel.workspace(keys.size(), basis.size());
+        if (workspace > (1L << 20) - conservationBytes()) return null;
         var copy = new ConservationKernel.Capture<>(keys, basis, kernel -> finishBasis(entry, kernel));
-        preparingConservation = true;
-        trimConservationBases();
+        preparingConservation = workspace;
         return copy;
     }
 
     private synchronized void finishBasis(ConservationEntry<K> entry, ConservationKernel<K> kernel) {
         // An evicted entry may no longer be reachable. Never rehash an
         // expired key or install a stale row in a replacement entry.
-        preparingConservation = false;
+        preparingConservation = 0;
         entry.kernel = kernel;
         trimConservationBases();
     }
@@ -540,9 +541,14 @@ public final class GraphCompiler<K> {
         return 96L + 32L * key.excluded.size() + (entry.kernel == null ? 0 : entry.kernel.bytes);
     }
 
-    private void trimConservationBases() {
-        long bytes = preparingConservation ? ConservationKernel.MAX_BYTES : 0;
+    private long conservationBytes() {
+        long bytes = preparingConservation;
         for (var entry : conservationBases.entrySet()) bytes += conservationBytes(entry.getKey(), entry.getValue());
+        return bytes;
+    }
+
+    private void trimConservationBases() {
+        long bytes = conservationBytes();
         while (conservationBases.size() > 8 || bytes > (1L << 20)) {
             var first = evictOldest(conservationBases, "conservation_basis");
             bytes -= conservationBytes(first.getKey(), first.getValue());

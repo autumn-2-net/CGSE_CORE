@@ -113,8 +113,8 @@ public final class CachePreparationBudgetTest {
             var job = pool.submit(() -> save(compiler, b));
             check(entered.await(10, TimeUnit.SECONDS), "No preparation checkpoint");
             var stats = compiler.cacheMetrics().caches();
-            check(stats.get("conservation_preparation").estimatedBytes() == ConservationKernel.MAX_BYTES,
-                    "In-flight clone not charged to cache");
+            long staging = stats.get("conservation_preparation").estimatedBytes();
+            check(staging > 0 && staging < ConservationKernel.MAX_BYTES, "Unexpected two-column reservation " + staging);
             check(stats.get("conservation_preparation").estimatedBytes() + stats.get("conservation_basis").estimatedBytes() <= (1L << 20),
                     "Resident and preparation memory exceeded cap");
             var other = budget(); save(compiler, other);

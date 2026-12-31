@@ -27,6 +27,14 @@ final class ConservationKernel<K> {
         weight = keys.size() * (1L + vectors.length);
     }
 
+    /** The staging writer copies containers only. Coefficients and keys
+     * are already owned by the live elimination until the handoff. */
+    static long workspace(int columns, int rows) {
+        long shell = 192L + 16L * columns + 32L * rows;
+        long cells = (long) columns * rows;
+        return shell > MAX_BYTES || cells > (MAX_BYTES - shell) / 8 ? Long.MAX_VALUE : shell + 8L * cells;
+    }
+
     /** One writer owns the compiler's bounded cache workspace. Only the
      * finished copy crosses attempts, never the elimination or its ledger. */
     static final class Capture<K> implements AutoCloseable {
@@ -49,9 +57,8 @@ final class ConservationKernel<K> {
             if (done) return true;
             int n = order.size();
             if (keys == null) {
-                bytes = 192L + 16L * n + 32L * source.size();
-                if (bytes > MAX_BYTES || (long) n * source.size() > (MAX_BYTES - bytes) / 8) return finish(null);
-                bytes += 8L * n * source.size();
+                bytes = workspace(n, source.size());
+                if (bytes > MAX_BYTES) return finish(null);
                 keys = new ArrayList<>(n);
                 vectors = new BigInteger[source.size()][];
             }

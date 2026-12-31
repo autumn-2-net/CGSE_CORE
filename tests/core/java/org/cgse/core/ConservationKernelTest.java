@@ -15,6 +15,7 @@ public final class ConservationKernelTest {
         reuse();
         dimensionsAndReturns();
         reorderedBases();
+        speculativeCopy();
         ownershipAndCaps();
         yieldPreparation();
         limits();
@@ -201,6 +202,45 @@ public final class ConservationKernelTest {
             check(b.searchWork() == 1 && b.compilationWork() == 1 && b.cachePreparationWork() > 0,
                     "Copy used a solver account");
         }
+    }
+
+    private static void speculativeCopy() {
+        var keys = new ArrayList<String>();
+        for (int i = 0; i < 192; i++) keys.add("K" + i);
+        var rows = new ArrayList<BigInteger[]>();
+        for (int i = 0; i < 12; i++) {
+            var row = new BigInteger[keys.size()];
+            for (int j = 0; j < keys.size(); j++)
+                row[j] = BigInteger.ONE.shiftLeft(200 + i).add(BigInteger.valueOf(i + j));
+            rows.add(row);
+        }
+        var compiler = new GraphCompiler<String>(List.of());
+        for (int i = 0; i < 4; i++) {
+            compiler.conservationBasis(keys.get(i), Set.of());
+            compiler.conservationBasis(keys.get(i), Set.of());
+            try (var copy = compiler.retainBasis(keys.get(i), Set.of(), keys, rows)) {
+                var b = budget();
+                while (!copy.step(b)) {}
+            }
+        }
+        var first = compiler.conservationBasis("K0", Set.of());
+        check(first != null, "No retained kernel");
+        var before = compiler.cacheMetrics().caches().get("conservation_basis");
+        var small = Collections.singletonList(new BigInteger[]{BigInteger.ONE, BigInteger.ONE});
+        compiler.conservationBasis("K4", Set.of());
+        compiler.conservationBasis("K4", Set.of());
+        for (long prep : new long[]{0, 1, 1000}) {
+            var b = new PlanningBudget(0, 1, 1, prep, 1, () -> false, System::nanoTime);
+            try (var copy = compiler.retainBasis("K4", Set.of(), List.of("K4", "K5"), small)) {
+                while (copy != null && !copy.step(b)) {}
+            }
+            var active = compiler.cacheMetrics().caches().get("conservation_basis");
+            check(active.evictions() == before.evictions() && active.estimatedBytes() >= before.estimatedBytes(),
+                    "Speculative copy evicted a resident " + active);
+            check(b.nodes() == 0 && b.reservedBytes() == 0, "Charged retention to search");
+        }
+        check(compiler.conservationBasis("K4", Set.of()) != null &&
+                compiler.conservationBasis("K0", Set.of()) == first, "Tiny kernel or original was lost");
     }
 
     private static void ownershipAndCaps() {
