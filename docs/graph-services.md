@@ -78,6 +78,16 @@ Use the `graph.` prefix for these services.
 | `PlanReuseVerification` through `replay` | A previous order or remainder with exact source bindings. | Reprice and replay against current stock. Drop rejected bindings or retire an idle replay on pressure. Scope of any prior bound is checked separately. |
 | `ProgramPortfolio` through `program.trim`, `program.order`, `program.factor` | An approved word with removable runs, ordering opportunities or repetition. | Resumable proposals compete against search. Required assembly and replay check the changed word. Choosing a different leader in the same archive does not schedule the whole archive again. |
 
+For a forced FULL order without explicit reserves, a first acyclic selection
+with competing suppliers can try `series` before joint repair. Skipping
+`series` still admits the joint services. A coupled component can admit them
+before its first regional schedule. Each checks its own switch. The terminal
+quote also requires an unsupplied target and no prior quote attempt or bill
+from the enclosing capture. If the lot and balance passes cannot hand off a
+shortage, the ordinary payment check can run alongside the repair. A stock
+proof can retire the balance trial while pricing keeps its own ticket and
+its checked offers. ACYCLIC never enters this joint search.
+
 The separately switchable ranking IDs start with `graph.stock.`. They are
 `canonical`, `local_cost`, `local`, `batches`, `cost`, `ranked`, `quantity`
 and `entry_cost`. The first enabled ranking checks whether source ranking

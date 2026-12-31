@@ -529,7 +529,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
         // into the child's evidence or skipping any completed join above.
         boolean refining = sourceStep == SourceStep.SEEDS || inventoryBlocked() || pricingDomain() && captureHasBill();
         boolean funding = supplySearch != null && sourceStep.balancing();
-        if (refining && !pricing && (!funding || balance == null)) return stepSource(slice, costs);
+        if (refining && !pricing && !funding) return stepSource(slice, costs);
         boolean waitingStock = stockViewDelayed || stockView != null;
         // A paid word proves delivery on extra inputs, not impossibility on
         // current stock. A surviving supply cursor can also outlive the
@@ -620,11 +620,13 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
             // alternative. A completed positive check is published immediately.
             boolean terminal = sourceStep == SourceStep.ASSESS || sourceStep == SourceStep.SELECT && sources.empty() &&
                     (allocationAttempted || best == null || singleSourceBill(best));
-            ready(Service.SOURCE, refining || !terminal && (!paying || balance != null));
+            // Only the balance trial needs the source cursor at this gate.
+            // A surviving quote keeps its ticket even after stock is ruled out.
+            ready(Service.SOURCE, (refining || !terminal) && (!paying || balance != null));
             ready(Service.RECEIPT, pricing);
             ready(Service.SCOUT, !refining && sources.scouting());
             ready(Service.STOCK_SUPPLY, !refining && stockSupplyActive() && graph != null);
-            ready(Service.FUNDING, paying && (!refining || balance != null));
+            ready(Service.FUNDING, paying);
             ready(Service.COUNTS, !refining && countSearch != null);
             ready(Service.EXCHANGE, !refining && paymentExchange != null);
             ready(Service.PROJECTION, !refining && countDemand != null);
@@ -1125,14 +1127,17 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
                 !candidate.feasible() &&
                 graph.selected().keySet().stream().anyMatch(key -> compiler.producers(key).size() > 1) &&
                 startOpening()) return false;
-        if (sourceAttempts == 1 && budget.algorithmEnabled(SourceStep.SERIES.id) &&
-                !candidate.feasible() && graph.regions().stream().noneMatch(GraphCompiler.Region::cyclic) &&
+        if (sourceAttempts == 1 && !candidate.feasible() &&
+                graph.regions().stream().noneMatch(GraphCompiler.Region::cyclic) &&
                 graph.selected().keySet().stream().anyMatch(key -> compiler.producers(key).size() > 1)) {
-            series = new SeriesBatchAllocation<>(compiler, target, amount, stock, requiredSeeds, external,
-                    forceCraft, preserve, budget, started);
-            if (missingPreview) series.allowBill();
-            sourceStep = SourceStep.SERIES;
-            return false;
+            if (budget.algorithmEnabled(SourceStep.SERIES.id)) {
+                series = new SeriesBatchAllocation<>(compiler, target, amount, stock, requiredSeeds, external,
+                        forceCraft, preserve, budget, started);
+                if (missingPreview) series.allowBill();
+                sourceStep = SourceStep.SERIES;
+                return false;
+            }
+            if (startBalanceOrPricing(SourceStep.BALANCE_REPAIR)) return false;
         }
         if (sources.visited() >= 2 && budget.algorithmEnabled(SourceStep.CONFLICT.id) && !candidate.feasible() &&
                 graph.selected().keySet().stream().anyMatch(key -> compiler.producers(key).size() > 1)) {
@@ -1701,29 +1706,34 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
                     if (RecipeCountModel.change(recipe, key) <= 0) continue;
                     separate |= recipe.outputs().size() == 1;
                     if (++available > 1 && separate) {
-                        if (!startBalance(SourceStep.BALANCE_ENTRY)) return false;
-                        return true;
+                        return startBalanceOrPricing(SourceStep.BALANCE_ENTRY);
                     }
                 }
             }
             return false;
         }
         return graph.selected().keySet().stream().anyMatch(k -> compiler.producers(k).size() > 1) &&
-                startBalance(SourceStep.BALANCE_ENTRY);
+                startBalanceOrPricing(SourceStep.BALANCE_ENTRY);
     }
 
-    private boolean startBalance(SourceStep step) {
-        if (graphMode != GraphMode.FULL || !forceCraft || !requiredSeeds.isEmpty() || !budget.algorithmEnabled(step.id))
-            return false;
-        balance = new BalanceTrial<>(compiler, target, amount, stock, external, preserve, missingPreview, budget, started);
+    private boolean startBalanceOrPricing(SourceStep step) {
+        if (graphMode != GraphMode.FULL || !forceCraft || !requiredSeeds.isEmpty()) return false;
         // The zero-credit and positive-credit relaxations own separate cursors.
         // A short direct route can close the request while pricing is still live.
+        if (budget.algorithmEnabled(step.id))
+            balance = new BalanceTrial<>(compiler, target, amount, stock, external, preserve, missingPreview, budget, started);
         if (!captureHasBill() && !supplyTried && !external.contains(target) && budget.algorithmEnabled(Service.FUNDING.id)) {
             supplyTried = true;
             supplySearch = new CountSupplySearch<>(compiler, target, amount, stock, external, preserve, budget, started);
             if (receiptOwner != null) supplySearch.excludeCornerWhen(caps -> receiptOwner.excludesCorner(this, caps));
             supplySearch.preferStockWhen(() -> positiveRefillVerified != null && !inventoryBlocked());
         }
+        if (balance == null && supplySearch == null) return false;
+        // A joint lot repair can request a receipt on its own debit event.
+        // Without that handoff the regional shortage already qualifies for
+        // the ordinary payment turn. Keep it live alongside the new search.
+        if (step == SourceStep.BALANCE_REPAIR && (balance == null || sourceStep != SourceStep.SERIES) &&
+                !captureExcludesStock()) requestSourcePayment();
         sourceStep = step;
         return true;
     }
@@ -1872,8 +1882,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
 
     private void stepBalance() {
         if (balance == null) {
-            if (supplySearch != null) stepSupplySearch();
-            else resumeAfterBalance();
+            resumeAfterBalance();
             return;
         }
         if (RefillEffort.assess(completeDomain() && inventoryBlocked(), expandAllocations, latest().plan(), null).stop(balance)) {
@@ -2004,7 +2013,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
                 // balance trial. Retain the optional repair as continuation.
                 if (sourceStep == SourceStep.SERIES && !balanceBeforeRouting && series.deferredRouting()) {
                     balanceBeforeRouting = true;
-                    startBalance(SourceStep.BALANCE_REPAIR);
+                    startBalanceOrPricing(SourceStep.BALANCE_REPAIR);
                 }
                 return;
             }
@@ -2050,7 +2059,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
         }
         // The pooled single-output cover has first refusal on a DAG.
         // Unselected suppliers can still hide coupled co-products.
-        if (terminalLots || balanceBeforeRouting || !startBalance(SourceStep.BALANCE_REPAIR)) afterSolve();
+        if (terminalLots || balanceBeforeRouting || !startBalanceOrPricing(SourceStep.BALANCE_REPAIR)) afterSolve();
     }
 
     private void stepFlowReplay() {
@@ -2800,7 +2809,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
             beginMissingPreview();
             return;
         }
-        if (catalystPolicy.parallelism() == 1) requestPayment(candidate);
+        requestSourcePayment();
         if (!candidate.feasible() && !countDemandTried && graph != null && !inventoryBlocked() &&
                 budget.algorithmEnabled(Service.PROJECTION.id) &&
                 graphMode == GraphMode.FULL && graph.regions().stream().anyMatch(GraphCompiler.Region::cyclic)) {
@@ -2864,6 +2873,10 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
     /** A conditional supply witness needs no negative inventory proof and
      * leaves the primary frontiers alive. A complete feasible word ends the
      * request just like any other verified primary witness. */
+    private void requestSourcePayment() {
+        if (catalystPolicy.parallelism() == 1) requestPayment(candidate);
+    }
+
     private void requestPayment(GraphPlan<K> shortage) {
         if (!shortage.feasible() && !shortage.missingExact().isEmpty()) requestPayment();
     }

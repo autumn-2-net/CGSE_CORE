@@ -1,0 +1,200 @@
+// Copyright (c) 2026 autumn
+// SPDX-License-Identifier: MPL-2.0
+package org.cgse.core;
+
+import java.util.*;
+import java.util.concurrent.CancellationException;
+
+/** A regional bill, a proof on stock and a joint terminal quote are separate events. */
+public final class GraphSupplyAdmissionTest {
+    private static final String SERIES = "graph.series", BALANCE = "graph.balance",
+            QUOTES = "graph.terminal_prices", PAYMENT = "graph.positive_refill";
+
+    private record Order(List<GraphRecipe<String>> rules, Map<String, Long> stock, int amount, boolean recycle) {}
+
+    // With d direct lots (including the costly alternative) and c conversions,
+    // d+c >= 38 and 13d-4c >= 75 imply d >= 14 and R >= 16d+5c+75 >= 419.
+    // Fourteen direct lots and 24 conversions attain it. The recycle version
+    // can run the return after every direct lot, starting with just one Z.
+    private static Order order(boolean recycle, boolean reverse, long raw) {
+        var rows = new ArrayList<GraphRecipe<String>>();
+        for (String id : List.of("direct", "other")) {
+            var inputs = new ArrayList<>(List.of(new GraphRecipe.Slot<>("R", id.equals("direct") ? 16 : 23),
+                    new GraphRecipe.Slot<>("Q", 2)));
+            if (recycle) inputs.add(new GraphRecipe.Slot<>("Z", 1));
+            var outputs = new LinkedHashMap<String, Long>();
+            outputs.put("A", 10L);
+            outputs.put("B", 13L);
+            if (recycle) outputs.put("X", 1L);
+            rows.add(new GraphRecipe<>(id, id, inputs, outputs));
+        }
+        rows.add(1, new GraphRecipe<>("convert", "convert", List.of(new GraphRecipe.Slot<>("B", 4),
+                new GraphRecipe.Slot<>("R", 5), new GraphRecipe.Slot<>("Q", 4)), Map.of("A", 10L)));
+        rows.add(2, new GraphRecipe<>("goal", "goal", List.of(new GraphRecipe.Slot<>("A", 25),
+                new GraphRecipe.Slot<>("B", 5), new GraphRecipe.Slot<>("R", 5)), Map.of("goal", 1L)));
+        if (recycle) rows.add(new GraphRecipe<>("return", "return", List.of(new GraphRecipe.Slot<>("X", 1)),
+                Map.of("Z", 1L)));
+        if (reverse) Collections.reverse(rows);
+        var stock = new LinkedHashMap<String, Long>();
+        stock.put("R", raw);
+        stock.put("Q", 228L);
+        if (recycle) stock.put("Z", 1L);
+        return new Order(rows, stock, 15, recycle);
+    }
+
+    private static long visits(AlgorithmMetrics metrics, String service) {
+        var usage = metrics.algorithms().get(service);
+        return usage == null ? 0 : usage.dispatches();
+    }
+
+    private static void verify(Order order, GraphPlan<String> proposal) {
+        if (proposal.amount() != order.amount || !proposal.target().equals("goal"))
+            throw new AssertionError("Wrong order");
+        var paid = proposal.fundedForVerification();
+        PlanVerifier.verify(paid);
+        PlanVerifier.verifyRuntimeInventory(paid);
+    }
+
+    private record Run(GraphPlan<String> first, GraphPlan<String> result, boolean proof, AlgorithmMetrics metrics) {}
+
+    private static Run run(Order order, Set<String> off, int work, GraphMode mode, boolean force) {
+        var b = new PlanningBudget(0, work, work, 8192, 64L << 20, () -> false, () -> 0L).disableAlgorithms(off);
+        b.enableAlgorithmMetrics();
+        var graph = new GraphPlanningWork<>(new GraphCompiler<>(order.rules), "goal", order.amount, order.stock, Set.of(),
+                Map.of(), order.recycle, force, b, mode).catalysts(CatalystPolicy.MINIMAL);
+        GraphPlan<String> first = null;
+        try {
+            boolean done;
+            do {
+                done = graph.step();
+                if (first == null && graph.latest().plan() != null) {
+                    first = graph.latest().plan();
+                    verify(order, first);
+                }
+            } while (!done);
+            var answer = graph.result();
+            var last = graph.latest();
+            if (PlanRetention.usable(answer)) {
+                if (answer != last.plan()) throw new AssertionError("Stale publication");
+                verify(order, answer);
+                answer.alternatives().forEach(option -> verify(order, option));
+            }
+            if (last.originalInfeasible() && (mode != GraphMode.FULL || order.stock.getOrDefault("R", 0L) >= 419))
+                throw new AssertionError("Escaped or false shortage proof");
+            var trace = b.algorithmMetrics();
+            for (var id : off) if (visits(trace, id) != 0) throw new AssertionError("Disabled service ran " + id);
+            long pricing = visits(trace, "count_supply_pricing") + visits(trace, "count_supply_corner");
+            if (visits(trace, QUOTES) != pricing)
+                throw new AssertionError("Unattributed price turns " + visits(trace, QUOTES) + "/" + pricing);
+            return new Run(first, answer, last.originalInfeasible(), trace);
+        } finally {
+            graph.close();
+            if (b.reservedBytes() != 0) throw new AssertionError("Retained workspace");
+        }
+    }
+
+    private static Run full(Order order, int work, Set<String> off) {
+        var run = run(order, off, work, GraphMode.FULL, true);
+        if (!off.contains(QUOTES) && visits(run.metrics, QUOTES) == 0)
+            throw new AssertionError("Eligible supplier suppressed by " + off);
+        if (!order.recycle && !off.contains(BALANCE) && visits(run.metrics, BALANCE) == 0)
+            throw new AssertionError("Eligible balance suppressed by " + off);
+        return run;
+    }
+
+    private static void dag() {
+        var shortfall = order(false, false, 418);
+        for (var off : List.of(Set.<String>of(), Set.of(SERIES))) {
+            var run = full(shortfall, 5000, off);
+            if (!run.proof || !run.result.missing().equals(Map.of("R", 1L)) || run.result.alternatives().isEmpty())
+                throw new AssertionError("Lost joint repair or its archive " + run.result.missing());
+        }
+        for (var off : List.of(Set.of(SERIES), Set.of(BALANCE), Set.of(SERIES, BALANCE))) {
+            for (boolean reverse : List.of(false, true)) {
+                var early = full(order(false, reverse, 418), 1500, off);
+                if (early.first == null || early.proof || visits(early.metrics, PAYMENT) == 0 ||
+                        !early.result.missing().equals(Map.of("R", 265L)))
+                    throw new AssertionError("Lost conditional payment " + off + " " + reverse);
+            }
+            if (!full(order(false, false, 419), 5000, off).result.feasible())
+                throw new AssertionError("Lost stock solution " + off);
+        }
+        full(shortfall, 5000, Set.of(QUOTES));
+        var plain = full(shortfall, 1500, Set.of(SERIES, BALANCE, QUOTES));
+        if (plain.first == null || plain.proof) throw new AssertionError("Lost ordinary payment");
+    }
+
+    private static void cycle() {
+        var shortage = order(true, false, 418);
+        var run = full(shortage, 5000, Set.of(BALANCE));
+        if (!run.result.missing().equals(Map.of("R", 1L)) || visits(run.metrics, SERIES) != 0)
+            throw new AssertionError("Failed to price the return " + run.result.missing());
+        var funded = full(order(true, false, 419), 5000, Set.of(BALANCE)).result;
+        if (!funded.feasible() || funded.initial().getOrDefault("Z", 0L) != 1 ||
+                !funded.patternTimesExact().containsKey("return"))
+            throw new AssertionError("Unverified recycle");
+        for (var restricted : List.of(run(shortage, Set.of(BALANCE), 5000, GraphMode.ACYCLIC, true),
+                run(shortage, Set.of(BALANCE), 5000, GraphMode.FULL, false))) {
+            if (visits(restricted.metrics, QUOTES) != 0)
+                throw new AssertionError("Quote crossed the domain or forced-craft boundary");
+        }
+    }
+
+    // Stock closes before the first bill. Pricing must keep its own ticket
+    // after the balance cursor retires. Each of seven lots needs four inputs.
+    private static void afterProof() {
+        var both = new LinkedHashMap<String, Long>();
+        both.put("A", 1L);
+        both.put("B", 1L);
+        var rows = List.of(new GraphRecipe<>("red", "red", List.of(new GraphRecipe.Slot<>("a", 3),
+                        new GraphRecipe.Slot<>("b", 1)), both),
+                new GraphRecipe<>("blue", "blue", List.of(new GraphRecipe.Slot<>("a", 1),
+                        new GraphRecipe.Slot<>("b", 3)), both),
+                new GraphRecipe<>("finish", "finish", List.of(new GraphRecipe.Slot<>("A", 1),
+                        new GraphRecipe.Slot<>("B", 1)), Map.of("goal", 1L)));
+        var order = new Order(rows, Map.of("a", 7L, "b", 12L), 7, false);
+        var run = full(order, 5000, Set.of());
+        if (!run.proof || !run.result.missing().equals(Map.of("b", 9L)) || run.result.alternatives().isEmpty())
+            throw new AssertionError("Lost paid frontier after stock proof");
+    }
+
+    private static void stop(boolean cancel, boolean memory) {
+        var order = order(true, false, 418);
+        var b = TerminalBillHandoffTest.budget().disableAlgorithms(Set.of(BALANCE));
+        var graph = new GraphPlanningWork<>(new GraphCompiler<>(order.rules), "goal", order.amount, order.stock, true, true, b)
+                .catalysts(CatalystPolicy.MINIMAL);
+        try {
+            while (graph.latest().plan() == null)
+                if (graph.step()) throw new AssertionError("No live quote");
+            var first = graph.latest();
+            if (!first.plan().missing().equals(Map.of("R", 1L)) || first.originalInfeasible())
+                throw new AssertionError("Unexpected first receipt");
+            if (cancel) {
+                b.cancel();
+                try {
+                    graph.step();
+                    throw new AssertionError("Cancelled quote delivered");
+                } catch (CancellationException expected) {
+                    if (graph.latest() != first) throw new AssertionError("Publication after cancellation");
+                }
+            } else {
+                var retained = TerminalBillHandoffTest.cut(graph, b, memory);
+                verify(order, retained);
+                if (!PlanRetention.sameWitness(retained, first.plan()) || graph.latest().originalInfeasible())
+                    throw new AssertionError("Interrupted payment changed the evidence");
+            }
+        } finally {
+            graph.close();
+            if (b.reservedBytes() != 0) throw new AssertionError("Interrupted supplier retained memory");
+        }
+    }
+
+    public static void main(String[] args) {
+        afterProof();
+        dag();
+        cycle();
+        stop(false, false);
+        stop(false, true);
+        stop(true, false);
+    }
+}
