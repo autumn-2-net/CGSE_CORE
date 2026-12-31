@@ -29,14 +29,18 @@ final class TaskGroup implements AutoCloseable {
         @Override default void close() {}
     }
 
-    record Input<T>(Object scope, String source, int instance, long version, T value) {}
+    /** Instance is the trace id if enabled, otherwise the local registration ordinal. */
+    record Input<T>(Object scope, String source, long instance, long version, T value) {}
+
+    private enum Dependency { ANY, REQUIRED, OPTIONAL }
 
     private final PlanningBudget budget;
     private final Object scope;
     private final AnytimeQueue queue;
     private final ArrayList<Cursor> tasks = new ArrayList<>();
     private int live;
-    private boolean started, closed;
+    private final ArrayDeque<Cursor> notifications = new ArrayDeque<>();
+    private boolean started, closed, visiting;
 
     TaskGroup(PlanningBudget budget, Object scope) {
         this.budget = Objects.requireNonNull(budget);
@@ -71,7 +75,8 @@ final class TaskGroup implements AutoCloseable {
         }
 
         private void finishWriter() {
-            if (--writers == 0) for (var reader : readers) reader.cursor.refresh();
+            if (--writers == 0 && started)
+                for (var reader : readers) if (reader.cursor.waiting) notifications.add(reader.cursor);
         }
     }
 
@@ -82,7 +87,7 @@ final class TaskGroup implements AutoCloseable {
         int readers;
 
         Shared(Cursor source, Topic<T> topic, T value, long bytes, Consumer<T> release) {
-            input = new Input<>(scope, source.id, source.instance, ++topic.version, value);
+            input = new Input<>(scope, source.id, source.instance(), ++topic.version, value);
             this.bytes = bytes;
             this.release = release;
             // Publisher loan. A wake-up may immediately retire a subscriber
@@ -103,10 +108,12 @@ final class TaskGroup implements AutoCloseable {
     private final class Reader<T> {
         final Topic<T> topic;
         final Cursor cursor;
+        final Dependency role;
         final ArrayDeque<Shared<T>> pending = new ArrayDeque<>(1);
         Shared<T> current;
 
-        Reader(Topic<T> topic, Cursor cursor) {
+        Reader(Topic<T> topic, Cursor cursor, Dependency role) {
+            this.role = role;
             this.topic = topic;
             this.cursor = cursor;
         }
@@ -162,49 +169,56 @@ final class TaskGroup implements AutoCloseable {
 
     final class Cursor {
         private final String id;
-        private final int instance;
+        private final int ordinal;
         private final ArrayList<Reader<?>> inputs = new ArrayList<>();
         private final ArrayList<Topic<?>> outputs = new ArrayList<>();
         private Task task;
         private AnytimeQueue.Ticket ticket;
         private AnytimeQueue.Turn turn;
-        private boolean waiting, join;
+        private boolean waiting;
 
         private Cursor(String id, Task task) {
             this.id = id;
             this.task = task;
-            this.instance = tasks.size();
+            this.ordinal = tasks.size() + 1;
+        }
+
+        private long instance() {
+            var probe = ticket.probe();
+            return probe == null ? ordinal : probe.id;
         }
 
         String id() { return id; }
-        void focus(long choices) { turn.focus(choices); }
-        void progress() { turn.progress(); }
+        void focus(long choices) { active(); turn.focus(choices); }
+        void progress() { active(); turn.progress(); }
 
-        Cursor reads(Topic<?>... topics) {
-            watches(topics);
-            if (task != null && !waiting) waiting(true);
-            return this;
-        }
+        /** One of these inputs is sufficient, in addition to any required joins. */
+        Cursor reads(Topic<?>... topics) { return subscribe(Dependency.ANY, topics); }
 
         /** Require a current or pending value on every channel before waking. */
-        Cursor joins(Topic<?>... topics) {
-            registering();
-            join = true;
-            return reads(topics);
-        }
+        Cursor joins(Topic<?>... topics) { return subscribe(Dependency.REQUIRED, topics); }
 
         /** An optional input can inform work already available in the model. */
-        Cursor watches(Topic<?>... topics) {
+        Cursor watches(Topic<?>... topics) { return subscribe(Dependency.OPTIONAL, topics); }
+
+        private Cursor subscribe(Dependency role, Topic<?>[] topics) {
             registering();
-            if (task != null) for (var topic : topics) subscribe(topic);
-            return this;
+            if (task == null) return this;
+            try {
+                for (var topic : topics) subscribe(topic, role);
+                if (role != Dependency.OPTIONAL && !waiting) waiting(true);
+                return this;
+            } catch (RuntimeException | Error failure) {
+                rollback(failure);
+                throw failure;
+            }
         }
 
-        private <T> void subscribe(Topic<T> topic) {
+        private <T> void subscribe(Topic<T> topic, Dependency role) {
             topic.checkOwner(TaskGroup.this);
             for (var input : inputs) if (input.topic == topic) throw new IllegalArgumentException("Duplicate input");
             if (topic.exclusive && topic.listeners != 0) throw new IllegalArgumentException("Multiple handoff owners");
-            var reader = new Reader<>(topic, this);
+            var reader = new Reader<>(topic, this, role);
             inputs.add(reader);
             topic.readers.add(reader);
             topic.listeners++;
@@ -212,13 +226,27 @@ final class TaskGroup implements AutoCloseable {
 
         Cursor writes(Topic<?>... topics) {
             registering();
-            if (task != null) for (var topic : topics) {
-                topic.checkOwner(TaskGroup.this);
-                if (outputs.contains(topic)) throw new IllegalArgumentException("Duplicate output");
-                outputs.add(topic);
-                topic.writers++;
+            if (task == null) return this;
+            try {
+                for (var topic : topics) {
+                    topic.checkOwner(TaskGroup.this);
+                    if (outputs.contains(topic)) throw new IllegalArgumentException("Duplicate output");
+                    outputs.add(topic);
+                    topic.writers++;
+                }
+                return this;
+            } catch (RuntimeException | Error failure) {
+                rollback(failure);
+                throw failure;
             }
-            return this;
+        }
+
+        // A failed declaration must not leave an orphan producer or consume an exclusive input.
+        private void rollback(Throwable failure) {
+            try { finish(); }
+            catch (RuntimeException | Error cleanup) {
+                if (cleanup != failure) failure.addSuppressed(cleanup);
+            }
         }
 
         <T> Input<T> poll(Topic<T> topic) {
@@ -232,7 +260,7 @@ final class TaskGroup implements AutoCloseable {
         }
 
         private void active() {
-            if (turn == null || !Thread.holdsLock(TaskGroup.this))
+            if (task == null || turn == null || !Thread.holdsLock(TaskGroup.this))
                 throw new IllegalStateException("Cursor outside visit");
         }
 
@@ -296,19 +324,27 @@ final class TaskGroup implements AutoCloseable {
         private void refresh() {
             if (!waiting || task == null) return;
             boolean pending = false, open = false, missing = false;
+            boolean any = false, available = false, producing = false;
             for (var input : inputs) {
-                if (!input.pending.isEmpty()) pending = true;
-                else if (join && input.current == null) {
-                    if (input.topic.writers == 0) {
+                boolean unread = !input.pending.isEmpty();
+                boolean present = unread || input.current != null;
+                boolean liveSource = input.topic.writers > 0;
+                pending |= unread;
+                open |= liveSource;
+                if (input.role == Dependency.ANY) {
+                    any = true;
+                    available |= present;
+                    producing |= liveSource;
+                } else if (input.role == Dependency.REQUIRED && !present) {
+                    if (!liveSource) {
                         finish();
                         return;
                     }
                     missing = true;
                 }
-                open |= input.topic.writers > 0;
             }
-            if (pending && !missing) waiting(false);
-            else if (!open) finish();
+            if (pending && !missing && (!any || available)) waiting(false);
+            else if (!open || any && !available && !producing) finish();
         }
 
         private void finish() {
@@ -330,22 +366,35 @@ final class TaskGroup implements AutoCloseable {
 
     synchronized TaskState stepFocused(long choices) {
         if (closed) return TaskState.FINISHED;
+        if (visiting) throw new IllegalStateException("Reentrant group visit");
+        visiting = true;
         try {
             budget.checkpoint();
             if (!started) {
                 started = true;
                 for (var cursor : tasks) cursor.refresh();
             }
+            // End-of-stream may propagate through a long dependency chain.
+            // Drain iteratively, before issuing leases, so dead readers release
+            // their inputs without consuming a worker or recursing on close.
+            while (!notifications.isEmpty()) notifications.remove().refresh();
             var ticket = queue.select();
-            if (ticket == null) return live == 0 ? TaskState.FINISHED : TaskState.WAITING;
+            if (ticket == null) {
+                // Only the leased cursor can publish. With all writers parked
+                // there is no external wake-up possible (e.g. unseeded feedback).
+                close();
+                return TaskState.FINISHED;
+            }
             var cursor = (Cursor) ticket.key();
             try (var turn = ticket.begin()) {
                 if (choices > 0) turn.focus(choices);
                 cursor.turn = turn;
                 TaskState state;
+                long before;
                 do {
+                    before = budget.turnTicks();
                     state = Objects.requireNonNull(cursor.task.step(cursor));
-                } while (state == TaskState.RUNNABLE && !turn.yielded());
+                } while (state == TaskState.RUNNABLE && !turn.yielded() && budget.turnTicks() != before);
                 if (state == TaskState.FINISHED) cursor.finish();
                 if (state == TaskState.WAITING) cursor.park();
                 if (live == 0) return TaskState.FINISHED;
@@ -359,12 +408,16 @@ final class TaskGroup implements AutoCloseable {
                 if (cleanup != failure) failure.addSuppressed(cleanup);
             }
             throw failure;
+        } finally {
+            visiting = false;
         }
     }
 
     @Override public synchronized void close() {
         if (closed) return;
         closed = true;
+        queue.finish();
+        notifications.clear();
         try { finishAll(tasks, Cursor::finish); }
         finally { tasks.clear(); }
     }

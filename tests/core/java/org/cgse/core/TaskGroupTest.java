@@ -152,7 +152,7 @@ public final class TaskGroupTest {
                 return FINISHED;
             }).reads(shared);
             try {
-                g.add("second", c -> FINISHED).reads(shared);
+                g.add("second", c -> { throw new AssertionError("orphan task"); }).reads(shared);
                 throw new AssertionError("multiple owners of a mutable cursor");
             } catch (IllegalArgumentException expected) {}
             while (g.step() != FINISHED) {}
@@ -190,20 +190,109 @@ public final class TaskGroupTest {
         var b = budget(new AtomicBoolean()).disableAlgorithms(Set.of("absent"));
         try (var left = new TaskGroup(b, b); var right = new TaskGroup(b, b)) {
             var signal = left.<Long>topic();
-            var sink = right.add("sink", c -> {
+            right.add("sink", c -> {
                 try {
                     c.offer(signal, 0, () -> 1L);
                     throw new AssertionError("undeclared output");
                 } catch (IllegalArgumentException expected) { return FINISHED; }
             });
             try {
-                sink.reads(signal);
+                right.add("invalid", c -> { throw new AssertionError("foreign task ran"); }).reads(signal);
                 throw new AssertionError("foreign owner");
             } catch (IllegalArgumentException expected) {}
             left.add("absent", c -> { throw new AssertionError(); }).writes(signal);
             left.add("reader", c -> { throw new AssertionError(); }).reads(signal);
             check(left.step() == FINISHED && right.step() == FINISHED, "disabled writer left a blocked reader");
         }
+    }
+
+    private static void mixedInputs() {
+        var b = budget(new AtomicBoolean());
+        for (boolean all : new boolean[]{false, true}) {
+            var actual = new ArrayList<String>();
+            try (var g = new TaskGroup(b, b)) {
+                var early = g.<String>latest();
+                var absent = g.<String>topic();
+                var required = g.<String>topic();
+                g.add("hint", c -> { c.offer(early, 8, () -> "hint"); return FINISHED; }).writes(early);
+                var reader = g.add("sink", c -> {
+                    var next = c.poll(required);
+                    check(next != null && c.poll(absent) == null, "hint woke unpaid prerequisite");
+                    actual.add(c.poll(early).value() + next.value());
+                    return WAITING;
+                }).watches(early, absent);
+                if (all) reader.joins(required);
+                else reader.reads(required);
+                g.add("parent", c -> { c.offer(required, 8, () -> "+input"); return FINISHED; }).writes(required);
+                while (g.step() != FINISHED) {}
+                check(actual.equals(List.of("hint+input")), "optional input blocked consumer " + all);
+            }
+            check(b.reservedBytes() == 0, "stranded hint");
+        }
+    }
+
+    private static void quiescence() {
+        var b = budget(new AtomicBoolean());
+        try (var g = new TaskGroup(b, b)) {
+            var a = g.<String>topic();
+            var z = g.<String>topic();
+            var hint = g.<String>topic();
+            g.add("feedback", c -> { throw new AssertionError("unseeded feedback ran"); })
+                    .joins(a).watches(hint).writes(z);
+            g.add("reply", c -> { throw new AssertionError("unseeded feedback ran"); }).reads(z).writes(a);
+            g.add("hint", c -> { c.offer(hint, 8, () -> "cached"); return FINISHED; }).writes(hint);
+            g.step();
+            check(g.step() == FINISHED && b.reservedBytes() == 0, "stranded dependency cycle");
+        }
+    }
+
+    private static void unchargedCancellation() {
+        var stop = new AtomicBoolean();
+        var b = budget(stop);
+        try (var g = new TaskGroup(b, b)) {
+            g.add("transition", c -> {
+                if (stop.getAndSet(true)) throw new AssertionError("reentered after cancellation");
+                return RUNNABLE;
+            });
+            try {
+                g.step();
+                g.step();
+                throw new AssertionError("ignored cancellation");
+            } catch (CancellationException expected) {}
+            check(g.step() == FINISHED && b.searchWork() == 0, "bad cancelled scope");
+        }
+    }
+
+    private static void chain() {
+        var b = budget(new AtomicBoolean());
+        try (var g = new TaskGroup(b, b)) {
+            var previous = g.<Integer>topic();
+            g.add("empty", c -> FINISHED).writes(previous);
+            for (int i = 0; i < 5000; i++) {
+                var out = g.<Integer>topic();
+                g.add("forward", c -> { throw new AssertionError("lost EOF"); }).reads(previous).writes(out);
+                previous = out;
+            }
+            g.step();
+            check(g.step() == FINISHED, "did not drain terminal notifications");
+        }
+    }
+
+    private static void instanceScope() {
+        var b = budget(new AtomicBoolean());
+        b.enableAlgorithmMetrics();
+        var seen = new ArrayList<Long>();
+        for (int i = 0; i < 2; ++i) {
+            try (var g = new TaskGroup(b, b)) {
+                var input = g.<Integer>topic();
+                g.add("source", c -> { c.offer(input, 0, () -> 1); return FINISHED; }).writes(input);
+                g.add("reader", c -> { seen.add(c.poll(input).instance()); return FINISHED; }).reads(input);
+                while (g.step() != FINISHED) {}
+            }
+        }
+        var ids = b.algorithmMetrics().instances().stream().filter(i -> i.algorithm().equals("source"))
+                .map(AlgorithmMetrics.Instance::id).toList();
+        check(ids.size() == 2 && ids.equals(seen), "input lost instance " + ids + " vs " + seen);
     }
 
     private static void releaseFailure() {
@@ -241,6 +330,11 @@ public final class TaskGroupTest {
     }
 
     public static void main(String[] args) throws Exception {
+        mixedInputs();
+        quiescence();
+        unchargedCancellation();
+        chain();
+        instanceScope();
         releaseFailure();
         fanout();
         restart();
