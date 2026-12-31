@@ -319,14 +319,20 @@ public final class CountLatticePotentialTest {
         var factors = factors(basis(9, 1285));
         var freshBudget = budget(8_000_000, 1L << 20);
         var sharedBudget = budget(8_000_000, 1L << 20);
-        try (var workspace = new CountLatticePotential.Workspace(factors.norms, sharedBudget)) {
+        var noWrite = new PlanningBudget(0, 8_000_000, 8_000_000, 0, 1L << 20, () -> false, System::nanoTime);
+        try (var workspace = new CountLatticePotential.Workspace(factors.norms, sharedBudget);
+             var scratch = new CountLatticePotential.Workspace(factors.norms, noWrite)) {
             for (int iteration = 0; iteration < 128; iteration++) {
                 int pivot = 1 + iteration % 8;
                 try (var fresh = new CountLatticePotential(factors.mu, factors.norms, pivot, freshBudget);
-                     var reused = new CountLatticePotential(factors.mu, factors.norms, pivot, sharedBudget, workspace)) {
+                     var reused = new CountLatticePotential(factors.mu, factors.norms, pivot, sharedBudget, workspace);
+                     var uncached = new CountLatticePotential(factors.mu, factors.norms, pivot, noWrite, scratch)) {
                     while (!fresh.step()) {}
                     while (!reused.step()) {}
+                    while (!uncached.step()) {}
                     check(fresh.declined() == reused.declined() && fresh.insertion() == reused.insertion(), "Stale cached norm after swap");
+                    check(uncached.declined() == reused.declined() && uncached.insertion() == reused.insertion(),
+                            "Missing retained norm changed insertion");
                 }
                 check(sharedBudget.reservedBytes() > 0, "Child disposed owner's bounds");
                 // Simulate the immutable replacements made by adjacent swaps;
@@ -337,6 +343,9 @@ public final class CountLatticePotentialTest {
                 }
             }
             check(sharedBudget.nodes() < freshBudget.nodes(), "Reuse did not avoid paid conversions");
+            check(sharedBudget.cacheAccessWork() > 0 && sharedBudget.cachePreparationWork() > 0 &&
+                    noWrite.cachePreparationWork() == 0 && noWrite.searchTicks() > sharedBudget.searchTicks(),
+                    "Norm cache bypassed admission or hid conversion work");
             for (boolean differentBudget : new boolean[] {false, true}) {
                 boolean rejected = false;
                 try (var unused = new CountLatticePotential(factors.mu, differentBudget ? factors.norms : factors.norms.clone(),
@@ -345,7 +354,8 @@ public final class CountLatticePotentialTest {
                 check(rejected, "Bounds crossed a factorization/request scope");
             }
         }
-        check(freshBudget.reservedBytes() == 0 && sharedBudget.reservedBytes() == 0, "Reused bounds leaked");
+        check(freshBudget.reservedBytes() == 0 && sharedBudget.reservedBytes() == 0 && noWrite.reservedBytes() == 0,
+                "Reused bounds leaked");
         System.out.println("Potential bound reuse: 128 fresh/cached scans agree through immutable replacements; work=" +
                 freshBudget.nodes() + "->" + sharedBudget.nodes());
     }

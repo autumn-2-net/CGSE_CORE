@@ -30,7 +30,7 @@ final class CountLatticePotential implements AutoCloseable {
     private boolean exact;
 
     CountLatticePotential(ExactRational[][] mu, ExactRational[] norms, int pivot, PlanningBudget budget) {
-        this(mu, norms, pivot, budget, new Workspace(norms, budget), true);
+        this(mu, norms, pivot, budget, new Workspace(norms, budget, false), true);
     }
 
     CountLatticePotential(ExactRational[][] mu, ExactRational[] norms, int pivot, PlanningBudget budget, Workspace workspace) {
@@ -209,6 +209,10 @@ final class CountLatticePotential implements AutoCloseable {
         private long memory;
 
         Workspace(ExactRational[] norms, PlanningBudget budget) {
+            this(norms, budget, true);
+        }
+
+        private Workspace(ExactRational[] norms, PlanningBudget budget, boolean shared) {
             this.norms = norms;
             this.budget = budget;
             // Covers wide comparison temporaries plus cached outward bounds
@@ -216,7 +220,7 @@ final class CountLatticePotential implements AutoCloseable {
             long bytes = SCRATCH_BYTES + 4096L * norms.length;
             if (budget.tryReserve(bytes)) {
                 memory = bytes;
-                cached = new ExactRational[norms.length];
+                if (shared) cached = new ExactRational[norms.length];
                 low = new BigInteger[norms.length]; high = new BigInteger[norms.length];
             }
         }
@@ -231,11 +235,14 @@ final class CountLatticePotential implements AutoCloseable {
         }
 
         private boolean bounds(int index) {
-            budget.operation(PlanningBudget.Operation.SCAN, 0);
             var norm = norms[index];
-            if (cached[index] != norm) {
+            if (cached != null) budget.cacheScan();
+            if (cached == null || cached[index] != norm) {
                 var value = scaled(norm.numerator(), norm.denominator(), scale, budget);
-                low[index] = value[0]; high[index] = value[1]; cached[index] = norm;
+                // Poll the optional writer before replacing any of the
+                // previous triple. The current conversion is always usable.
+                if (cached != null) cached[index] = budget.tryCacheScan(1) ? norm : null;
+                low[index] = value[0]; high[index] = value[1];
             }
             // A later swap may widen the range. The same scale still encloses
             // its norms; an underflow simply sends this scan to exact arithmetic.

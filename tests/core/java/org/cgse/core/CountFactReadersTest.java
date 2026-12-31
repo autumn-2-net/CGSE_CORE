@@ -14,13 +14,42 @@ public final class CountFactReadersTest {
     private enum Stream { BOUNDS, CUTS, CONFLICTS }
 
     public static void main(String[] args) {
-        for (var stream : Stream.values()) readers(stream);
-        for (boolean late : List.of(false, true)) stronger(late);
+        for (boolean save : List.of(false, true)) {
+            for (var stream : Stream.values()) readers(stream, save);
+            for (boolean late : List.of(false, true)) stronger(late, save);
+        }
+        for (boolean evict : List.of(false, true)) atLimit(evict);
         System.out.println("Shared fact proofs, scoped revisions, archive replacement and cache retirement passed");
     }
 
-    private static PlanningBudget budget() {
-        return new PlanningBudget(0, 2_000_000, 2_000_000, 0, 16L << 20, () -> false, System::nanoTime);
+    private static void atLimit(boolean evict) {
+        var b = budget(false);
+        b.proofJournal(new CountProof.Journal(8L << 10));
+        try (var m = model(b, valueOf(3)); var cuts = CountViewCuts.create(b, m.original())) {
+            var view = m.original();
+            cuts.publish(view, List.of(new CountLpLearning.Cut(row(ONE, ONE), Map.of(0, ONE), TWO)), 0, m);
+            long before = b.threadTicks();
+            if (cuts.transfer(view, 0, new Object(), item -> true) != 1 ||
+                    b.threadTicks() - before <= PlanningBudget.WORK_SCALE) throw new AssertionError("Unpaid first proof");
+            if (evict) cuts.receipts.clear(b);
+            b.charge(b.remainingWork() - 1);
+            before = b.threadTicks();
+            long service = b.serviceTicks();
+            try {
+                int count = cuts.transfer(view, 0, new Object(), item -> true);
+                if (evict || count != 1 || b.threadTicks() - before != PlanningBudget.WORK_SCALE ||
+                        b.serviceTicks() - service <= PlanningBudget.WORK_SCALE)
+                    throw new AssertionError("One delivery unit must cover only an existing certificate");
+            } catch (PlanningBudget.Exhausted expected) {
+                if (!evict || expected.limit() != PlanningBudget.Limit.SEARCH_LIMIT) throw expected;
+            }
+            verify(b.proofJournal(), 1);
+        }
+        if (b.reservedBytes() != 0) throw new AssertionError("Delivery at limit leaked");
+    }
+
+    private static PlanningBudget budget(boolean save) {
+        return new PlanningBudget(0, 2_000_000, 2_000_000, save ? 256 : 0, 16L << 20, () -> false, System::nanoTime);
     }
 
     private static Constraint row(BigInteger a, BigInteger upper) {
@@ -56,8 +85,8 @@ public final class CountFactReadersTest {
         }
     }
 
-    private static void readers(Stream stream) {
-        var b = budget();
+    private static void readers(Stream stream, boolean save) {
+        var b = budget(save);
         // The archive can store the one implication 2x <= 3 implies x <= 1.
         b.proofJournal(new CountProof.Journal(8L << 10));
         try (var m = model(b, valueOf(3)); var search = new CountViewSearch(m, b)) {
@@ -69,7 +98,11 @@ public final class CountFactReadersTest {
                         List.of(new CountConflict(List.of(row(ONE.negate(), TWO.negate())))), 0, m);
             }
             long base = b.reservedBytes();
-            for (int i = 0; i < 3; i++) receive(m, stream, b, i);
+            receive(m, stream, b, 0);
+            long work = b.threadTicks(), written = b.cachePreparationWork();
+            for (int i = 1; i < 3; i++) receive(m, stream, b, i);
+            if (b.cacheAccessWork() == 0 || written != b.cachePreparationWork() ||
+                    b.threadTicks() <= work) throw new AssertionError("Receipt, replay or import charged to wrong account");
             verify(b.proofJournal(), 1);
 
             // The same view and solver input have no receipt in a replacement archive.
@@ -88,8 +121,8 @@ public final class CountFactReadersTest {
         if (b.reservedBytes() != 0) throw new AssertionError("reader leak");
     }
 
-    private static void stronger(boolean late) {
-        var b = budget();
+    private static void stronger(boolean late, boolean save) {
+        var b = budget(save);
         var j = new CountProof.Journal(1L << 20);
         if (!late) b.proofJournal(j);
         try (var m = model(b, ONE); var other = model(b, ONE)) {

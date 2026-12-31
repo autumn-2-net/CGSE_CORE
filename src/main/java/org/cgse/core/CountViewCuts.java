@@ -164,7 +164,7 @@ final class CountViewCuts extends CountViewFacts {
                     if (!visit.workspace(mapped)) break;
                     row = CountReduction.normalize(view.substitution().row(row, budget));
                 }
-                if (journal != null && !cursor.recorded(journal, receipts, 1)) {
+                if (journal != null && !cursor.recorded(budget, journal, receipts, 1)) {
                     if (fact.source == null ||
                             Arrays.stream(original.lower()).anyMatch(v -> v.signum() < 0) ||
                             Arrays.stream(view.lower()).anyMatch(v -> v.signum() < 0)) continue;

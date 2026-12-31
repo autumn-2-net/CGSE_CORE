@@ -74,6 +74,9 @@ public final class CountInterfaceOwnershipTest {
                 var usage = tuples(b);
                 if (usage.size() != 2 || usage.stream().filter(x -> x.relayTicks() > 0).count() != 1)
                     throw new AssertionError("One projected trail charged to several owners " + usage);
+                var subscriber = usage.stream().filter(x -> x.relayTicks() == 0).findFirst().orElseThrow();
+                if (subscriber.searchTicks() != 0 || subscriber.auxiliaryTicks() == 0)
+                    throw new AssertionError("Subscription charged as a second projection " + subscriber);
             }
         } catch (CancellationException expected) {
             if (!cancel || !stop.get()) throw expected;

@@ -716,7 +716,7 @@ final class CountModelViews implements AutoCloseable {
                 // If a journal was attached late, any update invalidates
                 // the old receipt in the absence of per-side versions.
                 long revision = updated == null ? factVersion : updated[cursor.next];
-                if (!cursor.recorded(journal, boundReceipts, revision)) {
+                if (!cursor.recorded(budget, journal, boundReceipts, revision)) {
                     if (originalAxioms == null) {
                         budget.charge(terms);
                         originalAxioms = List.copyOf(CountAffineProof.axioms(original));

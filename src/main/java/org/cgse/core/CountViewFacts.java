@@ -35,6 +35,7 @@ abstract class CountViewFacts implements AutoCloseable {
     record Coordinate(int original, BigInteger scale, BigInteger offset) {}
 
     final Coordinate[] lift(CountModelViews.View view, CountFactCursor cursor) {
+        budget.cacheScan();
         Coordinate[] result = lifts.get(view);
         if (result != null) return result;
         long bytes = 256L + 96L * view.lower().length;

@@ -160,7 +160,7 @@ final class CountViewConflicts extends CountViewFacts {
                     value = canonical(view.substitution().conflict(value, budget).assumptions(), view.lower().length);
                     if (value == null) continue;
                 }
-                if (journal != null && !cursor.recorded(journal, receipts, 1)) {
+                if (journal != null && !cursor.recorded(budget, journal, receipts, 1)) {
                     if (fact.source == null || !archivable(original) || !archivable(view)
                             || value.assumptions().size() > ARCHIVE_ATOMS) continue;
                     if (!visit.workspace(proofBytes(original) + proofBytes(view))) break;

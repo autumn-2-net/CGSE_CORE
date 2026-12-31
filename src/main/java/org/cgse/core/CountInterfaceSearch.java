@@ -159,14 +159,17 @@ final class CountInterfaceSearch implements AutoCloseable {
 
     private boolean advance(Tuple tuple, AnytimeQueue.Ticket ticket) {
         if (tuple.solving == null) {
-            charge();
             if (tuple.cursor == 0 && !valid(interfaceRows, tuple.assignment)) return reject();
             if (tuple.cursor == blocks.size()) {
+                charge();
                 if (!valid(original, tuple.assignment)) throw new IllegalStateException("Invalid interface composition");
                 counts = tuple.assignment;
                 return true;
             }
             var block = blocks.get(tuple.cursor);
+            // This table also owns live dependencies. Subscribing only
+            // matches the key. Opening and applying a projection stay paid.
+            budget.cacheScans(1 + block.interfaceVariables.length);
             var key = Arrays.stream(block.interfaceVariables).mapToObj(i -> tuple.assignment[i]).toList();
             var local = block.answers.get(key);
             if (local != null) {

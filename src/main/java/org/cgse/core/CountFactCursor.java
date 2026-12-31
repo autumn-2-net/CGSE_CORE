@@ -56,8 +56,9 @@ class CountFactCursor {
         certifiedRevision = revision;
     }
 
-    boolean recorded(CountProof.Journal journal, Receipts pool, long revision) {
+    boolean recorded(PlanningBudget budget, CountProof.Journal journal, Receipts pool, long revision) {
         if (recorded(journal) && certifiedRevision == revision) return true;
+        budget.cacheScan();
         if (!pool.contains(journal, target, next, revision)) return false;
         // A blocked destination keeps its own receipt even if a later
         // allocation reclaims the pool's optional index.
@@ -84,15 +85,20 @@ class CountFactCursor {
             return recorded != null && slot < recorded.length && recorded[slot] == revision;
         }
 
-        // Record only after the reader had its chance to reserve space.
-        // A declined cache entry never stalls its stream or evicts a solver.
+        // Delivery positions belong to the active archive. A second export
+        // can overflow a journal that fits the required certificate exactly.
+        // Transfer its revision even when retaining new results is disabled.
+        // Admit this index only after the reader had a chance to reserve.
         private void remember(PlanningBudget budget, CountProof.Journal owner, CountModelViews.View target,
                               int slot, long revision, int length) {
             if (journal != owner) clear(budget);
+            budget.cacheScan();
             var recorded = targets == null ? null : targets.get(target);
+            if (recorded != null && slot < recorded.length && recorded[slot] == revision) return;
             if (recorded == null || slot >= recorded.length) {
                 int size = recorded == null ? length : Math.max(length, recorded.length * 2);
                 long bytes = 32L + 8L * size + (recorded == null ? 128 : 0);
+                budget.cacheScans(size);
                 if (!budget.tryReserveSpare(bytes)) return;
                 memory += bytes;
                 if (targets == null) targets = new IdentityHashMap<>(1);
