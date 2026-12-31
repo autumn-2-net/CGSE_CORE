@@ -22,17 +22,25 @@ public final class CountCatalogRemapTest {
                     "Snapshot must use independent cache work");
         }
         check(donorBudget.reservedBytes() == 0, "Donor retained request memory");
+        overlayAndMiss(original);
         var tight = new PlanningBudget(0, 256, 2048, 0, 64L << 20, () -> false, System::nanoTime);
+        long before = tight.serviceTicks();
         var mapped = donor.unchangedRows(donor.recipes, donor.keys, Set.of(), tight);
-        check(mapped.size() == donor.keys.size() && tight.searchWork() > 0 && tight.cachePreparationWork() == 0,
-                "A cheap current-order mapping was denied or charged as retention");
+        check(mapped.size() == donor.keys.size() && tight.threadTicks() == 0 && tight.cachePreparationWork() == 0 &&
+                tight.cacheAccessWork() > 0 && tight.serviceTicks() > before, "Borrowing immutable rows consumed order work");
         var lowMemory = new PlanningBudget(0, 256, 256, 0, 1, () -> false, System::nanoTime);
         check(donor.unchangedRows(donor.recipes, donor.keys, Set.of(), lowMemory).isEmpty() &&
                 lowMemory.reservedBytes() == 0, "Remapping ignored workspace");
         var duplicate = new ArrayList<>(donor.recipes);
         duplicate.add(donor.recipes.get(0));
-        check(donor.unchangedRows(duplicate, donor.keys, Set.of(), tight).isEmpty(),
+        check(donor.unchangedRows(duplicate, donor.keys, Set.of(), tight).isEmpty() && tight.threadTicks() == 0,
                 "A duplicated column cannot borrow a single source coefficient");
+        var moved = new ArrayList<>(donor.recipes);
+        Collections.reverse(moved);
+        var translating = budget();
+        check(!donor.unchangedRows(moved, donor.keys, Set.of(), translating).isEmpty() &&
+                translating.searchWork() > 0 && translating.cacheAccessWork() > 0 && translating.reservedBytes() == 0,
+                "Actual coordinate translation must consume order work");
         long reused = 0;
         for (int sample = 0; sample < 240; sample++) {
             var current = new ArrayList<>(original);
@@ -82,6 +90,37 @@ public final class CountCatalogRemapTest {
         catch (java.util.concurrent.CancellationException expected) { cancelled = true; }
         check(cancelled && stopped.reservedBytes() == 0, "Remapping ignored cancellation");
         System.out.println("Count catalog remapping: " + reused + " independently rebuilt rows; 240 source changes and 64 complete request overlays passed");
+    }
+
+    private static void overlayAndMiss(List<GraphRecipe<String>> source) {
+        var recipes = new ArrayList<>(source);
+        recipes.add(new GraphRecipe<>("last", "last", List.of(new GraphRecipe.Slot<>("isolated", 1)), Map.of("out", 1L)));
+        var compiler = new GraphCompiler<>(recipes);
+        int rows = 0;
+        for (int visit = 0; visit < 2; visit++) {
+            try (var model = RecipeCountModel.forBounds(compiler, "target0", 1, Map.of(), Map.of(), Set.of(), Set.of(), budget())) {
+                rows = model.rowKeys.size();
+            }
+        }
+        var cold = budget();
+        try (var expected = RecipeCountModel.forBounds(new GraphCompiler<>(recipes), "out", 3, Map.of(), Map.of(), Set.of(), Set.of(), cold)) {
+            var miss = new PlanningBudget(0, cold.searchWork(), cold.compilationWork(), 0, 64L << 20, () -> false, System::nanoTime);
+            try (var actual = RecipeCountModel.forBounds(compiler, "out", 3, Map.of(), Map.of(), Set.of(), Set.of(), miss)) {
+                check(actual.constraints.equals(expected.constraints) && miss.searchWork() == cold.searchWork() &&
+                        miss.compilationWork() <= cold.compilationWork() && miss.cacheAccessWork() > 0,
+                        "A disjoint donor changed cold work or material rows");
+            }
+            check(miss.reservedBytes() == 0, "Rejected donor leaked memory");
+        }
+        var hit = new PlanningBudget(0, rows, 1, 0, 64L << 20, () -> false, System::nanoTime);
+        var stock = Map.of("m", 13L, "ore2", 3L);
+        try (var actual = RecipeCountModel.forBounds(compiler, "target0", 5, stock, Map.of(), Set.of(), Set.of(), hit);
+             var expected = RecipeCountModel.forBounds(new GraphCompiler<>(recipes), "target0", 5, stock, Map.of(), Set.of(), Set.of(), budget())) {
+            check(actual.constraints.equals(expected.constraints) && hit.searchWork() == rows && hit.compilationWork() == 0 &&
+                    hit.cacheAccessWork() > 0 && hit.cachePreparationWork() == 0, "A hit must rebuild only the current RHS");
+        }
+        check(hit.reservedBytes() == 0, "Overlay leaked memory");
+        System.out.println("Catalog miss cold bound=" + cold.searchWork() + ", hit RHS=" + rows + ", access=" + hit.cacheAccessWork());
     }
 
     private static RecipeCountModel<String> model(List<GraphRecipe<String>> recipes, Set<String> external, Set<String> excluded,

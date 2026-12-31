@@ -25,8 +25,8 @@ final class CountCatalog<K> {
     private final GraphCompiler.CountClosure<K> closure;
 
     static <K> CountCatalog<K> snapshot(RecipeCountModel<K> model, long entries, PlanningBudget budget) {
-        // Only the optional immutable snapshot uses the cache account. Looking
-        // up a donor and translating its actual rows are current-order work.
+        // Optional publication draws from the preparation quota. A later
+        // request can still read this snapshot with preparation disabled.
         long scans = 2L * model.recipes.size() + 3L * model.keys.size() +
                 model.rowKeys.size() + model.external.size();
         if (scans > Integer.MAX_VALUE || !budget.tryCacheScan((int) scans)) return null;
@@ -74,6 +74,7 @@ final class CountCatalog<K> {
      */
     Map<K, Map<Integer, BigInteger>> unchangedRows(List<GraphRecipe<K>> current, List<K> currentKeys,
                                                 Set<K> supplied, PlanningBudget budget) {
+        budget.cacheScan();
         if (current.isEmpty() || recipes.isEmpty() || columns.size() != recipes.size() ||
                 incidences <= currentKeys.size()) return Map.of();
         // The request already owns storage for its final rows. Do not evict
@@ -98,7 +99,7 @@ final class CountCatalog<K> {
         int unchanged = 0;
         boolean moved = false;
         for (int i = 0; i < current.size(); i++) {
-            budget.operation(PlanningBudget.Operation.SCAN, 0);
+            budget.cacheScan();
             Integer old = this.columns.get(current.get(i));
             if (old == null) added.add(i);
             else {
@@ -111,17 +112,17 @@ final class CountCatalog<K> {
         if (unchanged == 0) return Map.of();
         Set<K> changed = new HashSet<>();
         for (int i = 0; i < recipes.size(); i++) {
-            budget.operation(PlanningBudget.Operation.SCAN, 0);
+            budget.cacheScan();
             if (mapped[i] == 0) {
                 var recipe = recipes.get(i);
-                for (K key : recipe.inputs().keySet()) { budget.operation(PlanningBudget.Operation.SCAN, 0); changed.add(key); }
-                for (K key : recipe.outputs().keySet()) { budget.operation(PlanningBudget.Operation.SCAN, 0); changed.add(key); }
+                for (K key : recipe.inputs().keySet()) { budget.cacheScan(); changed.add(key); }
+                for (K key : recipe.outputs().keySet()) { budget.cacheScan(); changed.add(key); }
             }
         }
         long saved = 0;
         int rebuilt = 0;
         for (K key : currentKeys) {
-            budget.operation(PlanningBudget.Operation.SCAN, 0);
+            budget.cacheScan();
             if (supplied.contains(key)) continue;
             Integer id = ids.get(key);
             if (id == null || external.contains(key)) { rebuilt++; continue; }
@@ -148,13 +149,16 @@ final class CountCatalog<K> {
         }
         var shared = new LinkedHashMap<K, Map<Integer, BigInteger>>();
         for (K key : currentKeys) {
-            budget.check();
+            budget.cacheScan();
             if (supplied.contains(key) || external.contains(key)) continue;
             Integer id = ids.get(key);
             if (id == null) continue;
             var original = terms.get(id);
             if (!moved && !changed.contains(key)) shared.put(key, original);
             else {
+                // Changing coordinates or coefficients constructs a current
+                // material row. Only the lookup above is cache service.
+                budget.check();
                 var row = new ExactLinearProgram.RowBuilder();
                 for (var term : original.entrySet()) {
                     // Coordinate lookup/reference copy, not another exact

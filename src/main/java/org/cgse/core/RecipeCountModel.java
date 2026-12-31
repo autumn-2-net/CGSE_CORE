@@ -75,12 +75,16 @@ final class RecipeCountModel<K> extends CountScheduleInput<K> {
         long workspace = 0;
         try {
             CountCatalog<K> cached = null;
-            if (!terminal) try {
-                cached = compiler.countCatalog(target, seeds.keySet(), excluded, external);
-            } catch (RuntimeException failure) {
-                PlanRetention.secondaryFailure(budget, "count_lookup", failure);
+            boolean cacheable = !terminal && GraphCompiler.cacheableCountCatalog(0, seeds.size(), excluded.size(), external.size());
+            int keyScans = cacheable ? 1 + seeds.size() + excluded.size() + external.size() : 0;
+            if (cacheable) {
+                budget.cacheScans(keyScans);
+                try {
+                    cached = compiler.countCatalog(target, seeds.keySet(), excluded, external);
+                } catch (RuntimeException failure) {
+                    PlanRetention.secondaryFailure(budget, "count_lookup", failure);
+                }
             }
-            if (cached != null) budget.check();
             var closure = cached != null ? cached.closure() :
                     compiler.countClosure(target, seeds.keySet(), excluded, budget,
                             terminal ? external : Set.of());
@@ -109,6 +113,7 @@ final class RecipeCountModel<K> extends CountScheduleInput<K> {
             }
             workspace += sparseBytes;
             var goals = goals(target, amount, seeds);
+            if (cached == null) budget.cacheScan();
             var model = cached != null ? new RecipeCountModel<>(cached, stock, external, budget, goals) :
                     new RecipeCountModel<>(recipes, keys, stock, external, budget, goals, closure.incidences(),
                             compiler.catalogIndex(), !terminal && compiler.reuseCountCatalogs() ? compiler : null);
@@ -118,10 +123,10 @@ final class RecipeCountModel<K> extends CountScheduleInput<K> {
             if (force) model.requireProduction(target, amount);
             if (cached != null) {
                 budget.note("count_catalog", "reused; recipes=" + recipes.size() + "; materials=" + keys.size());
-            } else if (!terminal && compiler.reuseCountCatalogs() && GraphCompiler.cacheableCountCatalog(
+            } else if (cacheable && compiler.reuseCountCatalogs() && GraphCompiler.cacheableCountCatalog(
                     closure.weight() + external.size(), seeds.size(), excluded.size(), external.size())) {
                 try {
-                    var snapshot = CountCatalog.snapshot(model, closure.incidences(), budget);
+                    var snapshot = budget.tryCacheScan(keyScans) ? CountCatalog.snapshot(model, closure.incidences(), budget) : null;
                     if (snapshot != null) compiler.rememberCountCatalog(target, seeds.keySet(), excluded, external, snapshot);
                 } catch (RuntimeException failure) {
                     PlanRetention.secondaryFailure(budget, "count_publish", failure);
@@ -394,6 +399,7 @@ final class RecipeCountModel<K> extends CountScheduleInput<K> {
         var indices = new LinkedHashMap<K, Integer>();
         for (K key : keys) indices.put(key, indices.size());
         ids = Collections.unmodifiableMap(indices);
+        if (rowOwner != null) budget.cacheScan();
         var donor = rowOwner == null ? null : rowOwner.countRowDonor();
         if (donor != null) {
             var shared = donor.unchangedRows(recipes, keys, external, budget);
@@ -432,6 +438,7 @@ final class RecipeCountModel<K> extends CountScheduleInput<K> {
         // to the catalog cache; no second matrix is constructed for that cache.
         for (int i = 0; i < recipes.size(); i++) {
             GraphRecipe<K> recipe = recipes.get(i);
+            if (index != null) budget.cacheScan();
             var ports = index == null ? null : index.ports(recipe);
             if (ports != null) {
                 for (int p = 0; p < ports.changed().length; p++) {
@@ -497,9 +504,12 @@ final class RecipeCountModel<K> extends CountScheduleInput<K> {
         ids = structure.ids;
         incidences = structure.incidences;
         for (int i = 0; i < keys.size(); i++) {
+            budget.cacheScan();
             K key = keys.get(i);
             if (external.contains(key)) continue;
-            budget.charge(1L + (structure.terms.get(i).size() + 3L) / 4);
+            // The immutable coefficient map is borrowed by reference. Stock
+            // and goals still produce a fresh RHS for each constrained key.
+            budget.check();
             constraints.add(new ExactLinearProgram.Constraint(structure.terms.get(i), PlanningInventory.exactAmount(stock, key).subtract(goal(key))));
             rowKeys.add(key);
         }
