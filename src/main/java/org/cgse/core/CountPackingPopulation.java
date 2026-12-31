@@ -543,7 +543,7 @@ final class CountPackingPopulation implements CountContinuation {
     void accepted(TaskGroup.Cursor cursor, BigInteger[] x) {
         counts = x;
         origin = cursor.id();
-        budget.attribute(x, origin);
+        CountCursor.produced(x, budget, null);
         budget.algorithmEvent(AlgorithmEvent.CANDIDATE);
     }
 

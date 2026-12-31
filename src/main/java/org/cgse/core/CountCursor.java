@@ -15,6 +15,21 @@ interface CountCursor extends AutoCloseable {
     default String candidateOrigin() { return null; }
     @Override void close();
 
+    /** The first producing ticket owns the vector. Equivalent copies keep
+     * its probe even after that turn closes or another worker takes over. */
+    static void produced(BigInteger[] point, PlanningBudget budget, AnytimeQueue.Ticket service) {
+        if (point == null || !budget.tracingAlgorithms() || budget.hasSource(point)) return;
+        if (service != null) budget.attribute(point, service);
+        else if (budget.currentAlgorithmName() != null) budget.attribute(point);
+    }
+
+    static BigInteger[] copy(BigInteger[] point, PlanningBudget budget) {
+        if (point == null) return null;
+        var clone = point.clone();
+        budget.inherit(clone, point);
+        return clone;
+    }
+
     @FunctionalInterface
     interface Factory {
         CountCursor open(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower,
@@ -77,8 +92,8 @@ interface CountCursor extends AutoCloseable {
             if (!cursor.step()) return budget.yieldRequested() ? TaskState.YIELDED : TaskState.RUNNABLE;
             var vector = cursor.counts();
             if (vector != null) {
+                produced(vector, budget, null);
                 point = original() ? vector : inverse.expand(vector);
-                if (budget.tracingAlgorithms()) budget.attribute(point, cursor.candidateOrigin());
                 budget.algorithmEvent(AlgorithmEvent.CANDIDATE);
             } else if (cursor instanceof Proving proof && proof.infeasible()) {
                 // Local evidence. The owner alone may export this conclusion.

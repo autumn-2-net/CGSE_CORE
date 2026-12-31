@@ -89,7 +89,7 @@ final class CountPackingCore implements CountContinuation {
         if (!structure.accepts(point)) return false;
         counts = point;
         origin = id;
-        budget.attribute(point, id);
+        CountCursor.produced(point, budget, null);
         budget.algorithmEvent(AlgorithmEvent.CANDIDATE);
         return true;
     }

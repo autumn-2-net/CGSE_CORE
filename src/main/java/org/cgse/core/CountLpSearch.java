@@ -223,11 +223,13 @@ final class CountLpSearch implements CountCursor.Proving {
             if (j >= 0 && point[j].signum() != 0) result[i] = result[i].add(coordinates.factors().get(i));
         }
         counts = result;
-        producer = budget.currentAlgorithmName();
+        budget.inherit(counts, point);
+        CountCursor.produced(counts, budget, null);
+        producer = budget.sourceOf(counts);
     }
 
     @Override public BigInteger[] counts() {
-        return counts == null ? null : counts.clone();
+        return CountCursor.copy(counts, budget);
     }
 
     @Override

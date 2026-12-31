@@ -788,6 +788,7 @@ final class CountReduction implements AutoCloseable {
         BigInteger[] result = offset.clone();
         for (int i = 0; i < result.length; i++) if (root[i] >= 0)
             result[i] = result[i].add(values[Arrays.binarySearch(representatives, root[i])].multiply(factor[i]));
+        budget.inherit(result, values);
         return result;
     }
 

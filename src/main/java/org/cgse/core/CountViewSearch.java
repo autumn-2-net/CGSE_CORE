@@ -418,7 +418,9 @@ final class CountViewSearch implements AutoCloseable, PlanningBudget.Reclaimable
                 if (counts != null) {
                     candidateMode = mode;
                     candidateSource = search;
-                    String origin = search.cursor() == null ? null : search.cursor().candidateOrigin();
+                    CountCursor.produced(counts, budget, search.ticket);
+                    String origin = budget.sourceOf(counts);
+                    if (origin == null && search.cursor() != null) origin = search.cursor().candidateOrigin();
                     candidateOrigin = new CandidateOrigin(++candidateSequence, search.view.name(),
                             search.engine.name().toLowerCase(Locale.ROOT), origin == null ? search.engine.id : origin);
                     budget.algorithmEvent(AlgorithmEvent.CANDIDATE);
@@ -446,7 +448,7 @@ final class CountViewSearch implements AutoCloseable, PlanningBudget.Reclaimable
     long work() { return work; }
 
     BigInteger[] counts() {
-        return counts == null ? null : counts.clone();
+        return CountCursor.copy(counts, budget);
     }
 
     CandidateOrigin candidateOrigin() {

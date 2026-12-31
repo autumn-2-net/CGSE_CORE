@@ -400,6 +400,7 @@ final class CountQuickSolve implements AutoCloseable {
     }
 
     private void finish(BigInteger[] value, boolean impossible) {
+        CountCursor.produced(value, budget, null);
         counts = value == null ? null : reduction.expand(value);
         infeasible = impossible && !trial;
         complete = true;

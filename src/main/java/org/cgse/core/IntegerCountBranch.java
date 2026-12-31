@@ -154,7 +154,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
     private long candidateStarted, runStarted, observedWork;
     private boolean measuringRun;
     private final PlanningBudget.Charges charges = new PlanningBudget.Charges();
-    private String measuredStrategy, proposalSource;
+    private String measuredStrategy;
     private long unmergedTicks, unmergedServiceTicks;
     long memory, work;
     private long workspace;
@@ -1414,10 +1414,9 @@ final class IntegerCountBranch<K> implements AutoCloseable {
     }
 
     private void beginScheduling() {
-        if (budget.tracingAlgorithms()) {
-            proposalSource = candidateOrigin == null ? budget.sourceOf(counts) : candidateOrigin.algorithm();
-            if (proposalSource == null) proposalSource = budget.currentAlgorithmName();
-        }
+        // Bind direct proposals before leaving their service turn. A child
+        // cursor may already have recorded a more specific producer.
+        CountCursor.produced(counts, budget, null);
         PlanStep reused = scheduleContinuations.witness(counts);
         if (reused != null) {
             beginAssembly(reused);
@@ -1462,7 +1461,6 @@ final class IntegerCountBranch<K> implements AutoCloseable {
         closeReplay();
         scheduling = null;
         witnessSchedule = null;
-        proposalSource = null;
         program = null;
         plan = null;
         preference = null;
@@ -1544,8 +1542,10 @@ final class IntegerCountBranch<K> implements AutoCloseable {
         // Execution and representability are established. Neither pricing
         // nor optional improvement work is part of the feasibility receipt.
         state = State.FOUND;
-        if (budget.tracingAlgorithms())
-            budget.attribute(plan, proposalSource == null ? role.id : proposalSource);
+        if (budget.tracingAlgorithms()) {
+            budget.inherit(plan, counts);
+            if (!budget.hasSource(plan)) budget.attribute(plan, role.id);
+        }
         if (publisher != null) publisher.publishWitness(this);
         try {
             priceWitness();
@@ -1574,6 +1574,10 @@ final class IntegerCountBranch<K> implements AutoCloseable {
         // A lifted program can arrive before this branch's first worker run.
         if (!admitWorkspace()) return;
         if (replay != null) throw new IllegalStateException("Pending witness replay");
+        if (budget.tracingAlgorithms() && !budget.hasSource(counts)) {
+            budget.inherit(counts, witness);
+            CountCursor.produced(counts, budget, null);
+        }
         replay = new CountWitnessReplay<>(this);
         boolean lifted = witnessSchedule == null && counts != null && counts.length == model.recipes.size();
         replay.open(this, witness, scheduleContinuations.programs, lifted);
@@ -1607,7 +1611,6 @@ final class IntegerCountBranch<K> implements AutoCloseable {
         initialized = partitioned = candidateOnly = true;
         compileRecovery = false;
         counts = candidate;
-        proposalSource = budget.currentAlgorithmName();
         beginAssembly(witness);
     }
 
@@ -1617,7 +1620,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
         compileRecovery = false;
         scheduling = continuation;
         counts = continuation.counts();
-        proposalSource = "count_schedule";
+        if (budget.tracingAlgorithms() && !budget.hasSource(counts)) budget.attribute(counts, "count_schedule");
     }
 
     private void unresolved() {
@@ -1755,7 +1758,8 @@ final class IntegerCountBranch<K> implements AutoCloseable {
                         counts = model.recipes.stream().map(r -> used.getOrDefault(r.id(), BigInteger.ZERO))
                                 .toArray(BigInteger[]::new);
                         onReject = Return.RECOVERY;
-                        proposalSource = CountAlgorithm.RECOVERY.id;
+                        budget.inherit(counts, body);
+                        CountCursor.produced(counts, budget, ticket);
                         beginAssembly(body);
                     }
                 }

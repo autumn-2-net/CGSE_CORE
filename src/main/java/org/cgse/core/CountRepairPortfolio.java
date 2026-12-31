@@ -71,7 +71,10 @@ final class CountRepairPortfolio implements CountCursor, PlanningBudget.Reclaima
             }
             ticket.finish();
             complete = counts != null;
-            if (complete) producer = budget.currentAlgorithmName();
+            if (complete) {
+                CountCursor.produced(counts, budget, ticket);
+                producer = budget.sourceOf(counts);
+            }
             return complete;
         }
     }
@@ -96,6 +99,7 @@ final class CountRepairPortfolio implements CountCursor, PlanningBudget.Reclaima
             }
             if (!view.repair.step()) return false;
             counts = view.repair.counts();
+            CountCursor.produced(counts, budget, ticket);
             view.repair.close();
             views.remove(view);
             ticket.finish();

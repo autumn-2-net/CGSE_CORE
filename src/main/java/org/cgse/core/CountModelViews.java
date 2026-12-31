@@ -739,6 +739,7 @@ final class CountModelViews implements AutoCloseable {
             }
             if (total.compareTo(row.upper()) > 0) return invalidCandidate(view, "Restored counts violate original constraint");
         }
+        if (result != counts) budget.inherit(result, counts);
         return result;
     }
 

@@ -33,6 +33,7 @@ final class CountJump implements CountCursor {
     private final double[] transferSeedScores = new double[transferSeeds.length];
     private int transferSeedCount, compoundSeed = -1, compoundTransfers, transferMoves;
     private AnytimeQueue services;
+    private AnytimeQueue.Ticket producer;
     private boolean scoutAttempted;
     private CountJump scout;
     private boolean scoutSolved;
@@ -115,6 +116,7 @@ final class CountJump implements CountCursor {
         scout.close();
         scout = null;
         services = null;
+        producer = null;
         return counts != null && finish("verified_exchange_witness");
     }
 
@@ -147,6 +149,8 @@ final class CountJump implements CountCursor {
                 if (sum.compareTo(row.upper()) > 0) throw new IllegalStateException("Jump count violates original row");
             }
             counts = point.values.clone();
+            // Verification may run before selecting a new ticket.
+            CountCursor.produced(counts, point.budget, producer);
             return finish("verified_witness");
         }
         if (point.pendingScores()) {
@@ -215,8 +219,8 @@ final class CountJump implements CountCursor {
             point.budget.operation(PlanningBudget.Operation.SCAN, point.rows.size());
             services = new AnytimeQueue(point.budget);
             scout = new CountJump(new CountJumpActivity(point, bytes));
-            services.add(scout, "count_jump_exchange");
-            services.add(this, "count_jump_walk");
+            scout.producer = services.add(scout, "count_jump_exchange");
+            producer = services.add(this, "count_jump_walk");
         } finally {
             if (scout == null) point.budget.release(bytes);
         }
@@ -347,7 +351,7 @@ final class CountJump implements CountCursor {
     }
 
     @Override public BigInteger[] counts() {
-        return counts == null ? null : counts.clone();
+        return CountCursor.copy(counts, point.budget);
     }
 
     @Override
@@ -355,6 +359,7 @@ final class CountJump implements CountCursor {
         if (scout != null) scout.close();
         scout = null;
         services = null;
+        producer = null;
         point.close();
     }
 }

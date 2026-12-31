@@ -207,6 +207,7 @@ final class CountNeighborhood implements AutoCloseable {
                 } else if (ticket == binaryArm) stepBinary(turn);
                 else if (ticket == relaxedArm) relaxDomains(turn);
                 else stepPump(turn);
+                CountCursor.produced(counts, budget, ticket);
                 return complete;
             }
         } finally { work += charges.add(budget, before); }
@@ -395,7 +396,7 @@ final class CountNeighborhood implements AutoCloseable {
     }
 
     BigInteger[] counts() {
-        return counts == null ? null : counts.clone();
+        return CountCursor.copy(counts, budget);
     }
 
     @Override

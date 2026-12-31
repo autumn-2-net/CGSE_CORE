@@ -190,7 +190,7 @@ final class CountSchedule<K> implements AutoCloseable {
             this.balancedFirst = balancedFirst;
             fired = model.graphMode == GraphMode.FULL ? new BitSet() : null;
             foldForAssembly = ordered && fired != null;
-            fullCounts = counts.clone();
+            fullCounts = CountCursor.copy(counts, budget);
             long incidences = 0, inputs = 0, actions = 0, copies = 0;
             int least = Integer.MAX_VALUE;
             for (int i = 0; i < fullCounts.length; i++) {
@@ -1616,7 +1616,7 @@ final class CountSchedule<K> implements AutoCloseable {
 
     BigInteger[] counts() {
         budget.charge(fullCounts.length);
-        return fullCounts.clone();
+        return CountCursor.copy(fullCounts, budget);
     }
 
     /** Assembly can reject an executable ordering without rejecting its count vector. */
