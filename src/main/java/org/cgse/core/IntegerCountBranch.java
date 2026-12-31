@@ -1572,7 +1572,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
     }
 
     private void priceWitness() {
-        witnessExecutions = Arrays.stream(counts).reduce(BigInteger.ZERO, BigInteger::add);
+        witnessExecutions = replay.executions();
         preference = PlanPreference.of(plan, replay.verifiedSummary(), witnessExecutions);
         // This tree optimizes only among physical replays already started.
         // A verified delivery cannot require covering its complement. Keep
@@ -1589,7 +1589,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
         // A lifted program can arrive before this branch's first worker run.
         if (!admitWorkspace()) return;
         if (replay != null) throw new IllegalStateException("Pending witness replay");
-        if (budget.tracingAlgorithms() && !budget.hasSource(counts)) {
+        if (counts != null && budget.tracingAlgorithms() && !budget.hasSource(counts)) {
             budget.inherit(counts, witness);
             CountCursor.produced(counts, budget, null);
         }
@@ -1780,12 +1780,11 @@ final class IntegerCountBranch<K> implements AutoCloseable {
                     recovery = null;
                     peers.finish(CountAlgorithm.RECOVERY);
                     if (body != null) {
-                        var used = PlanCountComputation.of(body);
-                        counts = model.recipes.stream().map(r -> used.getOrDefault(r.id(), BigInteger.ZERO))
-                                .toArray(BigInteger[]::new);
+                        // This is already a lifted physical word. No dense
+                        // vector, partition proof or second schedule is needed.
+                        counts = null;
                         onReject = Return.RECOVERY;
-                        budget.inherit(counts, body);
-                        CountCursor.produced(counts, budget, ticket);
+                        budget.produced(body, ticket);
                         beginAssembly(body);
                     }
                 }

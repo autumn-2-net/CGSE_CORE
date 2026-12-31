@@ -72,7 +72,7 @@ public final class CountCacheOwnershipTest {
             long held = b.reservedBytes();
             var before = Meter.read(b);
             var vector = new BigInteger[]{BigInteger.ONE};
-            var summary = SequenceSummary.recipe(MAKE);
+            var summary = new SummaryComputation.Fold<>(SequenceSummary.recipe(MAKE), BigInteger.ONE);
             if (witness) pool.remember(vector, WORD);
             else pool.programs.put(WORD, summary);
             var after = Meter.read(b);
@@ -106,7 +106,7 @@ public final class CountCacheOwnershipTest {
              var branch = new IntegerCountBranch<>(m, execution, "part", 1, stock, Map.of(), Set.of(),
                      false, true, b, 1L, List.of()).shareSchedules(pool)) {
             if (warm) {
-                pool.programs.put(WORD, SequenceSummary.recipe(MAKE));
+                pool.programs.put(WORD, new SummaryComputation.Fold<>(SequenceSummary.recipe(MAKE), BigInteger.ONE));
                 require(pool.programs.get(WORD) != null, "warm-up failed");
             }
             branch.compiledCandidate(new BigInteger[]{BigInteger.ONE}, WORD);

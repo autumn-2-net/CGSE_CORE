@@ -759,6 +759,7 @@ final class AllocationSearch<K> {
         SummaryComputation<K> computation;
         SequenceSummary<K> summary;
         CountProgramSummaries<K> sharedSummaries;
+        SummaryComputation.Fold<K> priced;
         Iterator<K> keys;
         private boolean checkStartup;
         private boolean intermediateDeficit;
@@ -975,7 +976,10 @@ final class AllocationSearch<K> {
                     budget.check();
                     if (scheduleFold != null && scheduleFold.bindings().size() != used.size()) releaseFold();
                     if (scheduleFold != null) summary = scheduleFold.summary();
-                    else if (sharedSummaries != null) summary = sharedSummaries.get(witness);
+                    else if (sharedSummaries != null) {
+                        priced = sharedSummaries.get(witness);
+                        if (priced != null) summary = priced.summary();
+                    }
                     if (summary == null) {
                         // Cache counts only while folding the final word. A
                         // nested word stays on the ordinary counting path.
@@ -983,7 +987,8 @@ final class AllocationSearch<K> {
                         boolean batches = !preview &&
                                 witness instanceof PlanStep.Sequence && budget.tryReserve(bytes);
                         if (batches) foldBytes = bytes;
-                        computation = new SummaryComputation<>(witness, used, budget, batches);
+                        computation = sharedSummaries == null ? new SummaryComputation<>(witness, used, budget, batches) :
+                                SummaryComputation.priced(witness, used, budget, batches);
                     }
                     stage = Stage.SUMMARY;
                 }
@@ -991,7 +996,10 @@ final class AllocationSearch<K> {
                 if (summary == null) {
                     if (!computation.step()) return false;
                     summary = computation.result();
-                    if (sharedSummaries != null) sharedSummaries.put(witness, summary);
+                    if (sharedSummaries != null) {
+                        priced = computation.pricedResult();
+                        sharedSummaries.put(witness, priced);
+                    }
                 }
                 budget.check();
                 // A productive startup may consume an initial target seed.

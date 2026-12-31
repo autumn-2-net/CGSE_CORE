@@ -8,7 +8,7 @@ import java.util.*;
 /** Exact ordered programs, including batch boundaries, within one immutable recipe model. */
 final class CountProgramSummaries<K> implements AutoCloseable {
 
-    private record Entry<K>(SequenceSummary<K> summary, long bytes) {}
+    private record Entry<K>(SummaryComputation.Fold<K> fold, long bytes) {}
 
     private record Visit(PlanStep step, int depth) {}
 
@@ -36,20 +36,22 @@ final class CountProgramSummaries<K> implements AutoCloseable {
         return 256 + 160L * nodes;
     }
 
-    synchronized SequenceSummary<K> get(PlanStep program) {
+    synchronized SummaryComputation.Fold<K> get(PlanStep program) {
         if (entries.isEmpty() || size(program, false) == 0) return null;
         var entry = entries.get(program);
         if (entry != null) budget.note("count_program_reuse", "exact_order_and_batch_boundaries; same_request_recipes");
-        return entry == null ? null : entry.summary;
+        return entry == null ? null : entry.fold;
     }
 
-    synchronized void put(PlanStep program, SequenceSummary<K> summary) {
-        budget.prepareCache("count_program_reuse", () -> retain(program, summary));
+    synchronized void put(PlanStep program, SummaryComputation.Fold<K> fold) {
+        budget.prepareCache("count_program_reuse", () -> retain(program, fold));
     }
 
-    private void retain(PlanStep program, SequenceSummary<K> summary) {
+    private void retain(PlanStep program, SummaryComputation.Fold<K> fold) {
         long bytes = size(program, true);
         if (bytes == 0 || entries.containsKey(program)) return;
+        var summary = fold.summary();
+        bytes += 64L + (fold.executions().bitLength() + 7L) / 8;
         long values = summary.required().size() + (long) summary.delta().size() + summary.peak().size();
         if (!budget.tryCacheCharge(values)) return;
         bytes += 384L * values;
@@ -63,7 +65,7 @@ final class CountProgramSummaries<K> implements AutoCloseable {
             budget.release(iterator.next().bytes);
             iterator.remove();
         }
-        entries.put(program, new Entry<>(summary, bytes));
+        entries.put(program, new Entry<>(fold, bytes));
     }
 
     synchronized void trim(long request) {

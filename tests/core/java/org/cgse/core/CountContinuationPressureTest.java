@@ -82,7 +82,8 @@ public final class CountContinuationPressureTest {
                     check(pool.retain(older) && pool.retain(newer), "cannot park sibling schedules");
                     pool.remember(counts(1), word);
                     for (int i = 0; i < 2; i++)
-                        pool.programs.put(steps.get(i), SequenceSummary.recipe(rules.get("r" + (i + 1))));
+                        pool.programs.put(steps.get(i), new SummaryComputation.Fold<>(
+                                SequenceSummary.recipe(rules.get("r" + (i + 1))), BigInteger.ONE));
                     check(pool.witness(counts(1)) == word && pool.programs.get(steps.get(0)) != null &&
                             pool.programs.get(steps.get(1)) != null, "cache refused despite available space");
 

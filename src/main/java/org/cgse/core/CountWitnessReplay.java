@@ -3,6 +3,8 @@
 
 package org.cgse.core;
 
+import java.math.BigInteger;
+
 /**
  * One proposed physical word and its verification receipt. No search, pricing
  * or domain closure takes place here. The owner can retry a different word for
@@ -43,6 +45,10 @@ final class CountWitnessReplay<K> implements AutoCloseable {
     boolean folded() { return assembling != null && assembling.summary != null && verifying == null; }
     Result result() { return result; }
     GraphPlan<K> plan() { return result == Result.VERIFIED ? assembling.plan : null; }
+    BigInteger executions() {
+        if (result != Result.VERIFIED) throw new IllegalStateException("Verification incomplete");
+        return assembling.priced.executions();
+    }
     SequenceSummary<K> verifiedSummary() {
         if (verifying != null) return verifying.summary();
         if (result != Result.VERIFIED && result != Result.OUT_OF_RANGE)

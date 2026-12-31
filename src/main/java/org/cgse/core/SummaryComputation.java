@@ -18,7 +18,14 @@ public final class SummaryComputation<K> implements AutoCloseable {
     private final Map<String, GraphRecipe<K>> recipes;
     private final PlanningBudget budget;
     private final Map<PlanStep, SequenceSummary<K>> known;
-    private Map<PlanStep, SequenceSummary<K>> shared;
+    // Only count replays request a price. Sum the executed batches while
+    // composing physical prefixes; sharing a subword saves computation but
+    // never removes its multiplicity at a second use.
+    record Fold<K>(SequenceSummary<K> summary, BigInteger executions) {}
+
+    private Map<PlanStep, Fold<K>> shared;
+    private boolean price;
+    private BigInteger executions;
     private long sharedBytes;
     private Deque<Frame> stack = new ArrayDeque<>();
     private SequenceSummary<K> result;
@@ -64,6 +71,18 @@ public final class SummaryComputation<K> implements AutoCloseable {
             countedWord = step;
             flat = new LinkedHashMap<>();
         }
+    }
+
+    static <K> SummaryComputation<K> priced(PlanStep word, Map<String, GraphRecipe<K>> bindings,
+                                              PlanningBudget budget, boolean countBatches) {
+        var fold = new SummaryComputation<>(word, bindings, budget, countBatches);
+        fold.price = true;
+        return fold;
+    }
+
+    Fold<K> pricedResult() {
+        if (!price || result == null) throw new IllegalStateException("No execution receipt");
+        return new Fold<>(result, executions);
     }
 
     boolean indexes(PlanStep word, Map<String, GraphRecipe<K>> bindings) {
@@ -144,8 +163,7 @@ public final class SummaryComputation<K> implements AutoCloseable {
         if (identity != null && (frame.step instanceof PlanStep.Repeat || !directBatch(identity))) {
             flat = null;
             frame.step = identity;
-            SequenceSummary<K> previous = shared == null ? null : shared.get(identity);
-            frame.cached = previous == null ? known.get(identity) : previous;
+            frame.lookup(identity);
             return false;
         }
         if (frame.pending != null) {
@@ -161,6 +179,7 @@ public final class SummaryComputation<K> implements AutoCloseable {
             if (frame.step instanceof PlanStep.Sequence sequence && frame.child < sequence.children().size() &&
                     frame.source == body(sequence.children().get(frame.child))) {
                 frame.use(sequence.children().get(frame.child++), frame.source);
+                if (price) frame.append(frame.pendingRuns);
                 frame.keys = frame.pending.delta().keySet().iterator();
                 return false;
             }
@@ -314,6 +333,7 @@ public final class SummaryComputation<K> implements AutoCloseable {
         int spanCost = direct ? 0 : child instanceof PlanStep.Sequence ? 3 : 1;
         for (int i = 0; i < spanCost; i++) budget.check();
         frame.spanRuns = direct ? BigInteger.valueOf(batch.runs()) : RepeatedBatch.runs(child, batch);
+        if (price) frame.runs = frame.runs.add(frame.spanRuns);
         if (flat != null) {
             if (frame.returns) flat = null;
             else {
@@ -371,7 +391,7 @@ public final class SummaryComputation<K> implements AutoCloseable {
     // Composite values are handed straight to the active parent. Charge
     // additional retention across siblings. If the table fills, prefer the
     // enclosing fold to its old subexpressions, reusing the paid capacity.
-    private void remember(PlanStep step, SequenceSummary<K> value, long bytes) {
+    private void remember(PlanStep step, Fold<K> value, long bytes) {
         if (!budget.tryReserve(bytes)) {
             if (shared == null || bytes > sharedBytes && !budget.tryReserve(bytes - sharedBytes)) return;
             if (bytes < sharedBytes) budget.release(sharedBytes - bytes);
@@ -385,19 +405,24 @@ public final class SummaryComputation<K> implements AutoCloseable {
 
     private void complete(SequenceSummary<K> complete) {
         Frame finished = stack.pop();
+        BigInteger runs = !price ? null : finished.step instanceof PlanStep.Batch batch ?
+                BigInteger.valueOf(batch.runs()) : finished.runs;
         if (stack.isEmpty()) {
             result = complete;
+            executions = runs;
             shared = null;
             budget.release(sharedBytes);
             sharedBytes = 0;
         } else {
             if (!(finished.original instanceof PlanStep.Batch) && (shared == null || !shared.containsKey(finished.original))) {
                 long bytes = 128L + 128L * (complete.required().size() + complete.delta().size() + complete.peak().size());
-                remember(finished.original, complete, bytes);
+                if (price) bytes += 64 + (runs.bitLength() + 7L) / 8;
+                remember(finished.original, new Fold<>(complete, runs), bytes);
             }
             Frame parent = stack.peek();
             suspendedKeys -= parent.change.size();
             parent.pending = complete;
+            if (price) parent.append(runs);
             parent.keys = complete.delta().keySet().iterator();
         }
     }
@@ -469,6 +494,19 @@ public final class SummaryComputation<K> implements AutoCloseable {
         private BigInteger repetitions;
         private long copies;
         private PlanStep source;
+        private BigInteger runs = BigInteger.ZERO, pendingRuns;
+
+        private void append(BigInteger value) {
+            pendingRuns = value;
+            long factor = step instanceof PlanStep.Repeat repeat ? repeat.times() : copies;
+            runs = runs.add(factor == 1 ? value : value.multiply(BigInteger.valueOf(factor)));
+        }
+
+        private void lookup(PlanStep key) {
+            var previous = shared == null ? null : shared.get(key);
+            cached = previous == null ? known.get(key) : previous.summary();
+            if (previous != null && price) runs = previous.executions();
+        }
 
         private void use(PlanStep child, PlanStep body) {
             source = body;
@@ -478,8 +516,7 @@ public final class SummaryComputation<K> implements AutoCloseable {
 
         private Frame(PlanStep step) {
             this.original = this.step = step;
-            SequenceSummary<K> previous = shared == null ? null : shared.get(step);
-            cached = previous == null ? known.get(step) : previous;
+            lookup(step);
             // A flat sequence never shares a composite child. A cached frame
             // similarly needs no mutable fold vectors of its own.
             need = cached == null ? new LinkedHashMap<>() : null;
