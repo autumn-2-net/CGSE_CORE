@@ -208,11 +208,12 @@ public final class DemandCacheBudgetTest {
         var wideCompiler = new GraphCompiler<>(List.of(wide));
         var wideGraph = new GraphCompiler.Compiled<>(Map.of("wide", wide), Map.of("out", wide), List.of(new GraphCompiler.Region<>(List.of(wide), false)));
         wideCompiler.demandProgram(wideGraph, budget());
-        var b = budget(); check(wideCompiler.demandProgram(wideGraph, b) == null, "Oversized port workspace admitted");
+        var b = budget(); check(wideCompiler.demandProgram(wideGraph, b) == null, "Partial wide program was returned");
         check(b.nodes() == 0 && b.peakBytes() == 0 && wideCompiler.cacheMetrics().caches().get("demand_preparation").estimatedBytes() == 0,
-                "Oversized optional program used request workspace");
+                "Wide optional program used request workspace");
         var clock = new AtomicLong(); var timed = new PlanningBudget(1, 1, 1, () -> false, clock::get); timed.start();
-        wideCompiler.demandProgram(wideGraph, budget()); clock.set(1_000_000);
+        check(wideCompiler.demandProgram(wideGraph, budget()) != null, "Wide unit ports did not resume");
+        clock.set(1_000_000);
         try { wideCompiler.demandProgram(wideGraph, timed); throw new AssertionError("Timeout ignored"); }
         catch (PlanningBudget.Exhausted expected) { check(expected.limit() == PlanningBudget.Limit.TIMEOUT, "Wrong timeout"); }
         check(wideCompiler.cacheMetrics().caches().get("demand_preparation").estimatedBytes() == 0, "Timed preparation leaked");

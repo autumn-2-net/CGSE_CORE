@@ -189,7 +189,7 @@ public final class GraphCompiler<K> {
     }
 
     GraphDemandProgram<K> demandProgram(Compiled<K> graph, PlanningBudget budget, boolean admitted) {
-        if (graph.regions().isEmpty() || graph.regions().size() > 8192 ||
+        if (graph.regions().isEmpty() || graph.regions().size() > GraphDemandProgram.MAX_WEIGHT ||
                 256L + 72L * graph.recipes().size() + 64L * graph.regions().size() > DEMAND_CACHE_BYTES) return null;
         DemandEntry<K> entry = null;
         GraphDemandProgram<K> hit = null;

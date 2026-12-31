@@ -12,6 +12,9 @@ final class GraphDemandProgram<K> {
     record Ports<K>(List<K> keys, List<BigInteger> amounts, int inputs) {}
 
     static final long MAX_BYTES = 4L << 20;
+    // Per retained program, counting regions and actual ports together.
+    static final int MAX_WEIGHT = 32768;
+    private static final int REGION_BYTES = 32, PORT_BYTES = 128;
     final List<GraphCompiler.Region<K>> topology;
     final long weight, bytes;
     private final List<Ports<K>> regions;
@@ -56,7 +59,7 @@ final class GraphDemandProgram<K> {
                 if (active == null) {
                     if ((!first && budget.yieldRequested()) || !budget.tryCacheScan(1)) return null;
                     first = false;
-                    bytes += 32;
+                    bytes += REGION_BYTES;
                     weight++;
                     var region = topology.get(ports.size());
                     if (region.cyclic() || region.recipes().size() != 1 || region.recipes().get(0).hasInputReturns()) {
@@ -66,11 +69,12 @@ final class GraphDemandProgram<K> {
                     var recipe = region.recipes().get(0);
                     int inputs = recipe.inputs().size(), produced = recipe.outputs().size();
                     long entries = inputs + (long) produced;
-                    long needed = 128L + 192L * entries;
-                    // Keep the full structural bound, but grow storage and
-                    // eviction weight only as the owner pays for each port.
+                    // Reject an impossible minimum before touching any port.
+                    // Non-unit coefficients are charged when actually read.
                     int remaining = topology.size() - ports.size() - 1;
-                    if (needed > MAX_BYTES - bytes - 32L * remaining || weight + entries + remaining > 32768) {
+                    long needed = 128L + PORT_BYTES * entries;
+                    if (needed > MAX_BYTES - bytes - (long) REGION_BYTES * remaining ||
+                            weight + entries + remaining > MAX_WEIGHT) {
                         unsupported = true;
                         return null;
                     }
@@ -87,9 +91,15 @@ final class GraphDemandProgram<K> {
                     first = false;
                     var entry = cursor.next();
                     long amount = entry.getValue();
+                    int size = PORT_BYTES + (amount == 1 ? 0 : 64);
+                    int remaining = topology.size() - ports.size() - 1;
+                    if (size > MAX_BYTES - bytes - (long) REGION_BYTES * remaining) {
+                        unsupported = true;
+                        return null;
+                    }
                     amounts.add(amount == 1 ? BigInteger.ONE : BigInteger.valueOf(amount));
                     keys.add(entry.getKey());
-                    bytes += amount == 1 ? 128 : 192;
+                    bytes += size;
                     weight++;
                 }
                 if (!outputs) {
