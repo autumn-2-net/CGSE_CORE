@@ -200,7 +200,8 @@ allowance still permits reading an existing snapshot.
 | Owner | Matching or transfer | Work still charged to the order |
 | --- | --- | --- |
 | `CountCatalog`, `RecipeCountModel`, `IntegerCountSearch` | Source identity, key order, immutable rows and full closure boundaries | Current stock and demand, new rows and changed coefficients |
-| `CountSessions`, `CountRowTemplates` | Complete premises, column correspondence and exact transfer of a previously checked material row and proof | Reconstructing a translated conflict or deriving and verifying a row for changed coordinates or RHS values |
+| `CountSessions` | Matching complete premises and recipe coordinates, transferring an existing conflict | Reconstructing a translated conflict and replaying changed premises |
+| `CountRowTemplates` | Complete premises, column correspondence and exact transfer of a previously checked material row and proof | Deriving and verifying a row for changed coordinates or RHS values |
 | `CountLpMatch` and LP owners | Saved dimensions, objective, coefficient and source checks, transfer to a private workspace | Changed RHS, numerical projection, factorization, pivots, exact verification and separation |
 | `CountBounds`, equality and branching services | Pinned parent image, exact endpoint and mask comparisons, source order | New subscriptions, changed support, propagation, scoring and branch selection |
 | `CountPackingLpProjection` | Membership of remaining basic columns, capacity order and equality of integer price vectors | Scale changes, exterior substitutions, price conversion, products and deductions for each box |
@@ -227,8 +228,21 @@ resumes it across pivots.
 
 The catalog compares the cost of partial rebuilding with a lower bound
 on a fresh pass. A cheap cold build can win even when most sources match.
+
+The paid `CountBounds` pass records the reason for its contradiction.
+`CountSessions` can copy the original material rows and guards reached
+through that trace. If an ordinary interval sweep overwrote an earlier
+source, it can retain the full material premises. An inference that needs
+an unrecorded derived row stays local to the branch. Publication never
+tries dropping a premise, repeating propagation or testing an execution
+failure as an arithmetic conflict. The independent checker can replay a
+supplied pair of opposite integer rows directly, including gcd rounding.
+It does not look for such pairs among additional premises.
+
 Complete count proofs require all old coefficients and a current upper
-bound at least as strong. An extended premise qualifies for paid local
+bound at least as strong. An unconditional exclusion has priority. Direct
+matches are returned before spending search work to translate another
+entry's guards. An extended premise qualifies for paid local
 replay only if every added column has an explicit `x <= 0` row. Counts
 are nonnegative. Other extensions fall back to solving the current model.
 This conservative check can miss reusable proofs.

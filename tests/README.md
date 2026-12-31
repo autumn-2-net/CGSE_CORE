@@ -575,11 +575,15 @@ player captures and recovered incident inputs remain in the local case registry.
 `CountSessionBudgetTest` keeps persistent conflict-proof retention on the separate
 cache preparation account, including full request accounts, partial cache grants,
 cancellation, shared concurrent grants and readers paused during publication.
-`CountSessionReuseTest` independently checks bounded proof-support reduction,
+`CountSessionReuseTest` independently checks transfer of the recorded support,
 recipe-coordinate changes, subset/superset catalogs, changed goals and inventory,
 new producers, external supplies, transitive premises, eviction and serialized
-proof replay. Current-request matching and revalidation remain charged search work;
-only complete material rows can justify an imported conflict.
+proof replay. `CountSessionEvidenceTest` exercises the production branch, rejects
+foreign premises and checks that an exact hit remains usable with no search work
+left, even when a newer entry would require translation. Rebuilding a translated
+guard and replaying an extended premise still consume search work.
+`CountOppositionReceiptTest` checks exact rounding, the replay budget and rejection
+of a request to discover an opposing pair among additional rows.
 
 Audit archived programs separately from their input coverage:
 
