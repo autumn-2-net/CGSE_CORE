@@ -178,7 +178,7 @@ final class QuantityReceipts<K> {
         private final Set<String> excluded;
         private final Set<K> external;
         private final Function<K, BigInteger> stock, goal;
-        private long before = Long.MAX_VALUE;
+        private long before = Long.MAX_VALUE, priceTicks;
         private Receipt<K> receipt;
         private int row, scope;
         private boolean covered, relevant, stockSensitive;
@@ -202,6 +202,8 @@ final class QuantityReceipts<K> {
         boolean stockSensitive() { return stockSensitive; }
 
         private Match step(boolean prices) {
+            // Only the complete domain has a reusable port index.
+            prices &= excluded.isEmpty();
             if (result != Match.CONTINUE) return result;
             try {
                 do {
@@ -212,6 +214,7 @@ final class QuantityReceipts<K> {
                         before = entry.getKey();
                         receipt = entry.getValue();
                         row = scope = 0;
+                        priceTicks = 0;
                         covered = true;
                         relevant = false;
                         if (excluded.size() < receipt.excluded.size()) receipt = null;
@@ -233,7 +236,12 @@ final class QuantityReceipts<K> {
                                 continue;
                             }
                             covered = false;
-                        } else if (covered && stock.apply(term.key).compareTo(term.opening) > 0) covered = false;
+                        }
+                        if (covered || prices) {
+                            var opening = stock.apply(term.key);
+                            if (covered && opening.compareTo(term.opening) > 0) covered = false;
+                            if (prices) priceTicks += ResourceBalance.cost(term.price, needed, opening);
+                        }
                         if (row == receipt.terms.size()) {
                             if (covered) return finish(true);
                             if (relevant && prices) return result = Match.PRICES;
@@ -249,12 +257,12 @@ final class QuantityReceipts<K> {
             }
         }
 
-        List<Term<K>> takePrices() {
+        ResourceBalance<K> takePrices() {
             if (result != Match.PRICES) throw new IllegalStateException("no matching price system");
             var terms = receipt.terms;
             result = Match.CONTINUE;
             receipt = null;
-            return terms;
+            return new ResourceBalance<>(terms, stock, goal, budget, priceTicks, QuantityReceipts.this);
         }
 
         private Match finish(boolean hit) {

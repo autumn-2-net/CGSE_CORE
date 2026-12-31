@@ -24,7 +24,7 @@ final class QuantityAnalysis<K> {
     private Stage stage = Stage.LOOKUP;
     private boolean blocked, needsMultipleSources, linearAttempted;
     private QuantityReceipts<K>.Lookup lookup;
-    private List<QuantityReceipts.Term<K>> prices;
+    private ResourceBalance<K> prices;
     private List<GraphRecipe<K>> recipes;
     private int source;
     private long domainBytes;
@@ -69,7 +69,7 @@ final class QuantityAnalysis<K> {
                         // Compatible prices are a hint for a later paid pass.
                         // A complete match elsewhere takes precedence.
                         var current = lookup.takePrices();
-                        if (prices == null || current.size() < prices.size()) prices = current;
+                        if (prices == null || current.ticks() < prices.ticks()) prices = current;
                         return false;
                     }
                     case MISS -> {

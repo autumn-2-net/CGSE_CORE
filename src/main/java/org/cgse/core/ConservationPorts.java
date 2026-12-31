@@ -30,6 +30,9 @@ final class ConservationPorts<K> {
     }
 
     long portCount() { return ports; }
+
+    // Builder.step visits every row and every input/output exactly once.
+    long buildWork() { return domain.size() + ports; }
     long bytes() { return bytes; }
     List<K> keys() { return Collections.unmodifiableList(keys); }
     Map<K, Integer> ids() { return Collections.unmodifiableMap(ids); }

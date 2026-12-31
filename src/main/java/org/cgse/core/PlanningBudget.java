@@ -318,8 +318,7 @@ public final class PlanningBudget {
 
     boolean tryCacheOperations(Operation operation, int bits, int count) {
         if (count < 0) throw new IllegalArgumentException("Negative operation count");
-        int words = (int) Math.max(1, Math.min(32, (Math.max(0, bits) + 63L) / 64));
-        long ticks = (long) count * operation.ticks * (operation == Operation.SCAN ? 1 : words);
+        long ticks = (long) count * operationTicks(operation, bits);
         return tryCacheTicks(ticks);
     }
 
@@ -470,10 +469,14 @@ public final class PlanningBudget {
         return units > Long.MAX_VALUE / WORK_SCALE ? Long.MAX_VALUE : units * WORK_SCALE;
     }
 
+    static int operationTicks(Operation operation, int bits) {
+        int words = (int) Math.max(1, Math.min(32, (Math.max(0, bits) + 63L) / 64));
+        return operation.ticks * (operation == Operation.SCAN ? 1 : words);
+    }
+
     /** Returns charged ticks so a local continuation uses the same cost model. */
     int operation(Operation operation, int bits) {
-        int words = (int) Math.max(1, Math.min(32, (Math.max(0, bits) + 63L) / 64));
-        int ticks = operation.ticks * (operation == Operation.SCAN ? 1 : words);
+        int ticks = operationTicks(operation, bits);
         chargeTicks(ticks);
         return ticks;
     }
@@ -482,8 +485,7 @@ public final class PlanningBudget {
      * Call before mutating its state; callers keep cancellation boundaries small. */
     long operations(Operation operation, int bits, int count) {
         if (count < 0) throw new IllegalArgumentException("Negative operation count");
-        int words = (int) Math.max(1, Math.min(32, (Math.max(0, bits) + 63L) / 64));
-        long ticks = (long) count * operation.ticks * (operation == Operation.SCAN ? 1 : words);
+        long ticks = (long) count * operationTicks(operation, bits);
         chargeTicks(ticks);
         return ticks;
     }

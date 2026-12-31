@@ -165,6 +165,46 @@ public final class ResourceReuseBoundaryTest {
         }
     }
 
+    private static void changedStock() {
+        var rows = List.of(r("A", 1, "T", 1));
+        var before = new Request("T", 2, 1, Set.of(), true);
+        var after = new Request("T", 3, 2, Set.of(), true);
+        for (int bits : new int[] {3, Long.SIZE, 2 * Long.SIZE, 4096}) {
+            var c = new GraphCompiler<>(rows);
+            var b = budget(1_000_000, 1_000_000);
+            try (var setup = new ConservationAnalysis<>(c, "T", 1, before.stock(), Set.of(),
+                    Map.of("seed", 1L), Set.of(), b)) {
+                while (!setup.step()) {}
+                check(setup.blocked(), "unavailable reserve");
+            }
+
+            // Coprime prices, a strict deficit on A=1 and still one on
+            // A=2,T=3. The old negative answer alone cannot prove the latter.
+            var k = BigInteger.ONE.shiftLeft(bits - 1);
+            var prior = new ResourceProof.Query<>(before.stock(), Set.of(),
+                    key -> key.equals("T") ? BigInteger.TWO : BigInteger.ZERO, Set.of(), c.quantityReceipts);
+            try (var proof = new ResourceProof<>(prior, rows, Map.of("A", k.add(BigInteger.ONE), "T", k), b)) {
+                while (!proof.step()) {}
+                check(proof.valid(), "bad original dual");
+            }
+            check(b.reservedBytes() == 0 && c.quantityReceipts.present(), "unfinished receipt");
+
+            var cold = budget(1_000_000, 0);
+            query(new GraphCompiler<>(rows), after, cold);
+            var first = budget(cold.searchWork(), 1_000_000);
+            query(c, after, first);
+            check(first.searchTicks() > 0 && first.searchTicks() <= cold.searchTicks(), "repricing cost " + bits);
+            if (bits <= Long.SIZE) {
+                var repeated = budget(1, 0);
+                query(c, after, repeated);
+                check(repeated.searchTicks() == 0 && repeated.compilationWork() == 0 &&
+                        repeated.cacheAccessWork() > 0, "new deficit was not shared");
+            }
+            // The price vector cannot block a changed order with sufficient A.
+            query(c, new Request("T", 3, 3, Set.of(), false), budget(1_000_000, 0));
+        }
+    }
+
     private static void allocationBoundary() {
         for (int i = 0; i < 8; i++) {
             var rows = network(i);
@@ -187,6 +227,7 @@ public final class ResourceReuseBoundaryTest {
 
     public static void main(String[] args) {
         allocationBoundary();
+        changedStock();
         snapshot();
         scope();
         for (int seed = 0; seed < 16; seed++) orders(seed);

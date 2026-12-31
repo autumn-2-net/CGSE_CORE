@@ -75,10 +75,7 @@ final class ConservationAnalysis<K> implements AutoCloseable {
         this.amount = BigInteger.valueOf(amount);
     }
 
-    void prices(List<QuantityReceipts.Term<K>> hint) {
-        if (hint != null) balance = new ResourceBalance<>(hint,
-                key -> PlanningInventory.exactAmount(stock, key), this::goal, budget);
-    }
+    void prices(ResourceBalance<K> hint) { balance = hint; }
 
     /** Preserve the compiler-owned index. The counters consumed by
      * propagation are always private to the current stock snapshot. */
@@ -87,6 +84,10 @@ final class ConservationAnalysis<K> implements AutoCloseable {
         if (building == null) {
             if (recipes == compiler.catalog() && excluded.isEmpty()) {
                 ports = compiler.quantityReceipts.ports(target, budget);
+                // An unproductive dot product must fit within the exact
+                // traversal that the retained incidence index saved.
+                if (balance != null && ports != null && PlanningBudget.units(balance.ticks()) > ports.buildWork())
+                    balance = null;
             }
             if (ports == null) {
                 balance = null;
@@ -436,6 +437,7 @@ final class ConservationAnalysis<K> implements AutoCloseable {
         supply = null;
         if (building != null) building.close();
         building = null;
+        if (balance != null) balance.close();
         balance = null;
         ports = null;
         ids = null;
