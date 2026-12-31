@@ -16,6 +16,8 @@ import static java.math.BigInteger.ZERO;
  * is proposed. No production cycle or negative conclusion is exported.
  */
 final class AcyclicUnitFlow<K> implements AutoCloseable {
+    static final String ID = "graph.unit_flow";
+
     record Hint<K>(List<K> order, Map<K, BigInteger> missing,
                    PlanStep.Sequence witness, Map<String, GraphRecipe<K>> bindings) {}
 
@@ -70,7 +72,8 @@ final class AcyclicUnitFlow<K> implements AutoCloseable {
 
     static <K> AcyclicUnitFlow<K> open(List<GraphRecipe<K>> recipes, Map<K, Long> stock, Set<K> external,
                                        Set<K> seeds, K target, long amount, boolean forceCraft, PlanningBudget budget) {
-        if (!budget.acyclicUnitFlow() || recipes.size() < 3 || !seeds.isEmpty() || amount <= 0 ||
+        if (!budget.algorithmEnabled(ID) || !budget.acyclicUnitFlow() ||
+                recipes.size() < 3 || !seeds.isEmpty() || amount <= 0 ||
                 external.contains(target) || !forceCraft && PlanningInventory.exactAmount(stock, target).signum() != 0)
             return null;
         // Only a true unit block allocates its ports. Charge the actual

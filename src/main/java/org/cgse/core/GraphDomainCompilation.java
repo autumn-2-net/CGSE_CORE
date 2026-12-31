@@ -38,7 +38,10 @@ public final class GraphDomainCompilation<K> implements AutoCloseable {
     private Iterator<Map.Entry<K, List<GraphRecipe<K>>>> freezing;
     private GraphRecipe<K> current;
     private GraphCompiler<K> result;
-    private int phase, cursor, rank, maxInput, minOutput;
+    private static final String ORIENTATION = "graph.orientation";
+    private enum Stage { TRAVERSE, EXTRAS, FILTER, FREEZE, INDEX, ORIENT, CONVERT, RANK }
+    private Stage phase = Stage.TRAVERSE;
+    private int cursor, rank, maxInput, minOutput;
     private long memory;
     private boolean closed;
     private AcyclicOrientation<K> orientation;
@@ -116,23 +119,24 @@ public final class GraphDomainCompilation<K> implements AutoCloseable {
     private void orient() {
         // A completed DFS without a back edge or displaced coproduct
         // already respects every port. Don't charge ordinary DAGs twice.
-        if (request == null || recipes.isEmpty() || !needsOrientation) { phase = 2; return; }
+        if (request == null || recipes.isEmpty() || !needsOrientation) { phase = Stage.FILTER; return; }
         conversion = AcyclicUnitFlow.open(recipes, request.stock(), request.external(), request.seeds().keySet(),
                 request.target(), request.amount(), request.force(), budget);
         if (conversion == null) orientNormally();
-        else phase = 6;
+        else phase = Stage.CONVERT;
     }
 
     private void orientNormally() {
+        if (!budget.algorithmEnabled(ORIENTATION)) { phase = Stage.FILTER; return; }
         long estimate = 544L * order.size() + 384L * recipes.size() + 32L * ports;
         if (estimate > budget.availableBytes()) {
             budget.note("acyclic_orientation", "structural_fallback; memory=" + estimate);
-            phase = 2;
+            phase = Stage.FILTER;
             return;
         }
         orientation = new AcyclicOrientation<>(order, recipes, request.target(), request.amount(),
                 request.stock(), request.external(), request.seeds(), request.force(), budget);
-        phase = 5;
+        phase = Stage.ORIENT;
     }
 
     /** A positive proposal only. The owner must recover and verify it against the filtered catalog. */
@@ -180,25 +184,25 @@ public final class GraphDomainCompilation<K> implements AutoCloseable {
             }
             budget.phase(PlanningBudget.Phase.BUILD);
             // The unit-flow cursor accounts for each of its own transitions.
-            if (phase != 6) budget.compilationCheck();
+            if (phase != Stage.CONVERT) budget.compilationCheck();
             switch (phase) {
-                case 0 -> traverse();
-                case 1 -> {
+                case TRAVERSE -> traverse();
+                case EXTRAS -> {
                     if (extras.hasNext()) {
                         K key = extras.next();
                         if (!order.containsKey(key)) { reserve(64); order.put(key, rank++); }
                     } else orient();
                 }
-                case 2 -> filter();
-                case 3 -> {
+                case FILTER -> filter();
+                case FREEZE -> {
                     if (freezing.hasNext()) {
                         var entry = freezing.next();
                         // Lists remain privately owned and are never mutated after publication.
                         entry.setValue(Collections.unmodifiableList(entry.getValue()));
                     } else {
                         // Never publish a word that refers to a filtered binding.
-                    if (unitFlow != null && confirmed != unitFlow.bindings().size()) unitFlow = null;
-                    reserve(16L * admitted.size());
+                        if (unitFlow != null && confirmed != unitFlow.bindings().size()) unitFlow = null;
+                        reserve(16L * admitted.size());
                         result = new GraphCompiler<>(admitted, Collections.unmodifiableMap(producers),
                                 compiler.verificationCatalog());
                         budget.note("recipe_domain", "ACYCLIC; closure=" + recipes.size() +
@@ -206,22 +210,24 @@ public final class GraphDomainCompilation<K> implements AutoCloseable {
                         return true;
                     }
                 }
-                case 4 -> {
+                case INDEX -> {
                     if (outputs.hasNext()) {
                         K key = outputs.next();
                         reserve(producers.containsKey(key) ? 16 : 112);
                         producers.computeIfAbsent(key, ignored -> new ArrayList<>()).add(current);
-                    } else { current = null; phase = 2; }
+                    } else { current = null; phase = Stage.FILTER; }
                 }
-                case 5 -> {
-                    if (orientation.step()) {
-                        orientation.close();
-                        orientation = null;
-                        phase = 2;
+                case ORIENT -> {
+                    try (var scope = budget.algorithm(ORIENTATION)) {
+                        if (!orientation.step()) return false;
                     }
+                    orientation.close();
+                    orientation = null;
+                    phase = Stage.FILTER;
                 }
-                case 6 -> {
-                    if (conversion.step()) {
+                case CONVERT -> {
+                    try (var scope = budget.algorithm(AcyclicUnitFlow.ID)) {
+                        if (!conversion.step()) return false;
                         var hint = conversion.result();
                         if (hint != null && hint.order().size() == order.size()) {
                             memory += conversion.transferReservation();
@@ -230,19 +236,18 @@ public final class GraphDomainCompilation<K> implements AutoCloseable {
                         conversion.close();
                         conversion = null;
                         if (unitFlow == null) orientNormally();
-                        else phase = 7;
+                        else phase = Stage.RANK;
                     }
                 }
-                case 7 -> {
+                case RANK -> {
                     if (cursor == unitFlow.order().size()) {
                         cursor = 0;
-                        phase = 2;
+                        phase = Stage.FILTER;
                     } else {
                         K key = unitFlow.order().get(cursor);
                         if (order.replace(key, cursor++) == null) throw new IllegalStateException("Foreign flow key");
                     }
                 }
-                default -> throw new IllegalStateException();
             }
             return false;
         } catch (RuntimeException | Error failure) {
@@ -255,7 +260,7 @@ public final class GraphDomainCompilation<K> implements AutoCloseable {
         if (stack.isEmpty()) {
             if (roots.hasNext()) enter(roots.next());
             else if (!deferred.isEmpty()) enter(deferred.removeFirst());
-            else { extras = extraOutputs.iterator(); phase = 1; }
+            else { extras = extraOutputs.iterator(); phase = Stage.EXTRAS; }
             return;
         }
         var frame = stack.peek();
@@ -301,7 +306,7 @@ public final class GraphDomainCompilation<K> implements AutoCloseable {
     private void filter() {
         if (current == null) {
             if (cursor == recipes.size()) {
-                freezing = producers.entrySet().iterator(); phase = 3; return;
+                freezing = producers.entrySet().iterator(); phase = Stage.FREEZE; return;
             }
             current = recipes.get(cursor++);
             inputs = current.inputs().keySet().iterator();
@@ -318,7 +323,7 @@ public final class GraphDomainCompilation<K> implements AutoCloseable {
         admitted.add(current);
         if (unitFlow != null && unitFlow.bindings().get(current.id()) == current) confirmed++;
         outputs = current.executionOutputs().keySet().iterator();
-        phase = 4;
+        phase = Stage.INDEX;
     }
 
     public GraphCompiler<K> result() {

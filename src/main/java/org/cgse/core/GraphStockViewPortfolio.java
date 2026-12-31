@@ -45,7 +45,7 @@ final class GraphStockViewPortfolio<K> implements AutoCloseable, PlanningBudget.
         this.budget = budget;
         queue = new AnytimeQueue(budget);
         rankings = AnytimeQueue.variants(budget);
-        support = queue.optional("joint", SUPPORT);
+        support = queue.dormant("joint", SUPPORT);
         neighborhood = support == null ? null : new GraphSupportNeighborhood<>(compiler, target, amount,
                 stock, external, seeds, excluded, preserve, force, budget, started);
         for (var variant : GraphStockViewWork.Variant.values()) {
@@ -69,16 +69,16 @@ final class GraphStockViewPortfolio<K> implements AutoCloseable, PlanningBudget.
                             yield ranking;
                         }
                         case CANONICAL -> null;
-                    }).neighborhood(neighborhood));
-            // The first enabled view detects whether a ranking can change
-            // the selected graph. A disabled root cannot strand its peers.
-            if (tickets.size() > 1) tickets.get(tickets.size() - 1).ready(false);
+                    }).neighborhood(neighborhood), views.isEmpty());
         }
         family = views.isEmpty() ? null : queue.add("ranked sources");
     }
 
-    private void addView(GraphStockViewWork<K> view) {
-        tickets.add(rankings.add(views.size(), view.serviceId()));
+    // The first enabled view detects whether another ranking could
+    // change the assignment. Unused alternatives never start a wait clock.
+    private void addView(GraphStockViewWork<K> view, boolean ready) {
+        tickets.add(ready ? rankings.add(views.size(), view.serviceId()) :
+                rankings.dormant(views.size(), view.serviceId()));
         views.add(view);
     }
 
@@ -160,7 +160,7 @@ final class GraphStockViewPortfolio<K> implements AutoCloseable, PlanningBudget.
                 for (int i = 1; i < tickets.size(); i++) tickets.get(i).ready(true);
             }
             var fork = view.takeFork();
-            if (fork != null) addView(fork);
+            if (fork != null) addView(fork, true);
             if (!refined && view.refined()) turn.progress();
             if (!finished) return false;
             result = view.result();

@@ -85,6 +85,8 @@ public final class StockViewFeedbackTest {
             }
             var retired = budget.algorithmMetrics();
             check(retired.instances().stream().anyMatch(x -> x.id() != 0), "No tickets in cancellation fixture");
+            if (steps == 0) check(retired.instances().stream().noneMatch(x -> x.algorithm().startsWith("graph.stock.")
+                    && !x.algorithm().equals("graph.stock.canonical")), "Dormant alternatives accrued queue time");
             check(retired.instances().equals(budget.algorithmMetrics().instances()), "Closed stock views still accrue wait");
             check(budget.reservedBytes() == 0, "Closed stock views retained memory");
         }

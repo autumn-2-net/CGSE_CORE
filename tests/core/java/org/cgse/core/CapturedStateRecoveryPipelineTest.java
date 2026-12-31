@@ -32,6 +32,7 @@ public final class CapturedStateRecoveryPipelineTest {
                          String target, Map<String, Long> seeds, Wear rule) {}
 
     public static void main(String[] args) {
+        isolateExpansion();
         for (int filler : new int[]{512, 16_384}) for (long n : new long[]{2, 8192})
             for (int mode = 0; mode < 3; mode++) for (boolean reverse : List.of(false, true))
                 for (boolean stateNoise : List.of(false, true)) {
@@ -103,6 +104,37 @@ public final class CapturedStateRecoveryPipelineTest {
         PlanningCostTraceTest.conserved(budget);
         maxCompile = Math.max(maxCompile, budget.compilationWork()); maxBytes = Math.max(maxBytes, budget.peakBytes()); cases++;
         return plan;
+    }
+
+    private static void isolateExpansion() {
+        String forward = "capture.state.forward", finite = "capture.state.finite";
+        for (var disabled : List.of(Set.<String>of(), Set.of(forward), Set.of(finite), Set.of(forward, finite))) {
+            var input = input(0, 8, 0, false, false, 1, false);
+            var budget = new PlanningBudget(0, 2_000_000, 16L << 20, () -> false, System::nanoTime)
+                    .disableAlgorithms(disabled);
+            budget.enableAlgorithmMetrics();
+            // The activation domain includes the captured tool and its
+            // registered one-step remainder. Only tool:8 is physically held.
+            try (var work = CapturedStateExpansion.create(input.entries(), List.of("tool:8", "tool:7"), input.target(),
+                    1, input.stock(), Set.of(), input.seeds(), false, false, budget)) {
+                if (disabled.size() == 2) {
+                    check(work == null && budget.peakBytes() == 0, "Disabled expansion reserved a trial");
+                } else {
+                    check(work != null, "The independent state trial was disabled");
+                    while (!work.step()) {}
+                    check(work.result() != null && work.result().feasible(), "State trial lost a short witness " + disabled);
+                    verify(work.result(), input);
+                }
+            }
+            var report = budget.algorithmMetrics();
+            for (var id : disabled) check(!report.algorithms().containsKey(id), "Disabled state trial was queued");
+            var next = budget.algorithmMetrics().instances();
+            for (int i = 0; i < report.instances().size(); i++) {
+                var ticket = report.instances().get(i);
+                check(ticket.equals(next.get(i)), "Retired state trials still accrue wait on " + ticket.algorithm() + " " + disabled);
+            }
+            check(budget.reservedBytes() == 0, "Trial memory leaked");
+        }
     }
 
     private static void controls() {

@@ -264,7 +264,8 @@ public final class AcyclicUnitFlowTest {
         } finally {
             pressure.release(2048);
         }
-        for (var b : List.of(budget().acyclicUnitFlow(false), budget().unitCompatibility((left, right) -> false))) {
+        for (var b : List.of(budget().acyclicUnitFlow(false), budget().disableAlgorithms(Set.of("graph.unit_flow")),
+                budget().unitCompatibility((left, right) -> false))) {
             check(propose(rs, stock, Set.of(), Map.of(), TARGET, 1, true, b) == null, "guard");
             check(b.reservedBytes() == 0, "guard leak");
         }
@@ -283,6 +284,18 @@ public final class AcyclicUnitFlowTest {
             ordinary.close();
         }
         check(small.reservedBytes() == 0, "fallback leak");
+        var structural = budget().disableAlgorithms(Set.of("graph.unit_flow", "graph.orientation"));
+        structural.enableAlgorithmMetrics();
+        try (var restricted = new GraphCompiler<>(rs).beginDomain(TARGET, 1, stock,
+                Set.of(), Map.of(), true, GraphMode.ACYCLIC, structural)) {
+            while (!restricted.step()) {}
+            check(restricted.result().mode() == GraphMode.ACYCLIC && restricted.unitFlowHint() == null,
+                    "Structural ordering admitted an unchecked transfer");
+            var services = structural.algorithmMetrics().algorithms();
+            check(!services.containsKey("graph.unit_flow") && !services.containsKey("graph.orientation"),
+                    "Disabled ordering consumed service");
+        }
+        check(structural.reservedBytes() == 0, "Structural ordering leak");
         var b = budget();
         b.cancel();
         try {

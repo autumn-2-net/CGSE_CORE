@@ -22,9 +22,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
     private GraphMode graphMode;
     private GraphDomainCompilation<K> domainCompilation;
     private boolean domainPrepared;
-    private AllocationSearch.Candidate<K> flowAssembly;
-    private RefillWitnessCheck<K> flowReplay;
-    private PlanningBudget.CandidateObservation flowObservation;
+    private AcyclicFlowReview<K> flowReplay;
     private boolean coproductsTried;
     private GraphCoproducts<K> coproducts;
     private final K target;
@@ -140,7 +138,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         ASSESS("graph.assess"), STOCK_CLOSURE("graph.stock_closure"), QUANTITIES("graph.quantity"),
         VERIFY_BILL("graph.verify_bill"), CONFLICT("graph.conflict"), SEEDS("graph.seeds"),
         OUTPUT_VIEW("graph.output_view"), PAYMENTS("graph.payments"), PREVIEW("graph.preview"),
-        COPRODUCTS(GraphCoproducts.ID), UNIT_FLOW("graph.unit_flow"), DELIVER("graph.deliver");
+        COPRODUCTS(GraphCoproducts.ID), UNIT_FLOW(AcyclicUnitFlow.ID), DELIVER("graph.deliver");
 
         final String id;
         SourceStep(String id) { this.id = id; }
@@ -399,6 +397,10 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
             try (var turn = programs == null ? null : programs.searchTurn()) {
                 searchDone = drive(slice, costs);
             }
+            if (searchDone) {
+                if (dispatch != null) dispatch.queue.finish();
+                dropReplay();
+            }
             if (published != null && published == result) return true;
             if (completeDomain() && waitingFor() == null) {
                 var paid = searchDone && PlanRetention.usable(result) ? result : latest().plan();
@@ -455,7 +457,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
             if (display == null && !(sourceStep == SourceStep.PAYMENTS && missingExpansion.diagnosing())) budget.relay();
             // Prepare the recipe domain before any reuse, count model, allocation or refill path.
             if (!domainPrepared) {
-                stepDomainPreparation();
+                try (var phase = budget.algorithm(SourceStep.COMPILE.id)) { stepDomainPreparation(); }
                 return false;
             }
             if (result != null) return finishResult();
@@ -593,7 +595,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
 
         SearchDispatch() {
             for (var service : Service.values()) {
-                var ticket = service == Service.SOURCE ? queue.add(service, service.id) : queue.optional(service, service.id);
+                var ticket = service == Service.SOURCE ? queue.add(service, service.id) : queue.dormant(service, service.id);
                 if (ticket != null) tasks.put(service, ticket);
             }
         }
@@ -1574,8 +1576,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         // Counts are already in transfer order. Ordinary assembly still derives
         // the prefix, actual shortfall and target obligation independently.
         try {
-            flowAssembly = new AllocationSearch.Candidate<>(hint.witness(), hint.bindings(),
-                    target, amount, stock, requiredSeeds, external, preserve, forceCraft, true, budget, started, graphMode);
+            flowReplay = new AcyclicFlowReview<>(hint, compiler, order, preserve, budget, started);
             sourceStep = SourceStep.UNIT_FLOW;
         } catch (PlanningBudget.Exhausted limit) {
             if (limit.limit() != PlanningBudget.Limit.MEMORY_LIMIT) throw limit;
@@ -2044,49 +2045,21 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
 
     private void stepFlowReplay() {
         try {
-            if (flowReplay == null) {
-                if (!flowAssembly.step()) return;
-                var plan = flowAssembly.plan;
-                if (plan == null || !plan.missingExact().equals(domainCompilation.unitFlowHint().missing())) {
-                    discardFlowReplay();
-                    return;
-                }
-                flowReplay = new RefillWitnessCheck<>(compiler, stock, external, requiredSeeds, Set.of(), forceCraft, budget);
-                // A funded preview remains a conditional bill. Only a true
-                // zero-refill execution may update first-accepted timings.
-                if (plan.feasible()) flowObservation = budget.observeCandidate(PlanningBudget.CandidateOrigin.ALLOCATION);
-            }
-            long work = flowObservation == null ? 0 : budget.threadTicks();
-            long nanos = flowObservation == null ? 0 : System.nanoTime();
-            try (var cost = budget.trace(PlanningCostTrace.Origin.ALLOCATION, PlanningCostTrace.Stage.VERIFY)) {
-                if (!flowReplay.step(flowAssembly.plan)) return;
-            } finally {
-                if (flowObservation != null) flowObservation.visit(work, nanos);
-            }
-            if (flowObservation != null) {
-                flowObservation.finish(flowReplay.accepted() ? PlanningBudget.CandidateOutcome.ACCEPTED :
-                        PlanningBudget.CandidateOutcome.REJECTED);
-                flowObservation = null;
-            }
-            if (flowReplay.accepted()) {
-                result = approve(flowAssembly.plan);
+            if (flowReplay.advance() != TaskState.FINISHED) return;
+            if (flowReplay.accepted() != null) {
+                result = approve(flowReplay.accepted());
                 budget.note("acyclic_unit_flow", "verified; missing_keys=" + result.missingExact().size());
                 budget.phase(PlanningBudget.Phase.COMPLETE);
             }
-            discardFlowReplay();
         } catch (PlanningBudget.Exhausted limit) {
             if (limit.limit() != PlanningBudget.Limit.MEMORY_LIMIT) throw limit;
-            discardFlowReplay();
         }
+        discardFlowReplay();
     }
 
     private void discardFlowReplay() {
-        if (flowObservation != null) flowObservation.finish(PlanningBudget.CandidateOutcome.INCONCLUSIVE);
-        flowObservation = null;
-        if (flowReplay != null) flowReplay.reset();
+        if (flowReplay != null) flowReplay.close();
         flowReplay = null;
-        if (flowAssembly != null) flowAssembly.close();
-        flowAssembly = null;
         if (sourceStep == SourceStep.UNIT_FLOW) sourceStep = result == null ? SourceStep.SELECT : SourceStep.DELIVER;
     }
 
@@ -3351,9 +3324,12 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         if (missingExpansion != null) missingExpansion.close();
         missingExpansion = null;
         if (countSearch != null) countSearch.close();
+        countSearch = null;
         if (allocating != null) allocating.discard();
+        allocating = null;
         closeBootstrap();
         if (verifying != null) verifying.close();
+        verifying = null;
         discardQuantityAnalysis();
         if (explaining != null) explaining.close();
         explaining = null;
