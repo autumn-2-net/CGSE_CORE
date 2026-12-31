@@ -401,8 +401,7 @@ public final class RequestPlanningWork<K> implements PlanningScheduler.Cursor<Gr
                 if (!suffix.step()) return TaskTransition.RUNNABLE;
                 reuseCandidate = suffix.result();
                 localRebind = reuseCandidate != null;
-                suffix.close();
-                suffix = null;
+                releaseSuffix();
             }
             preparedSuffix = true;
         }
@@ -417,6 +416,12 @@ public final class RequestPlanningWork<K> implements PlanningScheduler.Cursor<Gr
         previous.close();
         current = calculation(middle);
         return TaskTransition.YIELDED;
+    }
+
+    private void releaseSuffix() {
+        var retiring = suffix;
+        suffix = null;
+        if (retiring != null) retiring.close();
     }
 
     private void recordOrdinaryProof() {
@@ -656,6 +661,9 @@ public final class RequestPlanningWork<K> implements PlanningScheduler.Cursor<Gr
         // Stop siblings, release the old frontier, and restart only the model.
         // No spent work, timeout or internal cancellation is inherited.
         budget.stopAttempt();
+        // A cut during rebind precedes creation of the main cursor. Its
+        // reservations still count against the recovery attempt's pool.
+        releaseSuffix();
         if (current != null) {
             current.close();
             current = null;
@@ -814,7 +822,7 @@ public final class RequestPlanningWork<K> implements PlanningScheduler.Cursor<Gr
         if (started) delivery.returned();
         outcomes.retire();
         closed = true;
-        if (suffix != null) { suffix.close(); suffix = null; }
+        releaseSuffix();
         var retiring = current;
         current = null;
         try {

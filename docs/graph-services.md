@@ -134,6 +134,11 @@ callback wraps a previous resource stop. `join()` preserves the original
 exception. `ProgressiveSubmissionTest` checks this at a suspension point
 with a verified reduced-quantity delivery.
 
+On a replan, `ReplanProposal` can hold the saved suffix's bindings before
+the main search cursor exists. If the first attempt stops here, the
+request releases the partial proposal before starting ACYCLIC. The two
+attempts have independent work limits and share the host's memory pool.
+
 ## Targeted checks
 
 - `AllocationFrontierTest` checks independent prefix ablation, cancellation,
@@ -146,6 +151,9 @@ with a verified reduced-quantity delivery.
 - `CapturedSupportArchiveTest` and `PublicationBoundaryTest` check early
   alternatives, recovered binding coverage and proof scope across
   deadlines, resource cuts, cancellation and delayed updates.
+- `ReplanFallbackHandoffTest` checks interruption during rebinding on
+  GRAPH and JIT, before and after restoring the job. It limits the pool
+  to the measured recovery peak and checks the installed inventory.
 - `StockViewFeedbackTest`, `RegionBootstrapTest`,
   `CapturedStateRecoveryPipelineTest` and `SeedOrderContinuationTest` check
   rejected witnesses, state changes, deferred activation, retained siblings,
