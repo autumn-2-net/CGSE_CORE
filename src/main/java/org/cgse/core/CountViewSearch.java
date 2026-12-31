@@ -335,6 +335,19 @@ final class CountViewSearch implements AutoCloseable, PlanningBudget.Reclaimable
         return false;
     }
 
+    boolean ownsDomainSearch() {
+        // A solver can retire before the physical owner accepts its point.
+        if (candidateSource != null || infeasible) return true;
+        for (var search : searches) {
+            if (search.done || search.view.semantics() != CountModelViews.Semantics.EQUIVALENT) continue;
+            switch (search.engine) {
+                case PB, LCG, LOCKS, INTEGER_LP -> { if (search.eligible()) return true; }
+                default -> {}
+            }
+        }
+        return false;
+    }
+
     private boolean binary(CountModelViews.View view) {
         return view.shape().binary() &&
                 CountCdcl.supportsShape(view.lower().length, view.rows().size(), view.shape().terms());

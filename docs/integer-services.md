@@ -98,7 +98,7 @@ search. A budget stop or unsupported representation leaves the box open.
 | `IntegerCountSearch` — `suffix`, `reachability` | Optional continuations on the current production model. Only independently applicable evidence can close a domain. |
 | `IntegerCountBranch` — `bounds`, `compile`, `row_balance`, `congruence`, `capacity_congruence`, `zero_half`, `probing`, `obbt`, `branch_probe` | Shared bound propagation and reversible reduction precede row combinations, modular checks, binary cuts, domain probing and LP bound tightening. Each auxiliary retains its own scan or trial. Only valid deductions on the current guards transfer. Split scores only order decisions. |
 | `CountBranchPortfolio` and `CountQuickSolve` — `boolean`, `cdcl`, `diagram`, `mitm` | Unit, order-encoded or finite boxes. Private Boolean trail, lazy bounds, diagram layers or sparse half sums. Box results. Learned conflicts travel through `CountMapping.Archive`. A saturated quick trial exports points only. |
-| `CountDomainSearch` ? `domain_lazy`, `domain_symmetry` | The domain ticket can use lazy integer bounds when the literal array cannot fit. If the Boolean search leaves the domain unresolved, the activity cursor can try independently checked lex leaders after mapping its conflicts and freeing the first matrix. These disjoint continuations keep the original ticket and have separate cost and ablation IDs. Leaders and their learned clauses remain private. |
+| `CountDomainSearch` — `domain_lazy`, `domain_symmetry` | The domain ticket can use lazy integer bounds when the literal array cannot fit. If the Boolean search leaves the domain unresolved, the activity cursor can try independently checked lex leaders after mapping its conflicts and freeing the first matrix. These disjoint continuations keep the original ticket and have separate cost and ablation IDs. Leaders and their learned clauses remain private. |
 | `CountStructureSearch` — `cardinality`, `bin_packing`, `cover_search`, `residual_fit` | A shared width scan admits one-word cardinality masks, binary bins, unit-width covers or wider residual fitting. Cardinality, bins and covers can close their box. Floating residuals seed a checked proposal only. The latter two are mutually exclusive branch services. |
 | `CountBranchPortfolio` — `scale`, `groups`, `network`, `components`, `conditioning`, `separator`, `partition` | Scaling and partition guesses are proposals. Group maps, exact flow relaxations, independent components and finite separator enumeration may prove a box. Unsolved components can pass a partial assignment to conditioning. Guessed fixings suppress its proof. Quick subproblems also offer network, components, separator and partition. |
 | `CountDiophantine`, `CountJump`, `CountQuickSolve.SourceFaces`, `CountPacking` — `diophantine`, `jump`, `source_face`, `packing` | Bounded equations, jump moves, trial source faces or packing proposals. Each owns its point and traversal. Direct symbolic projection can defer repeated face expansion while independent searches remain ready. Enumeration releases that dependency. |
@@ -128,6 +128,18 @@ instance. A consumed prefix never acknowledges future publications. The
 producer ID, view and receipt ID travel with the restored point. Feedback
 identifies a physical witness, rejection, verified plan or unknown result.
 An adopted finite cursor must match the rows and bounds exactly.
+
+The branch defers its order encoding while a live PB or lazy domain solver
+works on an equivalent view. A pending point must receive physical feedback
+before this decision changes. If those services retire without settling the
+box, the branch can admit the encoding on its next visit. A jump proposal
+alone has no such coverage. In `CountBranchViewAdmissionTest`, each edge
+of an odd cycle permits at most one endpoint, and the sum requires a strict
+majority. With only the branch domain search and jump view enabled, the
+5-, 7- and 9-column models went from three open results to three proofs at
+100,000 work and 16 MiB. Total search work fell from 36,119 to 7,904.
+Peak charged memory rose from 326,420 to 336,928 bytes. A jump alone still
+leaves the models open. The neighboring demands retain physical witnesses.
 
 A family gate disables all of its implementations. Traces and candidate
 receipts identify the selected leaf. Disabling a peer removes it from

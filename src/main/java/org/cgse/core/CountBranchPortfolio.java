@@ -22,7 +22,7 @@ final class CountBranchPortfolio {
     private final CountCursor.Binding[] tasks = new CountCursor.Binding[KINDS.length];
     private int openCursors;
     private CountCongruence capacityProof;
-    private boolean compiled, jumpStarted;
+    private boolean compiled, jumpStarted, domainPending;
     boolean equationPending;
 
     CountBranchPortfolio(IntegerCountBranch<?> branch) {
@@ -100,10 +100,19 @@ final class CountBranchPortfolio {
         if (!hasOriginalBoolean()) offer(CountAlgorithm.BOOLEAN, CountBoolean::new);
         offer(CountAlgorithm.PARTITION, CountPartition::new);
         if (branch.current.isEmpty()) {
-            if (branch.viewSearch == null || !branch.viewSearch.retained())
-                offer(CountAlgorithm.DOMAINS, CountDomainSearch::new);
+            domainPending = CountAlgorithm.DOMAINS.enabled(budget);
+            offerDomain();
             offer(CountAlgorithm.DIAGRAM, CountDecisionDiagram::new);
         }
+    }
+
+    // A live search on an equivalent domain can return a point, a proof or
+    // neither. In the last case keep the order encoding available. An
+    // unrelated proposal or a deferred allocation cannot stand in for it.
+    private void offerDomain() {
+        if (!domainPending || branch.viewSearch != null && branch.viewSearch.ownsDomainSearch()) return;
+        domainPending = false;
+        offer(CountAlgorithm.DOMAINS, CountDomainSearch::new);
     }
 
     void startCompiled() {
@@ -205,10 +214,11 @@ final class CountBranchPortfolio {
     }
 
     boolean active() {
-        return capacityProof != null || openCursors != 0;
+        return domainPending || capacityProof != null || openCursors != 0;
     }
 
     AnytimeQueue.Ticket select(boolean recovering) {
+        if (domainPending) offerDomain();
         boolean views = branch.viewSearch != null && branch.viewSearch.resumable();
         // Expanding faces during symbolic projection duplicates the same
         // reduced domain. Defer expansion only while another independent
