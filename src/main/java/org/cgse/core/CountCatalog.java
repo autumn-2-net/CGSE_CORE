@@ -19,7 +19,9 @@ final class CountCatalog<K> {
     final List<K> keys;
     final Map<K, Integer> ids;
     final List<Map<Integer, BigInteger>> terms;
-    final Set<K> external;
+    record Source<K>(K material, Source<K> next) {}
+    final Map<Integer, Source<K>> external;
+    private final int suppliedCount;
     final long incidences;
     private final Map<GraphRecipe<K>, Integer> columns;
     private final GraphCompiler.CountClosure<K> closure;
@@ -37,7 +39,7 @@ final class CountCatalog<K> {
         private final RecipeCountModel<K> model;
         private final PlanningBudget budget;
         private final long entries;
-        private final Set<K> external = new HashSet<>();
+        private final Map<Integer, Source<K>> external = new HashMap<>();
         private final List<Map<Integer, BigInteger>> rows = new ArrayList<>();
         private final Map<GraphRecipe<K>, Integer> positions = new IdentityHashMap<>();
         private Iterator<K> supplied;
@@ -58,7 +60,7 @@ final class CountCatalog<K> {
                 budget.checkpoint();
                 long scans = 2L * model.recipes.size() + 3L * model.keys.size() +
                         model.rowKeys.size() + model.external.size();
-                long bytes = 256L + 64L * model.recipes.size() + 16L * model.keys.size() + 64L * model.external.size();
+                long bytes = 256L + 64L * model.recipes.size() + 16L * model.keys.size() + 96L * model.external.size();
                 if (scans > budget.remainingCachePreparationTicks() / PlanningBudget.Operation.SCAN.ticks ||
                         !budget.tryReserveSpare(bytes)) return done = true;
                 memory = bytes;
@@ -67,7 +69,11 @@ final class CountCatalog<K> {
             do {
                 if (supplied.hasNext()) {
                     if (!budget.tryCacheScan(1)) return done = true;
-                    external.add(Objects.requireNonNull(supplied.next()));
+                    // The source is a set. Its members are already unique.
+                    // Keep collisions explicit for a pausable lookup.
+                    var key = supplied.next();
+                    int hash = key.hashCode();
+                    external.put(hash, new Source<>(key, external.get(hash)));
                 } else if (rows.size() < model.keys.size()) {
                     if (!budget.tryCacheScan(3)) return done = true;
                     rows.add(Map.of());
@@ -104,7 +110,8 @@ final class CountCatalog<K> {
         recipes = closure.recipes();
         keys = closure.keys();
         ids = copy.model.ids;
-        external = Collections.unmodifiableSet(copy.external);
+        external = Collections.unmodifiableMap(copy.external);
+        suppliedCount = copy.model.external.size();
         // Even an empty material row needs the same current RHS on a
         // cold request. Borrowing it costs no more than rebuilding it.
         terms = Collections.unmodifiableList(copy.rows);
@@ -113,7 +120,14 @@ final class CountCatalog<K> {
     }
 
     long weight() {
-        return incidences + recipes.size() + keys.size() + external.size();
+        return incidences + recipes.size() + keys.size() + suppliedCount;
+    }
+
+    boolean supplied(K key) {
+        if (external.isEmpty()) return false;
+        for (var item = external.get(key.hashCode()); item != null; item = item.next())
+            if (Objects.equals(item.material(), key)) return true;
+        return false;
     }
 
     GraphCompiler.CountClosure<K> closure() {

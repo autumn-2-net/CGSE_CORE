@@ -28,15 +28,12 @@ public final class GraphCompiler<K> {
     // without a monitor or a copy of the graph, its roots or preferences.
     private final Map<CachedGraph<K>, Boolean> cache = new LinkedHashMap<>(16, 0.75f, true);
     private final Map<Integer, List<CachedGraph<K>>> selections = new HashMap<>();
-    private final Map<CountKey<K>, CountCatalog<K>> countCatalogs = new LinkedHashMap<>(16, 0.75f, true);
-    private final Map<ClosureKey<K>, CountClosure<K>> countClosures = new LinkedHashMap<>(16, 0.75f, true);
+    final CountScopeCache<K, CountCatalog<K>> countCatalogs = new CountScopeCache<>(32);
+    final CountScopeCache<K, CountClosure<K>> countClosures = new CountScopeCache<>(16);
     // LRU footprint in selected rows plus retained regions.
     static final int TOPOLOGY_WEIGHT = 32768;
     private final Map<GraphTopology.Key, TopologyDonor<K>> topologies = new LinkedHashMap<>(16, 0.75f, true);
     private long compiledWeight, topologyWeight;
-    private long countClosureWeight;
-    private long countCatalogWeight;
-    private boolean countCatalogRequested, countCatalogReusable;
     private GraphCatalogIndex<K> catalogIndex;
     private GraphSourceIndex<K> sourceIndex;
     private boolean catalogIndexRequested, catalogIndexReusable, preparingIndex;
@@ -114,10 +111,10 @@ public final class GraphCompiler<K> {
         values.put("topology", entry("topology", topologies.size(), topologyWeight, 64L * topologyWeight));
         // Port-equivalent reuse borrows the existing bounded topology cache.
         values.put("topology_ports", entry("topology_ports", 0, 0, 0));
-        values.put("count_catalog", entry("count_catalog", countCatalogs.size(), countCatalogWeight, 128L * countCatalogWeight));
+        values.put("count_catalog", countCatalogs.metrics(128));
         // Overlap reuse borrows existing count catalogs; it owns no extra cache.
         values.put("count_overlap", entry("count_overlap", 0, 0, 0));
-        values.put("count_closure", entry("count_closure", countClosures.size(), countClosureWeight, 64L * countClosureWeight));
+        values.put("count_closure", countClosures.metrics(64));
         values.put("source_index", entry("source_index", sourceIndex == null ? 0 : 1,
                 sourceIndex == null ? 0 : sourceIndex.recipes.size(), sourceIndex == null ? 0 : sourceIndex.bytes));
         long packedBytes = catalogIndex == null ? 0 : catalogIndex.estimatedBytes();
@@ -435,17 +432,6 @@ public final class GraphCompiler<K> {
         }
     }
 
-    synchronized CountClosure<K> cachedCountClosure(ClosureKey<K> scope) {
-        return lookup("count_closure", countClosures.get(scope));
-    }
-
-    synchronized void rememberCountClosure(ClosureKey<K> scope, CountClosure<K> result) {
-        var previous = countClosures.put(scope, result);
-        countClosureWeight += result.weight() - (previous == null ? 0 : previous.weight());
-        while (countClosures.size() > 16 || countClosureWeight > 32_768)
-            countClosureWeight -= evictOldest(countClosures, "count_closure").getValue().weight();
-    }
-
     record CountClosure<K>(List<GraphRecipe<K>> recipes, List<K> keys, long incidences,
                            CountBindings<K> bindings, Map<K, Integer> ids, int suppliedKeys) {
 
@@ -453,9 +439,6 @@ public final class GraphCompiler<K> {
             return incidences + recipes.size() + keys.size();
         }
     }
-
-    record ClosureKey<K>(K target, List<K> additional, Set<String> excluded) {}
-
 
     synchronized GraphCatalogIndex<K> catalogIndex() {
         catalogIndexReusable |= catalogIndexRequested;
@@ -493,46 +476,17 @@ public final class GraphCompiler<K> {
         }
     }
 
-    synchronized CountCatalog<K> countCatalog(K target, Set<K> seeds, Set<String> excluded, Set<K> external) {
-        if (!cacheableCountCatalog(0, seeds.size(), excluded.size(), external.size())) return null;
-        countCatalogReusable |= countCatalogRequested;
-        countCatalogRequested = true;
-        // Preserve seed traversal order as well as membership: recipe ordering
-        // affects bounded heuristics even when the feasible set is unchanged.
-        return lookup("count_catalog", countCatalogs.get(new CountKey<>(target, List.copyOf(seeds), excluded, external)));
-    }
-
-    synchronized boolean reuseCountCatalogs() {
-        // A one-shot compiler should pay only for its original sparse model.
-        // Retain structural rows after observing reuse of this catalog, not
-        // speculatively on its very first count-model request.
-        return countCatalogReusable;
-    }
-
-    synchronized void rememberCountCatalog(K target, Set<K> seeds, Set<String> excluded, Set<K> external, CountCatalog<K> structure) {
-        long weight = structure.weight();
-        // This cache belongs to the immutable effective catalog, not the JVM.
-        // Bound retained incidences as well as entry count, independently of
-        // the request's transient memory reservation.
-        if (!cacheableCountCatalog(weight, seeds.size(), excluded.size(), external.size())) return;
-        var key = new CountKey<>(target, List.copyOf(seeds), Set.copyOf(excluded), Set.copyOf(external));
-        var previous = countCatalogs.put(key, structure);
-        countCatalogWeight += weight - (previous == null ? 0 : previous.weight());
-        while (countCatalogs.size() > 32 || countCatalogWeight > 32_768) {
-            countCatalogWeight -= evictOldest(countCatalogs, "count_catalog").getValue().weight();
-        }
+    boolean reuseCountCatalogs() {
+        // The first model only needs its own rows. Observed reuse enables
+        // optional retention in this immutable compiler.
+        return countCatalogs.reusable();
     }
 
     static boolean cacheableCountCatalog(long weight, int seeds, int excluded, int external) {
-        return weight <= 32_768 && seeds <= 256 && excluded <= 256 && external <= 256;
+        return weight <= CountScopeCache.MAX_WEIGHT - excluded && seeds <= 256 && excluded <= 256 && external <= 256;
     }
 
-    /** Snapshot the newest retained donor; matching host keys happens outside the monitor. */
-    synchronized CountCatalog<K> countRowDonor() {
-        CountCatalog<K> donor = null;
-        for (var entry : countCatalogs.values()) donor = entry;
-        return donor;
-    }
+    CountCatalog<K> countRowDonor() { return countCatalogs.latest(); }
 
     synchronized void countOverlap(boolean reused) {
         lookup("count_overlap", reused ? Boolean.TRUE : null);
@@ -744,6 +698,4 @@ public final class GraphCompiler<K> {
 
     record CacheKey<K>(K target, List<K> additional, Map<K, Integer> choices,
                        Set<String> excluded, boolean projected) {}
-
-    private record CountKey<K>(K target, List<K> seeds, Set<String> excluded, Set<K> external) {}
 }

@@ -151,7 +151,7 @@ final class CountCatalogTranslation<K> implements AutoCloseable {
             K material = keys.get(position++);
             if (supplied.contains(material)) return;
             Integer id = donor.ids.get(material);
-            if (id == null || donor.external.contains(material)) rebuilt++;
+            if (id == null || donor.supplied(material)) rebuilt++;
             else if (moved || changed.contains(material)) {
                 translated++;
                 copied += donor.terms.get(id).size();
@@ -187,7 +187,7 @@ final class CountCatalogTranslation<K> implements AutoCloseable {
         }
         // A new source contributes a new coefficient, even on a cache hit.
         budget.check();
-        if (supplied.contains(material) || donor.external.contains(material) || !donor.ids.containsKey(material)) return;
+        if (supplied.contains(material) || donor.supplied(material) || !donor.ids.containsKey(material)) return;
         var value = RecipeCountModel.coefficient(recipe, material);
         if (value.signum() != 0)
             additions.computeIfAbsent(material, ignored -> new LinkedHashMap<>()).put(column, value);
@@ -197,7 +197,7 @@ final class CountCatalogTranslation<K> implements AutoCloseable {
         if (position == keys.size()) { stage = Stage.DONE; return; }
         budget.cacheScan();
         key = keys.get(position++);
-        if (supplied.contains(key) || donor.external.contains(key)) return;
+        if (supplied.contains(key) || donor.supplied(key)) return;
         Integer id = donor.ids.get(key);
         if (id == null) return;
         original = donor.terms.get(id);

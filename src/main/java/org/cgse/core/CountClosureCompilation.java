@@ -12,10 +12,7 @@ final class CountClosureCompilation<K> implements AutoCloseable {
     private final Set<K> additional, supplied;
     private final Set<String> excluded;
     private final PlanningBudget budget;
-    private GraphCompiler.ClosureKey<K> scope;
-    private List<K> order;
-    private Set<String> omitted;
-    private Iterator<String> exclusions;
+    private CountScopeLookup<K, GraphCompiler.CountClosure<K>> scope;
     private GraphCompiler.CountClosure<K> result;
     private List<GraphRecipe<K>> recipes;
     private Map<String, Integer> columns;
@@ -29,20 +26,37 @@ final class CountClosureCompilation<K> implements AutoCloseable {
 
     CountClosureCompilation(GraphCompiler<K> compiler, K target, Set<K> additional, Set<String> excluded,
                             PlanningBudget budget, Set<K> supplied) {
+        this(compiler, target, additional, excluded, budget, supplied, null);
+    }
+
+    CountClosureCompilation(GraphCompiler<K> compiler, K target, Set<K> additional, Set<String> excluded,
+                            PlanningBudget budget, Set<K> supplied, CountScopeLookup.Prefix prefix) {
         this.compiler = compiler;
         this.target = target;
         this.additional = additional;
         this.excluded = excluded;
         this.budget = budget;
         this.supplied = supplied;
+        if (supplied.isEmpty() && GraphCompiler.cacheableCountCatalog(0, additional.size(), excluded.size(), 0))
+            scope = new CountScopeLookup<>(compiler.countClosures, target, additional, excluded, Set.of(), budget, prefix);
     }
 
     boolean step() {
         if (done) return true;
         do {
             if (!checked) {
-                checked = lookup();
-                if (result != null) return done = true;
+                if (scope != null) {
+                    if (!scope.step()) return false;
+                    result = scope.hit();
+                    if (result != null) {
+                        budget.note("count_closure", "reused; recipes=" + result.recipes().size() +
+                                "; materials=" + result.keys().size());
+                        return done = true;
+                    }
+                }
+                checked = true;
+            } else if (result != null) {
+                return publish();
             } else if (keys == null) {
                 // The queue is also the ordered material index for this model.
                 if (!reserve(512L + 96L * (1L + additional.size()))) return done = true;
@@ -81,44 +95,22 @@ final class CountClosureCompilation<K> implements AutoCloseable {
                 result = new GraphCompiler.CountClosure<>(frozen,
                         Collections.unmodifiableList(keys), incidences, new CountBindings<>(frozen, columns),
                         Collections.unmodifiableMap(ids), supplied.size());
-                if (scope != null && result.weight() <= 32_768) budget.prepareCache("count_closure", () -> {
-                    budget.cacheScan();
-                    compiler.rememberCountClosure(scope, result);
-                });
-                return done = true;
+                return publish();
             }
         } while (!budget.yieldRequested());
         return false;
     }
 
-    private boolean lookup() {
-        if (!supplied.isEmpty() || additional.size() > 256 || excluded.size() > 256) return true;
-        try {
-            if (order == null) {
-                order = new ArrayList<>(additional.size());
-                omitted = new HashSet<>();
-                seeds = additional.iterator();
-                exclusions = excluded.iterator();
+    private boolean publish() {
+        if (scope != null && result.weight() + excluded.size() <= CountScopeCache.MAX_WEIGHT) {
+            try {
+                if (!scope.prepare()) return false;
+                if (!scope.declined()) scope.publish(result, result, Map.of());
+            } catch (RuntimeException failure) {
+                budget.failedPreparation("count_closure", failure);
             }
-            budget.cacheScan();
-            if (seeds.hasNext()) {
-                order.add(Objects.requireNonNull(seeds.next()));
-                return false;
-            }
-            if (exclusions.hasNext()) {
-                omitted.add(Objects.requireNonNull(exclusions.next()));
-                return false;
-            }
-            scope = new GraphCompiler.ClosureKey<>(target, Collections.unmodifiableList(order),
-                    Collections.unmodifiableSet(omitted));
-            result = compiler.cachedCountClosure(scope);
-        } catch (RuntimeException failure) {
-            budget.failedLookup("count_closure", failure);
-            scope = null;
         }
-        if (result != null) budget.note("count_closure", "reused; recipes=" + result.recipes().size() +
-                "; materials=" + result.keys().size());
-        return true;
+        return done = true;
     }
 
     private void add(K key) {
@@ -146,9 +138,8 @@ final class CountClosureCompilation<K> implements AutoCloseable {
         ids = null;
         seeds = inputs = null;
         producers = null;
-        exclusions = null;
-        order = null;
-        omitted = null;
+        if (scope != null) scope.close();
+        scope = null;
         done = true;
     }
 }

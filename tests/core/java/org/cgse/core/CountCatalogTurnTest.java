@@ -58,6 +58,7 @@ public final class CountCatalogTurnTest {
         var omit = new LinkedHashSet<String>();
         if (use == Use.DECLINE) for (int i = 1; i < 48; i++) omit.add("source"+i);
         var b = budget(use == Use.WRITE);
+        long misses = graph.cacheMetrics().caches().get("count_closure").misses();
         long max = 0, visits = 0;
         try (var cursor = new CountModelCompilation<>(graph, target, 5, STOCK, seeds, Set.of(), omit, false, false, b)) {
             for (;;) {
@@ -68,7 +69,9 @@ public final class CountCatalogTurnTest {
                 if (done) break;
                 if (cancel && switch (use) {
                     case LOOKUP -> b.cacheAccessWork() > 2;
-                    case DECLINE -> b.cacheAccessWork() > 2L * omit.size() * PlanningBudget.Operation.SCAN.ticks / PlanningBudget.WORK_SCALE + 1 && b.searchWork() == 0;
+                    // The catalog and closure now share the ordered digest.
+                    // Stop after the closure miss while no rows are built.
+                    case DECLINE -> b.searchWork() == 0 && graph.cacheMetrics().caches().get("count_closure").misses() > misses;
                     case TRANSLATE -> b.searchWork() >= 30;
                     case WRITE -> b.cachePreparationWork() > 0;
                 }) {

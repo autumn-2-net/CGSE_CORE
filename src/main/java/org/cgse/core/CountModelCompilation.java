@@ -20,7 +20,7 @@ final class CountModelCompilation<K> implements RecipeCountModel.Preparation<K> 
     private final boolean force, terminal;
     private final PlanningBudget budget;
     private final boolean cacheable;
-    private Scope scope;
+    private CountScopeLookup<K, CountCatalog<K>> scope;
     private CountCatalog.Publication<K> publication;
     private Stage stage = Stage.LOOKUP;
     private CountCatalog<K> cached;
@@ -130,65 +130,21 @@ final class CountModelCompilation<K> implements RecipeCountModel.Preparation<K> 
         return stage == Stage.DONE;
     }
 
-    /** Capture seed order and membership incrementally. Read and write
-     * charge separate accounts and neither may consume an order tick. */
-    private final class Scope implements AutoCloseable {
-        final Set<K> required = new LinkedHashSet<>(), supplied = new HashSet<>();
-        final Set<String> omitted = new HashSet<>();
-        private final Iterator<K> seedKeys = seeds.keySet().iterator(), supply = external.iterator();
-        private final Iterator<String> exclusions = excluded.iterator();
-        private long memory;
-        private boolean ready;
-
-        boolean step(boolean write) {
-            if (ready) return true;
-            if (memory == 0) {
-                budget.checkpoint();
-                int size = 1 + seeds.size() + excluded.size() + external.size();
-                long bytes = 64L * size;
-                if (write && size > budget.remainingCachePreparationTicks() / PlanningBudget.Operation.SCAN.ticks) return true;
-                if (!budget.tryReserveSpare(bytes)) return true;
-                memory = bytes;
-            }
-            do {
-                if (write) {
-                    if (!budget.tryCacheScan(1)) return true;
-                } else budget.cacheScan();
-                if (seedKeys.hasNext()) required.add(Objects.requireNonNull(seedKeys.next()));
-                else if (exclusions.hasNext()) omitted.add(Objects.requireNonNull(exclusions.next()));
-                else if (supply.hasNext()) supplied.add(Objects.requireNonNull(supply.next()));
-                else return ready = true;
-            } while (!budget.yieldRequested());
-            return false;
-        }
-
-        @Override public void close() { budget.release(memory); memory = 0; }
-    }
-
     private void lookup() {
         if (cacheable) {
-            try {
-                if (scope == null) scope = new Scope();
-                if (!scope.step(false)) return;
-                if (scope.ready) cached = compiler.countCatalog(target, scope.required, scope.omitted, scope.supplied);
-            } catch (RuntimeException failure) {
-                budget.failedLookup("count_lookup", failure);
-            }
-            closeScope();
+            if (scope == null) scope = new CountScopeLookup<>(compiler.countCatalogs, target, seeds.keySet(),
+                    excluded, external, budget, null);
+            if (!scope.step()) return;
+            cached = scope.hit();
         }
         if (cached != null) {
             closure = cached.closure();
             stage = Stage.ADMIT;
         } else {
             discovery = new CountClosureCompilation<>(compiler, target, seeds.keySet(), excluded, budget,
-                    terminal ? external : Set.of());
+                    terminal ? external : Set.of(), scope == null ? null : scope.prefix());
             stage = Stage.DISCOVER;
         }
-    }
-
-    private void closeScope() {
-        if (scope != null) scope.close();
-        scope = null;
     }
 
     private boolean publish() {
@@ -199,16 +155,15 @@ final class CountModelCompilation<K> implements RecipeCountModel.Preparation<K> 
         if (!cacheable || !compiler.reuseCountCatalogs() || !GraphCompiler.cacheableCountCatalog(
                 closure.weight() + external.size(), seeds.size(), excluded.size(), external.size())) return true;
         try {
-            if (scope == null) scope = new Scope();
-            if (!scope.step(true)) return false;
-            if (!scope.ready) return true;
+            if (!scope.prepare()) return false;
+            if (scope.declined()) return true;
             if (publication == null) {
                 publication = new CountCatalog.Publication<>(model, closure.incidences(), budget);
                 if (budget.yieldRequested()) return false;
             }
             if (!publication.step()) return false;
-            if (publication.result() != null)
-                compiler.rememberCountCatalog(target, scope.required, scope.omitted, scope.supplied, publication.result());
+            var saved = publication.result();
+            if (saved != null) scope.publish(saved, closure, saved.external);
         } catch (RuntimeException failure) {
             budget.failedPreparation("count_publish", failure);
         }
@@ -223,7 +178,8 @@ final class CountModelCompilation<K> implements RecipeCountModel.Preparation<K> 
     }
 
     private void closePublication() {
-        closeScope();
+        if (scope != null) scope.close();
+        scope = null;
         if (publication != null) publication.close();
         publication = null;
     }
