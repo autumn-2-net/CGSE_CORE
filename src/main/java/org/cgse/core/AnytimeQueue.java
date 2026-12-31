@@ -5,6 +5,7 @@ package org.cgse.core;
 
 import java.util.ArrayList;
 import java.util.Objects;
+import java.util.concurrent.CompletableFuture;
 
 /**
  * Ready continuations share service, never pieces of the request allowance.
@@ -33,7 +34,7 @@ final class AnytimeQueue {
     private double forwardedThrough;
     private long sequence;
     private boolean finished;
-    private int activeTurns;
+    private int receipts;
 
     AnytimeQueue(PlanningBudget budget) {
         this(budget, false);
@@ -98,10 +99,14 @@ final class AnytimeQueue {
         // still owes a receipt against the competitors it ran alongside.
         // Its own ticket may already have been removed individually.
         for (Ticket ticket : tasks) {
-            ticket.settling = activeTurns != 0 && ticket.ready;
+            ticket.settling = receipts != 0 && ticket.ready;
             ticket.retire();
         }
-        if (activeTurns == 0) tasks.clear();
+        if (receipts == 0) tasks.clear();
+    }
+
+    private synchronized void settled() {
+        if (--receipts == 0 && finished) tasks.clear();
     }
 
     synchronized int readyPeers() {
@@ -180,6 +185,12 @@ final class AnytimeQueue {
         private Turn receive(Route route, long ticks) {
             return new Turn(this, ticks, route);
         }
+
+        private void retainBatch() {
+            synchronized (AnytimeQueue.this) { receipts++; }
+        }
+
+        private void releaseBatch() { settled(); }
 
         Object key() { return key; }
         AlgorithmTrace.Probe probe() { return probe; }
@@ -330,7 +341,7 @@ final class AnytimeQueue {
             synchronized (AnytimeQueue.this) {
                 if (active || !leased || done) throw new IllegalStateException("No continuation lease");
                 active = true;
-                activeTurns++;
+                receipts++;
                 if (probe != null) probe.pending(false, false);
             }
             return new Turn(this, quantum, null);
@@ -345,6 +356,16 @@ final class AnytimeQueue {
     record Route(Ticket ticket, Route parent, long grant, long focus, long rivals) {
         Route(Ticket ticket, Route parent) {
             this(ticket, parent, parent == null ? Long.MAX_VALUE : parent.grant, 0, 0);
+        }
+
+        // Hold the pricing context once per wave. A worker may first enter
+        // after the coordinator lease has returned and its scope has retired.
+        // Only the private drain barrier has authority to release this hold.
+        CompletableFuture<Void> settleAfter(CompletableFuture<Void> drained) {
+            for (var at = this; at != null; at = at.parent) at.ticket.retainBatch();
+            return drained.whenComplete((ignored, failure) -> {
+                for (var at = this; at != null; at = at.parent) at.ticket.releaseBatch();
+            });
         }
 
         Turn enter(long ticks) {
@@ -521,7 +542,7 @@ final class AnytimeQueue {
                 if (!variants || service > 0 || paid == 0) ticket.order = sequence++;
                 ticket.progress = progress && used > 0;
                 ticket.active = ticket.leased = false;
-                if (--activeTurns == 0 && finished) tasks.clear();
+                settled();
                 if (ticket.probe != null) ticket.probe.pending(!ticket.done, ticket.ready);
             }
         }

@@ -27,8 +27,46 @@ public final class SchedulerTransitionTest {
             resume(width, false);
             resume(width, true);
         }
+        double before = delayed(true), after = delayed(false);
+        if (before != after) throw new AssertionError("delayed retirement changed service " + before + "/" + after);
         fair(false);
         fair(true);
+    }
+
+    // One worker ensures the donated task only starts after the dispatch
+    // turn has returned. The public notification does not own the receipt.
+    private static double delayed(boolean early) throws Exception {
+        var b = new PlanningBudget(0, 50, () -> false);
+        b.enableAlgorithmMetrics();
+        var outer = new AnytimeQueue(b);
+        outer.add("parent", "family");
+        var children = new AnytimeQueue(b);
+        children.add("winner", "leader");
+        children.add("competing", "peer");
+        try (var scheduler = new PlanningScheduler(1, 1, 16, Long.MAX_VALUE)) {
+            var job = scheduler.submit(new PlanningScheduler.Cursor<Integer>() {
+                CompletableFuture<List<Integer>> pending;
+                @Override public TaskTransition resume(PlanningScheduler.Slice slice) {
+                    if (pending != null) {
+                        children.finish();
+                        return FINISHED;
+                    }
+                    try (var parent = outer.select().begin(); var child = children.select().begin()) {
+                        pending = slice.fork(PlanningBudget.Phase.SOLVE, List.of(() -> {
+                            b.charge(5);
+                            return 17;
+                        }));
+                    }
+                    if (early) children.finish();
+                    return waiting(pending.thenApply(ignored -> null));
+                }
+                @Override public Integer result() { return pending.join().get(0); }
+                @Override public void close() { children.finish(); outer.finish(); }
+            }, b);
+            if (job.get(5, TimeUnit.SECONDS) != 17 || b.searchWork() != 5)
+                throw new AssertionError("child not charged once");
+        }
+        return b.algorithmMetrics().algorithms().get("family").serviceTicks();
     }
 
     private static void resume(int workers, boolean cancel) throws Exception {

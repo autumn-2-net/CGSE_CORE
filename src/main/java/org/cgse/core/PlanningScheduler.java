@@ -335,12 +335,13 @@ public final class PlanningScheduler implements AutoCloseable {
             if (size > workers) throw new IllegalArgumentException("Too many parallel partitions");
             // Only immutable labels cross workers, never an active timing scope.
             var context = account.traceContext();
-            var route = account.route();
+            var route = size == 0 ? null : account.route();
             var children = new ArrayList<CompletableFuture<R>>(size);
             for (int i = 0; i < size; i++) children.add(new CompletableFuture<>());
             // Register before submitting. A cancelled public future is not a
             // signal that the suppliers have dropped their working sets.
             var drained = CompletableFuture.allOf(children.toArray(CompletableFuture[]::new));
+            if (route != null) drained = route.settleAfter(drained);
             // allOf is a drain barrier, not an arbitration rule. Its exception
             // can be an ordinary deadline even if another supplier failed fatally.
             var result = drained.handle((ignored, failure) -> {
