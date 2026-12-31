@@ -242,9 +242,10 @@ public final class RequestPlanningWork<K> implements PlanningScheduler.Cursor<Gr
     }
 
     private void declineReuse() {
+        var reason = scopeMatch.rejection();
         reuseCandidate = null;
         scopeMatch = null;
-        budget.note("plan_reuse", "declined; reason=request_configuration");
+        budget.note("plan_reuse", "declined; reason=" + reason);
     }
 
     /** Compatibility with existing adapters. Separate fallback caps no longer apply. */
@@ -317,23 +318,32 @@ public final class RequestPlanningWork<K> implements PlanningScheduler.Cursor<Gr
     private Object source() { return capturedCatalog == null ? compiler : capturedCatalog; }
 
     /**
-     * Optional retry after the caller observed new stock from the same sources.
-     * Only the new request can fund and verify this proposal. The old preview
-     * and its receipts remain attached to their original inventory.
+     * Return a provisional retry for a verified conditional preview without
+     * scanning the caller's stock. Submit it with {@link #reuseCandidate(ReuseCandidate)}.
+     * The next request checks the recorded inputs in slices on its own frozen
+     * inventory and must fund and verify the word before publication.
+     * The old preview and its receipts keep their original inventory.
      */
-    public ReuseCandidate<K> retryCandidate(Map<K, Long> freshStock) {
+    public ReuseCandidate<K> retryCandidate() {
         if (!completed || firstMode != GraphMode.FULL || fallbackAttempted || partialSearch ||
                 selected == null || selected.feasible() || selected.amount() != amount ||
                 !verifiedRefill(selected, selectedIncomplete) || selected.missingExact().isEmpty()) return null;
-        // This prefilter runs outside search. Bound the number of lookups and
-        // never scan the network or credit a prior checkpoint's forecast.
+        return new ReuseCandidate<>(selected, requestScope, null);
+    }
+
+    /**
+     * Synchronous compatibility check. Returns null when the supplied stock
+     * cannot cover the preview or the input key count exceeds 1024. Use
+     * {@link #retryCandidate()} to defer the check without a width limit.
+     * No forecast from the previous order counts as fresh inventory.
+     */
+    public ReuseCandidate<K> retryCandidate(Map<K, Long> freshStock) {
+        var proposal = retryCandidate();
+        if (proposal == null) return null;
         if (selected.initialExact().size() > 1024) return null;
-        for (var input : selected.initialExact().entrySet()) {
-            K key = input.getKey();
-            if (!emitable.contains(key) && input.getValue().compareTo(PlanningInventory.exactAmount(freshStock, key)) > 0)
-                return null;
-        }
-        return new ReuseCandidate<>(selected.fundedForVerification(), requestScope, null);
+        var inputs = new PlanReuseScope.Inputs<>(selected);
+        while (inputs.hasNext()) if (!inputs.matches(freshStock, emitable)) return null;
+        return proposal;
     }
 
     /** Select the initial domain before submitting. Explicit ACYCLIC never starts another attempt. */
@@ -464,6 +474,12 @@ public final class RequestPlanningWork<K> implements PlanningScheduler.Cursor<Gr
                 if (scopeMatch.exact()) return transferVerified();
                 declarations = scopeMatch.declarations();
                 if (!scopeMatch.accepted()) declineReuse();
+                else if (!reuseCandidate.feasible()) {
+                    // Only a private preview handle reaches this point. Its
+                    // provisional word has no transferable funding receipt.
+                    reuseCandidate = budget.algorithmEnabled(PlanReuseVerification.ID)
+                            ? reuseCandidate.fundedForVerification() : null;
+                }
                 scopeMatch = null;
                 return TaskTransition.RUNNABLE;
             }

@@ -55,6 +55,41 @@ public final class PlanVerification<K> implements AutoCloseable {
         return new PlanVerification<>(plan, budget, null, force ? Output.FORCED : Output.NONE, Map.of());
     }
 
+    /** Lower bound for delivery() with a fresh fold. The root needs a
+     * transition, and verifyKeys visits the target, seeds and final sentinel.
+     * Look up only the leading batch of an existing word. Its debit and credit
+     * ports are read once or more, and every touched key survives in delta,
+     * including returned tools. Stop at empty or dormant prefixes. */
+    static final class DeliveryMinimum {
+        private final GraphPlan<?> plan;
+        private PlanStep first;
+        private long work;
+
+        DeliveryMinimum(GraphPlan<?> plan) {
+            this.plan = plan;
+            first = plan.steps();
+            work = 1L + plan.seeds().size() + 2;
+        }
+
+        long work() { return work; }
+
+        boolean step(PlanningBudget budget) {
+            budget.cacheScan();
+            if (first instanceof PlanStep.Sequence sequence && !sequence.children().isEmpty())
+                first = sequence.children().get(0);
+            else if (first instanceof PlanStep.Repeat repeat && repeat.times() > 0) first = repeat.body();
+            else {
+                if (first instanceof PlanStep.Batch batch && batch.runs() > 0) {
+                    var recipe = plan.recipes().get(batch.recipe());
+                    int inputs = recipe.inputs().size(), outputs = recipe.outputs().size();
+                    work += (long) inputs + outputs + Math.max(inputs, outputs);
+                }
+                return true;
+            }
+            return false;
+        }
+    }
+
     /** Supplemental refill witnesses need exact prefix, delivery and final-seed
      * checks, but their callers do not consume gross production/count metadata.
      * Their existing force-credit guards remain separate. This is not a general

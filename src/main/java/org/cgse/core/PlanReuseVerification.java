@@ -15,6 +15,13 @@ import java.util.function.BooleanSupplier;
 final class PlanReuseVerification<K> implements AutoCloseable {
     static final String ID = "graph.replay";
 
+    /** Both fixed and captured fresh replays pay one step to set up
+     * delivery and one to consume it. Replanning with an owned fold is
+     * separate and must not use this lower bound. */
+    static long minimumWork(GraphPlan<?> plan, Map<?, Long> required, PlanVerification.DeliveryMinimum delivery) {
+        return Funding.minimumWork(plan, required) + delivery.work() + 2;
+    }
+
     /** Validate a retained word and advance the ordinary search on the same
      * service clock. Only the inactive replay can yield space to its owner. */
     static final class Race implements PlanningBudget.Reclaimable {
@@ -51,6 +58,12 @@ final class PlanReuseVerification<K> implements AutoCloseable {
     /** Funding belongs to this order. Even after a static hit, each current
      * inventory lookup and seed obligation is paid validation work. */
     static final class Funding<K> {
+        /** An accepted replay must visit every input, required seed and
+         * the terminating check below, even before physical verification. */
+        static long minimumWork(GraphPlan<?> previous, Map<?, Long> required) {
+            return (long) previous.initialExact().size() + required.size() + 1;
+        }
+
         private final GraphPlan<K> previous;
         private final Iterator<Map.Entry<K, BigInteger>> inputs;
         private final Iterator<Map.Entry<K, Long>> seeds;
@@ -239,7 +252,10 @@ final class PlanReuseVerification<K> implements AutoCloseable {
                 phase = 3;
                 return false;
             }
-            budget.check();
+            // The child charges its own ports, keys and deductions. Charge
+            // the parent only when constructing or consuming a result.
+            if (phase > 3) budget.relay();
+            else budget.check();
             switch (phase) {
                 case 3 -> {
                     if (assembled == null) verification = PlanVerification.delivery(proposed, budget, forceCraft);
@@ -250,6 +266,7 @@ final class PlanReuseVerification<K> implements AutoCloseable {
                 }
                 case 4 -> {
                     if (!verification.step()) return false;
+                    budget.check();
                     if (forceCraft) {
                         production = new ForceCraftProof<>(proposed, verification, requiredSeeds, budget);
                         if (production.proved()) return checkStartup();
@@ -258,11 +275,13 @@ final class PlanReuseVerification<K> implements AutoCloseable {
                 }
                 case 5 -> {
                     if (!production.step()) return false;
+                    budget.check();
                     if (!production.proved()) return reject("force_craft_" + production.outcome());
                     return checkStartup();
                 }
                 case 6 -> {
                     if (!startup.step()) return false;
+                    budget.check();
                     if (!startup.lost().isEmpty()) return reject("seed_startup");
                     return accept();
                 }

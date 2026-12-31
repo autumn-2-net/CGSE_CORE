@@ -186,7 +186,9 @@ final class CapturedPlanReuse<K> implements AutoCloseable {
                 }
                 return decode(selection.original());
             }
-            budget.check();
+            // A resumed child pays its own operations. Only construction
+            // and consumption of its result belong to this owner.
+            if (phase != 2 || !renamed.isEmpty()) budget.relay();
             switch (phase) {
                 case 2 -> {
                     // Drop old proof flags, counts, alternative plans and execution caches.
@@ -196,6 +198,7 @@ final class CapturedPlanReuse<K> implements AutoCloseable {
                         if (!rewrite.step()) return false;
                         steps = rewrite.take(bytes -> memory += bytes);
                     }
+                    budget.check();
                     word = new GraphPlan<>(order.target(), order.amount(), preserve, steps, bindings,
                             previous.initialExact(), previous.seeds(), Map.of(),
                             GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL, 0, 0);
@@ -204,6 +207,7 @@ final class CapturedPlanReuse<K> implements AutoCloseable {
                 }
                 case 3 -> {
                     if (!verification.step()) return false;
+                    budget.check();
                     if (order.force()) {
                         production = new ForceCraftProof<>(word, verification, order.required(), budget);
                         phase = 4;
@@ -211,12 +215,14 @@ final class CapturedPlanReuse<K> implements AutoCloseable {
                 }
                 case 4 -> {
                     if (!production.step()) return false;
+                    budget.check();
                     if (!production.proved()) return decline("force_craft_" + production.outcome(),
                             production.feedback() == CandidateFeedback.INCONCLUSIVE);
                     return checkStartup();
                 }
                 case 5 -> {
                     if (!startup.step()) return false;
+                    budget.check();
                     if (!startup.accepted()) return decline("seed_startup_" + startup.reason(), true);
                     return accept();
                 }

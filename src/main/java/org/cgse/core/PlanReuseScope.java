@@ -32,13 +32,37 @@ record PlanReuseScope<K>(K target, long amount, boolean preserve, boolean craftL
     record Verified<K>(WeakReference<Object> source, Map<K, Long> stock, BigInteger targetStock,
                        boolean expandAllocations) {}
 
+    /** A prior word can only be considered under a stock key covering its
+     * recorded, non-external inputs. Passing this filter never funds a plan. */
+    static final class Inputs<K> {
+        private final Iterator<Map.Entry<K, BigInteger>> entries;
+
+        Inputs(GraphPlan<K> plan) { entries = plan.initialExact().entrySet().iterator(); }
+
+        boolean hasNext() { return entries.hasNext(); }
+
+        boolean immutable() {
+            var input = entries.next();
+            RecipeContract.indexKey(input.getKey());
+            return input.getValue().getClass() == BigInteger.class;
+        }
+
+        boolean matches(Map<K, Long> stock, Set<K> external) {
+            var input = entries.next();
+            K key = input.getKey();
+            return external.contains(key) || input.getValue().compareTo(PlanningInventory.exactAmount(stock, key)) <= 0;
+        }
+    }
+
     static final class Match<K> {
         private final PlanReuseScope<K> prior;
         private final Verified<K> verified;
         private Iterator<K> external, seeds, inventory;
-        private Iterator<Map.Entry<K, BigInteger>> initial;
+        private Inputs<K> initial;
+        private PlanVerification.DeliveryMinimum delivery;
         private CapturedDeclarations declarations;
-        private boolean accepted, exact;
+        private boolean accepted, identical, exact;
+        private String rejection = "request_configuration";
 
         Match(PlanReuseScope<K> prior, Verified<K> verified) {
             this.prior = prior;
@@ -48,6 +72,7 @@ record PlanReuseScope<K>(K target, long amount, boolean preserve, boolean craftL
         boolean compatible(PlanReuseScope<K> current) { return prior.compatible(current); }
         boolean accepted() { return accepted; }
         boolean exact() { return exact; }
+        String rejection() { return rejection; }
         CapturedDeclarations declarations() { return declarations; }
 
         boolean step(PlanReuseScope<K> current, Object source, Map<K, Long> stock, BigInteger targetStock,
@@ -70,8 +95,12 @@ record PlanReuseScope<K>(K target, long amount, boolean preserve, boolean craftL
                         // Different inventory or catalog still permits a paid
                         // replay, never transfer of the old verification.
                         accepted = true;
-                        if (verified == null || !budget.algorithmEnabled(PlanReuseVerification.ID)) return true;
+                        if (!budget.algorithmEnabled(PlanReuseVerification.ID) || verified == null && plan.feasible()) return true;
                         budget.cacheScan();
+                        if (!plan.feasible()) {
+                            initial = new Inputs<>(plan);
+                            continue;
+                        }
                         Object owner = verified.source.get();
                         if (owner != source) {
                             if (source instanceof CapturedCatalog<?>) {
@@ -80,28 +109,46 @@ record PlanReuseScope<K>(K target, long amount, boolean preserve, boolean craftL
                             }
                             return true;
                         }
-                        if (verified.expandAllocations != expandAllocations ||
-                                verified.stock.size() != stock.size() || !PlanningInventory.sameExact(verified.targetStock, targetStock)) return true;
-                        if (verified.stock != stock || PlanningInventory.hasWideAmounts(stock))
+                        identical = verified.expandAllocations == expandAllocations &&
+                                verified.stock.size() == stock.size() && PlanningInventory.sameExact(verified.targetStock, targetStock);
+                        if (identical && (verified.stock != stock || PlanningInventory.hasWideAmounts(stock)))
                             inventory = verified.stock.keySet().iterator();
-                        initial = plan.initialExact().entrySet().iterator();
+                        initial = new Inputs<>(plan);
                     } else if (inventory != null && inventory.hasNext()) {
-                        if (!PlanningInventory.matchesBatch(verified.stock, stock, inventory, budget)) return true;
+                        if (!PlanningInventory.matchesBatch(verified.stock, stock, inventory, budget)) {
+                            identical = false;
+                            inventory = null;
+                        }
                     } else if (initial.hasNext()) {
-                        // A paid proposal can carry a caller-supplied Number.
-                        // Never attest a mutable BigInteger subclass.
                         budget.cacheScan();
-                        var input = initial.next();
-                        RecipeContract.indexKey(input.getKey());
-                        if (input.getValue().getClass() != BigInteger.class) return true;
-                    } else {
+                        if (identical) {
+                            // Never attest a caller-supplied BigInteger subclass.
+                            if (!initial.immutable()) return true;
+                        } else if (!initial.matches(stock, current.external)) {
+                            accepted = false;
+                            rejection = "stock";
+                            return true;
+                        }
+                    } else if (identical) {
                         exact = true;
+                        return true;
+                    } else {
+                        if (delivery == null) delivery = new PlanVerification.DeliveryMinimum(plan);
+                        long room = budget.remainingWork();
+                        if (room >= PlanReuseVerification.minimumWork(plan, current.requiredSeeds, delivery) &&
+                                !delivery.step(budget)) continue;
+                        if (room < PlanReuseVerification.minimumWork(plan, current.requiredSeeds, delivery)) {
+                            accepted = false;
+                            rejection = "replay_budget";
+                        }
                         return true;
                     }
                 } while (budget.continueTurn());
                 return false;
             } catch (RuntimeException failure) {
                 budget.failedLookup("plan_reuse", failure);
+                accepted = false;
+                rejection = "stale_key";
                 return true;
             }
         }
