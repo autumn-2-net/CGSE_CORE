@@ -65,7 +65,7 @@ final class IntegerCountSearch<K> implements AutoCloseable {
     private CountReachability<K> reachability;
     private IntegerCountBranch<K> reachabilityProbe;
     private long reachabilityWork;
-    private final Service service = new Service();
+    private final CountTreeService service;
     private final PlanningBudget.Charges shellCharges = new PlanningBudget.Charges();
     private final PlanningBudget.Charges reachabilityCharges = new PlanningBudget.Charges();
     private long firstWitnessWork = -1, firstWitnessNanos;
@@ -127,6 +127,7 @@ final class IntegerCountSearch<K> implements AutoCloseable {
             this.preserve = preserve;
             this.force = force;
             this.budget = budget;
+            service = new CountTreeService(budget);
             this.proofs = proofs;
             choiceConflicts = new CountConflictPool(budget);
             materialConflicts = new CountCutPool(budget);
@@ -322,7 +323,7 @@ final class IntegerCountSearch<K> implements AutoCloseable {
                 exchange.receive();
                 exchange.publish();
             } finally {
-                service.account(budget, before);
+                service.account(before);
             }
         }
         // A verified plan is already visible. Finish its peers that are
@@ -344,7 +345,7 @@ final class IntegerCountSearch<K> implements AutoCloseable {
             long before = budget.threadTicks();
             boolean smallPopulation;
             try { smallPopulation = compileRecovery && CountReachability.smallClosedPopulation(model); }
-            finally { service.account(budget, before); }
+            finally { service.account(before); }
             if (smallPopulation) {
                 prepareReachability();
                 // Optional admission failure must not suppress the older
@@ -393,7 +394,7 @@ final class IntegerCountSearch<K> implements AutoCloseable {
         try {
             prepareDispatch();
         } finally {
-            service.account(budget, setup);
+            service.account(setup);
         }
         if (pending.isEmpty() && deferred.isEmpty()) {
             tree.finish();
@@ -561,7 +562,7 @@ final class IntegerCountSearch<K> implements AutoCloseable {
         boolean needPartition = !partition && outstanding.get() > 0;
         // Both classes advance on actual service. A newly created sibling
         // cannot dilute the credit of the retained continuation queue.
-        if (!deferred.isEmpty() && service.preferContinuation())
+        if (service.preferContinuation(!pending.isEmpty(), !deferred.isEmpty()))
             selected.add(deferred.removeFirst());
         // Charge nothing until admission. During selection, the new siblings
         // have not yet opened their models, so they are absent from the ledger.
@@ -679,28 +680,6 @@ final class IntegerCountSearch<K> implements AutoCloseable {
         for (var branch : wave) if (branch.state == IntegerCountBranch.State.FOUND) retain(branch);
     }
 
-    /** Worker receipts are drained once per wave. Coordinator work
-     * contributes to the same rounded total without biasing either lane. */
-    static final class Service {
-        private final PlanningBudget.Charges charges = new PlanningBudget.Charges();
-        private long frontier, continuation, total;
-
-        void collect(IntegerCountBranch<?> branch) {
-            long paid = branch.drainServiceTicks();
-            if (branch.deferredVisit) continuation += paid;
-            else frontier += paid;
-            total += charges.addTicks(branch.drainWorkTicks());
-        }
-
-        void account(PlanningBudget budget, long mark) {
-            total += charges.add(budget, mark);
-        }
-
-        long work() { return total; }
-
-        boolean preferContinuation() { return Long.compareUnsigned(continuation, frontier) <= 0; }
-    }
-
     private void merge(List<IntegerCountBranch<K>> wave, boolean continueSearch) {
         // Commit every paid conclusion before feedback, child setup or
         // another sibling can hit the request limit.
@@ -725,7 +704,7 @@ final class IntegerCountSearch<K> implements AutoCloseable {
             }
             consumeBranches(wave, continueSearch);
         } finally {
-            service.account(budget, before);
+            service.account(before);
         }
     }
 
@@ -1014,7 +993,7 @@ final class IntegerCountSearch<K> implements AutoCloseable {
             }
         } finally {
             shellWork += shellCharges.add(budget, before);
-            service.account(budget, before);
+            service.account(before);
         }
         if (shellProbe.state == IntegerCountBranch.State.OPEN) return false;
         boolean found = shellProbe.state == IntegerCountBranch.State.FOUND;
@@ -1074,7 +1053,7 @@ final class IntegerCountSearch<K> implements AutoCloseable {
 
     private void accountReachability(long before) {
         reachabilityWork += reachabilityCharges.add(budget, before);
-        service.account(budget, before);
+        service.account(before);
     }
 
     private boolean stepReachability() {
@@ -1308,6 +1287,7 @@ final class IntegerCountSearch<K> implements AutoCloseable {
     private void release() {
         if (!released.compareAndSet(false, true)) return;
         lanes.finish();
+        service.close();
         // close() reaches here only after the workers drain. Drop the
         // completed batch without keeping all of its branch objects alive.
         var join = running;

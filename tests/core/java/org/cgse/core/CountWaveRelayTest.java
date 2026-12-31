@@ -116,8 +116,7 @@ public final class CountWaveRelayTest {
         var b = budget();
         var cohort = CountAnytimeParallelTest.competing(b, i -> "k" + i, true, false);
         var executor = Executors.newSingleThreadExecutor();
-        try (cohort) {
-            var service = new IntegerCountSearch.Service();
+        try (cohort; var service = new CountTreeService(b)) {
             long before = b.searchWork();
             var deferred = cohort.proposals.get(0);
             var fresh = cohort.proposals.get(1);
@@ -128,10 +127,23 @@ public final class CountWaveRelayTest {
             }).get();
             service.collect(deferred);
             service.collect(deferred);
-            check(!service.preferContinuation(), "auxiliary-only continuation took the next turn twice");
+            check(!service.preferContinuation(true, true), "auxiliary-only continuation took the next turn twice");
             fresh.run(List.of(), List.of(), List.of(), null, () -> { b.dispatch(4); return true; });
             service.collect(fresh);
-            check(service.preferContinuation(), "service duplicated or pre-visit worker history included");
+            check(service.preferContinuation(true, true), "service duplicated or pre-visit worker history included");
+            // A parked class cannot accumulate service it could never use.
+            // Repay a single visit after waking, rather than the entire gap.
+            check(!service.preferContinuation(true, false), "selected a sleeping continuation");
+            fresh.run(List.of(), List.of(), List.of(), null, () -> { b.dispatch(1024); return true; });
+            service.collect(fresh);
+            check(service.preferContinuation(true, true), "newly runnable peer starved");
+            deferred.run(List.of(), List.of(), List.of(), null, () -> { b.dispatch(2); return true; });
+            service.collect(deferred);
+            check(!service.preferContinuation(true, true), "sleeper inherited a catch-up budget");
+
+            // Sleeping and waking must also preserve an outstanding overrun.
+            check(!service.preferContinuation(true, false), "slept with debt");
+            check(!service.preferContinuation(true, true), "lost overrun on wake");
             check(service.work() == 0 && b.searchWork() == before, "dispatch consumed mathematical work");
         } finally { executor.shutdownNow(); }
         check(b.reservedBytes() == 0, "receipt check leaked storage");

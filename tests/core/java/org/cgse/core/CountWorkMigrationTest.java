@@ -26,10 +26,10 @@ public final class CountWorkMigrationTest {
             if (model.recipes.size() != 64) throw new AssertionError("model coverage");
             for (int[] regular : List.of(new int[]{2}, new int[]{15}, new int[]{5, 5, 5}, new int[]{24}))
                 for (int[] delayed : List.of(new int[]{8}, new int[]{2, 2, 2, 2})) {
-                    var service = new IntegerCountSearch.Service();
                     long before = budget.searchWork();
                     long ticks = 0;
-                    try (var branch = new IntegerCountBranch<>(model, execution, "T", 1, stock, Map.of(),
+                    try (var service = new CountTreeService(budget);
+                         var branch = new IntegerCountBranch<>(model, execution, "T", 1, stock, Map.of(),
                                  Set.of(), false, true, budget, 0, List.of());
                          var pool = new CountConflictPool(budget)) {
                         for (int lane = 0; lane < 2; lane++) {
@@ -57,14 +57,14 @@ public final class CountWorkMigrationTest {
                                         CountConflict.bound(i, BigInteger.ONE.negate(), false))));
                             long mark = budget.threadTicks();
                             branch.publishChoices(pool);
-                            service.account(budget, mark);
+                            service.account(mark);
                             long charged = budget.threadTicks() - mark;
                             if (n == 0 ? charged != 0 : charged <= 0 || charged >= (long) n * n)
                                 throw new AssertionError("uncharged or quadratic sparse admission " + charged);
                             ticks += charged;
                             if (service.work() != PlanningBudget.units(ticks) || service.work() > budget.searchWork() - before + 1)
                                 throw new AssertionError("lost coordinator work");
-                            if (service.preferContinuation() != expected) throw new AssertionError("lane service");
+                            if (service.preferContinuation(true, true) != expected) throw new AssertionError("lane service");
                         }
                     }
                 }
