@@ -30,24 +30,16 @@ final class CountWitnessReplay<K> implements AutoCloseable {
 
     // The owner attaches this cursor before calling open. An interruption
     // while constructing the catalog or acquiring fold storage remains owned.
-    void open(IntegerCountBranch<K> branch, PlanStep witness, CountProgramSummaries<K> programs,
-              boolean lifted) {
+    void open(IntegerCountBranch<K> branch, PlanStep witness, CountProgramSummaries<K> programs) {
         var recipes = new LinkedHashMap<String, GraphRecipe<K>>();
-        long estimate = 0;
-        for (int i = 0; i < model.recipes.size(); i++) {
-            var recipe = model.recipes.get(i);
-            recipes.put(recipe.id(), recipe);
-            if (lifted) estimate = CountBranchWorkspace.include(estimate, branch.counts[i]);
-        }
+        for (var recipe : model.recipes) recipes.put(recipe.id(), recipe);
         assembling = new AllocationSearch.Candidate<>(witness, recipes, branch.target, branch.amount,
                 branch.stock, branch.seeds, branch.external, branch.preserve, branch.force,
                 false, budget, branch.started, model.graphMode);
         if (model.verificationRecipes != null)
             assembling.startupCatalog(model.verificationRecipes, model.verificationExcluded);
         assembling.sharedSummaries = programs;
-        long opening = CountBranchWorkspace.opening(estimate, assembling.witness,
-                CountBranchWorkspace.model(model, branch.current.size()));
-        if (cover(opening)) prepareAssemblyStep();
+        prepareAssemblyStep();
     }
 
     String service() { return verifying == null ? "count_assemble" : "count_verify"; }
@@ -93,16 +85,14 @@ final class CountWitnessReplay<K> implements AutoCloseable {
                 assembling.pendingEdges(), assembling.pendingLeaves(), frames));
     }
 
-    // Opening estimates, collection and replay share a single reservation.
-    private boolean cover(long extra) {
-        if (extra <= assemblyMemory) return true;
-        if (!budget.tryReserve(extra - assemblyMemory)) {
+    // Collection and replay share a single growing reservation.
+    private void cover(long extra) {
+        if (extra <= assemblyMemory) return;
+        if (budget.tryReserve(extra - assemblyMemory)) assemblyMemory = extra;
+        else {
             result = Result.NO_WORKSPACE;
             close();
-            return false;
         }
-        assemblyMemory = extra;
-        return true;
     }
 
     @Override public void close() {

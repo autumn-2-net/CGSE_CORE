@@ -1579,8 +1579,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             CountCursor.produced(counts, budget, null);
         }
         replay = new CountWitnessReplay<>(this);
-        boolean lifted = witnessSchedule == null && counts != null && counts.length == model.recipes.size();
-        replay.open(this, witness, scheduleContinuations.programs, lifted);
+        replay.open(this, witness, scheduleContinuations.programs);
         if (replay.result() == CountWitnessReplay.Result.NO_WORKSPACE) state = State.UNRESOLVED;
     }
 

@@ -112,7 +112,29 @@ public final class CountBranchWorkspaceTest {
         }
     }
 
+    // The same encoded cycle fits in a small workspace regardless of how
+    // many times it will execute. Handoff still has to visit every opcode.
+    private static void compressed(int pairs, long repetitions) {
+        var b = budget(512L << 10);
+        var amount = Math.multiplyExact((long) pairs, repetitions);
+        var count = BigInteger.valueOf(amount);
+        var word = new PlanStep.Repeat(word("flat", pairs), repetitions);
+        try (var s = new IntegerCountSearch<>(new GraphCompiler<>(CYCLE), "p", amount, Map.of("x", 1L),
+                Map.of(), Set.of(), Set.of(), false, true, b, 0);
+             var branch = s.proposal(new BigInteger[]{count, count}, word)) {
+            while (branch.state == IntegerCountBranch.State.OPEN) BranchTurns.drive(branch);
+            var plan = s.confirmedPlan();
+            check(plan != null && plan.feasible() && plan.missingExact().isEmpty(), "compressed word lost");
+            PlanVerifier.verify(plan);
+        }
+        check(b.reservedBytes() == 0, "compressed word retained memory");
+    }
+
     public static void main(String[] args) throws Exception {
+        for (int pairs : new int[]{30, 32, 128, 512}) {
+            compressed(pairs, 1);
+            compressed(pairs, 10_000_000);
+        }
         small(true);
         small(false);
         handoff("repeat", 100_000_000, false);
