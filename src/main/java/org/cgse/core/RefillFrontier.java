@@ -185,7 +185,7 @@ final class RefillFrontier<K> {
     GraphPlan<K> result() { return published; }
 
     static boolean provesMore(GraphPlan<?> a, GraphPlan<?> b) {
-        if (PlanRetention.strongerSeedEvidence(a, b)) return true;
+        if (PlanRetention.strongerSeedEvidence(a, b) || PlanRetention.tighterSeedBound(a, b)) return true;
         var seed = a.seedOptimality();
         if (seed != null && seed.quantitiesParetoProven() &&
                 (b.seedOptimality() == null || !b.seedOptimality().quantitiesParetoProven())) return true;

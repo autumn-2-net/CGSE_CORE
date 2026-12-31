@@ -76,8 +76,7 @@ final class PlanRetention {
         var b = other.seedOptimality();
         if (b != null && !b.equals(a)) {
             if (a == null) primary = primary.withSeedOptimality(b);
-            else if (a.types() == b.types() && a.fundedPreview() == b.fundedPreview() &&
-                    a.baseMaterialTradeoff() == b.baseMaterialTradeoff()) {
+            else if (sameSeedObjective(a, b)) {
                 var both = new GraphPlan.SeedOptimality(Math.max(a.lowerTypeBound(), b.lowerTypeBound()),
                         a.types(), a.cardinalityProven() || b.cardinalityProven(),
                         a.quantitiesParetoProven() || b.quantitiesParetoProven(),
@@ -86,6 +85,21 @@ final class PlanRetention {
             }
         }
         return primary.withRefillOptimality(other.refillOptimality());
+    }
+
+    private static boolean sameSeedObjective(GraphPlan.SeedOptimality a, GraphPlan.SeedOptimality b) {
+        return a.types() == b.types() && a.fundedPreview() == b.fundedPreview() &&
+                a.baseMaterialTradeoff() == b.baseMaterialTradeoff();
+    }
+
+    // This only orders evidence on one unchanged word. A higher partial
+    // bound cannot make a different physical program preferable or optimal.
+    static boolean tighterSeedBound(GraphPlan<?> left, GraphPlan<?> right) {
+        var next = left.seedOptimality();
+        var prior = right.seedOptimality();
+        return next != null && next.lowerTypeBound() > (prior == null ? 0 : prior.lowerTypeBound()) &&
+                (prior == null || sameSeedObjective(next, prior)) &&
+                left.conditionalPreview() == right.conditionalPreview() && sameWitness(left, right);
     }
 
     /** Compare certificates, never transplant them to a different word.
