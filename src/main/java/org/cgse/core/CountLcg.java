@@ -6,6 +6,8 @@ package org.cgse.core;
 import java.math.BigInteger;
 import java.util.*;
 
+import static org.cgse.core.CountColumns.boundKey;
+
 /**
  * Lazy bound-literal generation for mathematical integer domains. Bounds are
  * created by propagation or a split, never by enumerating a long domain. Each
@@ -25,9 +27,6 @@ final class CountLcg implements CountCursor.Learning {
                     minimum ? value.negate() : value);
         }
     }
-
-    /** Stable row identity and coefficient on a variable propagation edge. */
-    private record Incidence(int row, BigInteger coefficient) {}
 
     private record LinearReason(ExactLinearProgram.Constraint row, int except, BigInteger slack, int prefix, int rowId) {}
 
@@ -232,7 +231,7 @@ final class CountLcg implements CountCursor.Learning {
     private boolean minimizationEnabled;
     private final double[] activity;
     private RowActivity[] rowActivity;
-    private final List<List<Incidence>> incident = new ArrayList<>();
+    private final CountColumns incident = new CountColumns();
     private final List<List<Integer>> boundTrail = new ArrayList<>();
     private final Deque<Integer> queue = new ArrayDeque<>();
     private final BitSet queued = new BitSet();
@@ -269,8 +268,7 @@ final class CountLcg implements CountCursor.Learning {
     private List<Integer> zeroPreferences = List.of();
     private int nextPreference;
     private boolean cycleRestart;
-    private CountLockBranch.Session lockScores;
-    private boolean lockVisited;
+    private CountLockBranch lockScores;
     private BigInteger[] savedValues;
     private boolean finiteHintTried;
     private double[] finiteHint;
@@ -543,8 +541,7 @@ final class CountLcg implements CountCursor.Learning {
                 charge();
                 // Only nonnegative counts can use the root catalog dictionary.
                 if (source != null && rootLow[i].signum() < 0) source = null;
-                incident.add(new ArrayList<>());
-                incident.add(new ArrayList<>());
+                incident.addVariable();
                 boundTrail.add(new ArrayList<>());
                 boundTrail.add(new ArrayList<>());
                 if (rootHigh[i] != null && rootLow[i].compareTo(rootHigh[i]) > 0) conflict = List.of();
@@ -587,7 +584,7 @@ final class CountLcg implements CountCursor.Learning {
                 charge();
                 if (term.getValue().signum() != 0) {
                     int id = term.getKey();
-                    incident.get(boundKey(id, term.getValue().signum() > 0)).add(new Incidence(indexed, term.getValue()));
+                    incident.add(indexed, term);
                     activity[id] += 1.0 / row.terms().size();
                 }
                 if (budget.yieldRequested()) return false;
@@ -668,13 +665,18 @@ final class CountLcg implements CountCursor.Learning {
         // from charge() used to lose a dequeued row or half of an explanation.
         // A suspended search retains its queue, trail, activities and clauses.
         try {
+            if (lockScores != null && lockScores.pending()) {
+                if (propagated()) return round();
+                // A peer imported a constraint while the vote was parked.
+                // Propagate before making a decision on the changed box.
+                lockScores.close();
+            }
             if (awaitingRelaxation) {
                 // A fixed point has already been checked. Rechecking it on
                 // every grant can consume the entire grant indefinitely.
                 // A newly learned fact must still propagate first.
                 awaitingRelaxation = false;
-                if (queue.isEmpty() && conflict == null && pendingClause == null &&
-                        (holePending == null || holePending.isEmpty())) return branch(true);
+                if (propagated()) return branch(true);
             }
             charge();
             if (conflict != null) {
@@ -743,38 +745,35 @@ final class CountLcg implements CountCursor.Learning {
         }
     }
 
+    private boolean propagated() {
+        return queue.isEmpty() && conflict == null && pendingClause == null &&
+                (holePending == null || holePending.isEmpty());
+    }
+
     private boolean branch(boolean resume) {
         if (learnedRelaxation && (newRelaxation() || pendingRelaxation()) && visitRelaxation(resume))
             return counts != null ? finish("verified_lp_rounding") : complete;
         finiteHint();
         if (counts != null) return finish("verified_lp_rounding");
-        CountLockBranch.Decision preferred = null;
-        if (lockBranching) {
-            // A rounding dive can approach a witness without conflicts.
-            // Report only its best completed propagation depth; revisiting
-            // the same domains after a restart earns no repeated reward.
-            int fixed = 0;
-            for (int i = 0; i < low.length; i++) {
-                charge();
-                if (low[i].equals(high[i])) fixed++;
-            }
-            fixedPeak = Math.max(fixedPeak, fixed);
-            long mark = nestedMark();
-            try {
-                // Keep the first, often sufficient, rounding decision cheap.
-                // Longer dives retain row/column scores across propagation,
-                // restarts and local scheduler handoffs.
-                if (!lockVisited) {
-                    lockVisited = true;
-                    preferred = CountLockBranch.choose(rows, low, high, activity, budget);
-                } else {
-                    if (lockScores == null) lockScores = new CountLockBranch.Session(low.length, budget);
-                    preferred = lockScores.choose(rows, low, high, activity);
-                }
-            } finally {
-                finishNested(mark);
-            }
+        if (!lockBranching) return decide(null);
+        if (lockScores == null) lockScores = new CountLockBranch(budget);
+        lockScores.begin(rows, incident, low, high, activity);
+        return round();
+    }
+
+    private boolean round() {
+        long mark = nestedMark();
+        try {
+            if (!lockScores.step()) return false;
+        } finally {
+            finishNested(mark);
         }
+        // Reward only a new propagation depth, never repeated restarts.
+        fixedPeak = Math.max(fixedPeak, lockScores.fixed());
+        return decide(lockScores.decision());
+    }
+
+    private boolean decide(CountLockBranch.Decision preferred) {
         int best = preferred == null ? -1 : preferred.variable();
         if (best < 0) for (int i = 0; i < low.length; i++) {
             charge();
@@ -1010,7 +1009,7 @@ final class CountLcg implements CountCursor.Learning {
         if (rowPool != null) rowPool.added(id, decisions);
         for (var term : row.terms().entrySet()) {
             charge();
-            incident.get(boundKey(term.getKey(), term.getValue().signum() > 0)).add(new Incidence(id, term.getValue()));
+            incident.add(id, term);
         }
         if (retainProof) derivedRows.add(new CountProof.Combination(cut.parents(), cut.divisor(), CountProof.row(row)));
         if (shareRows) sharedRows.add(cut);
@@ -1142,7 +1141,7 @@ final class CountLcg implements CountCursor.Learning {
                 relaxationCuts++;
                 for (var term : cut.terms().entrySet()) {
                     charge();
-                    incident.get(boundKey(term.getKey(), term.getValue().signum() > 0)).add(new Incidence(id, term.getValue()));
+                    incident.add(id, term);
                 }
                 if (retainProof) derivedRows.add(new CountProof.Combination(result.cut.parents(), result.cut.divisor(), CountProof.row(cut)));
                 if (shareRows) {
@@ -1240,13 +1239,13 @@ final class CountLcg implements CountCursor.Learning {
 
     private void updateEndpoint(int variable, boolean minimum, BigInteger old, BigInteger next) {
         BigInteger delta = null;
-        for (var occurrence : incident.get(boundKey(variable, minimum))) {
-            int rowId = occurrence.row;
+        for (var occurrence : incident.side(boundKey(variable, minimum))) {
+            int rowId = occurrence.row();
             charge();
             if (rowPool != null && !rowPool.active(rowId)) continue;
             RowActivity cached = rowActivity[rowId];
             if (cached != null && cached.valid) {
-                BigInteger a = occurrence.coefficient;
+                BigInteger a = occurrence.coefficient();
                 // The endpoint change is shared by every incident row. Build
                 // it lazily, since sleeping or uninitialized rows need no sum.
                 if (delta == null) delta = old == null ? next : next == null ? old.negate() : next.subtract(old);
@@ -1406,7 +1405,7 @@ final class CountLcg implements CountCursor.Learning {
         // Interior changes affect BOTH signs of paired equations even when
         // neither endpoint moves. Cached interval row activities remain valid.
         for (int key = 2 * variable; key < 2 * variable + 2; key++)
-            for (Incidence edge : incident.get(key)) { charge(); enqueue(edge.row); }
+            for (var edge : incident.side(key)) { charge(); enqueue(edge.row()); }
     }
 
     private int currentMask(int variable) {
@@ -1917,10 +1916,6 @@ final class CountLcg implements CountCursor.Learning {
         throw new IllegalStateException("Lost integer implication antecedent");
     }
 
-    private static int boundKey(int variable, boolean minimum) {
-        return variable * 2 + (minimum ? 1 : 0);
-    }
-
     private void backtrack(int to) {
         if (cycling != null && trail.get(cycleStart).level > to) dropCycle();
         splitVariable = -1;
@@ -2362,8 +2357,7 @@ final class CountLcg implements CountCursor.Learning {
         if (rowPool != null) rowPool.added(id, decisions);
         for (var term : row.terms().entrySet()) {
             charge();
-            if (term.getValue().signum() != 0)
-                incident.get(boundKey(term.getKey(), term.getValue().signum() > 0)).add(new Incidence(id, term.getValue()));
+            incident.add(id, term);
         }
         enqueue(id);
         return true;

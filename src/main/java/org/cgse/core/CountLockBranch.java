@@ -4,244 +4,350 @@
 package org.cgse.core;
 
 import java.math.BigInteger;
-import java.util.*;
+import java.util.BitSet;
+import java.util.Iterator;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
 
-/** SCIP-style dynamic rounding locks; these preferences never restrict a domain. */
-final class CountLockBranch {
-
+/** Dynamic rounding locks. These preferences never restrict a domain.
+ * Cold and incremental visits use the same maximum, votes and tie order. */
+final class CountLockBranch implements AutoCloseable, PlanningBudget.Reclaimable {
     record Decision(int variable, boolean up) {}
 
-    /**
-     * Request-owned rounding scores. Bounds may tighten OR widen between visits;
-     * only the current values and immutable row identities define this cache.
-     * A refused cache is just the ordinary scan, never a search conclusion.
-     */
-    static final class Session implements AutoCloseable, PlanningBudget.Reclaimable {
+    private static final class Scores {
+        final int[] up, down;
+        final double[] degree;
 
-        private record Edge(int row, int sign) {}
-
-        private final PlanningBudget budget;
-        private final int variables;
-        private List<ExactLinearProgram.Constraint> source = new ArrayList<>();
-        private List<List<Edge>> incident = new ArrayList<>();
-        private List<Boolean> active = new ArrayList<>();
-        private List<Integer> unfixed = new ArrayList<>();
-        private BigInteger[] previousLow, previousHigh;
-        private int[] up, down;
-        private double[] degree;
-        private BitSet dirtyRows = new BitSet(), dirtyColumns = new BitSet();
-        private long memory, snapshotBytes;
-        private boolean disabled;
-
-        Session(int variables, PlanningBudget budget) {
-            this.variables = variables;
-            this.budget = budget;
+        Scores(int n) {
+            up = new int[n];
+            down = new int[n];
+            degree = new double[n];
         }
 
-        private void initialize() {
-            previousLow = new BigInteger[variables];
-            previousHigh = new BigInteger[variables];
-            up = new int[variables];
-            down = new int[variables];
-            degree = new double[variables];
-            for (int i = 0; i < variables; i++) {
-                scan();
-                incident.add(new ArrayList<>());
-            }
+        double score(int id, double activity) {
+            return (up[id] + down[id]) * (1 + activity + degree[id]);
+        }
+    }
+
+    /** Row identity includes the immutable upper bound. An inactive row
+     * and a row with no free coordinate both contribute zero votes. */
+    private static final class Snapshot {
+        final BigInteger[] low, high;
+        final double[] activity;
+        final ExactLinearProgram.Constraint[] rows;
+        final int[] votes;
+        final BitSet dirtyRows, dirtyColumns;
+
+        Snapshot(int n, int m) {
+            low = new BigInteger[n];
+            high = new BigInteger[n];
+            activity = new double[n];
+            rows = new ExactLinearProgram.Constraint[m];
+            votes = new int[m];
+            dirtyRows = new BitSet(m);
+            dirtyColumns = new BitSet(n);
         }
 
-        Decision choose(List<ExactLinearProgram.Constraint> rows, BigInteger[] low, BigInteger[] high,
-                        double[] activity) {
-            if (disabled) return CountLockBranch.choose(rows, low, high, activity, budget);
-            try {
-                if (low.length != variables || high.length != variables || activity.length != variables ||
-                        !extend(rows, low, high)) {
-                    close();
-                    return CountLockBranch.choose(rows, low, high, activity, budget);
-                }
-                for (int i = 0; i < variables; i++) {
-                    budget.cacheScan();
-                    if (Objects.equals(previousLow[i], low[i]) && Objects.equals(previousHigh[i], high[i])) continue;
-                    for (Edge edge : incident.get(i)) {
-                        scan();
-                        dirtyRows.set(edge.row());
-                    }
-                    dirtyColumns.set(i);
-                    previousLow[i] = low[i];
-                    previousHigh[i] = high[i];
-                }
-                for (int r = dirtyRows.nextSetBit(0); r >= 0; r = dirtyRows.nextSetBit(r + 1)) {
-                    var row = source.get(r);
-                    BigInteger maximum = BigInteger.ZERO;
-                    boolean finite = true;
-                    int free = 0;
-                    for (var term : row.terms().entrySet()) {
-                        scan();
-                        int id = term.getKey();
-                        if (term.getValue().signum() != 0 && !low[id].equals(high[id])) free++;
-                        BigInteger endpoint = term.getValue().signum() > 0 ? high[id] : low[id];
-                        if (endpoint == null) finite = false;
-                        else {
-                            budget.operation(PlanningBudget.Operation.INTEGER, Math.max(term.getValue().bitLength(), endpoint.bitLength()));
-                            maximum = maximum.add(term.getValue().multiply(endpoint));
-                        }
-                    }
-                    boolean enabled = !finite || maximum.compareTo(row.upper()) > 0;
-                    if (enabled != active.get(r) || free != unfixed.get(r)) {
-                        active.set(r, enabled);
-                        unfixed.set(r, free);
-                        for (int id : row.terms().keySet()) {
-                            scan();
-                            dirtyColumns.set(id);
-                        }
-                    }
-                }
-                dirtyRows.clear();
-                for (int i = dirtyColumns.nextSetBit(0); i >= 0; i = dirtyColumns.nextSetBit(i + 1)) {
-                    up[i] = down[i] = 0;
-                    degree[i] = 0;
-                    if (low[i].equals(high[i])) continue;
-                    // Re-sum in ORIGINAL row order. Subtracting old floating
-                    // contributions would drift and change tied decisions.
-                    for (Edge edge : incident.get(i)) {
-                        scan();
-                        if (!active.get(edge.row())) continue;
-                        degree[i] += 1.0 / unfixed.get(edge.row());
-                        if (edge.sign() > 0) up[i]++;
-                        else down[i]++;
-                    }
-                }
-                dirtyColumns.clear();
-                return select(low, high, activity, up, down, degree, budget);
-            } catch (RuntimeException | Error failure) {
-                close();
-                throw failure;
-            }
+        static long bytes(BigInteger value) {
+            return value == null ? 0 : 32L + (value.bitLength() + 7L) / 8;
         }
+    }
 
-        private boolean extend(List<ExactLinearProgram.Constraint> rows, BigInteger[] low, BigInteger[] high) {
-            budget.cacheScan();
-            if (rows.size() < source.size()) return false;
-            long extra = previousLow == null ? 512L + 144L * variables : 0;
-            long available = budget.availableBytes() + snapshotBytes;
-            // Reject only if even the empty row headers and lower endpoints
-            // cannot fit. Price actual appended edges before allocating any.
-            if (extra + 128L * (rows.size() - source.size()) + 32L * variables > available) return false;
-            for (int r = 0; r < rows.size(); r++) {
-                budget.cacheScan();
-                if (r < source.size()) {
-                    // Reordering or replacing even one row invalidates the scores.
-                    if (rows.get(r) != source.get(r)) return false;
-                } else {
-                    long bytes = 128L + 64L * rows.get(r).terms().size();
-                    if (bytes > available - extra) return false;
-                    extra += bytes;
-                }
-            }
-            // Backtracking may release endpoints held only by this snapshot.
-            long snapshot = 0;
-            for (int i = 0; i < variables; i++) {
-                budget.cacheScan();
-                snapshot += 32L + (low[i].bitLength() + 7L) / 8;
-                if (high[i] != null) snapshot += 32L + (high[i].bitLength() + 7L) / 8;
-            }
-            if (snapshot > available - extra) return false;
-            long growth = extra + snapshot - snapshotBytes;
-            if (growth > 0 && !budget.tryReserveSpare(growth)) return false;
+    private enum Phase { ROWS, BOUNDS, INVALIDATE, MAXIMUM, MARK, RESET, VOTE, SELECT }
+
+    private final PlanningBudget budget;
+    private Scores scores;
+    private Snapshot saved;
+    private long memory;
+    private Decision decision;
+    private boolean reuse, retain, needSelection;
+    private Phase phase;
+
+    private List<ExactLinearProgram.Constraint> rows;
+    private CountColumns columns;
+    private BigInteger[] low, high;
+    private double[] activity;
+    private Iterator<Map.Entry<Integer, BigInteger>> terms;
+    private int row, variable, edge, free, best, fixed;
+    private BigInteger maximum;
+
+    CountLockBranch(PlanningBudget budget) { this.budget = budget; }
+
+    boolean pending() { return phase != null; }
+    Decision decision() { return decision; }
+    int fixed() { return fixed; }
+
+    void begin(List<ExactLinearProgram.Constraint> rows, CountColumns columns,
+               BigInteger[] low, BigInteger[] high, double[] activity) {
+        if (pending()) throw new IllegalStateException("Unfinished lock computation");
+        this.rows = rows;
+        this.columns = columns;
+        this.low = low;
+        this.high = high;
+        this.activity = activity;
+        row = variable = edge = fixed = 0;
+        if (saved != null) budget.cacheScan();
+        if (saved == null || low.length != saved.low.length || rows.size() != saved.rows.length) fresh();
+        else {
+            reuse = retain = true;
+            needSelection = false;
+            phase = Phase.ROWS;
+        }
+    }
+
+    private void fresh() {
+        release();
+        reuse = false;
+        needSelection = true;
+        decision = null;
+        row = 0;
+        int n = low.length;
+        long required = 256L + 24L * n;
+        if (!budget.tryReserveSpare(required)) {
+            finish();
+            return;
+        }
+        memory = required;
+        scores = new Scores(n);
+        long extra = 512L + 32L * n + 16L * rows.size();
+        // Each coordinate and row needs at least one stamp to be reusable.
+        // Do not consume preparation or space on a known partial table.
+        long stamps = ((long) n + rows.size()) * PlanningBudget.operationTicks(PlanningBudget.Operation.SCAN, 0);
+        retain = budget.remainingCachePreparationTicks() >= stamps && budget.tryReserveSpare(extra);
+        if (retain) {
+            memory += extra;
+            saved = new Snapshot(n, rows.size());
+        }
+        phase = Phase.BOUNDS;
+        if (!retain) variable = n; // count fixed variables in selection instead
+    }
+
+    /** Keep only endpoints whose retention fits beside live searches.
+     * Losing the write allowance never repeats a paid score computation. */
+    private void compareBound(int id) {
+        BigInteger lo = low[id], hi = high[id];
+        if (lo.equals(hi)) fixed++;
+        BigInteger prevLo = saved.low[id], prevHi = saved.high[id];
+        boolean changed = !Objects.equals(lo, prevLo) || !Objects.equals(hi, prevHi);
+        boolean repriced = activity[id] != saved.activity[id];
+        if (reuse && changed) {
+            if (lo.equals(hi) != prevLo.equals(prevHi)) saved.dirtyColumns.set(id);
+            phase = Phase.INVALIDATE;
+        }
+        needSelection |= repriced;
+        if (retain && (changed || repriced)) {
+            long growth = Snapshot.bytes(lo) + Snapshot.bytes(hi) - Snapshot.bytes(prevLo) - Snapshot.bytes(prevHi);
+            retain = budget.tryCacheScan(1) && (growth <= 0 || budget.tryReserveSpare(growth));
+            if (!retain) return;
             if (growth < 0) budget.release(-growth);
             memory += growth;
-            snapshotBytes = snapshot;
-            if (previousLow == null) initialize();
-            for (int r = source.size(); r < rows.size(); r++) {
-                var row = rows.get(r);
-                scan();
-                source.add(row);
-                active.add(false);
-                unfixed.add(-1);
-                for (var term : row.terms().entrySet()) {
-                    scan();
-                    if (term.getKey() < 0 || term.getKey() >= variables) return false;
-                    if (term.getValue().signum() != 0)
-                        incident.get(term.getKey()).add(new Edge(r, term.getValue().signum()));
-                }
-                dirtyRows.set(r);
-            }
-            return true;
-        }
-
-        private void scan() { budget.operation(PlanningBudget.Operation.SCAN, 0); }
-
-        @Override
-        public void trim(long request, PlanningBudget.Pressure level) {
-            if (level == PlanningBudget.Pressure.CACHE && memory > 0 && budget.shortage(request) > 0) close();
-        }
-
-        @Override
-        public void close() {
-            disabled = true;
-            if (memory != 0) budget.release(memory);
-            memory = 0;
-            snapshotBytes = 0;
-            source = List.of();
-            incident = List.of();
-            active = List.of();
-            unfixed = List.of();
-            previousLow = previousHigh = null;
-            up = down = null;
-            degree = null;
-            dirtyRows = dirtyColumns = null;
+            saved.low[id] = lo;
+            saved.high[id] = hi;
+            saved.activity[id] = activity[id];
         }
     }
 
-    static Decision choose(List<ExactLinearProgram.Constraint> rows, BigInteger[] low, BigInteger[] high,
-                           double[] activity, PlanningBudget budget) {
-        long bytes = 256L + 24L * low.length;
-        if (!budget.tryReserveSpare(bytes)) return null;
+    /** Resume only at a complete term or index entry. There is no local quota. */
+    boolean step() {
         try {
-            int[] up = new int[low.length], down = new int[low.length];
-            double[] degree = new double[low.length];
-            for (var row : rows) {
-                BigInteger maximum = BigInteger.ZERO;
-                boolean finite = true;
-                int unfixed = 0;
-                for (var term : row.terms().entrySet()) {
-                    budget.operation(PlanningBudget.Operation.SCAN, 0);
-                    if (term.getValue().signum() != 0 && !low[term.getKey()].equals(high[term.getKey()])) unfixed++;
-                    BigInteger endpoint = term.getValue().signum() > 0 ? high[term.getKey()] : low[term.getKey()];
-                    if (endpoint == null) finite = false;
-                    else {
-                        budget.operation(PlanningBudget.Operation.INTEGER, Math.max(term.getValue().bitLength(), endpoint.bitLength()));
-                        maximum = maximum.add(term.getValue().multiply(endpoint));
+            while (pending()) {
+                switch (phase) {
+                    case ROWS -> {
+                        if (row == rows.size()) phase = Phase.BOUNDS;
+                        else {
+                            budget.cacheScan();
+                            if (rows.get(row) != saved.rows[row]) fresh();
+                            else row++;
+                        }
+                    }
+                    case BOUNDS -> {
+                        if (variable == low.length) nextRow(0);
+                        else {
+                            if (reuse || !retain) budget.cacheScan();
+                            compareBound(variable++);
+                        }
+                    }
+                    case INVALIDATE -> visitIncidence(variable - 1, Phase.BOUNDS);
+                    case MAXIMUM -> {
+                        if (terms.hasNext()) accumulate(terms.next());
+                        else finishRow();
+                    }
+                    case MARK -> {
+                        if (terms.hasNext()) {
+                            budget.cacheScan();
+                            saved.dirtyColumns.set(terms.next().getKey());
+                        } else nextRow(row + 1);
+                    }
+                    case RESET -> resetColumn();
+                    case VOTE -> {
+                        if (terms.hasNext()) vote(terms.next());
+                        else if (reuse) nextVoteRow(row + 1);
+                        else nextRow(row + 1);
+                    }
+                    case SELECT -> {
+                        if (variable < low.length) consider(variable++);
+                        else {
+                            decision = best < 0 ? null : new Decision(best, scores.down[best] >= scores.up[best]);
+                            finish();
+                        }
                     }
                 }
-                if (finite && maximum.compareTo(row.upper()) <= 0) continue;
-                for (var term : row.terms().entrySet()) {
-                    budget.operation(PlanningBudget.Operation.SCAN, 0);
-                    int id = term.getKey();
-                    if (low[id].equals(high[id]) || term.getValue().signum() == 0) continue;
-                    // Count only still active coordinates. Fixed auxiliaries
-                    // and fulfilled domain rows must not distort this score.
-                    degree[id] += 1.0 / unfixed;
-                    if (term.getValue().signum() > 0) up[id]++;
-                    else if (term.getValue().signum() < 0) down[id]++;
-                }
+                if (budget.yieldRequested()) break;
             }
-            return select(low, high, activity, up, down, degree, budget);
-        } finally {
-            budget.release(bytes);
+            return !pending();
+        } catch (RuntimeException | Error failure) {
+            close();
+            throw failure;
         }
     }
 
-    private static Decision select(BigInteger[] low, BigInteger[] high, double[] activity,
-                                   int[] up, int[] down, double[] degree, PlanningBudget budget) {
-        int best = -1;
-        for (int i = 0; i < low.length; i++) {
-            budget.operation(PlanningBudget.Operation.SCAN, 0);
-            double score = (up[i] + down[i]) * (1 + activity[i] + degree[i]);
-            if (!low[i].equals(high[i]) && (best < 0 ||
-                    score > (up[best] + down[best]) * (1 + activity[best] + degree[best])))
-                best = i;
+    private void visitIncidence(int id, Phase after) {
+        int r = columns.row(id, edge);
+        if (r >= 0) {
+            budget.cacheScan();
+            saved.dirtyRows.set(r);
+            edge++;
+        } else {
+            edge = 0;
+            phase = after;
         }
-        return best < 0 ? null : new Decision(best, down[best] >= up[best]);
+    }
+
+    private void nextRow(int from) {
+        row = reuse ? saved.dirtyRows.nextSetBit(from) : from;
+        if (row < 0 || row == rows.size()) {
+            if (reuse) {
+                variable = -1;
+                phase = Phase.RESET;
+            } else select();
+            return;
+        }
+        if (reuse) saved.dirtyRows.clear(row);
+        terms = rows.get(row).terms().entrySet().iterator();
+        maximum = BigInteger.ZERO;
+        free = 0;
+        phase = Phase.MAXIMUM;
+    }
+
+    private void accumulate(Map.Entry<Integer, BigInteger> term) {
+        budget.operation(PlanningBudget.Operation.SCAN, 0);
+        int id = term.getKey();
+        BigInteger coefficient = term.getValue();
+        if (coefficient.signum() != 0 && !low[id].equals(high[id])) free++;
+        BigInteger endpoint = coefficient.signum() > 0 ? high[id] : low[id];
+        if (endpoint == null) maximum = null;
+        else if (maximum != null) {
+            budget.operation(PlanningBudget.Operation.INTEGER, Math.max(coefficient.bitLength(), endpoint.bitLength()));
+            maximum = maximum.add(coefficient.multiply(endpoint));
+        }
+    }
+
+    private void finishRow() {
+        var constraint = rows.get(row);
+        if (constraint.terms().isEmpty()) budget.operation(PlanningBudget.Operation.SCAN, 0);
+        boolean active = maximum == null || maximum.compareTo(constraint.upper()) > 0;
+        int votes = active ? free : 0;
+        if (saved != null && (!reuse || saved.votes[row] != votes)) {
+            if (retain) retain = budget.tryCacheScan(1);
+            saved.rows[row] = constraint;
+            saved.votes[row] = votes;
+            if (reuse) {
+                terms = constraint.terms().entrySet().iterator();
+                phase = Phase.MARK;
+                return;
+            }
+        }
+        if (!reuse && active) {
+            terms = constraint.terms().entrySet().iterator();
+            phase = Phase.VOTE;
+        } else nextRow(row + 1);
+    }
+
+    /** Re-sum affected columns in original row order, even when cuts were
+     * imported before indexing. Subtracting floating votes would drift. */
+    private void resetColumn() {
+        if (edge == 0) {
+            variable = saved.dirtyColumns.nextSetBit(variable + 1);
+            if (variable < 0) {
+                nextVoteRow(0);
+                return;
+            }
+            budget.cacheScan();
+            needSelection = true;
+            scores.up[variable] = scores.down[variable] = 0;
+            scores.degree[variable] = 0;
+            if (low[variable].equals(high[variable])) return;
+        }
+        visitIncidence(variable, Phase.RESET);
+    }
+
+    private void nextVoteRow(int from) {
+        row = saved.dirtyRows.nextSetBit(from);
+        if (row < 0) {
+            saved.dirtyColumns.clear();
+            select();
+            return;
+        }
+        budget.cacheScan();
+        saved.dirtyRows.clear(row);
+        free = saved.votes[row];
+        terms = free > 0 ? rows.get(row).terms().entrySet().iterator() : java.util.Collections.emptyIterator();
+        phase = Phase.VOTE;
+    }
+
+    private void vote(Map.Entry<Integer, BigInteger> term) {
+        budget.operation(PlanningBudget.Operation.SCAN, 0);
+        int id = term.getKey();
+        if ((reuse && !saved.dirtyColumns.get(id)) || low[id].equals(high[id]) || term.getValue().signum() == 0) return;
+        scores.degree[id] += 1.0 / free;
+        if (term.getValue().signum() > 0) scores.up[id]++;
+        else scores.down[id]++;
+    }
+
+    private void select() {
+        if (!needSelection) finish();
+        else {
+            variable = 0;
+            best = -1;
+            phase = Phase.SELECT;
+        }
+    }
+
+    private void consider(int id) {
+        budget.operation(PlanningBudget.Operation.SCAN, 0);
+        if (low[id].equals(high[id])) {
+            if (saved == null) fixed++;
+        } else if (best < 0 || scores.score(id, activity[id]) > scores.score(best, activity[best])) best = id;
+    }
+
+    private void finish() {
+        phase = null;
+        rows = null;
+        columns = null;
+        low = high = null;
+        maximum = null;
+        activity = null;
+        terms = null;
+        if (!retain) release();
+    }
+
+    @Override public void trim(long request, PlanningBudget.Pressure level) {
+        if (level == PlanningBudget.Pressure.CACHE && memory > 0 && budget.shortage(request) > 0) {
+            if (pending()) retain = false;
+            else release();
+        }
+    }
+
+    private void release() {
+        scores = null;
+        saved = null;
+        if (memory != 0) budget.release(memory);
+        memory = 0;
+    }
+
+    @Override public void close() {
+        retain = false;
+        finish();
     }
 }
