@@ -94,7 +94,7 @@ final class CountVectorNeighborhood implements CountContinuation {
             if (centered && !centerReady) return center();
             if (point == null) {
                 try (var result = relaxation.pending() ? relaxation.resume() :
-                        relaxation.start(rows, lower, upper, budget)) {
+                        relaxation.startFrozen(rows, lower, upper, budget)) {
                     if (result == null) {
                         if (!relaxation.pending()) return finish("no_relaxation");
                         return false;

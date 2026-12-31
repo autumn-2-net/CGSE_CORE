@@ -15,27 +15,36 @@ public final class NeighborhoodQuantumTest {
 
     public static void main(String[] args) {
         var view = model();
-        visits(view);
-        long paid = deliver(view, 60_000_000, ROOM);
-        deliver(view, paid, ROOM);
-        deliver(view, 60_000_000, 3L << 20);
+        int transfers = visits(view);
+        long paid = deliver(view, transfers, 60_000_000, ROOM);
+        check(deliver(view, transfers, paid, ROOM) == paid, "Resuming repeated or skipped charged work");
+        deliver(view, transfers, 60_000_000, 3L << 20);
         cancel(view);
         System.out.println("Retained numerical visits, completed point, low memory and cancellation passed");
     }
 
-    private static long visits(CountModelViews.View view) {
+    private static int visits(CountModelViews.View view) {
         var b = budget(60_000_000, ROOM, new AtomicBoolean());
-        long measured;
+        // Size each row, map variables, shift coefficients, add endpoints,
+        // construct the objective and restore the original coordinates.
+        long limit = view.rows().size() + view.shape().terms() + 4L * N;
+        int transfers = 1;
         try (var session = new CountLpHint.Session()) {
             try (var first = LpTurns.visit(b, () -> session.start(view.rows(), view.lower(), view.upper(), b))) {
-                check(first == null && session.pending(), "Expected retention");
+                check(first == null && session.transferring() && b.threadTicks() <= 2L * PlanningBudget.WORK_SCALE,
+                        "Unbounded initial projection");
             }
             boolean lifted = false;
             int visits = 0;
-            for (; visits < 512 && !lifted; visits++) {
+            while (visits < 512 && !lifted) {
                 long before = b.threadTicks();
+                boolean transfer = session.transferring();
                 try (var point = LpTurns.visit(b, session::resume)) {
                     check(b.threadTicks() > before, "A funded step stalled");
+                    if (transfer) {
+                        check(++transfers <= limit, "Repeated projection or lifting");
+                        check(b.threadTicks() - before <= 2L * PlanningBudget.WORK_SCALE, "Unbounded projection or lifting");
+                    } else visits++;
                     if (point != null) {
                         for (int i = 0; i < N; i++)
                             check(Math.round(point.point[i]) == value(i), "Lost a frozen coordinate");
@@ -44,13 +53,12 @@ public final class NeighborhoodQuantumTest {
                 }
             }
             check(lifted && visits > 1, "No retained numerical handoff");
-            measured = b.nodes();
         }
         check(b.reservedBytes() == 0, "Hint leaked");
-        return measured;
+        return transfers;
     }
 
-    private static long deliver(CountModelViews.View view, long total, long memory) {
+    private static long deliver(CountModelViews.View view, int transfers, long total, long memory) {
         var b = budget(total, memory, new AtomicBoolean());
         try (var s = open(view, b)) {
             long before = b.threadTicks(), peak = 0;
@@ -59,7 +67,7 @@ public final class NeighborhoodQuantumTest {
                 long start = s.work();
                 boolean done = LpTurns.visit(b, s::step);
                 peak = Math.max(peak, s.work() - start);
-                check(++steps < 1024, "Did not finish a bounded neighborhood");
+                check(++steps - transfers < 1024, "Did not finish a bounded neighborhood");
                 if (done) break;
             }
             check(s.work() == b.workSince(before), "Local charge differs from actual work");
