@@ -122,6 +122,75 @@ five unresolved. Peak reservation at that allowance rose from 1,059,313
 to 1,221,357 bytes. One normalization row and optional equation
 sparsification can still span a grant.
 
+## Cache accounting in integer search
+
+The request records lookup and transfer in `cacheAccessWork()`, and optional
+retention in `cachePreparationWork()`. Both advance the worker's service
+clock and are subject to cancellation and memory admission.
+`cacheManagementWork()` combines their ticks before rounding. A failed key
+comparison consumes neither search nor compilation work. A zero preparation
+allowance still permits reading an existing snapshot.
+
+| Owner | Matching or transfer | Work still charged to the order |
+| --- | --- | --- |
+| `CountCatalog`, `RecipeCountModel`, `IntegerCountSearch` | Source identity, key order, immutable rows and full closure boundaries | Current stock and demand, new rows and changed coefficients |
+| `CountSessions`, `CountRowTemplates` | Complete premises, column correspondence and matching parent support | Reconstructing a translated conflict, deriving a new bound or replaying a proof |
+| `CountLpMatch` and LP owners | Saved dimensions, objective, coefficient and source checks, transfer to a private workspace | Changed RHS, numerical projection, factorization, pivots, exact verification and separation |
+| `CountBounds`, equality and branching services | Pinned parent image, exact endpoint and mask comparisons, source order | New subscriptions, changed support, propagation, scoring and branch selection |
+| `CountPackingLpProjection` | Membership of remaining basic columns, capacity order and equality of integer price vectors | Scale changes, exterior substitutions, price conversion, products and deductions for each box |
+
+The catalog compares the cost of partial rebuilding with a lower bound
+on a fresh pass. A cheap cold build can win even when most sources match.
+Complete count proofs require all old coefficients and a current upper
+bound at least as strong. An extended premise qualifies for paid local
+replay only if every added column has an explicit `x <= 0` row. Counts
+are nonnegative. Other extensions fall back to solving the current model.
+This conservative check can miss reusable proofs.
+
+Recovery matches the original ordered recipes, positive goal set, supply
+set, graph mode and physical verification catalog. A view stores immutable
+macro bodies. The first extension that adds a call takes a private copy.
+`CountDerivedCompiler` uses the same `CatalogIndex` cursor as the public
+catalog path. Only a requested view incurs compilation work. Concurrent
+builders own separate cursors, and the first complete publication remains
+available. A denied publication leaves the current compiler usable.
+Priced fuel and other private views cannot populate the structural entry.
+
+Two active records remain necessary when retention is disabled. A tuple
+waiting for the same interface assignment subscribes to the sole live
+projection. An archived proof keeps its delivery position for the same
+publisher, target, journal, fact and revision. Checking these records
+costs cache service. Building a projection, verifying a certificate and
+importing the resulting fact still cost search work. An evicted receipt
+requires a paid replay. With an 8 KiB journal, a duplicate export of the
+same proof could otherwise leave a second reader without its fact.
+
+### Matched controls
+
+These checks use one worker and the fixture budgets. They describe the
+named cases. Different service order, memory pressure and valid deductions
+can change an end-to-end search even at equal order budgets.
+
+* `CountCatalogRemapTest` independently rebuilds 6,230 rows. Replacing all
+  sources costs 626 search units with either a donor or a cold start. A
+  sparse request with additional goals costs 2 in both runs. On the dense
+  overlap in `CountRowReuseTest`, order work falls from 127,072 to 29,488.
+* `CountSessionReuseTest` adds a producer. With no raw stock, two supporting
+  rows permit a checked extension costing 36 search units. With stock, the
+  extension misses and spends zero search units on the prior proof.
+* `CountLpCacheBudgetTest` changes the last coefficient. Cold and mismatched
+  runs use the same order ticks in each mode. Dense uses 352, sparse 288,
+  Boolean 4,160, integer 6,436 and exact 7,660. There are 16 ticks per unit.
+* `CountDerivedCompilerTest` checks 32 recipes with one 66-output producer.
+  Both first-use paths need 101 compilation units. The completed index can
+  be read after both order accounts and available memory have been spent.
+* `CountFactReadersTest` gives a second reader one final search unit.
+  It can import an archived fact with a delivery receipt. After forced
+  eviction it reaches the work limit before issuing a replacement proof.
+  `CountInterfaceOwnershipTest` verifies that only the opening tuple pays
+  for the shared projection. `CountLatticePotentialTest` checks 128 pivots
+  with fresh, reused and write-disabled norm bounds.
+
 ## Parallel dispatch
 
 The coordinator publishes pending count cuts before selecting a wave.
