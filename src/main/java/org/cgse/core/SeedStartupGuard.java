@@ -58,6 +58,8 @@ final class SeedStartupGuard<K> implements AutoCloseable {
     private boolean targetChecked, filtered;
     private StartupDebit<K, GraphRecipe<K>> indirect;
     private CapturedStateReturnClosure<K> wear;
+    private CapturedStateReturnClosure<K>.Match matchingWear;
+    private List<GraphRecipe<K>> matchingSources;
 
     SeedStartupGuard(Collection<GraphRecipe<K>> available, SequenceSummary<K> summary,
                      Map<K, Long> stock, Map<K, Long> retained, Set<K> external,
@@ -93,7 +95,27 @@ final class SeedStartupGuard<K> implements AutoCloseable {
 
     long pendingScope() { return index.scope(); }
 
+    private void registerRoot(K key, List<GraphRecipe<K>> sources) {
+        if (unresolvedRoots.add(key)) reserve(48);
+        enqueueScan(key);
+        // A finite intermediate stock may enable a conversion once
+        // without being sufficient for a whole startup lot.
+        boolean transfer = transfers.contains(key);
+        if (transfer && !batchGain(key)) joined = new TransferFloor(key, sources);
+        if (sources.size() == 1 && sources.get(0).outputs().size() == 1 &&
+                (sources.get(0).inputs().size() == 1 || transfer))
+            finite = new ClosedGain<>(key, external, k -> batchGain(k) ? null : producers.get(k), budget);
+    }
+
     private boolean advance() {
+        if (matchingWear != null) {
+            if (!matchingWear.step()) return false;
+            K key = matchingWear.key();
+            if (!matchingWear.found()) registerRoot(key, matchingSources);
+            matchingWear = null;
+            matchingSources = null;
+            return false;
+        }
         if (phase == Phase.PROBE || phase == Phase.INDEX) {
             boolean completeIndex = index.probe();
             if (completeIndex || phase == Phase.INDEX) {
@@ -181,16 +203,11 @@ final class SeedStartupGuard<K> implements AutoCloseable {
                 return false;
             }
             var sources = producers.get(key);
-            if (sources == null || wear != null && wear.isolatedWear(key)) return false;
-            if (unresolvedRoots.add(key)) reserve(48);
-            enqueueScan(key);
-            // A finite intermediate stock may enable a conversion once
-            // without being sufficient for a whole startup lot.
-            boolean transfer = transfers.contains(key);
-            if (transfer && !batchGain(key)) joined = new TransferFloor(key, sources);
-            if (sources.size() == 1 && sources.get(0).outputs().size() == 1 &&
-                    (sources.get(0).inputs().size() == 1 || transfer))
-                finite = new ClosedGain<>(key, external, k -> batchGain(k) ? null : producers.get(k), budget);
+            if (sources == null) return false;
+            if (wear != null && wear.isolated()) {
+                matchingSources = sources;
+                matchingWear = wear.match(key);
+            } else registerRoot(key, sources);
         } else if (phase == Phase.PROPAGATE) {
             if (scannedInputs == null && scanRoot != null && unlimited.contains(scanRoot)) recipes = null;
             if (scannedInputs != null) {
@@ -695,6 +712,7 @@ final class SeedStartupGuard<K> implements AutoCloseable {
         scanned.clear(); scanKeys.clear(); scanPending.clear(); unresolvedRoots.clear();
         enabledOutputs = null; scannedInputs = null; walkedInputs = null; walkedRecipes = null;
         keys = null; recipes = null;
+        matchingWear = null; matchingSources = null; wear = null;
         activeConsumers = null; scanning = null; enabling = null; suppliedKey = null;
     }
 }

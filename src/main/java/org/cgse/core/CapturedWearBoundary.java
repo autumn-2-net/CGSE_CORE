@@ -16,6 +16,7 @@ final class CapturedWearBoundary<K> implements AutoCloseable {
     private final PlanningBudget budget;
     private final CapturedStateReturnClosure<K> closure;
     private Iterator<K> cycles;
+    private CapturedStateReturnClosure<K>.Match match;
     private final Set<Integer> visited = new HashSet<>();
     private final Deque<Integer> pending = new ArrayDeque<>();
     private int entry, output, input, candidate, examining = -1;
@@ -34,12 +35,21 @@ final class CapturedWearBoundary<K> implements AutoCloseable {
 
     boolean step() {
         if (done) return true;
-        for (int work = 0; work < 16; work++) if (advance()) return true;
+        do {
+            if (advance()) return true;
+        } while (budget.continueTurn());
         return false;
     }
 
     private boolean advance() {
         if (done) return true;
+        if (match != null) {
+            if (!match.step()) return false;
+            if (match.found()) { done = true; return true; }
+            dependencies = producers.getOrDefault(match.key(), List.of());
+            match = null;
+            return false;
+        }
         budget.compilationCheck();
         if (cycles != null) {
             if (cycles.hasNext()) {
@@ -68,9 +78,14 @@ final class CapturedWearBoundary<K> implements AutoCloseable {
                 var value = choices.get(candidate++);
                 // This is only a no-feedback certificate. It does not assert
                 // that different states or different state rules are equal.
-                if (value.family() != null || family.accepts(value.stack().what()) ||
-                        closure.returns(value.stack().what())) { done = true; return true; }
-                dependencies = producers.getOrDefault(value.stack().what(), List.of()); dependency = 0;
+                    K key = value.stack().what();
+                    if (value.family() != null || family.accepts(key) ||
+                            closure.recordedReturn(key)) { done = true; return true; }
+                    dependency = 0;
+                    if (closure.monotone()) {
+                        dependencies = List.of();
+                        match = closure.match(key);
+                    } else dependencies = producers.getOrDefault(key, List.of());
             } else { input++; candidate = 0; }
         } else if (!pending.isEmpty()) {
             examining = pending.removeFirst(); input = candidate = 0;
@@ -86,6 +101,6 @@ final class CapturedWearBoundary<K> implements AutoCloseable {
     boolean certified() { return certified; }
     @Override public void close() {
         budget.release(memory); memory = 0; visited.clear(); pending.clear(); dependencies = List.of();
-        cycles = null;
+        cycles = null; match = null;
     }
 }

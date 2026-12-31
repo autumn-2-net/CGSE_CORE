@@ -61,7 +61,8 @@ public final class CapturedStateReturnClosureTest {
             var cycle = new HashSet<Integer>();
             closure.cycles().forEachRemaining(cycle::add);
             if (cancel || !closure.complete() || !cycle.equals(Set.of(1, 2, 3, 4, 5, 6, 7))
-                    || closure.returns(FRESH) || !closure.returns(FRESH - 1) || !closure.returns(1))
+                    || closure.monotone() || closure.recordedReturn(FRESH) ||
+                    !closure.recordedReturn(FRESH - 1) || !closure.recordedReturn(1))
                 throw new AssertionError("Incorrect return closure " + cycle.size());
         } catch (CancellationException interrupted) {
             if (!cancel) throw interrupted;

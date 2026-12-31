@@ -42,6 +42,8 @@ final class CapturedStartupVerification<K> implements AutoCloseable {
     private boolean unknownReturn, checkedState;
     private CapturedWearBoundary<K> wearBoundary;
     private CapturedStateReturnClosure<K> stateClosure;
+    private CapturedStateReturnClosure<K>.Match stateMatch;
+    private boolean thresholdProduced;
     private StateFamily<K> boundaryFamily;
     private final Set<StateFamily<K>> acyclicWear = Collections.newSetFromMap(new IdentityHashMap<>());
     private final List<GraphRecipe<K>> available = new ArrayList<>();
@@ -108,9 +110,19 @@ final class CapturedStartupVerification<K> implements AutoCloseable {
                 inspectFixedSource();
                 return done;
             }
-            // SummaryComputation meters each frame and each physical port
-            // itself. The yielding caller does not make another visit.
-            if (otherKeys != null || phase != 0) budget.check();
+            // The fold, state graph, wear boundary and finite guard meter
+            // their own visits. Charge transitions only when consuming their
+            // results. The slot closure still relies on this owner's charge.
+            boolean local = switch (phase) {
+                case 0 -> otherKeys != null;
+                case 2 -> wearBoundary == null;
+                case 3 -> closure != null;
+                case 4 -> stateMatch == null;
+                case 5 -> false;
+                case 6 -> !stateClosure.checkingProduct();
+                default -> true;
+            };
+            if (local) budget.check();
             if (otherKeys != null) {
                 if (!roots.hasNext()) {
                     accepted = done = true;
@@ -142,11 +154,13 @@ final class CapturedStartupVerification<K> implements AutoCloseable {
             else if (phase == 5) {
                 if (!stateClosure.inspectContracts()) return false;
                 if (!stateClosure.monotone() && !stateClosure.complete() && use < uses.size()) {
+                    budget.check();
                     afterExpansion = 5;
                     phase = -1;
                     return false;
                 }
                 if (!stateClosure.step()) return false;
+                budget.check();
                 if (!stateClosure.complete()) return decline("state_return_limit");
                 thresholdRoot = thresholdEntry = thresholdInput = thresholdCandidate = 0;
                 thresholdFinal = null; thresholdRecipe = thresholdSlot = BigInteger.ZERO;
@@ -158,6 +172,7 @@ final class CapturedStartupVerification<K> implements AutoCloseable {
                 accepted = closure.accepted(); done = true;
                 reason = accepted ? "checked_slot_producers" : "unresolved_slot_startup";
             } else if (guard.step()) {
+                budget.check();
                 accepted = guard.lost().isEmpty(); done = true;
                 reason = accepted ? "checked_finite_producers" : "lost_startup";
             }
@@ -205,14 +220,19 @@ final class CapturedStartupVerification<K> implements AutoCloseable {
             // Without any incoming production edge, strictly ordered wear
             // cannot restart an earlier tool state. In particular, two tools
             // with consecutive damage values are not a production cycle.
-            if (stateClosure != null && stateClosure.isolatedWear(key)) { thresholdRoot++; return; }
-            boolean produced = producers.containsKey(key) || stateProducers.containsKey(key) ||
-                    stateFamilies && (stateClosure == null || stateClosure.returns(key));
-            if (!produced) for (var family : states.keySet()) {
-                budget.compilationCheck();
-                if (family.accepts(key)) { produced = true; break; }
+            if (stateMatch == null) {
+                thresholdProduced = producers.containsKey(key) || stateProducers.containsKey(key) ||
+                        stateFamilies && (stateClosure == null || stateClosure.recordedReturn(key));
+                if (stateClosure != null && (stateClosure.isolated() || !thresholdProduced)) {
+                    stateMatch = stateClosure.match(key);
+                    return;
+                }
+            } else {
+                if (!stateMatch.step()) return;
+                if (stateMatch.found()) thresholdProduced = !stateClosure.isolated();
+                stateMatch = null;
             }
-            if (!produced) { thresholdRoot++; return; }
+            if (!thresholdProduced) { thresholdRoot++; return; }
             if (!stateFamilies) {
                 if (fixed == null) requireAncestors();
                 else {
@@ -428,6 +448,7 @@ final class CapturedStartupVerification<K> implements AutoCloseable {
             domain = captured.domain(budget); retained.add(domain);
         } else if (wearBoundary != null) {
             if (!wearBoundary.step()) return;
+            budget.check();
             boolean safe = wearBoundary.certified(); wearBoundary.close(); wearBoundary = null;
             if (!safe) { decline("open_state_feedback"); return; }
             acyclicWear.add(boundaryFamily); boundaryFamily = null;
@@ -458,7 +479,10 @@ final class CapturedStartupVerification<K> implements AutoCloseable {
             source = 0;
             if (stateFamilies) {
                 checkedRoot = key; rootFamilies = states.keySet().iterator();
-                unknownReturn = stateClosure.returns(key) && dynamic.isEmpty(); checkedState = false;
+                // rootFamilies already tests every possible intermediate wear
+                // state. Only a recorded return can be left unexplained after it.
+                unknownReturn = dynamic.isEmpty() && stateClosure.recordedReturn(key);
+                checkedState = false;
             }
         } else {
             // Concrete state returns already present in this word remain exact;
@@ -491,7 +515,7 @@ final class CapturedStartupVerification<K> implements AutoCloseable {
         if (closure != null) closure.close(); closure = null;
         alternatives.clear();
         if (wearBoundary != null) wearBoundary.close(); wearBoundary = null;
-        if (stateClosure != null) stateClosure.close(); stateClosure = null;
+        if (stateClosure != null) stateClosure.close(); stateClosure = null; stateMatch = null;
         for (var value : retained) value.close(); retained.clear(); domain = null;
         budget.release(memory); memory = 0;
         available.clear(); seen.clear(); pending.clear(); selected.clear(); consumed.clear();

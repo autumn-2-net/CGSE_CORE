@@ -16,9 +16,11 @@ final class CapturedStateReturnClosure<K> implements AutoCloseable {
     private final PlanningBudget budget;
     private final Iterator<List<CapturedRecipe.Candidate<K>>> rules;
     private Iterator<StateFamily<K>> certification;
+    private Iterator<K> declaredTerminals;
     private Class<?> wearType;
     private boolean monotone;
     private Iterator<K> checkingProducts;
+    private Match checking;
     private boolean isolationChecked, isolated;
     private Iterator<CapturedRecipe.Candidate<K>> transitions;
     private final Set<K> terminals = new HashSet<>(), cyclic = new HashSet<>();
@@ -38,20 +40,32 @@ final class CapturedStateReturnClosure<K> implements AutoCloseable {
     }
 
     boolean step() {
-        for (int work = 0; work < 16 && !done; work++) advance();
+        if (done) return true;
+        do {
+            advance();
+        } while (!done && budget.continueTurn());
         return done;
     }
 
     /** Inspect only the immutable family contracts. If certification fails the
      * caller may fill the existing transition lists before continuing step(). */
     boolean inspectContracts() {
-        if (!done && certification != null) advance();
+        if (done || certification == null) return true;
+        do {
+            advance();
+        } while (!done && certification != null && budget.continueTurn());
         return done || certification == null;
     }
 
     private void advance() {
         budget.compilationCheck();
         if (certification != null) {
+            if (declaredTerminals != null && declaredTerminals.hasNext()) {
+                K key = declaredTerminals.next();
+                if (!terminals.contains(key) && reserve(48)) terminals.add(key);
+                return;
+            }
+            declaredTerminals = null;
             if (!certification.hasNext()) {
                 monotone = complete = done = true;
                 return;
@@ -65,11 +79,7 @@ final class CapturedStateReturnClosure<K> implements AutoCloseable {
                 return;
             }
             wearType = rule.getClass();
-            for (K key : declared) {
-                budget.compilationCheck();
-                if (!terminals.contains(key) && reserve(48)) terminals.add(key);
-                if (done) return;
-            }
+            declaredTerminals = declared.iterator();
         } else if (componentRoot != null) {
             K state = component.removeLast(); nodes.get(state).stacked = false;
             if (firstMember == null) firstMember = state;
@@ -160,6 +170,32 @@ final class CapturedStateReturnClosure<K> implements AutoCloseable {
     boolean complete() { return complete; }
     Iterator<K> cycles() { return cyclic.iterator(); }
     boolean monotone() { return monotone; }
+    boolean isolated() { return isolated; }
+    boolean checkingProduct() { return checking != null; }
+
+    /** One independent query per consumer. Membership is taken from the
+     * captured rules, never inferred from the observed graph or a family id. */
+    final class Match {
+        private final K key;
+        private final Iterator<StateFamily<K>> rules = states.keySet().iterator();
+        private boolean found;
+
+        Match(K key) { this.key = key; }
+        K key() { return key; }
+        boolean found() { return found; }
+
+        boolean step() {
+            if (found) return true;
+            while (rules.hasNext()) {
+                budget.compilationCheck();
+                if (rules.next().accepts(key)) { found = true; return true; }
+                if (!budget.continueTurn()) break;
+            }
+            return !rules.hasNext();
+        }
+    }
+
+    Match match(K key) { return new Match(key); }
 
     /** A manufacturing edge or ordinary return into any wear state invalidates
      * isolation. Inspect only after the common monotonicity certificate. */
@@ -167,30 +203,30 @@ final class CapturedStateReturnClosure<K> implements AutoCloseable {
         if (isolationChecked) return true;
         if (!monotone) { isolationChecked = true; return true; }
         if (checkingProducts == null) checkingProducts = ordinaryProducts.iterator();
-        if (!checkingProducts.hasNext()) isolated = true;
-        else if (!wearState(checkingProducts.next())) return false;
+        if (checking == null && checkingProducts.hasNext()) checking = match(checkingProducts.next());
+        if (checking == null) isolated = true;
+        else {
+            if (!checking.step()) return false;
+            boolean found = checking.found();
+            checking = null;
+            if (!found) return false;
+        }
         checkingProducts = null;
         isolationChecked = true;
         return true;
     }
 
-    boolean isolatedWear(K key) { return isolated && wearState(key); }
-    boolean wearState(K key) {
-        if (monotone) for (var rule : states.keySet()) {
-            budget.compilationCheck();
-            if (rule.accepts(key)) return true;
-        }
-        return false;
-    }
-    // Conservatively include every possible intermediate state, even unsampled ones.
-    boolean returns(K key) {
-        if (monotone) return terminals.contains(key) || wearState(key);
+    // Monotone wear can also return unsampled intermediate states. In that
+    // case a negative table lookup still needs a match against all rules.
+    boolean recordedReturn(K key) {
+        if (monotone) return terminals.contains(key);
         var node = nodes.get(key);
         return node != null && node.returned;
     }
     @Override public void close() {
         budget.release(memory); memory = 0;
-        transitions = null; checkingProducts = null; componentRoot = firstMember = null;
+        transitions = null; checkingProducts = null; checking = null; certification = null; declaredTerminals = null;
+        componentRoot = firstMember = null;
         terminals.clear(); cyclic.clear(); pending.clear(); nodes.clear(); frames.clear(); component.clear();
     }
 }
