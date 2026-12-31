@@ -29,8 +29,11 @@ public final class CompilerCacheMetricsTest {
         // The two macro views may be the same compiler; count it only once.
         try (var model = RecipeCountModel.create(compiler, "T159", 1, Map.of("ore", 1L), Map.of(), Set.of(), Set.of(), true, budget)) {
             check(model != null, "Missing test count model");
-            compiler.recoveryTemplates.reuse(model);
-            compiler.recoveryTemplates.reuse(model);
+            for (int order = 0; order < 2; order++) {
+                var lookup = compiler.recoveryTemplates.match(model);
+                while (!lookup.step()) {}
+                check(lookup.result() == null, "Empty cache matched a template");
+            }
             var template = compiler.recoveryTemplates.remember(model, model.recipes, model.recipes,
                     Map.of("macro", new PlanStep.Batch("r159", 1)));
             check(template != null && template.completeCompiler == template.retainedCompiler, "Missing shared child");
