@@ -40,7 +40,8 @@ public final class PlanVerification<K> implements AutoCloseable {
     private enum Output { NONE, FORCED, ALL }
     private final Output output;
     private Map<K, BigInteger> totals;
-    private int phase;
+    private enum Check { SUMMARY, PREFIX, COUNT, PRODUCTION, DONE, RETIRED }
+    private Check check = Check.SUMMARY;
     private boolean checkingSeeds, exactTarget, loansListed = true;
 
     public PlanVerification(GraphPlan<K> plan, PlanningBudget budget) {
@@ -108,8 +109,9 @@ public final class PlanVerification<K> implements AutoCloseable {
     }
 
     public boolean step() {
-        if (phase == 4) { budget.checkCancellation(); return true; }
-        if (phase < 0) throw new IllegalStateException("Verification retired");
+        budget.checkCancellation();
+        if (check == Check.DONE) return true;
+        if (check == Check.RETIRED) throw new IllegalStateException("Verification retired");
         try (var costs = budget.trace(PlanningCostTrace.Stage.VERIFY)) {
             return stepMeasured();
         } catch (RuntimeException | Error failure) {
@@ -120,28 +122,28 @@ public final class PlanVerification<K> implements AutoCloseable {
         }
     }
 
-    boolean expanded() { return phase == 0 && computation.expanded(); }
+    boolean expanded() { return check == Check.SUMMARY && computation.expanded(); }
 
     private boolean stepMeasured() {
         // Summary, key and count iterators own their charges. Only the
         // per-output reconstruction below runs directly in this frame.
         budget.phase(PlanningBudget.Phase.VERIFY);
-        switch (phase) {
-            case 0 -> {
+        switch (check) {
+            case SUMMARY -> {
                 if (!computation.step()) return false;
                 summary = computation.result();
                 keys = summary.delta().keySet().iterator();
-                phase = 1;
+                check = Check.PREFIX;
             }
-            case 1 -> verifyKeys();
-            case 2 -> {
+            case PREFIX -> verifyKeys();
+            case COUNT -> {
                 if (counts.step(budget)) {
                     plan.retainCounts(counts);
                     beginProduction(counts.result());
                     counts = null;
                 }
             }
-            case 3 -> {
+            case PRODUCTION -> {
                 if (outputs != null && outputs.hasNext()) {
                     budget.check();
                     var output = outputs.next();
@@ -151,20 +153,19 @@ public final class PlanVerification<K> implements AutoCloseable {
                     var pattern = patterns.next();
                     runs = pattern.getValue();
                     outputs = plan.recipes().get(pattern.getKey()).executionOutputs().entrySet().iterator();
-                } else phase = 4;
+                } else check = Check.DONE;
             }
-            default -> {
-                return true;
-            }
+            case DONE -> { return true; }
+            case RETIRED -> throw new IllegalStateException("Verification retired");
         }
-        return phase == 4;
+        return check == Check.DONE;
     }
 
     private void beginProduction(Map<String, BigInteger> exact) {
         totals = new LinkedHashMap<>();
         multiplicities = exact;
         patterns = exact.entrySet().iterator();
-        phase = 3;
+        check = Check.PRODUCTION;
     }
 
     private void verifyKeys() {
@@ -186,14 +187,14 @@ public final class PlanVerification<K> implements AutoCloseable {
                 keys = null;
                 if (output == Output.NONE || output == Output.FORCED &&
                         (targetDelta.signum() <= 0 || targetDelta.compareTo(BigInteger.valueOf(plan.amount())) >= 0)) {
-                    phase = 4;
+                    check = Check.DONE;
                     return;
                 }
                 // The paid index contains only firing multiplicities of this
                 // exact immutable word. Gross outputs use the current bindings.
                 var known = plan.knownPatternTimes();
                 if (known != null) beginProduction(known);
-                else { counts = new PlanCountComputation(plan.steps()); phase = 2; }
+                else { counts = new PlanCountComputation(plan.steps()); check = Check.COUNT; }
                 return;
             }
             BigInteger goal = BigInteger.valueOf(plan.seeds().getOrDefault(key, 0L));
@@ -212,14 +213,14 @@ public final class PlanVerification<K> implements AutoCloseable {
     }
 
     SequenceSummary<K> summary() {
-        if (phase != 4) throw new IllegalStateException("Verification incomplete");
+        if (check != Check.DONE) throw new IllegalStateException("Verification incomplete");
         return summary;
     }
 
     /** A seed search under this verifier may borrow only its completed
      * arithmetic. A new candidate still needs its own full physical check. */
     SequenceSummary<K> checkedFold(GraphPlan<K> candidate) {
-        return phase == 4 && candidate.steps() == plan.steps() && candidate.recipes() == plan.recipes()
+        return check == Check.DONE && candidate.steps() == plan.steps() && candidate.recipes() == plan.recipes()
                 ? summary : null;
     }
 
@@ -244,27 +245,27 @@ public final class PlanVerification<K> implements AutoCloseable {
         return sameFunding(subject) && targetDelta.compareTo(BigInteger.valueOf(plan.amount())) >= 0;
     }
 
-    boolean loansListed() { return phase == 4 && loansListed; }
+    boolean loansListed() { return check == Check.DONE && loansListed; }
 
-    boolean exactTarget() { return phase == 4 && exactTarget; }
+    boolean exactTarget() { return check == Check.DONE && exactTarget; }
 
-    boolean verified(GraphPlan<K> subject) { return phase == 4 && plan == subject; }
+    boolean verified(GraphPlan<K> subject) { return check == Check.DONE && plan == subject; }
 
     BigInteger physicalProduced(K key) {
-        if (phase != 4) throw new IllegalStateException("Verification incomplete");
+        if (check != Check.DONE) throw new IllegalStateException("Verification incomplete");
         if (multiplicities == null) throw new IllegalStateException("Production totals were not requested");
         return totals.getOrDefault(key, BigInteger.ZERO);
     }
 
     Map<String, BigInteger> patternCounts() {
-        if (phase != 4) throw new IllegalStateException("Verification incomplete");
+        if (check != Check.DONE) throw new IllegalStateException("Verification incomplete");
         if (multiplicities == null) throw new IllegalStateException("Production totals were not requested");
         return multiplicities;
     }
 
     @Override
     public void close() {
-        if (phase != 4) phase = -1;
+        if (check != Check.DONE) check = Check.RETIRED;
         keys = null;
         computation.close();
     }

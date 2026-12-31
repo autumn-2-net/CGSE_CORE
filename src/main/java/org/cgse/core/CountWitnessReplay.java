@@ -19,7 +19,7 @@ final class CountWitnessReplay<K> implements AutoCloseable {
     private final int seedCount;
     private AllocationSearch.Candidate<K> assembling;
     private PlanVerification<K> verifying;
-    private long assemblyMemory, programEdges;
+    private long assemblyMemory;
     private Result result;
 
     CountWitnessReplay(IntegerCountBranch<K> branch) {
@@ -61,7 +61,7 @@ final class CountWitnessReplay<K> implements AutoCloseable {
         return assembling.summary;
     }
     long reservation() { return assemblyMemory; }
-    long retained() { return CountBranchWorkspace.retained(assembling, programEdges); }
+    long retained() { return CountBranchWorkspace.retained(assembling, assembling.pendingEdges()); }
     void detachReservation() { assemblyMemory = 0; }
 
     TaskState advance() {
@@ -84,25 +84,13 @@ final class CountWitnessReplay<K> implements AutoCloseable {
         result = assembling.initialBeyondLong ? Result.OUT_OF_RANGE : Result.VERIFIED;
     }
 
-    // Follow the existing identity traversal. Account for every outgoing
-    // edge of each parent once, before its children are put on the deque.
-    // No second walk or late reservation after physical verification.
+    // Account for the next materialized shape before the binding visit.
+    // Counts include unvisited edges, even when represented by one index.
     private void prepareAssemblyStep() {
         if (assembling.summary != null) return;
-        long nodes = assembling.collected.size();
-        long pending = assembling.collecting.size();
-        PlanStep next = assembling.collecting.peek();
-        if (next != null) {
-            long edges = 0;
-            if (next instanceof PlanStep.Sequence sequence && !assembling.collected.contains(next))
-                edges = sequence.children().size();
-            else if (next instanceof PlanStep.Repeat && !assembling.collected.contains(next)) edges = 1;
-            programEdges += edges;
-            pending += edges - 1;
-            nodes++;
-        }
         int frames = assembling.computation == null ? 0 : assembling.computation.activeFrames();
-        cover(CountBranchWorkspace.additional(model, seedCount, nodes, programEdges, pending, frames));
+        cover(CountBranchWorkspace.additional(model, seedCount, assembling.pendingNodes(),
+                assembling.pendingEdges(), assembling.pendingLeaves(), frames));
     }
 
     // Opening estimates, collection and replay share a single reservation.
@@ -123,6 +111,6 @@ final class CountWitnessReplay<K> implements AutoCloseable {
         if (assembling != null) assembling.close();
         assembling = null;
         if (assemblyMemory > 0) budget.release(assemblyMemory);
-        assemblyMemory = programEdges = 0;
+        assemblyMemory = 0;
     }
 }

@@ -323,7 +323,7 @@ final class SeedStartupGuard<K> implements AutoCloseable {
                         return false;
                     }
                     if (!exempt) {
-                        reserve(96); lost.merge(current, minimum, Math::max);
+                        retainLoan(current, minimum);
                         // Propagate one finite reserve before asking for another
                         // representation of the same startup.
                         supplied.add(current);
@@ -408,8 +408,7 @@ final class SeedStartupGuard<K> implements AutoCloseable {
                 if ((key.equals(root) || prices.get(key) != null ||
                         beforeReceipt != null && !external.contains(key) && producers.containsKey(key)) &&
                         finalStock(key).compareTo(BigInteger.valueOf(port.getValue())) < 0) {
-                    reserve(96);
-                    lost.merge(key, port.getValue(), Math::max);
+                    retainLoan(key, port.getValue());
                 }
                 return !fallback.hasNext();
             }
@@ -541,8 +540,7 @@ final class SeedStartupGuard<K> implements AutoCloseable {
                         return false;
                     }
                     if (needed.bitLength() <= 63) {
-                        reserve(96);
-                        lost.merge(root, needed.longValueExact(), Math::max);
+                        retainLoan(root, needed.longValueExact());
                     } else {
                         // Converting the joint requirement to root units
                         // overflowed. Keep the actual one-firing basket. Each
@@ -613,9 +611,8 @@ final class SeedStartupGuard<K> implements AutoCloseable {
             var required = BigInteger.valueOf(finite.lot()).multiply(credit.denominator()).subtract(credit.numerator());
             var floor = CheckedAmounts.ceilDiv(required.multiply(w.denominator()), w.numerator().multiply(credit.denominator()));
             if (finalStock(finite.anchor()).compareTo(floor) < 0) {
-                reserve(96);
-                if (floor.bitLength() > 63) lost.merge(finite.root(), finite.lot(), Math::max);
-                else lost.merge(finite.anchor(), floor.longValueExact(), Math::max);
+                if (floor.bitLength() > 63) retainLoan(finite.root(), finite.lot());
+                else retainLoan(finite.anchor(), floor.longValueExact());
             }
         }
         finite.close();
@@ -708,6 +705,50 @@ final class SeedStartupGuard<K> implements AutoCloseable {
     }
 
     private void reserve(long bytes) { budget.reserve(bytes); memory += bytes; }
+
+    private static final long LOAN_BYTES = 96;
+    private boolean transferred;
+
+    private void retainLoan(K key, long floor) {
+        if (!lost.containsKey(key)) reserve(LOAN_BYTES);
+        lost.merge(key, floor, Math::max);
+    }
+
+    /** Transfer the paid map, not the guard's producer and propagation workspace. */
+    Loans<K> takeLoans() {
+        if (phase != Phase.DONE || transferred) throw new IllegalStateException("Startup receipt unavailable");
+        transferred = true;
+        long bytes = LOAN_BYTES * lost.size();
+        var receipt = new Loans<>(lost, bytes, budget);
+        memory -= bytes;
+        return receipt;
+    }
+
+    static final class Loans<K> implements AutoCloseable {
+        final Map<K, Long> amounts;
+        private final PlanningBudget budget;
+        private final Iterator<Map.Entry<K, Long>> cursor;
+        private long bytes;
+
+        private Loans(Map<K, Long> lost, long bytes, PlanningBudget budget) {
+            this.amounts = Collections.unmodifiableMap(lost);
+            this.cursor = lost.entrySet().iterator();
+            this.bytes = bytes;
+            this.budget = budget;
+        }
+
+        boolean hasNext() { return cursor.hasNext(); }
+
+        K apply(Map<K, Long> seeds) {
+            budget.check();
+            var loan = cursor.next();
+            seeds.merge(loan.getKey(), loan.getValue(), Math::max);
+            return loan.getKey();
+        }
+
+        @Override public void close() { budget.release(bytes); bytes = 0; }
+    }
+
     Map<K, Long> lost() { return lost; }
     @Override public void close() {
         if (indirect != null) { indirect.close(); indirect = null; }

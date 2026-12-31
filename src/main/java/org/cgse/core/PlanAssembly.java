@@ -7,7 +7,6 @@ import java.math.BigInteger;
 import java.util.Collection;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Set;
 
@@ -36,7 +35,11 @@ final class PlanAssembly<K> implements AutoCloseable {
     private Map<String, BigInteger> times;
     private Iterator<GraphRecipe<K>> workingRecipes;
     private GraphRecipe<K> current;
-    private int phase, regionIndex, recipeIndex;
+    private enum Stage { SUMMARY, FUND, MISSING_SEED, STARTUP, COUNT, WORKING_STOCK, FREEZE, DONE, RETIRED }
+    private Stage stage = Stage.SUMMARY;
+    private int regionIndex, recipeIndex;
+    private PlanFunding<K> funding;
+    private SeedStartupGuard.Loans<K> loans;
     private boolean missingSeed;
     private boolean deferMissingStartup;
     private GraphPlan<K> result;
@@ -75,7 +78,7 @@ final class PlanAssembly<K> implements AutoCloseable {
     /** A projected word may omit a producer while the real catalog still
      * needs its startup. Keep that validation domain separate from bindings. */
     PlanAssembly<K> startupCatalog(Collection<GraphRecipe<K>> available, Set<String> excluded) {
-        if (phase != 0) throw new IllegalStateException("Assembly already started");
+        if (stage != Stage.SUMMARY) throw new IllegalStateException("Assembly already started");
         startupRecipes = available; startupExcluded = excluded;
         return this;
     }
@@ -83,19 +86,8 @@ final class PlanAssembly<K> implements AutoCloseable {
     /** A private positive-only scout may refine existing deficits before
      * testing preservation. Feasible words and published previews still check it. */
     PlanAssembly<K> deferMissingStartup(boolean defer) {
-        if (phase != 0) throw new IllegalStateException("Assembly already started");
+        if (stage != Stage.SUMMARY) throw new IllegalStateException("Assembly already started");
         deferMissingStartup = defer; return this;
-    }
-
-    // A physical fold retains a delta entry even for inputs returned in
-    // full. Share its iterator unless the contract adds unvisited keys.
-    static <K> Iterator<K> fundingKeys(SequenceSummary<K> summary, K target, Map<K, Long> seeds) {
-        var touched = summary.delta().keySet();
-        if (seeds.isEmpty() && touched.contains(target)) return touched.iterator();
-        var all = new LinkedHashSet<>(touched);
-        all.add(target);
-        all.addAll(seeds.keySet());
-        return all.iterator();
     }
 
     // Every prefix and delivery requirement has been priced. The full-domain
@@ -106,49 +98,40 @@ final class PlanAssembly<K> implements AutoCloseable {
     }
 
     boolean step() {
-        if (result != null) { budget.checkCancellation(); return true; }
+        budget.checkCancellation();
+        if (result != null) return true;
+        if (stage == Stage.RETIRED) throw new IllegalStateException("Assembly retired");
         try (var costs = budget.trace(PlanningCostTrace.Stage.ASSEMBLE)) {
             return stepMeasured();
+        } catch (RuntimeException | Error failure) {
+            close();
+            throw failure;
         }
     }
 
     private boolean stepMeasured() {
         // Summary, startup and execution counts each own their work.
         // Charge this frame only when it visits a material or a region.
-        switch (phase) {
-            case 0 -> {
+        switch (stage) {
+            case SUMMARY -> {
                 if (!computation.step()) return false;
                 summary = computation.result();
-                keys = fundingKeys(summary, target, seeds);
-                phase = 1;
+                funding = new PlanFunding<>(summary, target, amount, seeds, stock, external, initial, missing);
+                stage = Stage.FUND;
             }
-            case 1 -> {
-                if (!keys.hasNext()) {
-                    phase = 2;
+            case FUND -> {
+                if (!funding.hasNext()) {
+                    stage = Stage.MISSING_SEED;
                     return false;
                 }
-                budget.check();
-                K key = keys.next();
-                BigInteger goal = BigInteger.valueOf(seeds.getOrDefault(key, 0L));
-                if (key.equals(target)) goal = goal.add(BigInteger.valueOf(amount));
-                BigInteger required = summary.required(key).max(goal.subtract(summary.delta(key)));
-                if (required.signum() > 0) {
-                    initial.put(key, required);
-                    if (!external.contains(key)) {
-                        budget.check();
-                        var deficit = required.subtract(PlanningInventory.exactAmount(stock, key));
-                        if (deficit.signum() > 0) {
-                            missing.put(key, deficit);
-                            if (forcedInputs && (!(startupRecipes instanceof GraphRecipeCatalog<?> index) ||
-                            !index.producerIndexAvailable() || index.hasProducer(key)))
-                                forcedInputs = false;
-                        }
-                    }
-                }
+                K deficit = funding.step(budget);
+                if (deficit != null && forcedInputs && (!(startupRecipes instanceof GraphRecipeCatalog<?> index) ||
+                        !index.producerIndexAvailable() || index.hasProducer(deficit)))
+                    forcedInputs = false;
             }
-            case 2 -> {
+            case MISSING_SEED -> {
                 if (missing.isEmpty() || regionIndex == graph.regions().size()) {
-                    phase = 3;
+                    stage = Stage.STARTUP;
                     return false;
                 }
                 budget.check();
@@ -172,44 +155,42 @@ final class PlanAssembly<K> implements AutoCloseable {
                     keys = null;
                 }
             }
-            case 3 -> {
+            case STARTUP -> {
                 if (mode == GraphMode.FULL && preserve && (!deferMissingStartup || missing.isEmpty())) {
-                    if (startup == null) startup = new SeedStartupGuard<>(startupRecipes, startupExcluded, summary, stock, seeds,
-                            external, target, amount, budget);
-                    if (!startup.step()) return false;
-                    startupLoans = java.util.Collections.unmodifiableMap(startup.lost());
-                    for (var loan : startup.lost().entrySet()) {
-                        budget.check();
-                        seeds.merge(loan.getKey(), loan.getValue(), Math::max);
-                        BigInteger goal = BigInteger.valueOf(seeds.get(loan.getKey()));
-                        if (loan.getKey().equals(target)) goal = goal.add(BigInteger.valueOf(amount));
-                        BigInteger need = summary.required(loan.getKey()).max(goal.subtract(summary.delta(loan.getKey())));
-                        initial.merge(loan.getKey(), need, BigInteger::max);
-                        BigInteger deficit = need.subtract(PlanningInventory.exactAmount(stock, loan.getKey()));
-                        if (!external.contains(loan.getKey()) && deficit.signum() > 0) {
-                            missing.merge(loan.getKey(), deficit, BigInteger::max);
-                            missingSeed = true;
+                    if (loans == null) {
+                        if (startup == null) startup = new SeedStartupGuard<>(startupRecipes, startupExcluded,
+                                summary, stock, seeds, external, target, amount, budget);
+                        if (!startup.step()) return false;
+                        if (!startup.lost().isEmpty()) {
+                            loans = startup.takeLoans();
+                            startupLoans = loans.amounts;
                         }
+                        startup.close();
+                        startup = null;
                     }
-                    startup.close(); startup = null;
+                    while (loans != null && loans.hasNext()) {
+                        if (funding.charge(loans.apply(seeds))) missingSeed = true;
+                        if (loans.hasNext() && !budget.continueTurn()) return false;
+                    }
                 }
+                funding = null;
                 // A refill may prepend new consumers to this word. Only its
                 // exact prefix requirements may cross that boundary. Extra
                 // working copies from stock are a throughput optimization
                 // for funded execution, never a debt for an earlier recipe.
                 if (missing.isEmpty() && computation.batchCounts() == null) {
                     counting = new PlanCountComputation(steps);
-                    phase = 4;
-                } else phase = 6;
+                    stage = Stage.COUNT;
+                } else stage = Stage.FREEZE;
             }
-            case 4 -> {
+            case COUNT -> {
                 if (counting.step(budget)) {
                     times = counting.result();
                     workingRecipes = recipes.values().iterator();
-                    phase = 5;
+                    stage = Stage.WORKING_STOCK;
                 }
             }
-            case 5 -> {
+            case WORKING_STOCK -> {
                 if (amounts != null && amounts.hasNext()) {
                     budget.check();
                     var input = amounts.next();
@@ -232,20 +213,19 @@ final class PlanAssembly<K> implements AutoCloseable {
                         amounts = current.inputs().entrySet().iterator();
                     }
                 } else {
-                    phase = 6;
+                    stage = Stage.FREEZE;
                 }
             }
-            case 6 -> {
+            case FREEZE -> {
                 result = new GraphPlan<>(target, amount, preserve, steps, recipes, initial, seeds, missing,
                         missing.isEmpty() ? GraphPlan.Result.FEASIBLE : missingSeed ? GraphPlan.Result.MISSING_SEED : GraphPlan.Result.MISSING_INPUT,
                         budget.nodes(), System.nanoTime() - started);
                 if (counting != null) result.retainCounts(counting);
                 else result.retainBatches(computation, recipes);
-                phase = 7;
+                stage = Stage.DONE;
             }
-            default -> {
-                return true;
-            }
+            case DONE -> { return true; }
+            case RETIRED -> throw new IllegalStateException("Assembly retired");
         }
         return result != null;
     }
@@ -282,7 +262,11 @@ final class PlanAssembly<K> implements AutoCloseable {
 
     @Override
     public void close() {
+        if (stage != Stage.DONE) stage = Stage.RETIRED;
+        funding = null;
         computation.close();
+        if (loans != null) loans.close();
+        loans = null;
         if (startup != null) startup.close();
         startup = null;
     }

@@ -681,8 +681,7 @@ final class AllocationSearch<K> {
         final PlanningBudget budget;
 
         final PlanStep witness;
-        final Deque<PlanStep> collecting = new ArrayDeque<>();
-        final Set<PlanStep> collected = Collections.newSetFromMap(new IdentityHashMap<>());
+        private final WordBindings bindings;
         final Map<String, GraphRecipe<K>> used = new LinkedHashMap<>();
         final SeedLoops<K> loops = new SeedLoops<>();
         private Set<String> dormant;
@@ -712,7 +711,9 @@ final class AllocationSearch<K> {
                     external == emitted && startupRecipes == (source.mode() == GraphMode.FULL ?
                     source.verificationCatalog() : source.catalog());
         }
-        int stage;
+        private enum Stage { BIND, SUMMARY, SEEDS, STARTUP, OPENING, FUND, VERIFY, COMPLETE, CHECKED, RETIRED }
+        private Stage stage = Stage.BIND;
+        private PlanFunding<K> funding;
         GraphPlan<K> plan;
         GraphPlan<K> proposed;
         PlanVerification<K> verifying;
@@ -722,12 +723,12 @@ final class AllocationSearch<K> {
         Collection<GraphRecipe<K>> startupRecipes;
         Set<String> startupExcluded = Set.of();
         Map<K, Long> startupLoans = Map.of();
-        long startupBytes;
+        private SeedStartupGuard.Loans<K> loans;
         private CountSchedule.Fold<K> scheduleFold;
         private long foldBytes;
 
         Candidate<K> fromSchedule(CountSchedule.Fold<K> fold) {
-            if (stage != 0 || scheduleFold != null) throw new IllegalStateException("Assembly already started");
+            if (stage != Stage.BIND || scheduleFold != null) throw new IllegalStateException("Assembly already started");
             // A fold is a receipt for precisely one physical word.
             if (fold != null && witness == fold.word() && budget.tryReserve(fold.bytes())) {
                 scheduleFold = fold;
@@ -751,7 +752,10 @@ final class AllocationSearch<K> {
             productionProof = null;
             if (startupGuard != null) startupGuard.close();
             startupGuard = null;
-            budget.release(startupBytes); startupBytes = 0;
+            if (stage != Stage.CHECKED && stage != Stage.COMPLETE) stage = Stage.RETIRED;
+            if (loans != null) loans.close();
+            loans = null;
+            funding = null;
             releaseFold();
         }
 
@@ -780,14 +784,25 @@ final class AllocationSearch<K> {
                 this.preview = preview;
                 this.budget = budget;
                 this.started = started;
-                collecting.push(this.witness);
+                bindings = new WordBindings(witness);
                 seeds.putAll(requiredSeeds);
             }
         }
 
         boolean step() {
+            if (stage == Stage.RETIRED) throw new IllegalStateException("Candidate assembly retired");
+            // A continuation can open the next subtask without paying work
+            // itself. Cancellation must still be observed at that boundary.
+            budget.checkCancellation();
+            if (stage == Stage.CHECKED || stage == Stage.COMPLETE) return true;
             try (var costs = budget.trace(PlanningCostTrace.Stage.ASSEMBLE)) {
-                return stepMeasured();
+                boolean done = stepMeasured();
+                if (done && stage != Stage.CHECKED) stage = Stage.COMPLETE;
+                return done;
+            } catch (RuntimeException | Error failure) {
+                stage = Stage.RETIRED;
+                close();
+                throw failure;
             }
         }
 
@@ -812,17 +827,17 @@ final class AllocationSearch<K> {
         PlanVerification<K> pendingReplay() {
             if (preview || plan == null || plan != proposed)
                 throw new IllegalStateException("Replay requires this assembly's funded plan");
-            return stage == 6 ? null : new PlanVerification<>(plan, budget, this);
+            return stage == Stage.CHECKED ? null : new PlanVerification<>(plan, budget, this);
         }
 
         long witnessBytes() {
             if (plan == null) throw new IllegalStateException("No completed witness");
-            return 1024L + 192L * collected.size() + (plan.knownPatternTimes() == null ? 160L : 416L) * plan.recipes().size() +
+            return 1024L + 192L * bindings.nodes() + (plan.knownPatternTimes() == null ? 160L : 416L) * plan.recipes().size() +
                     320L * (plan.initialExact().size() + plan.missingExact().size() + plan.seeds().size());
         }
 
         Candidate<K> startupCatalog(Collection<GraphRecipe<K>> available, Set<String> excluded) {
-            if (stage != 0) throw new IllegalStateException("Candidate assembly already started");
+            if (stage != Stage.BIND) throw new IllegalStateException("Candidate assembly already started");
             startupRecipes = available; startupExcluded = excluded;
             checkStartup = true; // This catalog may contain producers outside the word.
             return this;
@@ -839,29 +854,22 @@ final class AllocationSearch<K> {
         /** Extra retention goals may help construct a word, but must not make
          * otherwise unnecessary target turnover a forced-production proof. */
         Candidate<K> productionContract(Map<K, Long> originalSeeds) {
-            if (stage != 0) throw new IllegalStateException("Candidate assembly already started");
+            if (stage != Stage.BIND) throw new IllegalStateException("Candidate assembly already started");
             productionSeeds = Map.copyOf(originalSeeds);
             return this;
         }
 
+        // Count replay can reserve space for the next binding visit without
+        // owning or peeking inside the mutable traversal stack.
+        long pendingNodes() { return bindings.pendingNodes(); }
+        long pendingEdges() { return bindings.pendingEdges(); }
+        long pendingLeaves() { return bindings.pendingLeaves(); }
+
         private boolean stepMeasured() {
-            budget.check();
-            if (stage == 0) {
-                if (!collecting.isEmpty()) {
-                    PlanStep step = collecting.pop();
-                    if (!collected.add(step)) return false;
-                    if (step instanceof PlanStep.Repeat repeat) {
-                        if (repeat.times() > 0) collecting.push(repeat.body());
-                        return false;
-                    }
-                    if (step instanceof PlanStep.Sequence sequence) {
-                        for (int i = sequence.children().size() - 1; i >= 0; i--) {
-                            budget.check();
-                            collecting.push(sequence.children().get(i));
-                        }
-                        return false;
-                    }
-                    var batch = (PlanStep.Batch) step;
+            if (stage == Stage.BIND) {
+                if (bindings.hasNext()) {
+                    var batch = bindings.visit(budget);
+                    if (batch == null) return false;
                     String id = batch.recipe();
                     GraphRecipe<K> recipe = relevant.get(id);
                     boolean first = used.putIfAbsent(id, recipe) == null;
@@ -877,6 +885,7 @@ final class AllocationSearch<K> {
                         }
                     }
                 } else {
+                    budget.check();
                     if (scheduleFold != null && scheduleFold.bindings().size() != used.size()) releaseFold();
                     if (scheduleFold != null) summary = scheduleFold.summary();
                     else if (sharedSummaries != null) summary = sharedSummaries.get(witness);
@@ -889,14 +898,15 @@ final class AllocationSearch<K> {
                         if (batches) foldBytes = bytes;
                         computation = new SummaryComputation<>(witness, used, budget, batches);
                     }
-                    stage = 1;
+                    stage = Stage.SUMMARY;
                 }
-            } else if (stage == 1) {
+            } else if (stage == Stage.SUMMARY) {
                 if (summary == null) {
                     if (!computation.step()) return false;
                     summary = computation.result();
                     if (sharedSummaries != null) sharedSummaries.put(witness, summary);
                 }
+                budget.check();
                 // A productive startup may consume an initial target seed.
                 // Requiring the entire order as NET gain would discard valid
                 // integer schedules after the count model already found them.
@@ -906,10 +916,10 @@ final class AllocationSearch<K> {
                 if (preserve && mode == GraphMode.FULL)
                     checkStartup |= used.size() != relevant.size() || startupRoot(target);
                 keys = summary.required().keySet().iterator();
-                stage = 2;
-            } else if (stage == 2) {
+                stage = Stage.SEEDS;
+            } else if (stage == Stage.SEEDS) {
                 if (!preserve || mode == GraphMode.ACYCLIC) {
-                    stage = 3;
+                    stage = Stage.OPENING;
                     return false;
                 }
                 if (loops.pending() != null) {
@@ -924,72 +934,72 @@ final class AllocationSearch<K> {
                         seeds.merge(key, CheckedAmounts.amount(summary.required(key)), Math::max);
                     }
                 } else if (keys.hasNext()) {
+                    budget.check();
                     K key = keys.next();
                     if (!checkStartup) checkStartup = startupRoot(key);
                     if (summary.required(key).signum() > 0 && summary.delta(key).signum() >= 0) loops.begin(key);
                 } else {
-                    if (!checkStartup) { stage = 3; return false; }
+                    if (!checkStartup) { stage = Stage.OPENING; return false; }
                     startupGuard = new SeedStartupGuard<>(startupRecipes, startupExcluded, summary, stock, seeds, external, target, amount, budget);
                     startupGuard.isolatedWear(isolatedWear);
-                    stage = 7;
+                    stage = Stage.STARTUP;
                 }
-            } else if (stage == 3) {
-                keys = PlanAssembly.fundingKeys(summary, target, seeds);
-                stage = 4;
-            } else if (stage == 4) {
-                if (keys.hasNext()) {
-                    K key = keys.next();
-                    BigInteger goal = BigInteger.valueOf(seeds.getOrDefault(key, 0L));
-                    if (key.equals(target)) goal = goal.add(BigInteger.valueOf(amount));
-                    BigInteger required = summary.required(key).max(goal.subtract(summary.delta(key)));
-                    if (!external.contains(key) && required.compareTo(PlanningInventory.exactAmount(stock, key)) > 0) {
-                        if (!preview || purchases != null && !purchases.contains(key)) return true;
+            } else if (stage == Stage.OPENING) {
+                funding = new PlanFunding<>(summary, target, amount, seeds, stock, external, initial, missing);
+                stage = Stage.FUND;
+            } else if (stage == Stage.FUND) {
+                if (funding.hasNext()) {
+                    K deficit = funding.step(budget);
+                    if (deficit != null) {
+                        if (!preview || purchases != null && !purchases.contains(deficit)) return true;
                         if (!(startupRecipes instanceof GraphRecipeCatalog<?> catalog) ||
-                                !catalog.producerIndexAvailable() || catalog.hasProducer(key)) intermediateDeficit = true;
-                        missing.put(key, required.subtract(PlanningInventory.exactAmount(stock, key)));
-                    }
-                    if (required.signum() > 0) {
-                        initialBeyondLong |= required.bitLength() > Long.SIZE - 1;
-                        initial.put(key, required);
+                                !catalog.producerIndexAvailable() || catalog.hasProducer(deficit)) intermediateDeficit = true;
                     }
                 } else {
+                    budget.check();
+                    initialBeyondLong = funding.wide();
+                    funding = null;
                     proposed = new GraphPlan<>(target, amount, preserve, witness, used, initial, seeds, missing,
                             missing.isEmpty() ? GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL : GraphPlan.Result.MISSING_INPUT,
                             budget.nodes(), System.nanoTime() - started);
                     if (scheduleFold != null && scheduleFold.counts() != null) proposed.retainCounts(scheduleFold.counts());
-                else if (computation != null) proposed.retainBatches(computation, used);
+                    else if (computation != null) proposed.retainBatches(computation, used);
                     if (force && summary.delta(target).compareTo(BigInteger.valueOf(amount)) < 0) {
                         // Replay this exact word with its deficits funded. The
                         // resulting receipt applies to the bill, never to the
                         // original stock unless the order is already funded.
                         verifying = proposed.feasible() ? new PlanVerification<>(proposed, budget, this) :
                                 PlanVerification.folded(proposed.fundedForVerification(), budget, witness, summary);
-                        stage = 5;
+                        stage = Stage.VERIFY;
                         return false;
                     }
                     proposed.retainNetAssembly(this);
                     plan = proposed;
                     return true;
                 }
-            } else if (stage == 5) {
+            } else if (stage == Stage.VERIFY) {
                 if (!verifying.step()) return false;
                 if (productionProof == null) productionProof = new ForceCraftProof<>(proposed, verifying, productionSeeds, budget);
                 if (!productionProof.step()) return false;
                 if (productionProof.proved()) plan = proposed;
                 close();
-                stage = 6;
+                stage = Stage.CHECKED;
                 return true;
-            } else if (stage == 6) {
-                return true;
-            } else if (stage == 7) {
-                if (!startupGuard.step()) return false;
-                long bytes = 96L * startupGuard.lost().size();
-                budget.reserve(bytes); startupBytes = bytes;
-                startupLoans = new LinkedHashMap<>(startupGuard.lost());
-                startupGuard.lost().forEach((key, value) -> seeds.merge(key, value, Math::max));
-                startupGuard.close();
-                startupGuard = null;
-                stage = 3;
+            } else if (stage == Stage.STARTUP) {
+                if (startupGuard != null) {
+                    if (!startupGuard.step()) return false;
+                    if (!startupGuard.lost().isEmpty()) {
+                        loans = startupGuard.takeLoans();
+                        startupLoans = loans.amounts;
+                    }
+                    startupGuard.close();
+                    startupGuard = null;
+                }
+                while (loans != null && loans.hasNext()) {
+                    loans.apply(seeds);
+                    if (loans.hasNext() && !budget.continueTurn()) return false;
+                }
+                stage = Stage.OPENING;
             }
             return false;
         }
