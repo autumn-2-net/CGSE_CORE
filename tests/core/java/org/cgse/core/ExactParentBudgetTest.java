@@ -18,6 +18,14 @@ public final class ExactParentBudgetTest {
     public static void main(String[] args) {
         preserveParkedFrontier();
         collisionsAndOrder();
+        for (boolean direct : new boolean[]{false, true}) {
+            var cold = revised(direct, false, true, false, 1_000_000);
+            var miss = revised(direct, true, true, false, cold.work());
+            if (miss.paid() != cold.paid() || miss.access() <= cold.access())
+                throw new AssertionError("late revised miss charged to solver " + miss + " / " + cold);
+            revised(direct, true, false, false, 1_000_000);
+            revised(direct, true, false, true, 1_000_000);
+        }
         for (boolean changed : new boolean[]{false, true}) {
             transfer(changed, false);
             transfer(changed, true);
@@ -27,6 +35,65 @@ public final class ExactParentBudgetTest {
             var miss = missedExtension(n, true, cold.work());
             if (cold.paid() <= 0 || cold.paid() != miss.paid() || miss.access() <= cold.access())
                 throw new AssertionError("unaffordable parent cost " + cold + " / " + miss);
+        }
+    }
+
+    private static Cost revised(boolean direct, boolean offered, boolean miss, boolean cancel, long work) {
+        int n = 16;
+        var stop = new AtomicBoolean();
+        var b = new PlanningBudget(0, work, 1_000_000, 0, 4L << 20, stop::get, System::nanoTime);
+        var original = new ArrayList<Constraint>();
+        var current = new ArrayList<Constraint>();
+        var indices = new int[n];
+        var cost = new BigInteger[n];
+        Arrays.fill(cost, ONE);
+        for (int i = 0; i < n; i++) {
+            indices[i] = i;
+            original.add(new Constraint(Map.of(i, ONE), TEN));
+            current.add(new Constraint(Map.of(i, miss && i == n - 1 ? TWO : ONE), i == n - 1 ? TWO : TEN));
+        }
+        long start = b.threadTicks(), served = b.serviceTicks();
+        long bytes = 256L + 96L * n;
+        b.reserve(bytes);
+        ExactLinearProgram outer;
+        ExactRevisedProgram inner;
+        try (var basis = new ExactLinearProgram.Basis(n, List.copyOf(original), cost, indices, b, bytes)) {
+            var prior = offered ? basis : null;
+            outer = direct ? null : new ExactLinearProgram(n, current, cost, b, prior, true);
+            inner = direct ? new ExactRevisedProgram(n, current, cost, b, prior) : null;
+        }
+        try (outer; inner) {
+            if (offered) {
+                current.clear();
+                cost[n - 1] = ZERO;
+            }
+            if (b.serviceTicks() - served - (b.threadTicks() - start) > PlanningBudget.WORK_SCALE)
+                throw new AssertionError("synchronous revised parent read");
+            boolean done;
+            do {
+                long search = b.threadTicks(), service = b.serviceTicks();
+                done = CountFrontierChecks.visit(b, 1, direct ? inner::step : outer::step);
+                long access = b.serviceTicks() - service - (b.threadTicks() - search);
+                if (access > PlanningBudget.WORK_SCALE) throw new AssertionError("revised cache burst " + access);
+                if (cancel && b.cacheAccessWork() > n / 2) {
+                    stop.set(true);
+                    try {
+                        if (direct) inner.step();
+                        else outer.step();
+                        throw new AssertionError("ignored cancellation");
+                    } catch (CancellationException expected) {
+                        return null;
+                    }
+                }
+            } while (!done);
+            if (cancel || (direct ? inner.hot() : outer.hot()) != (offered && !miss) ||
+                    (direct ? inner.result() : outer.result()) != ExactLinearProgram.Result.OPTIMAL ||
+                    !(direct ? inner.point() : outer.point())[n - 1].equals(ExactRational.of(miss ? ONE : TWO)))
+                throw new AssertionError("stale revised parent");
+            long paid = b.threadTicks() - start;
+            return new Cost(paid, b.serviceTicks() - served - paid, b.searchWork());
+        } finally {
+            if (b.reservedBytes() != 0) throw new AssertionError("leaked revised parent");
         }
     }
 

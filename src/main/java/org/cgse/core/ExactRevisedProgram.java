@@ -39,6 +39,7 @@ final class ExactRevisedProgram implements AutoCloseable {
     private long memory, work;
     private ExactLinearProgram.Result result;
     private boolean hot, feasibility;
+    private WarmStart warming;
 
     static long workspace(int n, int m, long entries) {
         // Structural, slack and phase-I artificial columns share one index space.
@@ -65,15 +66,23 @@ final class ExactRevisedProgram implements AutoCloseable {
                         PlanningBudget budget, ExactLinearProgram.Basis ancestor, Match match, long entries) {
         n = variables;
         m = rows.size();
-        this.rows = rows;
-        this.objective = objective;
         this.budget = budget;
         long bytes = workspace(n, m, entries);
         if (bytes == Long.MAX_VALUE || !budget.tryReserve(bytes)) {
+            this.rows = rows;
+            this.objective = objective;
             result = ExactLinearProgram.Result.UNKNOWN;
             return;
         }
         memory = bytes;
+        try {
+            this.rows = ancestor == null ? rows : List.copyOf(rows);
+            this.objective = ancestor == null || match != null && match.owns(ancestor, this.rows, objective)
+                    ? objective : objective.clone();
+        } catch (RuntimeException | Error failure) {
+            budget.release(bytes);
+            throw failure;
+        }
         try {
             // With zero objective the slack basis is dual feasible for any
             // right-hand side. Start dual simplex here as well as on a warm
@@ -82,7 +91,7 @@ final class ExactRevisedProgram implements AutoCloseable {
             feasibility = true;
             for (int j = 0; j < n; j++) {
                 columns.add(new LinkedHashMap<>());
-                if (objective[j].signum() != 0) feasibility = false;
+                if (this.objective[j].signum() != 0) feasibility = false;
             }
             if (feasibility) phase = 4;
             basic = new int[m];
@@ -91,18 +100,21 @@ final class ExactRevisedProgram implements AutoCloseable {
             occupied = new BitSet();
             for (int r = 0; r < m; r++) {
                 charge();
-                for (var term : rows.get(r).terms().entrySet()) {
+                for (var term : this.rows.get(r).terms().entrySet()) {
                     charge();
                     if (term.getValue().signum() != 0) columns.get(term.getKey()).put(r, ExactRational.of(term.getValue()));
                 }
-                var upper = rows.get(r).upper();
+                var upper = this.rows.get(r).upper();
                 boolean negative = !feasibility && upper.signum() < 0;
                 signs[r] = negative ? -1 : 1;
                 basic[r] = (negative ? n + m : n) + r;
                 occupied.set(basic[r]);
                 values[r] = ExactRational.of(negative ? upper.negate() : upper);
             }
-            if (ancestor != null) warm(ancestor, match);
+            if (ancestor != null && ancestor.revised != null && ancestor.variables == n &&
+                    ancestor.constraints.size() <= m && ancestor.revised.length == ancestor.constraints.size() &&
+                    ancestor.objective.length == objective.length)
+                warming = new WarmStart(ancestor, match, objective);
         } catch (Stop | ExactRational.PrecisionLimit limit) {
             finish(ExactLinearProgram.Result.UNKNOWN);
         } catch (RuntimeException | Error failure) {
@@ -114,6 +126,10 @@ final class ExactRevisedProgram implements AutoCloseable {
     boolean step() {
         if (result != null) return true;
         try {
+            if (warming != null) {
+                if (warming.advance()) releaseWarmStart();
+                return false;
+            }
             if (pending != null) return stepFactor();
             charge();
             if (updates.size() >= nextRefactor) {
@@ -176,68 +192,139 @@ final class ExactRevisedProgram implements AutoCloseable {
         }
     }
 
-    // The exact constraint lists are immutable. Never accept a match for a
-    // different ancestor or projected row set.
+    // An alignment belongs to exactly one immutable row order and parent.
     static final class Match {
         private final ExactLinearProgram.Basis ancestor;
         final List<ExactLinearProgram.Constraint> rows;
+        private final CountLpMatch.Parent.CheckedCost checkedObjective;
 
-        private Match(ExactLinearProgram.Basis ancestor, List<ExactLinearProgram.Constraint> rows) {
+        private Match(ExactLinearProgram.Basis ancestor, List<ExactLinearProgram.Constraint> rows,
+                      CountLpMatch.Parent.CheckedCost checkedObjective) {
             this.ancestor = ancestor;
             this.rows = rows;
+            this.checkedObjective = checkedObjective;
+        }
+
+        private boolean owns(ExactLinearProgram.Basis prior, List<ExactLinearProgram.Constraint> current, BigInteger[] cost) {
+            return ancestor == prior && rows == current && checkedObjective != null && checkedObjective.same(cost);
         }
     }
 
+    /** Inspect one row header or coefficient per cache scan. A sibling
+     * may change one parameter, including both singleton bounds on it.
+     * An extension must preserve the entire prefix, including its RHS. */
+    static final class Alignment {
+        private final ExactLinearProgram.Basis ancestor;
+        private final List<ExactLinearProgram.Constraint> rows;
+        private final CountLpMatch.Parent.CheckedCost checkedObjective;
+        private int row;
+        private Integer moved;
+        private Iterator<Map.Entry<Integer, BigInteger>> terms;
+        private Match result;
+
+        Alignment(ExactLinearProgram.Basis ancestor, List<ExactLinearProgram.Constraint> rows,
+                  CountLpMatch.Parent.CheckedCost checkedObjective) {
+            this.ancestor = ancestor;
+            this.rows = rows;
+            this.checkedObjective = checkedObjective;
+        }
+
+        boolean next() {
+            var saved = ancestor.constraints;
+            if (saved == rows || row == saved.size()) {
+                result = new Match(ancestor, rows, checkedObjective);
+                return true;
+            }
+            var prior = saved.get(row);
+            var current = rows.get(row);
+            var left = prior.terms();
+            if (terms == null) {
+                if (!prior.upper().equals(current.upper())) {
+                    if (saved.size() != rows.size()) return true;
+                    int id = left.size() == 1 ? left.keySet().iterator().next() : -1;
+                    if (moved != null && (id < 0 || id != moved)) return true;
+                    moved = id;
+                }
+                if (left == current.terms()) {
+                    row++;
+                    return false;
+                }
+                if (left.size() != current.terms().size()) return true;
+                terms = left.entrySet().iterator();
+            } else {
+                var term = terms.next();
+                if (!term.getValue().equals(current.terms().get(term.getKey()))) return true;
+            }
+            if (!terms.hasNext()) {
+                row++;
+                terms = null;
+            }
+            return false;
+        }
+
+        Match result() { return result; }
+    }
+
+    // Standalone scope check. Scheduled callers retain the same cursor.
     static Match match(ExactLinearProgram.Basis ancestor, List<ExactLinearProgram.Constraint> rows, PlanningBudget budget) {
         if (ancestor == null || ancestor.revised == null || ancestor.constraints.size() != rows.size()) return null;
-        var current = List.copyOf(rows);
-        return sameMatrix(ancestor.constraints, current, budget) ? new Match(ancestor, current) : null;
+        var alignment = new Alignment(ancestor, List.copyOf(rows), null);
+        do { budget.cacheScan(); } while (!alignment.next());
+        return alignment.result();
     }
 
-    private static boolean sameMatrix(List<ExactLinearProgram.Constraint> saved,
-                                      List<ExactLinearProgram.Constraint> current, PlanningBudget budget) {
-        budget.cacheScan();
-        if (saved == current) return true;
-        if (saved.size() != current.size()) return false;
-        // A single parameter can move in either direction. A variable's
-        // two original bound rows belong to the same parameter.
-        Integer moved = null;
-        for (int i = 0; i < saved.size(); i++) {
-            budget.cacheScan();
-            var old = saved.get(i).terms();
-            if (!saved.get(i).upper().equals(current.get(i).upper())) {
-                int id = old.size() == 1 ? old.keySet().iterator().next() : -1;
-                if (moved != null && (id < 0 || id != moved)) return false;
-                moved = id;
-            }
-            if (!CountLpMatch.coefficients(saved.get(i), current.get(i), budget)) return false;
+    private final class WarmStart {
+        private final ExactLinearProgram.Basis ancestor;
+        private Alignment alignment;
+        private int cost, row;
+        private final int[] ids = new int[m];
+
+        WarmStart(ExactLinearProgram.Basis ancestor, Match match, BigInteger[] supplied) {
+            if (match == null || match.ancestor != ancestor || match.rows != rows)
+                alignment = new Alignment(ancestor, rows, null);
+            else if (match.owns(ancestor, rows, supplied)) cost = objective.length;
+            this.ancestor = ancestor.retain();
         }
-        return true;
+
+        boolean advance() {
+            budget.checkpoint();
+            do {
+                if (cost < objective.length) {
+                    budget.cacheScan();
+                    if (!Objects.equals(objective[cost], ancestor.objective[cost])) return true;
+                    cost++;
+                } else if (alignment != null) {
+                    budget.cacheScan();
+                    if (alignment.next()) {
+                        if (alignment.result() == null) return true;
+                        alignment = null;
+                    }
+                } else if (row < ancestor.revised.length) {
+                    budget.cacheScan();
+                    int id = ancestor.revised[row];
+                    if (id < 0 || id >= n + ancestor.revised.length) return true;
+                    ids[row++] = id;
+                } else if (row < m) {
+                    // Creating the new slack variables is model work.
+                    charge();
+                    ids[row] = n + row;
+                    row++;
+                } else {
+                    pending = new FactorTrial(ids, Purpose.WARM, ancestor.revised.length);
+                    return true;
+                }
+            } while (!budget.yieldRequested());
+            return false;
+        }
     }
 
-    private void warm(ExactLinearProgram.Basis ancestor, Match match) {
-        if (ancestor.revised == null || ancestor.variables != n || ancestor.constraints.size() > m ||
-                ancestor.revised.length != ancestor.constraints.size() ||
-                !CountLpMatch.objective(objective, ancestor.objective, budget)) return;
-        if (ancestor.constraints.size() == m) {
-            if (ancestor.constraints != rows && (match == null || match.ancestor != ancestor || match.rows != rows)) {
-                if (!sameMatrix(ancestor.constraints, rows, budget)) return;
-            }
-        } else for (int i = 0; i < ancestor.constraints.size(); i++) {
-            budget.cacheScan();
-            var row = rows.get(i);
-            var old = ancestor.constraints.get(i);
-            if (!row.upper().equals(old.upper()) || !CountLpMatch.coefficients(old, row, budget)) return;
-        }
-        budget.cacheScans(ancestor.revised.length);
-        int[] candidate = Arrays.copyOf(ancestor.revised, m);
-        for (int r = ancestor.revised.length; r < m; r++) candidate[r] = n + r;
-        for (int id : candidate) if (id < 0 || id >= n + m) return;
-        pending = new FactorTrial(candidate, Purpose.WARM, ancestor.revised.length);
+    private void releaseWarmStart() {
+        if (warming != null) warming.ancestor.close();
+        warming = null;
     }
 
     boolean reconstruct(int[] proposal) {
-        if (result != null || pending != null || proposal == null || proposal.length != m ||
+        if (result != null || warming != null || pending != null || proposal == null || proposal.length != m ||
                 !updates.isEmpty() || factor != null) return false;
         for (int id : proposal) if (id < 0 || id >= n + m) return false;
         pending = new FactorTrial(proposal.clone(), Purpose.PROPOSAL, 0);
@@ -585,6 +672,7 @@ final class ExactRevisedProgram implements AutoCloseable {
 
     @Override
     public void close() {
+        releaseWarmStart();
         if (pending != null) pending.close();
         pending = null;
         if (factor != null) factor.close();

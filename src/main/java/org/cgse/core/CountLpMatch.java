@@ -15,7 +15,15 @@ final class CountLpMatch {
      * parent's row numbers cannot move. Every old bound must still hold and
      * every distinct new bound needs a new row, including tighter bounds. */
     static final class Parent implements AutoCloseable {
-        private enum Pass { COST, CHILD, ANCESTOR, ADDITIONS, MATCH, MISS }
+        /** Only the completed comparison can vouch for the LP's private
+         * objective copy. A row-only match carries no such permission. */
+        static final class CheckedCost {
+            private final BigInteger[] values;
+            private CheckedCost(BigInteger[] values) { this.values = values; }
+            boolean same(BigInteger[] supplied) { return values == supplied; }
+        }
+
+        private enum Pass { COST, REVISED, CHILD, ANCESTOR, ADDITIONS, MATCH, MISS }
         private Pass pass = Pass.COST;
         final ExactLinearProgram.Basis basis;
         final List<Constraint> rows;
@@ -23,6 +31,7 @@ final class CountLpMatch {
         private final PlanningBudget budget;
         private long memory;
         ExactRevisedProgram.Match revised;
+        private ExactRevisedProgram.Alignment alignment;
         boolean aligned = true;
         final List<Constraint> additions = new ArrayList<>();
         long entries;
@@ -78,9 +87,21 @@ final class CountLpMatch {
                 switch (pass) {
                     case COST -> {
                         if (basis.objective.length != cost.length) pass = Pass.MISS;
-                        else if (index == cost.length) beginRows();
-                        else if (!Objects.equals(basis.objective[index], cost[index])) pass = Pass.MISS;
+                        else if (index == cost.length) {
+                            if (basis.revised != null && basis.constraints.size() == rows.size()) {
+                                alignment = new ExactRevisedProgram.Alignment(basis, rows, new CheckedCost(cost));
+                                next(Pass.REVISED);
+                            } else beginRows();
+                        } else if (!Objects.equals(basis.objective[index], cost[index])) pass = Pass.MISS;
                         else index++;
+                    }
+                    case REVISED -> {
+                        if (alignment.next()) {
+                            revised = alignment.result();
+                            alignment = null;
+                            if (revised != null) pass = Pass.MATCH;
+                            else beginRows();
+                        }
                     }
                     case CHILD -> {
                         if (index == rows.size()) next(Pass.ANCESTOR);
@@ -116,8 +137,7 @@ final class CountLpMatch {
         }
 
         private void beginRows() {
-            revised = ExactRevisedProgram.match(basis, rows, budget);
-            if (revised != null || basis.constraints == rows) {
+            if (basis.constraints == rows) {
                 pass = Pass.MATCH;
                 return;
             }
@@ -204,17 +224,6 @@ final class CountLpMatch {
         }
     }
 
-    static boolean objective(BigInteger[] saved, BigInteger[] current, PlanningBudget budget) {
-        budget.cacheScan();
-        if (saved == current) return true;
-        if (saved.length != current.length) return false;
-        for (int i = 0; i < saved.length; i++) {
-            budget.cacheScan();
-            if (!Objects.equals(saved[i], current[i])) return false;
-        }
-        return true;
-    }
-
     /** Frozen rows preserve coefficients, RHS, order and source provenance. */
     static boolean sources(List<Constraint> saved, List<Constraint> current, PlanningBudget budget) {
         budget.cacheScan();
@@ -223,19 +232,6 @@ final class CountLpMatch {
         for (int i = 0; i < saved.size(); i++) {
             budget.cacheScan();
             if (saved.get(i) != current.get(i)) return false;
-        }
-        return true;
-    }
-
-    /** RHS admissibility differs between completed and suspended bases. */
-    static boolean coefficients(Constraint saved, Constraint current, PlanningBudget budget) {
-        var left = saved.terms();
-        var right = current.terms();
-        if (left == right) return true;
-        if (left.size() != right.size()) return false;
-        for (var term : left.entrySet()) {
-            budget.cacheScan();
-            if (!term.getValue().equals(right.get(term.getKey()))) return false;
         }
         return true;
     }
