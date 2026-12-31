@@ -28,7 +28,9 @@ final class AnytimeQueue {
     private final boolean variants;
     // Virtual time alone can be fractional. Deadlines, visit costs and every
     // charge to PlanningBudget stay in the original integer clock.
-    private double floor;
+    // Setup paid before joining a portfolio belongs to the last selection.
+    // A fresh arrival or wake also observes service settled since that selection.
+    private double floor, admission;
     // The runnable minimum can advance past a cursor leased to another
     // worker. Its delayed receipt must not forward that interval again.
     private double forwardedThrough;
@@ -84,6 +86,7 @@ final class AnytimeQueue {
         if (finished) throw new IllegalStateException("Finished search queue");
         if (paidTicks < 0 || estimatedVisitTicks < 0) throw new IllegalArgumentException("Negative service");
         Ticket ticket = new Ticket(Objects.requireNonNull(key), algorithm, estimatedVisitTicks > 0, ready);
+        if (paidTicks == 0) ticket.service = admission;
         ticket.cost = Math.max(1, estimatedVisitTicks);
         ticket.credit(paidTicks);
         tasks.add(ticket);
@@ -143,9 +146,11 @@ final class AnytimeQueue {
         // Taking a second lease is not work. In particular it cannot push
         // new arrivals past an earlier, still unpaid lease.
         floor = Math.max(floor, minimum);
+        admission = Math.max(admission, floor);
         best.leased = true;
         best.rivals = variants ? 0 : lanes - best.lanes;
         best.hasPeer = Double.isFinite(other);
+        best.competitor = other;
         // Catch up to the next live peer. At equality give one observed
         // unit of service, initially a single operation. Always yield at a
         // continuation boundary, never abort a cursor to enforce fairness.
@@ -167,6 +172,7 @@ final class AnytimeQueue {
         private volatile boolean ready;
         private boolean leased, active, done, progress, settling;
         private boolean hasPeer;
+        private double competitor = Double.POSITIVE_INFINITY;
         // Last observed independent leaves, never the number of wrappers
         // or the number of workers executing the same continuation. An
         // unvisited registration has not demonstrated any activity yet.
@@ -200,7 +206,8 @@ final class AnytimeQueue {
         void account(long paidTicks) {
             if (paidTicks < 0) throw new IllegalArgumentException("Negative service");
             synchronized (AnytimeQueue.this) {
-                credit(paidTicks);
+                if (ready) settle(paidTicks, active ? competitor : Double.POSITIVE_INFINITY);
+                else credit(paidTicks);
             }
         }
 
@@ -231,26 +238,23 @@ final class AnytimeQueue {
             return Math.min(cap, advance);
         }
 
-        private void settle(double ticks) {
-            // A lease held elsewhere can pin the admission floor even as
-            // the other workers run. Advance it on actual service only,
-            // never on the selection of an expensive prepaid ticket.
-            if (ticks > 0 && service > floor) {
-                double earned = Math.min(service, floor + ticks);
-                boolean held = false;
-                for (Ticket t : tasks) if (t != this && t.ready) {
-                    if (t.leased) held = true;
-                    else earned = Math.min(earned, t.service);
-                }
-                if (held) floor = Math.max(floor, earned);
-            }
+        private void settle(double ticks, double competitor) {
             credit(ticks);
+            // A wake can precede the next selection, even after one large
+            // operation. Bound its starting point by actual payment and by
+            // the peers ready at issue and at settlement. A delayed receipt
+            // cannot turn an earlier competitor into an idle beneficiary.
+            if (ticks <= 0 || service <= admission || competitor <= admission) return;
+            double earned = Math.min(competitor, Math.min(service, admission + ticks));
+            for (Ticket t : tasks) if (t != this && t.ready && !t.leased)
+                earned = Math.min(earned, t.service);
+            admission = Math.max(admission, earned);
         }
 
         // Called under this queue's lock for both local and remote work.
         // Relay the exact increment on a transparent path without
         // subtracting two large timestamps. Never acquire the parent lock.
-        private double forward(double ticks, long siblings, Turn receipt) {
+        private double forward(double ticks, long siblings, double competitor, Turn receipt) {
             // A pending donation has no observation yet.
             if (receipt.lanes > 0) lanes = receipt.lanes;
             double advance = ticks;
@@ -283,15 +287,16 @@ final class AnytimeQueue {
                     receipt.spread += t.deferred;
                 }
             }
-            settle(ticks);
+            settle(ticks, competitor);
             return Math.max(0, advance);
         }
 
-        private double receiveService(double advance, long siblings, long paid, long focus, long quantum, Turn receipt) {
+        private double receiveService(double advance, long siblings, long paid, long focus, long quantum,
+                                      double competitor, Turn receipt) {
             synchronized (AnytimeQueue.this) {
                 long measured = paid - receipt.transitions;
                 if (measured > quantum && measured > cost) cost += (measured - cost) / 2;
-                return forward(receipt.priceAt(this, advance, paid, focus), siblings, receipt);
+                return forward(receipt.priceAt(this, advance, paid, focus), siblings, competitor, receipt);
             }
         }
 
@@ -303,8 +308,8 @@ final class AnytimeQueue {
 
         void ready(boolean value) {
             synchronized (AnytimeQueue.this) {
-                if (value && !ready && service < floor) {
-                    service = floor;
+                if (value && !ready && service < admission) {
+                    service = admission;
                     correction = deferred = pendingCap = 0;
                 }
                 if (value && !done && deferredName != null) {
@@ -353,9 +358,9 @@ final class AnytimeQueue {
      * invitation to lease another cursor. All workers of a fork reuse
      * the same immutable route, even after the dispatch turn returns.
      */
-    record Route(Ticket ticket, Route parent, long grant, long focus, long rivals) {
+    record Route(Ticket ticket, Route parent, long grant, long focus, long rivals, double competitor) {
         Route(Ticket ticket, Route parent) {
-            this(ticket, parent, parent == null ? Long.MAX_VALUE : parent.grant, 0, 0);
+            this(ticket, parent, parent == null ? Long.MAX_VALUE : parent.grant, 0, 0, ticket.competitor);
         }
 
         // Hold the pricing context once per wave. A worker may first enter
@@ -439,13 +444,13 @@ final class AnytimeQueue {
             donated = relay = true;
             if (remote != null)
                 return new Route(ticket, remote.parent, remaining(budget.turnTicks(), quantum),
-                        Math.max(focus, remote.focus), rivals);
+                        Math.max(focus, remote.focus), rivals, remote.competitor);
             Route parent = outer == null ? null : outer.route();
             long grant = parent == null ? Long.MAX_VALUE : parent.grant;
             // A fork gets a new worker visit, not a new turn against
             // waiting competitors. Capture a duration, never a worker mark.
             grant = constrainGrant(budget.turnTicks(), grant);
-            return new Route(ticket, parent, grant, focus, rivals);
+            return new Route(ticket, parent, grant, focus, rivals, ticket.competitor);
         }
 
         boolean yielded() { return budget.yieldRequested(this); }
@@ -514,7 +519,7 @@ final class AnytimeQueue {
                 for (var r = remote; r != null; r = r.parent()) {
                     long siblings = r.parent == null ? 0 : r.rivals - r.parent.rivals;
                     advance = r.ticket.receiveService(advance, siblings, paid,
-                            r == remote ? Math.max(focus, r.focus) : r.focus, quantum, this);
+                            r == remote ? Math.max(focus, r.focus) : r.focus, quantum, r.competitor, this);
                 }
                 return;
             }
@@ -531,9 +536,9 @@ final class AnytimeQueue {
                 double service = priceAt(ticket, advance(paid), paid, focus);
                 if (outer == null) {
                     if (lanes > 0) ticket.lanes = lanes;
-                    ticket.settle(service);
+                    ticket.settle(service, ticket.competitor);
                 } else {
-                    double forwardedService = ticket.forward(service, ticket.rivals, this);
+                    double forwardedService = ticket.forward(service, ticket.rivals, ticket.competitor, this);
                     outer.receive(paid, transitions, forwardedService, lanes, spread);
                 }
                 // A view can still owe the end of a tournament round.

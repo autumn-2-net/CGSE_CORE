@@ -73,9 +73,13 @@ clocks. Neither operation buys search work. A control-only transition
 returns the cursor to its owner. The next visit starts on a fresh mark.
 
 An independent group forwards the advance of its runnable minimum.
-Selecting a second lease earns no service. Work done while a sibling
-holds a lease advances the admission floor for later arrivals and wakes.
-The queue records the interval already forwarded so a late worker can
+Selecting a second lease earns no service. Each actual payment advances
+the admission floor for fresh arrivals and wakes, even when one large
+operation finishes just before the wake. An occupied sibling cannot hold
+the floor down. A returning worker retains the competing service observed
+at issue so a peer that parked later keeps its place. A continuation with
+prepaid setup carries that payment from the last selection. The queue
+records the interval already forwarded so a late worker can
 catch up without paying twice. A transient sibling can delay settlement.
 Removing it cannot charge the parent more than the current visit.
 
@@ -110,7 +114,7 @@ even if it arrives inside a later lease on the same worker. Empty handoffs
 do not train the next visit estimate. See AnytimeTopologyTest,
 AnytimeGroupServiceTest, AnytimeParallelLeaseTest, AnytimeFocusTest,
 AnytimeMixedCostTest, DisjointSupplyCadenceTest, DisjointSupplyPressureTest,
-SearchHandoffRoomTest and QueueDonationReceiptTest.
+SearchHandoffRoomTest, AnytimeAdmissionTest and QueueDonationReceiptTest.
 
 Integer search ownership
 ------------------------
