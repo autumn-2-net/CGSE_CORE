@@ -14,7 +14,7 @@ final class AcyclicFlowReview<K> implements AutoCloseable {
     private final AllocationSearch.Candidate<K> assembly;
     private final Map<K, BigInteger> quoted;
     private final RefillWitnessCheck<K> replay;
-    private PlanningBudget.CandidateObservation observation;
+    private PlanningTelemetry.Observation observation;
     private boolean assembled;
 
     AcyclicFlowReview(AcyclicUnitFlow.Hint<K> hint, GraphCompiler<K> compiler, CapturedBounds.Order<K> order,

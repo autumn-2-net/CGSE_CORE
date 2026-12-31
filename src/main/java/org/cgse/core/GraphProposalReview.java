@@ -21,7 +21,7 @@ final class GraphProposalReview<K> implements AutoCloseable {
     private final Map<K, Long> requiredSeeds;
     private final boolean requireManufacture;
     private final PlanningBudget budget;
-    private final PlanningBudget.CandidateObservation observation;
+    private final PlanningTelemetry.Observation observation;
 
     private PlanVerification<K> replay;
     private ForceCraftProof<K> proof;

@@ -63,7 +63,7 @@ final class CapturedReachableWitness<K> implements AutoCloseable {
     private BigInteger unlocked;
     private AllocationSearch.Candidate<K> assembly;
     private PlanVerification<K> verification;
-    private PlanningBudget.CandidateObservation observation;
+    private PlanningTelemetry.Observation observation;
     private GraphPlan<K> result;
 
     CapturedReachableWitness(List<CapturedCatalog.Entry<K>> entries, Map<K, List<Integer>> producers,

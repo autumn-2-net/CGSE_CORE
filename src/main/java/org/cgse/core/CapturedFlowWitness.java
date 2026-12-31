@@ -24,7 +24,7 @@ final class CapturedFlowWitness<K> implements AutoCloseable {
     private CountSchedule<K> schedule;
     private AllocationSearch.Candidate<K> assembly;
     private PlanVerification<K> verification;
-    private PlanningBudget.CandidateObservation observation;
+    private PlanningTelemetry.Observation observation;
     private GraphPlan<K> result;
     private long memory;
     private boolean done, orderRejected;

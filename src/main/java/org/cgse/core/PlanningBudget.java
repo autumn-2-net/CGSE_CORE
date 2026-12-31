@@ -3,17 +3,12 @@
 
 package org.cgse.core;
 
-import java.lang.management.ManagementFactory;
-import java.lang.management.ThreadMXBean;
 import java.util.ArrayDeque;
 import java.util.Deque;
-import java.util.EnumMap;
-import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
-import java.util.concurrent.atomic.AtomicLongArray;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.LongSupplier;
@@ -162,16 +157,9 @@ public final class PlanningBudget {
     private volatile Phase phase = Phase.QUEUED;
     private volatile String failureDetail = "";
     private final Deque<String> diagnostics = new ArrayDeque<>();
-    private static final ThreadMXBean CPU_CLOCK = ManagementFactory.getThreadMXBean();
-    private final AtomicLongArray phaseNanos = new AtomicLongArray(Phase.values().length);
-    private final AtomicLongArray phaseCpuNanos = new AtomicLongArray(Phase.values().length);
-    private final AtomicLong activeWorkers = new AtomicLong(), peakWorkers = new AtomicLong(), maxSlice = new AtomicLong();
-    private volatile boolean measuring;
+    private volatile PlanningTelemetry telemetry;
     private volatile PlanningCostTrace costTrace;
     private volatile CountProof.Journal proofJournal;
-    private final Map<String, long[]> strategyTotals = new LinkedHashMap<>();
-    private final Map<CandidateOrigin, long[]> candidateTotals = new EnumMap<>(CandidateOrigin.class);
-    private long firstVerifiedSearch = -1, firstVerifiedCompilation = -1, firstVerifiedNanos = -1;
 
     /** Optional bounded certificate export; normal planning does not allocate proof archives. */
     public void proofJournal(CountProof.Journal journal) {
@@ -295,7 +283,7 @@ public final class PlanningBudget {
 
     public void phase(Phase next) {
         if (next != Phase.QUEUED) start();
-        if (measuring) {
+        if (telemetry != null) {
             WorkScope scope = workerWork().scope;
             if (scope != null && scope.current != next) {
                 scope.flush();
@@ -461,7 +449,7 @@ public final class PlanningBudget {
     }
 
     // The sum of two nonnegative tick counters may need the unsigned high bit.
-    private static long combinedUnits(long search, long compilation) {
+    static long combinedUnits(long search, long compilation) {
         long ticks = search + compilation;
         return (ticks >>> Integer.numberOfTrailingZeros(WORK_SCALE)) + ((ticks & (WORK_SCALE - 1)) == 0 ? 0 : 1);
     }
@@ -1075,17 +1063,17 @@ public final class PlanningBudget {
                               long peakReservedBytes, LimitEvent lastLimit) {}
 
     public synchronized NextMetrics nextMetrics() {
-        return new NextMetrics(pipelineMetrics(), firstVerifiedNanos, peakBytes(), lastLimit);
+        return new NextMetrics(pipelineMetrics(), telemetry == null ? -1 : telemetry.firstVerifiedNanos(), peakBytes(), lastLimit);
     }
 
     public synchronized void enableMetrics() {
         if (costTrace == null) costTrace = new PlanningCostTrace(this::workerPhase, () -> workerWork().trace);
-        measuring = true;
+        if (telemetry == null) telemetry = new PlanningTelemetry();
     }
 
     public synchronized void enableAlgorithmMetrics() {
         if (algorithmTrace == null) algorithmTrace = new AlgorithmTrace(this);
-        measuring = true;
+        if (telemetry == null) telemetry = new PlanningTelemetry();
     }
 
     /** Inspect a live order or the final account. Never calls into a search cursor. */
@@ -1118,52 +1106,33 @@ public final class PlanningBudget {
     }
 
     boolean metricsEnabled() {
-        return measuring;
+        return telemetry != null;
     }
 
-    /** Worker-local charged work, not changes to another concurrent branch's counter. */
-    synchronized void strategyTicks(String name, long ticks, long nanos) {
-        if (!measuring) return;
-        long[] totals = strategyTotals.computeIfAbsent(name, ignored -> new long[3]);
-        totals[0] += ticks;
-        totals[1] += nanos;
-        totals[2]++;
-    }
-
-    private synchronized Map<String, StrategyMetrics> strategies() {
-        Map<String, StrategyMetrics> result = new LinkedHashMap<>();
-        strategyTotals.forEach((name, totals) -> result.put(name, new StrategyMetrics(combinedUnits(totals[0], 0), totals[1], totals[2])));
-        return Map.copyOf(result);
+    void strategyTicks(String name, long ticks, long nanos) {
+        var stats = telemetry;
+        if (stats != null) stats.strategyTicks(name, ticks, nanos);
     }
 
     /** Hold the shared account until this worker exits, even without timing.
      * External snapshot owners use this scope across the actual provider call. */
     public WorkScope work(Phase initial) {
         var account = workspace.account();
-        if (!measuring) return account == null ? null : new WorkScope(null, initial, account);
+        if (telemetry == null) return account == null ? null : new WorkScope(null, initial, account);
         WorkerWork worker = workerWork();
         if (worker.scope != null) throw new IllegalStateException("Nested planning timing scope");
         WorkScope scope = new WorkScope(worker, initial, account);
         worker.scope = scope;
-        long active = activeWorkers.incrementAndGet();
-        if (active == 1) workers.follow(worker);
-        peakWorkers.accumulateAndGet(active, Math::max);
+        if (telemetry.enter()) workers.follow(worker);
         return scope;
     }
 
     /** Active wall sums across workers. CPU time excludes waiting and is -1 when unavailable. */
     public Metrics metrics() {
-        var current = measuring ? workers.peek() : null;
-        WorkScope scope = current == null ? null : current.scope;
-        if (scope != null) scope.flush();
-        Map<Phase, Long> wall = new EnumMap<>(Phase.class), cpu = new EnumMap<>(Phase.class);
-        boolean supported = CPU_CLOCK.isCurrentThreadCpuTimeSupported() && CPU_CLOCK.isThreadCpuTimeEnabled();
-        for (Phase value : Phase.values()) {
-            wall.put(value, phaseNanos.get(value.ordinal()));
-            cpu.put(value, supported ? phaseCpuNanos.get(value.ordinal()) : -1L);
-        }
-        return new Metrics(Map.copyOf(wall), Map.copyOf(cpu), peakWorkers.get(), maxSlice.get(), peakBytes(), strategies(),
-                searchWork(), compilationWork(), searchLedger.units);
+        var stats = telemetry;
+        var current = workers.peek();
+        if (current != null && current.scope != null) current.scope.flush();
+        return PlanningTelemetry.snapshot(stats, this, searchLedger.units);
     }
 
     public record StrategyMetrics(long chargedWork, long activeNanos, long steps) {}
@@ -1176,56 +1145,14 @@ public final class PlanningBudget {
                                    long firstVerifiedSearchWork, long firstVerifiedCompilationWork,
                                    long firstVerifiedElapsedNanos) {}
 
-    public synchronized CandidateMetrics candidates() {
-        Map<CandidateOrigin, CandidateCounts> result = new EnumMap<>(CandidateOrigin.class);
-        candidateTotals.forEach((origin, a) -> result.put(origin,
-                new CandidateCounts(a[0], a[1], a[2], a[3], a[4], a[5], units(a[6]), a[7])));
-        return new CandidateMetrics(Map.copyOf(result), firstVerifiedSearch, firstVerifiedCompilation, firstVerifiedNanos);
+    public CandidateMetrics candidates() {
+        var stats = telemetry;
+        return stats == null ? new CandidateMetrics(Map.of(), -1, -1, -1) : stats.candidates();
     }
 
-    synchronized CandidateObservation observeCandidate(CandidateOrigin origin) {
-        if (!measuring) return null;
-        candidateTotals.computeIfAbsent(origin, ignored -> new long[8])[0]++;
-        return new CandidateObservation(origin);
-    }
-
-    final class CandidateObservation {
-        private final CandidateOrigin origin;
-        private boolean finished;
-        private long finishedTicks, finishedNanos;
-
-        private CandidateObservation(CandidateOrigin origin) {
-            this.origin = origin;
-        }
-
-        void visit(long beforeTicks, long beforeNanos) {
-            synchronized (PlanningBudget.this) {
-                long ticks = (finished ? finishedTicks : threadTicks()) - beforeTicks;
-                long nanos = (finished ? finishedNanos : System.nanoTime()) - beforeNanos;
-                long[] totals = candidateTotals.get(origin);
-                totals[6] = saturatedAdd(totals[6], ticks);
-                totals[7] = saturatedAdd(totals[7], nanos);
-            }
-        }
-
-        void finish(CandidateOutcome outcome) {
-            synchronized (PlanningBudget.this) {
-                if (finished) return;
-                finished = true;
-                finishedTicks = threadTicks();
-                finishedNanos = System.nanoTime();
-                candidateTotals.get(origin)[1 + outcome.ordinal()]++;
-                if (outcome == CandidateOutcome.ACCEPTED && firstVerifiedSearch < 0 && workerWork().projections == 0) {
-                    firstVerifiedSearch = searchWork();
-                    firstVerifiedCompilation = compilationWork();
-                    firstVerifiedNanos = PlanRetention.reportedElapsed(PlanningBudget.this, PlanningBudget.this);
-                }
-            }
-        }
-    }
-
-    private static long saturatedAdd(long a, long b) {
-        return a > Long.MAX_VALUE - b ? Long.MAX_VALUE : a + b;
+    PlanningTelemetry.Observation observeCandidate(CandidateOrigin origin) {
+        var stats = telemetry;
+        return stats == null ? null : stats.observe(this, origin);
     }
 
     public record Metrics(Map<Phase, Long> activeNanos, Map<Phase, Long> cpuNanos, long peakActiveWorkers,
@@ -1250,13 +1177,17 @@ public final class PlanningBudget {
             last = beginning = worker == null ? 0 : System.nanoTime();
             cpu = worker == null ? -1 : cpuNow();
             if (account != null) account.enter();
-            observation = algorithm("runtime.worker");
+            try {
+                observation = algorithm("runtime.worker");
+            } catch (RuntimeException | Error failure) {
+                if (account != null) account.leave();
+                throw failure;
+            }
         }
 
         private void flush() {
             long now = System.nanoTime(), cpuTime = cpuNow();
-            phaseNanos.addAndGet(current.ordinal(), now - last);
-            if (cpu >= 0 && cpuTime >= cpu) phaseCpuNanos.addAndGet(current.ordinal(), cpuTime - cpu);
+            telemetry.record(current, now - last, cpu >= 0 && cpuTime >= cpu ? cpuTime - cpu : -1);
             last = now;
             cpu = cpuTime;
         }
@@ -1268,14 +1199,16 @@ public final class PlanningBudget {
             closed = true;
             try {
                 if (observation != null) observation.close();
-                if (worker != null) {
-                    worker.scope = null;
-                    activeWorkers.decrementAndGet();
-                    flush();
-                    maxSlice.accumulateAndGet(System.nanoTime() - beginning, Math::max);
-                }
             } finally {
-                if (account != null) account.leave();
+                try {
+                    if (worker != null) {
+                        worker.scope = null;
+                        try { flush(); }
+                        finally { telemetry.leave(System.nanoTime() - beginning); }
+                    }
+                } finally {
+                    if (account != null) account.leave();
+                }
             }
         }
     }
@@ -1283,9 +1216,7 @@ public final class PlanningBudget {
     AlgorithmTrace.Scope currentAlgorithm() { return workerWork().algorithm; }
     void currentAlgorithm(AlgorithmTrace.Scope scope) { workerWork().algorithm = scope; }
 
-    static long cpuNow() {
-        return CPU_CLOCK.isCurrentThreadCpuTimeSupported() && CPU_CLOCK.isThreadCpuTimeEnabled() ? CPU_CLOCK.getCurrentThreadCpuTime() : -1;
-    }
+    static long cpuNow() { return PlanningTelemetry.cpuNow(); }
 
     public static final class Exhausted extends RuntimeException {
 

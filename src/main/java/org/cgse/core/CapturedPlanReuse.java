@@ -24,7 +24,7 @@ final class CapturedPlanReuse<K> implements AutoCloseable {
     private final long started;
     private final boolean allowRebind;
     private final Map<String, Source> sources = new LinkedHashMap<>();
-    private final PlanningBudget.CandidateObservation observation;
+    private final PlanningTelemetry.Observation observation;
 
     private Iterator<Map.Entry<K, BigInteger>> inputs;
     private Iterator<Map.Entry<K, Long>> seeds;

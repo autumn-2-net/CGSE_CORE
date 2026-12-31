@@ -115,7 +115,7 @@ final class CapturedStatePlanning<K> implements AutoCloseable {
     private CapturedStateReturnClosure<K> wear;
     private boolean inspectWear;
     private PlanVerification<K> verification;
-    private PlanningBudget.CandidateObservation observation;
+    private PlanningTelemetry.Observation observation;
     private GraphPlan<K> result;
     private int entry, activation;
     private long memory;

@@ -72,7 +72,7 @@ final class PlanReuseVerification<K> implements AutoCloseable {
     private int phase;
     private boolean complete;
     private GraphPlan<K> result;
-    private PlanningBudget.CandidateObservation observation;
+    private PlanningTelemetry.Observation observation;
 
     PlanReuseVerification(GraphPlan<K> proposed, GraphCompiler<K> compiler, K target, long amount,
                           Map<K, Long> stock, Set<K> external, Map<K, Long> requiredSeeds,
