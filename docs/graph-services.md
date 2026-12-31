@@ -88,6 +88,12 @@ shortage, the ordinary payment check can run alongside the repair. A stock
 proof can retire the balance trial while pricing keeps its own ticket and
 its checked offers. ACYCLIC never enters this joint search.
 
+A request for an early payment makes `positive_refill` ready. Its first
+turn pays for the target and reserve scan and holds the resulting prefix.
+If a shortage proof needs that prefix for mandatory expansion, it takes
+ownership of the existing cursor and retires the optional ticket. When
+the ticket has yet to run, the expansion builds the prefix once.
+
 The separately switchable ranking IDs start with `graph.stock.`. They are
 `canonical`, `local_cost`, `local`, `batches`, `cost`, `ranked`, `quantity`
 and `entry_cost`. The first enabled ranking checks whether source ranking

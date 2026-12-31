@@ -90,7 +90,8 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
     private GraphPlan.Result positiveRefillKind;
     private GraphPlan<K> displacedSource;
     private RefillPublication<K> refillPublication;
-    private boolean positiveRefillTried;
+    private enum EarlyPayment { UNREQUESTED, READY, RETIRED }
+    private EarlyPayment earlyPayment = EarlyPayment.UNREQUESTED;
     private QuantityAnalysis<K> quantities;
     private SupplySchedule<K> activation;
     private AllocationSearch.Candidate<K> activationAssembly;
@@ -523,7 +524,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
         if (waves != null || sourceStep == SourceStep.DELIVER || sourceStep == SourceStep.VERIFY_BILL ||
                 sourceStep == SourceStep.STARTUP && candidate.feasible())
             return stepSource(slice, costs);
-        boolean pricing = positiveRefill != null && positiveRefillVerified == null;
+        boolean pricing = earlyPayment == EarlyPayment.READY && positiveRefillVerified == null;
         // The capture may have proved a shortage since this support opened.
         // Park its stock-only turns while pricing, without importing a claim
         // into the child's evidence or skipping any completed join above.
@@ -1993,7 +1994,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
         paidWitnessMemory += series.takeWitnessBytes();
         if (seriesBills == null) retainPositiveRefill(offer);
         else publishSeriesBills();
-        positiveRefillTried = true;
+        earlyPayment = EarlyPayment.RETIRED;
     }
 
     private void publishSeriesBills() {
@@ -2646,6 +2647,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
             refillBoundaryPending = true;
             // Resume the very same priced prefix. Do not build a second
             // order/model after the inventory proof catches up.
+            earlyPayment = EarlyPayment.RETIRED;
             if (positiveRefill != null) {
                 missingExpansion = positiveRefill;
                 positiveRefill = null;
@@ -2882,16 +2884,20 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
     }
 
     private void requestPayment() {
-        if (positiveRefillTried || !missingPreview || positiveRefillVerified != null ||
+        if (earlyPayment != EarlyPayment.UNREQUESTED || !missingPreview || positiveRefillVerified != null ||
                 !budget.algorithmEnabled(Service.RECEIPT.id) || missingExpansion != null) return;
-        positiveRefillTried = true;
-        positiveRefill = CountPayments.fromRequest(compiler, target, amount, stock, external,
-                requiredSeeds, Set.of(), preserve, forceCraft, budget).exploreAllocations(expandAllocations);
+        earlyPayment = EarlyPayment.READY;
     }
 
     private void stepPositiveRefill() {
         String previous = budget.failureDetail();
         try {
+            // Charge the initial stock and reserve scan to this ticket.
+            // A sibling may have closed the request before its first turn.
+            if (positiveRefill == null) {
+                positiveRefill = CountPayments.fromRequest(compiler, target, amount, stock, external,
+                        requiredSeeds, Set.of(), preserve, forceCraft, budget).exploreAllocations(expandAllocations);
+            }
             if (completeDomain() && outcomes.latest().originalInfeasible()) positiveRefill.originalBlocked();
             boolean done = positiveRefill.step();
             var proposal = offered(positiveRefill.result());
@@ -2907,6 +2913,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
     /** A child may already have published before its optional cleanup,
      * ranking or diagnostics stop. Retain its checked invoice at a limit. */
     private void retirePositiveRefill() {
+        earlyPayment = EarlyPayment.RETIRED;
         if (positiveRefill != null) {
             var proposal = offered(positiveRefill.result());
             if (proposal != null && proposal.netProductionVerified())

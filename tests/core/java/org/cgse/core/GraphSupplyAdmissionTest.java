@@ -189,7 +189,42 @@ public final class GraphSupplyAdmissionTest {
         }
     }
 
+    // Before the first possible payment turn, merely allowing the strategy
+    // must not debit the source or reserve space for a speculative prefix.
+    private static void paymentAdmission() {
+        var order = order(false, false, 418);
+        var on = TerminalBillHandoffTest.budget().disableAlgorithms(Set.of(SERIES, BALANCE, QUOTES));
+        var off = TerminalBillHandoffTest.budget().disableAlgorithms(Set.of(SERIES, BALANCE, QUOTES, PAYMENT));
+        on.enableAlgorithmMetrics();
+        off.enableAlgorithmMetrics();
+        var active = new GraphPlanningWork<>(new GraphCompiler<>(order.rules), "goal", order.amount, order.stock,
+                false, true, on).catalysts(CatalystPolicy.MINIMAL);
+        var control = new GraphPlanningWork<>(new GraphCompiler<>(order.rules), "goal", order.amount, order.stock,
+                false, true, off).catalysts(CatalystPolicy.MINIMAL);
+        try {
+            while (!active.step()) {
+                var trace = on.algorithmMetrics();
+                if (trace.algorithms().containsKey(PAYMENT)) break;
+                if (control.step() || on.searchTicks() != off.searchTicks() ||
+                        trace.compilationTicks() != off.algorithmMetrics().compilationTicks() ||
+                        on.reservedBytes() != off.reservedBytes())
+                    throw new AssertionError("Unscheduled payment charged work or memory " +
+                            (on.searchTicks() - off.searchTicks()) + "/" + (on.reservedBytes() - off.reservedBytes()));
+            }
+            while (visits(on.algorithmMetrics(), PAYMENT) == 0)
+                if (active.step()) throw new AssertionError("No payment turn");
+            var receipt = on.algorithmMetrics().algorithms().get(PAYMENT);
+            if (receipt.admittedSearchTicks() == 0 || receipt.peakVisitBytes() == 0)
+                throw new AssertionError("Payment setup missing from its ticket");
+        } finally {
+            active.close();
+            control.close();
+            if (on.reservedBytes() != 0 || off.reservedBytes() != 0) throw new AssertionError("Unreleased payment");
+        }
+    }
+
     public static void main(String[] args) {
+        paymentAdmission();
         afterProof();
         dag();
         cycle();
