@@ -29,15 +29,8 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
     private AllocationSearch.Candidate<K> flowAssembly;
     private RefillWitnessCheck<K> flowReplay;
     private PlanningBudget.CandidateObservation flowObservation;
-    private boolean sharedCountsTried, sharedCountsShared;
-    private int sharedCountsResume;
-    private long sharedCountsMemory, sharedCountsModelBytes;
-    private GraphPlan<K> sharedCountsBase, sharedCountsProposal;
-    private Iterator<GraphRecipe<K>> sharedCountsRecipes;
-    private Iterator<K> sharedCountsPorts, sharedCountsInitial;
-    private final Set<K> sharedCountsOutputs = new HashSet<>(), sharedCountsTerminals = new LinkedHashSet<>();
-    private CountFunding<K> sharedCounts;
-    private RefillFrontier.Comparison<K> sharedCountsComparison;
+    private boolean coproductsTried;
+    private GraphCoproducts<K> coproducts;
     private final K target;
     private final PlanChannel<K> outcomes;
     private ProgramPortfolio<K> programs;
@@ -1383,7 +1376,11 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         }
         // The debit floor belongs only to this exact approved word.
         // It skips a componentwise comparison, never a seed or proof pass.
-        if (candidate != mandatoryShipment && startSharedCounts(candidate, 4)) return false;
+        if (candidate != mandatoryShipment && startCoproducts(candidate)) return false;
+        return refineShipment();
+    }
+
+    private boolean refineShipment() {
         if (optimizeSeeds(candidate)) return false;
         return acceptVerified();
     }
@@ -1486,8 +1483,11 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
             if (publishable(best)) outcomes.witness(best, completeDomain());
         }
         // A tight deficit still leaves the borrowed seed objective open.
-        // Rejoin the same receipt path after the seed portfolio finishes.
-        if (net && best != terminalMinimum && best != returnMinimum && startSharedCounts(best, 10)) return false;
+        if (net && best != terminalMinimum && best != returnMinimum && startCoproducts(best)) return false;
+        return refineShortage();
+    }
+
+    private boolean refineShortage() {
         if (optimizeSeeds(best)) return false;
         if (expandMissing(best)) return false;
         result = missingPreview ? PlanRetention.terminalResult(best) : best;
@@ -1692,7 +1692,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
             case 20 -> { if (!stepOutputView()) return false; }
             case 21 -> { if (!stepMissingExpansion()) return false; }
             case 22 -> selectMissingPreview();
-            case 26 -> stepSharedCounts();
+            case 26 -> { return advanceCoproducts(); }
             case 28 -> stepFlowReplay();
             case 29, 33 -> stepSeries();
             case 34 -> { return stepOpening(); }
@@ -2456,96 +2456,59 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         return true;
     }
 
-    /** Shared coproducts need joint counts; the graph remains the ordinary DAG. */
-    private boolean startSharedCounts(GraphPlan<K> plan, int resume) {
-        if (sharedCountsTried || graph == null || graph.recipes().size() < 2 || !productionApproved(plan) ||
+    private boolean startCoproducts(GraphPlan<K> plan) {
+        if (coproductsTried || graph == null || graph.recipes().size() < 2 || !productionApproved(plan) ||
+                !budget.algorithmEnabled(GraphCoproducts.ID) ||
                 graph.regions().stream().anyMatch(GraphCompiler.Region::cyclic)) return false;
         if (!plan.feasible()) publishImprovement(plan);
-        sharedCountsTried = true;
-        sharedCountsResume = resume; sharedCountsBase = plan;
-        sharedCountsRecipes = graph.recipes().values().iterator();
-        sharedCountsModelBytes = 4096L + 256L * graph.recipes().size();
+        coproductsTried = true;
+        coproducts = new GraphCoproducts<>(compiler, graph, plan, stock, requiredSeeds, external, forceCraft, budget);
         phase = 26;
         return true;
     }
 
-    private void stepSharedCounts() {
-        if (sharedCountsComparison != null) {
-            if (!sharedCountsComparison.step()) return;
-            boolean accept = sharedCountsComparison.leftDominates() || sharedCountsComparison.improvesMissing();
-            if (sharedCountsResume == 10 && accept && !sharedCountsComparison.leftDominates() &&
-                    refillChoice == null && !sharedCountsBase.missingExact().isEmpty())
-                refillChoice = sharedCountsBase;
-            var proposal = sharedCountsProposal;
-            finishSharedCounts();
-            if (accept) {
-                if (verifying != null) verifying.close(); verifying = null;
-                publishImprovement(proposal);
-                if (sharedCountsResume == 4) beginVerifiedProposal(proposal, PlanningBudget.CandidateOrigin.INTEGER_COUNTS);
-                else { best = proposal; approve(proposal); verifyMissing(); }
-                budget.note("shared_counts", "componentwise_improvement");
-            }
-            return;
+    private boolean advanceCoproducts() {
+        var before = coproducts.candidate();
+        TaskState state;
+        try (var scope = budget.algorithm(GraphCoproducts.ID)) {
+            state = coproducts.advance();
         }
-        if (sharedCounts != null) {
-            if (!sharedCounts.step()) return;
-            sharedCountsProposal = sharedCounts.result();
-            if (sharedCountsProposal != null) paidWitnessMemory += sharedCounts.takeCharge();
-            sharedCounts.close(); sharedCounts = null;
-            if (sharedCountsProposal == null) { finishSharedCounts(); return; }
-            // An original, fully funded witness beats every projected bill.
-            // Comparing bill quality may itself exhaust the remaining slice.
-            if (sharedCountsProposal.feasible() && (verified == null || !verified.feasible()))
-                approve(sharedCountsProposal);
-            sharedCountsComparison = new RefillFrontier.Comparison<>(sharedCountsProposal, sharedCountsBase, budget);
-            return;
-        }
-        // Only selected DAG outputs and terminal inputs. The projection
-        // cannot import a cycle or infer startup reserves in ACYCLIC.
-        do {
-            budget.check();
-            if (sharedCountsInitial == null) {
-                if (sharedCountsPorts != null && sharedCountsPorts.hasNext()) {
-                    K key = sharedCountsPorts.next();
-                    sharedCountsModelBytes += 128;
-                    if (sharedCountsOutputs.contains(key)) sharedCountsShared = true;
-                    else {
-                        if (!budget.tryReserve(96)) { finishSharedCounts(); return; }
-                        sharedCountsMemory += 96; sharedCountsOutputs.add(key);
-                    }
-                } else if (sharedCountsRecipes.hasNext()) sharedCountsPorts = sharedCountsRecipes.next().executionOutputs().keySet().iterator();
-                else {
-                    if (!sharedCountsShared) { finishSharedCounts(); return; }
-                    sharedCountsInitial = sharedCountsBase.initialExact().keySet().iterator();
-                    sharedCountsOutputs.clear(); budget.release(sharedCountsMemory); sharedCountsMemory = 0;
-                }
-            } else if (sharedCountsInitial.hasNext()) {
-                K key = sharedCountsInitial.next();
-                if (compiler.producers(key).isEmpty() && !external.contains(key)) {
-                    if (!budget.tryReserve(96)) { finishSharedCounts(); return; }
-                    sharedCountsMemory += 96; sharedCountsTerminals.add(key);
-                }
-            } else {
-                if (sharedCountsTerminals.isEmpty()) { finishSharedCounts(); return; }
-                // Joint allocation owns only the selected ordinary recipes.
-                // Full-catalog cycle alternatives remain in the normal solver.
-                if (!budget.tryReserve(sharedCountsModelBytes)) { finishSharedCounts(); return; }
-                sharedCountsMemory += sharedCountsModelBytes;
-                var selected = new GraphCompiler<>(List.copyOf(graph.recipes().values()), compiler.mode(), compiler.verificationCatalog());
-                sharedCounts = CountFunding.terminals(selected, sharedCountsBase, stock, requiredSeeds, external,
-                        Set.copyOf(sharedCountsTerminals), Set.of(), forceCraft, budget);
-                return;
+        var proposal = coproducts.candidate();
+        var original = coproducts.base();
+        if (before != proposal) {
+            // The physical witness is already paid. Comparing it can be
+            // suspended or interrupted and cannot revoke this evidence.
+            paidWitnessMemory += coproducts.takeCharge();
+            if (proposal.feasible() && !original.feasible()) approve(proposal);
+            else if (!proposal.feasible() && publishable(proposal)) {
+                retainVerifiedSupply(proposal);
+                if (refillChoice != null) outcomes.selectArchive(refillChoice, false);
             }
-        } while (budget.continueTurn());
+        }
+        if (state != TaskState.FINISHED) return false;
+        boolean accept = coproducts.preferProposal();
+        if (!original.feasible() && coproducts.incomparable() && publishable(original))
+            retainVerifiedSupply(original);
+        closeCoproducts();
+        if (!accept) return original.feasible() ? refineShipment() : refineShortage();
+
+        if (verifying != null) verifying.close();
+        verifying = null;
+        publishImprovement(proposal);
+        if (proposal.feasible()) {
+            beginVerifiedProposal(proposal, PlanningBudget.CandidateOrigin.INTEGER_COUNTS);
+            phase = 4;
+        } else {
+            best = approve(proposal);
+            verifyMissing();
+        }
+        budget.note("shared_counts", "componentwise_improvement");
+        return false;
     }
 
-    private void finishSharedCounts() {
-        if (sharedCounts != null) sharedCounts.close(); sharedCounts = null;
-        sharedCountsComparison = null; sharedCountsProposal = null; sharedCountsBase = null;
-        sharedCountsRecipes = null; sharedCountsPorts = sharedCountsInitial = null;
-        sharedCountsOutputs.clear(); sharedCountsTerminals.clear();
-        budget.release(sharedCountsMemory); sharedCountsMemory = 0;
-        phase = sharedCountsResume;
+    private void closeCoproducts() {
+        if (coproducts != null) coproducts.close();
+        coproducts = null;
     }
 
     /** The accepted primary for this exact contract, before optional
@@ -3659,7 +3622,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         discardFlowReplay();
         closeRefillPublication();
         previewSelection = null;
-        finishSharedCounts();
+        closeCoproducts();
         abandonFinalProduction();
         dropReplay();
         if (domainCompilation != null) domainCompilation.close();
