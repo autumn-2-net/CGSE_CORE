@@ -11,10 +11,37 @@ import static org.cgse.core.ExactLinearProgram.Constraint;
 /** Imported facts keep their complete premises, even after a memory retry. */
 public final class CountLcgTransferTest {
     public static void main(String[] args) {
+        pendingPoint();
         lateImports();
         longClause();
         wideRows();
         publishedHistory();
+    }
+
+    private static void pendingPoint() {
+        int n = 256;
+        var rows = new ArrayList<Constraint>();
+        for (int i = 0; i < n; i++) rows.add(new Constraint(Map.of(i, ONE), ONE));
+        for (int change = 0; change < 3; change++) {
+            var b = budget();
+            var low = filled(n, ZERO);
+            try (var solver = new CountLcg(rows, low, filled(n, ONE), b)) {
+                while (!solver.index()) {}
+                for (int i = 0; i < n; i++) check(!solver.step(), "Root propagation skipped a row");
+                long start = b.threadTicks();
+                check(!CountFrontierChecks.visit(b, 1, solver::step) && solver.counts() == null &&
+                        b.threadTicks() - start <= PlanningBudget.WORK_SCALE, "Uninterruptible final point check");
+                if (change == 1) check(solver.learn(new Constraint(Map.of(0, ONE.negate()), ONE.negate())),
+                        "Late root bound not accepted");
+                if (change == 2) check(solver.learn(new CountConflict(List.of(new Constraint(Map.of(0, ONE), ZERO)))),
+                        "Late root clause not accepted");
+                CountFrontierChecks.finish(b, 1, solver::step);
+                if (change > 0) low[0] = ONE;
+                check(Arrays.equals(solver.counts(), low), "Unchecked stale low point escaped");
+                if (change == 0) check(b.threadTicks() - start == 4L + 12L * n, "Prefix was checked twice");
+            }
+            check(b.reservedBytes() == 0, "Pending point leaked");
+        }
     }
 
     private static BigInteger[] filled(int n, BigInteger value) {

@@ -247,6 +247,7 @@ final class CountLcg implements CountCursor.Learning {
     private final boolean admissionMemoryLimited;
     private List<Literal> conflict;
     private BigInteger[] counts;
+    private PointCheck checking;
     private int level, decisions, conflicts, jumps, restarts, nextRestart = 64;
     private long work, workTicks, memory, rootProgress, learnedProgress, relaxedReasons, lazyReasons, explainedReasons;
     private double increment = 1;
@@ -610,6 +611,16 @@ final class CountLcg implements CountCursor.Learning {
         if (indexed < originalRows && !index()) return false;
         indexingStarted = true;
         if (peers == null) return advance();
+        // A pending witness is already at a fixed point. Finish checking it
+        // under the outer grant before another optional cycle probe. Account
+        // that continuation to its producing tree, even on a different worker.
+        if (checking != null && !checking.rejected && checking.current()) {
+            long start = budget.serviceTicks();
+            try (var observation = budget.algorithm("count_lcg_tree")) {
+                if (!checking.advance(true) || checking.rejected) return false;
+            } finally { treeTicket.account(budget.serviceTicks() - start); }
+            return verifiedPoint();
+        }
         var selected = peers.select();
         try (var turn = selected.begin()) {
             if (selected == treeTicket) return advance();
@@ -665,6 +676,10 @@ final class CountLcg implements CountCursor.Learning {
         // from charge() used to lose a dequeued row or half of an explanation.
         // A suspended search retains its queue, trail, activities and clauses.
         try {
+            if (checking != null) {
+                if (checking.current()) return checkAndBranch();
+                checking = null;
+            }
             if (lockScores != null && lockScores.pending()) {
                 if (propagated()) return round();
                 // A peer imported a constraint while the vote was parked.
@@ -717,32 +732,42 @@ final class CountLcg implements CountCursor.Learning {
                 rowPool.maintain(decisions, this::invalidateRow, this::wakeRow);
                 if (!queue.isEmpty()) return false;
             }
-            if (satisfies(low)) {
-                counts = low.clone();
-                return finish("verified_witness");
-            }
-            if (restart) {
-                backtrack(0);
-                if (rowPool != null) rowPool.restart(decisions, this::wakeRow);
-                restarts++;
-                nextRestart = conflicts + Math.min(2048, 64 << Math.min(5, Integer.numberOfTrailingZeros(restarts + 1)));
-                return false;
-            }
-            if (splitPriority()) return false;
-            while (cycleRestart && nextPreference < zeroPreferences.size()) {
-                charge();
-                int id = zeroPreferences.get(nextPreference++);
-                if (low[id].signum() != 0 || high[id] != null) continue;
-                level++;
-                decisions++;
-                tighten(new Literal(id, false, BigInteger.ZERO), null);
-                return false;
-            }
-            if (flowBranching && conflicts == 0 && branchSupply()) return false;
-            return branch(false);
+            checking = new PointCheck(low);
+            return checkAndBranch();
         } catch (Stop stopped) {
             return finish("workspace_limit");
         }
+    }
+
+    private boolean checkAndBranch() {
+        if (!checking.advance(true)) return false;
+        if (!checking.rejected) return verifiedPoint();
+        checking = null;
+        if (conflicts >= nextRestart && level > 0) {
+            backtrack(0);
+            if (rowPool != null) rowPool.restart(decisions, this::wakeRow);
+            restarts++;
+            nextRestart = conflicts + Math.min(2048, 64 << Math.min(5, Integer.numberOfTrailingZeros(restarts + 1)));
+            return false;
+        }
+        if (splitPriority()) return false;
+        while (cycleRestart && nextPreference < zeroPreferences.size()) {
+            charge();
+            int id = zeroPreferences.get(nextPreference++);
+            if (low[id].signum() != 0 || high[id] != null) continue;
+            level++;
+            decisions++;
+            tighten(new Literal(id, false, BigInteger.ZERO), null);
+            return false;
+        }
+        if (flowBranching && conflicts == 0 && branchSupply()) return false;
+        return branch(false);
+    }
+
+    private boolean verifiedPoint() {
+        checking = null;
+        counts = low.clone();
+        return finish("verified_witness");
     }
 
     private boolean propagated() {
@@ -1995,60 +2020,94 @@ final class CountLcg implements CountCursor.Learning {
         return true;
     }
 
-    private boolean satisfies(BigInteger[] value) {
-        // Recheck the last deficit first. A successful point must still
-        // traverse every original row and every imported exclusion.
-        boolean focus = flowBranching && value == low;
-        int index = focus && deficitRow >= 0 ? deficitRow : 0;
-        if (focus) deficitRow = -1;
-        for (int n = 0; n < rows.size(); n++) {
-            if (index == rows.size()) index = 0;
-            var row = rows.get(index++);
-            long small = 0;
-            BigInteger sum = null;
-            for (var term : row.terms().entrySet()) {
-                charge();
-                BigInteger coefficient = term.getValue(), count = value[term.getKey()];
-                integerCost(coefficient, count);
-                // Keep the exact dot product in a machine word while it fits.
-                // Promote the accumulated prefix once on overflow; never
-                // truncate large counts or repeat already charged terms.
-                if (sum == null) {
-                    if (coefficient.bitLength() <= 63 && count.bitLength() <= 63) {
-                        long a = coefficient.longValue(), b = count.longValue();
-                        long product = a * b, total = small + product;
-                        if (Math.multiplyHigh(a, b) == product >> 63 && ((small ^ total) & (product ^ total)) >= 0) {
-                            small = total;
-                            continue;
-                        }
+    /** Exact validation of a fixed candidate. A suspended low point is valid
+     * only while the scope and propagation frontier are unchanged. */
+    private final class PointCheck {
+        private final BigInteger[] value;
+        private final int equations = rows.size(), exclusions = imported.size(), depth = trail.size();
+        private final boolean focus;
+        private int index, examined;
+        private Iterator<Map.Entry<Integer, BigInteger>> terms;
+        private Iterator<CountConflict> clauses;
+        private Iterator<ExactLinearProgram.Constraint> assumptions;
+        private long small;
+        private BigInteger sum;
+        private boolean rejected;
+
+        PointCheck(BigInteger[] value) {
+            this.value = value;
+            focus = flowBranching && value == low;
+            index = focus && deficitRow >= 0 ? deficitRow : 0;
+            if (focus) deficitRow = -1;
+        }
+
+        boolean current() {
+            return propagated() && equations == rows.size() && exclusions == imported.size() && depth == trail.size();
+        }
+
+        boolean advance(boolean sliced) {
+            while (!rejected) {
+                if (sliced && budget.yieldRequested()) return false;
+                if (examined < equations) {
+                    if (index == equations) index = 0;
+                    var row = rows.get(index);
+                    if (terms == null) {
+                        terms = row.terms().entrySet().iterator();
+                        small = 0;
+                        sum = null;
                     }
-                    sum = BigInteger.valueOf(small);
+                    charge();
+                    if (terms.hasNext()) {
+                        var term = terms.next();
+                        accumulate(term.getValue(), value[term.getKey()]);
+                        if (terms.hasNext()) continue;
+                    }
+                    rejected = sum == null && row.upper().bitLength() <= 63 ? small > row.upper().longValue() :
+                            (sum == null ? BigInteger.valueOf(small) : sum).compareTo(row.upper()) > 0;
+                    if (rejected && focus) deficitRow = index;
+                    terms = null;
+                    index++;
+                    examined++;
+                } else {
+                    // Check the complete imported conjunction, not just its watched literals.
+                    if (clauses == null) clauses = imported.iterator();
+                    if (assumptions == null) {
+                        if (!clauses.hasNext()) break;
+                        assumptions = clauses.next().assumptions().iterator();
+                    }
+                    if (!assumptions.hasNext()) { rejected = true; break; }
+                    charge();
+                    var row = assumptions.next();
+                    var term = row.terms().entrySet().iterator().next();
+                    if (term.getValue().multiply(value[term.getKey()]).compareTo(row.upper()) > 0) assumptions = null;
                 }
-                sum = sum.add(coefficient.multiply(count));
             }
-            boolean violates = sum == null && row.upper().bitLength() <= 63 ? small > row.upper().longValue() :
-                    (sum == null ? BigInteger.valueOf(small) : sum).compareTo(row.upper()) > 0;
-            if (violates) {
-                if (focus) deficitRow = index - 1;
-                return false;
-            }
+            return !sliced || !budget.yieldRequested();
         }
-        // Covering relaxations may admit assignments that original-model
-        // nogoods exclude. Checking rows alone would accept such a low point
-        // before its unresolved bound literals had forced a decision.
-        for (var clause : imported) {
-            boolean forbidden = true;
-            for (var row : clause.assumptions()) {
-                charge();
-                var term = row.terms().entrySet().iterator().next();
-                if (term.getValue().multiply(value[term.getKey()]).compareTo(row.upper()) > 0) {
-                    forbidden = false;
-                    break;
+
+        /** Keep the exact dot product in a machine word until either the
+         * product or its sum overflows. Promote the accumulated prefix once. */
+        private void accumulate(BigInteger coefficient, BigInteger count) {
+            integerCost(coefficient, count);
+            if (sum == null) {
+                if (coefficient.bitLength() <= 63 && count.bitLength() <= 63) {
+                    long a = coefficient.longValue(), b = count.longValue();
+                    long product = a * b, total = small + product;
+                    if (Math.multiplyHigh(a, b) == product >> 63 && ((small ^ total) & (product ^ total)) >= 0) {
+                        small = total;
+                        return;
+                    }
                 }
+                sum = BigInteger.valueOf(small);
             }
-            if (forbidden) return false;
+            sum = sum.add(coefficient.multiply(count));
         }
-        return true;
+    }
+
+    private boolean satisfies(BigInteger[] value) {
+        var check = new PointCheck(value);
+        check.advance(false);
+        return !check.rejected;
     }
 
     private void remember(List<Literal> literals) {
