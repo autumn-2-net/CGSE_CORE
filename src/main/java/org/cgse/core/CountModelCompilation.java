@@ -3,12 +3,13 @@
 
 package org.cgse.core;
 
+import java.math.BigInteger;
 import java.util.*;
 
 /** Single-owner all-source model preparation. A partially assembled balance
  * or production obligation can never be used as a proof domain. */
 final class CountModelCompilation<K> implements AutoCloseable {
-    private enum Stage { LOOKUP, DISCOVER, ADMIT, INDEX, DONOR, TRANSLATE, MATERIALS, PRODUCTION, PUBLISH, DONE }
+    private enum Stage { LOOKUP, DISCOVER, ADMIT, GOALS, INDEX, DONOR, TRANSLATE, MATERIALS, PRODUCTION, PUBLISH, DONE }
 
     private final GraphCompiler<K> compiler;
     private final K target;
@@ -26,6 +27,7 @@ final class CountModelCompilation<K> implements AutoCloseable {
     private CountClosureCompilation<K> discovery;
     private GraphCompiler.CountClosure<K> closure;
     private RecipeCountModel<K> model;
+    private Iterator<K> goals;
     private GraphCatalogIndex<K> index;
     private CountCatalogTranslation<K> translation;
     private CountMaterialRows<K> rows;
@@ -48,6 +50,7 @@ final class CountModelCompilation<K> implements AutoCloseable {
 
     boolean step() {
         if (stage == Stage.DONE) return true;
+        budget.checkpoint();
         do {
             switch (stage) {
                 case LOOKUP -> lookup();
@@ -62,10 +65,24 @@ final class CountModelCompilation<K> implements AutoCloseable {
                     model = RecipeCountModel.admit(compiler, closure, target, amount, stock, seeds, external,
                             excluded, force, terminal, budget);
                     if (model == null) stage = Stage.DONE;
-                    else if (cached != null) {
-                        rows = new CountMaterialRows<>(model, cached, null, Map.of());
-                        stage = Stage.MATERIALS;
-                    } else stage = Stage.INDEX;
+                    else {
+                        goals = seeds.keySet().iterator();
+                        stage = Stage.GOALS;
+                    }
+                }
+                case GOALS -> {
+                    if (goals.hasNext()) {
+                        // Keep the user's encounter order, including a seed
+                        // that also names the requested output. This scan is
+                        // part of its material balance, not cache service.
+                        budget.operation(PlanningBudget.Operation.SCAN, 0);
+                        K key = goals.next();
+                        model.goals.put(key, PlanningInventory.exactAmount(seeds, key));
+                    } else {
+                        model.goals.merge(target, BigInteger.valueOf(amount), BigInteger::add);
+                        goals = null;
+                        stage = cached == null ? Stage.INDEX : Stage.MATERIALS;
+                    }
                 }
                 case INDEX -> {
                     budget.cacheScan();
@@ -87,11 +104,11 @@ final class CountModelCompilation<K> implements AutoCloseable {
                     compiler.countOverlap(!shared.isEmpty());
                     translation.close();
                     translation = null;
-                    rows = new CountMaterialRows<>(model, null, index, shared);
+                    rows = new CountMaterialRows<>(model, null, index, shared, seeds.keySet());
                     stage = Stage.MATERIALS;
                 }
                 case MATERIALS -> {
-                    if (rows == null) rows = new CountMaterialRows<>(model, null, index, Map.of());
+                    if (rows == null) rows = new CountMaterialRows<>(model, cached, index, Map.of(), seeds.keySet());
                     if (!rows.step()) return false;
                     rows = null;
                     stage = force ? Stage.PRODUCTION : Stage.PUBLISH;
@@ -216,6 +233,7 @@ final class CountModelCompilation<K> implements AutoCloseable {
         if (discovery != null) discovery.close();
         if (translation != null) translation.close();
         translation = null;
+        goals = null;
         index = null;
         if (production != null) production.close();
         production = null;

@@ -18,6 +18,7 @@ public final class CountModelCompilationTest {
             check(run(warm, false).equals(run(warm, true)), "Resumption repeated or lost work");
             cancel(warm);
         }
+        for (boolean terminal : new boolean[] {false, true}) orderedGoals(terminal);
     }
 
     private static GraphCompiler<String> graph(int warm) {
@@ -97,6 +98,43 @@ public final class CountModelCompilationTest {
             }
         }
         check(b.reservedBytes() == 0, "Cancelled flow leaked");
+    }
+
+    private static void orderedGoals(boolean terminal) {
+        var recipe = new GraphRecipe<>("make", "make", List.of(new GraphRecipe.Slot<>("ore", 1)), Map.of("T", 1L));
+        var graph = new GraphCompiler<>(List.of(recipe));
+        var seeds = new LinkedHashMap<String, Long>();
+        for (int i = 0; i < 128; i++) {
+            if (i == 64) seeds.put("T", Long.MAX_VALUE);
+            else if (i == 65) seeds.put("ore", 2L);
+            else seeds.put("k" + i, 1L);
+        }
+        var external = Set.of("k0");
+        var expected = BigInteger.ONE.shiftLeft(63);
+        var stock = PlanningInventory.exactSnapshot(Map.of("T", expected.add(BigInteger.TEN)));
+        for (int i = 0; i < 3; i++) {
+            var b = new PlanningBudget(0, seeds.size(), 8192, i < 2 ? 8192 : 0, 1L << 20,
+                    () -> false, System::nanoTime);
+            try (var work = new CountModelCompilation<>(graph, "T", 1, stock, seeds, external, Set.of(),
+                    false, terminal, b)) {
+                CountFrontierChecks.finish(b, 1, work::step);
+                try (var model = work.take()) {
+                    check(model != null && model.goals.get("T").equals(expected) &&
+                            List.copyOf(model.goals.keySet()).equals(List.copyOf(seeds.keySet())),
+                            "Target insertion changed goal order or overflowed");
+                    check(model.rowKeys.get(0).equals("T") && !model.rowKeys.contains("k0") &&
+                            model.constraints.get(0).upper().equals(BigInteger.TEN) &&
+                            model.constraints.get(model.rowKeys.indexOf("ore")).upper().equals(BigInteger.TWO.negate()),
+                            "Wrong stock, goal or external projection");
+                    check((model.sourceCatalog == null) == terminal, "Terminal projection claimed the full catalog");
+                }
+            }
+            // One balance per constrained key. The emitted seed is copied
+            // into the order but has no consumable inventory balance.
+            long ticks = (seeds.size() - 1L) * PlanningBudget.WORK_SCALE + PlanningBudget.Operation.SCAN.ticks;
+            check(b.searchTicks() == ticks && b.reservedBytes() == 0, "Duplicate goal cost or leak");
+            if (i == 2 && !terminal) check(b.compilationWork() == 0 && b.cachePreparationWork() == 0, "Lost hit");
+        }
     }
 
     private static void check(boolean ok, String message) { if (!ok) throw new AssertionError(message); }

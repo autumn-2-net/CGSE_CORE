@@ -136,9 +136,9 @@ final class IntegerCountSearch<K> implements AutoCloseable {
         this.stock = PlanningInventory.snapshot(stock);
         // Seed traversal contributes to the closure key. Keep the order
         // supplied by this request and preserve immutable exact amounts.
-        this.seeds = shared != null || PlanningInventory.hasWideAmounts(seeds) ?
+        this.seeds = shared != null || orderModel != null || PlanningInventory.hasWideAmounts(seeds) ?
                 seeds : PlanningInventory.orderedCopy(seeds);
-        this.external = Set.copyOf(external);
+        this.external = orderModel != null ? external : Set.copyOf(external);
         this.preserve = preserve;
         this.force = force;
         this.budget = budget;

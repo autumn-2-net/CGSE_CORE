@@ -102,7 +102,7 @@ final class RecipeCountModel<K> extends CountScheduleInput<K> {
         }
         try {
             var model = new RecipeCountModel<>(closure.recipes(), closure.keys(), stock, external, budget,
-                    goals(target, amount, seeds), closure.incidences(), closure.ids());
+                    Map.of(), closure.incidences(), closure.ids());
             model.closure = closure;
             model.attach(compiler, excluded);
             if (!terminal) model.sourceCatalog = compiler.catalog();
@@ -283,14 +283,6 @@ final class RecipeCountModel<K> extends CountScheduleInput<K> {
         ids = Collections.unmodifiableMap(region.ids);
     }
 
-    private static <K> Map<K, BigInteger> goals(K target, long amount, Map<K, Long> seeds) {
-        Map<K, BigInteger> goals = new LinkedHashMap<>();
-        if (PlanningInventory.hasWideAmounts(seeds)) goals.putAll(PlanningInventory.exactAmounts(seeds));
-        else seeds.forEach((key, value) -> goals.put(key, BigInteger.valueOf(value)));
-        goals.merge(target, BigInteger.valueOf(amount), BigInteger::add);
-        return goals;
-    }
-
     /** Optional suffix view; the caller checks restored counts and the original execution. */
     static <K> RecipeCountModel<K> forShell(List<GraphRecipe<K>> recipes, Map<K, BigInteger> goals,
                                             Map<K, Long> stock, Set<K> external, PlanningBudget budget) {
@@ -310,7 +302,7 @@ final class RecipeCountModel<K> extends CountScheduleInput<K> {
             for (K key : keys) ids.put(key, ids.size());
             var result = new RecipeCountModel<>(List.copyOf(recipes), List.copyOf(keys), stock, external, budget, goals,
                     entries, Collections.unmodifiableMap(ids));
-            var rows = new CountMaterialRows<>(result, null, null, Map.of());
+            var rows = new CountMaterialRows<>(result, null, null, Map.of(), Set.of());
             while (!rows.step()) { /* Synchronous suffix view. */ }
             result.memory = bytes;
             bytes = 0;
