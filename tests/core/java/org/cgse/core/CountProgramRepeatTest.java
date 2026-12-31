@@ -38,10 +38,11 @@ public final class CountProgramRepeatTest {
             var previous = reference(n, m);
             check(PlanCountComputation.of(word).equals(Map.of("R", n, "S", m)), "exact runs");
             var summary = SequenceSummary.of(previous, RULES);
+            var actual = SequenceSummary.of(word, RULES);
             for (String key : List.of("a", "b", "out")) {
-                check(build.summary().required(key).equals(summary.required(key)), "opening " + key);
-                check(build.summary().delta(key).equals(summary.delta(key)), "delta " + key);
-                check(build.summary().peak(key).equals(summary.peak(key)), "peak " + key);
+                check(actual.required(key).equals(summary.required(key)), "opening " + key);
+                check(actual.delta(key).equals(summary.delta(key)), "delta " + key);
+                check(actual.peak(key).equals(summary.peak(key)), "peak " + key);
             }
             var a = new PlanCursor(previous);
             var b = new PlanCursor(word);

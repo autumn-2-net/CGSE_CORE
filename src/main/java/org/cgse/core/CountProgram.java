@@ -5,96 +5,94 @@ package org.cgse.core;
 
 import java.math.BigInteger;
 import java.util.ArrayList;
-import java.util.HashSet;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
 
-/** A compact, exact fixed-count program. Its prefix requirements still need funding. */
+/**
+ * Encode a fixed vector in original column order. The owner keeps its vector
+ * immutable through completion and folds the word against its own bindings.
+ * A dropped encoding says nothing about the feasibility of these counts.
+ */
 final class CountProgram<K> implements AutoCloseable {
 
     private final List<GraphRecipe<K>> recipes;
     private final BigInteger[] counts;
     private final PlanningBudget budget;
-    private final Map<String, GraphRecipe<K>> byId = new LinkedHashMap<>();
+    private int[] columns;
     private List<PlanStep> children;
     private PlanStep program;
-    private SummaryComputation<K> computation;
-    private int bit = -1, cursor;
-    private long memory;
-    private final boolean available;
+    private int bit = -1, cursor, active;
+    private long leaves, memory;
+    private boolean indexed;
 
     CountProgram(List<GraphRecipe<K>> recipes, BigInteger[] counts, PlanningBudget budget) {
+        if (counts.length != recipes.size()) throw new IllegalArgumentException("Incomplete counts");
         this.recipes = recipes;
-        this.counts = counts.clone();
+        this.counts = counts;
         this.budget = budget;
-        for (int i = 0; i < counts.length; i++) {
-            budget.check();
-            ExactAmounts.of(counts[i]);
-            bit = Math.max(bit, counts[i].bitLength() - 1);
-            byId.put(recipes.get(i).id(), recipes.get(i));
+        long bytes = 2048L + 4L * counts.length;
+        if (budget.tryReserve(bytes)) {
+            memory = bytes;
+            columns = new int[counts.length];
         }
-        var keys = new HashSet<K>();
-        for (GraphRecipe<K> recipe : recipes) {
-            budget.check();
-            keys.addAll(recipe.inputs().keySet());
-            keys.addAll(recipe.outputs().keySet());
-        }
-        long levels = Math.max(1, bit + 1);
-        long bytes = 2048 + levels * (128L * recipes.size() + 3L * keys.size() * (96 + levels / 8));
-        available = budget.tryReserve(bytes);
-        if (available) memory = bytes;
     }
 
     boolean step() {
         budget.check();
-        if (!available) return true;
-        if (bit >= 0) {
-            if (children == null) {
-                children = new ArrayList<>();
-                // Doubling the preceding program and appending the next bits
-                // reconstructs every count exactly. No count is rounded or
-                // expanded into individual executions, even above long range.
-                // A run of empty bit planes doubles the same word. Compose
-                // the exponents, keeping each physical batch boundary intact.
-                if (program instanceof PlanStep.Repeat repeat && repeat.times() <= Long.MAX_VALUE / 2)
-                    children.add(new PlanStep.Repeat(repeat.body(), repeat.times() * 2));
-                else if (program != null) children.add(new PlanStep.Repeat(program, 2));
-                cursor = 0;
-            }
+        if (!available()) return true;
+        if (!indexed) {
             if (cursor < counts.length) {
-                if (counts[cursor].testBit(bit)) children.add(new PlanStep.Batch(recipes.get(cursor).id(), 1));
+                var n = ExactAmounts.of(counts[cursor]);
+                if (n.signum() != 0) {
+                    columns[active++] = cursor;
+                    bit = Math.max(bit, n.bitLength() - 1);
+                    leaves += n.bitCount();
+                }
                 cursor++;
                 return false;
             }
-            program = children.size() == 1 ? children.get(0) : new PlanStep.Sequence(children);
-            children = null;
-            bit--;
+            // A set bit contributes one batch. Each bit plane can introduce
+            // one sequence with a child array and a doubling opcode.
+            long planes = bit + 1L;
+            if (leaves > Long.MAX_VALUE / 128L - planes || !grow(128L * (leaves + planes))) {
+                close();
+                return true;
+            }
+            indexed = true;
+            if (active == 0) program = new PlanStep.Sequence(List.of());
+        }
+        if (bit < 0) return true;
+        if (children == null) {
+            children = new ArrayList<>();
+            // Consecutive empty planes double one body, without changing
+            // execution order or crossing a physical batch boundary.
+            if (program instanceof PlanStep.Repeat repeat && repeat.times() <= Long.MAX_VALUE / 2)
+                children.add(new PlanStep.Repeat(repeat.body(), repeat.times() * 2));
+            else if (program != null) children.add(new PlanStep.Repeat(program, 2));
+            cursor = 0;
+        }
+        if (cursor < active) {
+            int column = columns[cursor++];
+            if (counts[column].testBit(bit)) children.add(new PlanStep.Batch(recipes.get(column).id(), 1));
             return false;
         }
-        if (computation == null) {
-            if (program == null) program = new PlanStep.Sequence(List.of());
-            computation = SummaryComputation.borrowed(program, byId, budget);
-        }
-        return computation.step();
+        program = children.size() == 1 ? children.get(0) : FrozenPlanSteps.owned(children);
+        children = null;
+        return --bit < 0;
     }
 
-    PlanStep program() {
-        return program;
+    private boolean grow(long bytes) {
+        if (!budget.tryReserve(bytes)) return false;
+        memory += bytes;
+        return true;
     }
 
-    SequenceSummary<K> summary() {
-        return computation.result();
-    }
-
-    boolean available() {
-        return available;
-    }
+    PlanStep program() { return program; }
+    boolean available() { return memory != 0; }
 
     @Override
     public void close() {
-        if (computation != null) computation.close();
-        computation = null;
+        columns = null;
+        children = null;
         budget.release(memory);
         memory = 0;
     }

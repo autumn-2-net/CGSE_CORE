@@ -55,14 +55,14 @@ public final class RegionBoundaryProjectionTest {
             check(budget.reservedBytes() == 0, "Projected model leaked");
             // Solve and summarize ORIGINAL recipes: none of the upstream
             // consumption may disappear merely because the local rows omit it.
+            var byId = new LinkedHashMap<String, GraphRecipe<String>>();
+            recipes.forEach(recipe -> byId.put(recipe.id(), recipe));
             var solveBudget = budget();
-            try (var counts = new RegionCounts<>(recipes, goals, stock, Set.of(), "B", 100, false, false, solveBudget)) {
+            try (var counts = new RegionCounts<>(recipes, byId, goals, stock, Set.of(), "B", 100, false, false, solveBudget)) {
                 while (!counts.step()) {}
                 var result = counts.result();
                 check(result != null, "No restored region witness: " + solveBudget.diagnostics());
                 for (int i = 0; i < ports; i++) check(result.summary().delta("feed" + i).equals(BigInteger.valueOf(-99)), "Lost upstream consumption");
-                var byId = new LinkedHashMap<String, GraphRecipe<String>>();
-                recipes.forEach(recipe -> byId.put(recipe.id(), recipe));
                 var plan = new GraphPlan<>("B", 100, false, result.body(), byId, stock, Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
                 PlanVerifier.verify(plan);
                 PlanVerifier.verifyRuntimeInventory(plan);
@@ -89,6 +89,8 @@ public final class RegionBoundaryProjectionTest {
                 ordered("move", Map.of("A", 1L), Map.of("E", 1L)),
                 ordered("spend", Map.of("E", 1L, "P", 1L), Map.of("A", 1L, "D", 1L)),
                 ordered("return", Map.of("D", 1L), Map.of("A", 1L)));
+        var byId = new LinkedHashMap<String, GraphRecipe<String>>();
+        recipes.forEach(recipe -> byId.put(recipe.id(), recipe));
         var goals = Map.of("P", BigInteger.valueOf(7));
         var stock = Map.of("A", 2L, "B", 1L, "C", 2L, "E", 1L, "raw", 1L);
         int checkpoints = 0;
@@ -97,7 +99,7 @@ public final class RegionBoundaryProjectionTest {
             var calls = new AtomicInteger();
             var budget = new PlanningBudget(0, 4_000_000, 64L << 20,
                     () -> calls.incrementAndGet() == limit, System::nanoTime);
-            try (var counts = new RegionCounts<>(recipes, goals, stock, Set.of(), "P", 7, false, false, budget)) {
+            try (var counts = new RegionCounts<>(recipes, byId, goals, stock, Set.of(), "P", 7, false, false, budget)) {
                 while (!counts.step()) {}
                 check(stop == 0 && counts.result() == null, "Invalid local proposal at cancellation " + stop);
                 checkpoints = calls.get();
@@ -146,7 +148,7 @@ public final class RegionBoundaryProjectionTest {
         var queue = new AnytimeQueue(budget);
         queue.add(many);
         int turns = 0;
-        try (var counts = new RegionCounts<>(List.copyOf(many.values()), goal, stock, Set.of(), "goal", 7, false, false, budget)) {
+        try (var counts = new RegionCounts<>(List.copyOf(many.values()), many, goal, stock, Set.of(), "goal", 7, false, false, budget)) {
             boolean done;
             do {
                 try (var turn = queue.select().begin()) {

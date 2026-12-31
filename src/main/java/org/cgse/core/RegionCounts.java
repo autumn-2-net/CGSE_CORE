@@ -18,7 +18,7 @@ final class RegionCounts<K> implements AutoCloseable {
     private final Set<K> external;
     private final boolean preserve, raisedTarget;
     private final PlanningBudget budget;
-    private final Map<String, GraphRecipe<K>> byId = new LinkedHashMap<>();
+    private final Map<String, GraphRecipe<K>> byId;
     private final Map<K, Long> reserve = new LinkedHashMap<>();
     private RecipeCountModel<K> model;
     private RecipeCountModel.Region<K> building;
@@ -32,6 +32,7 @@ final class RegionCounts<K> implements AutoCloseable {
     private Turnover turnover;
     private AnytimeQueue orders;
     private CountProgram<K> countedProgram;
+    private long foldBytes;
     private CountRecurrence<K> recurrence;
     private SummaryComputation<K> computation;
     private RegionSelection.Choice<K> result;
@@ -47,12 +48,14 @@ final class RegionCounts<K> implements AutoCloseable {
         return this;
     }
 
-    RegionCounts(List<GraphRecipe<K>> recipes, Map<K, BigInteger> demand, Map<K, Long> stock,
-                 Set<K> external, K target, long amount, boolean force, boolean preserve, PlanningBudget budget) {
+    RegionCounts(List<GraphRecipe<K>> recipes, Map<String, GraphRecipe<K>> byId,
+                 Map<K, BigInteger> demand, Map<K, Long> stock, Set<K> external,
+                 K target, long amount, boolean forceLocal, boolean preserve, PlanningBudget budget) {
         this.recipes = recipes;
+        this.byId = byId;
         this.demand = new LinkedHashMap<>(demand);
         this.goals = new LinkedHashMap<>(this.demand);
-        if (force && recipes.stream().anyMatch(recipe -> recipe.outputs().containsKey(target)))
+        if (forceLocal)
             this.goals.merge(target, PlanningInventory.exactAmount(stock, target).add(BigInteger.valueOf(amount)), BigInteger::max);
         raisedTarget = !Objects.equals(goals.get(target), this.demand.get(target));
         // The force-craft stock offset is a production floor, not another
@@ -62,7 +65,6 @@ final class RegionCounts<K> implements AutoCloseable {
         this.external = external;
         this.preserve = preserve;
         this.budget = budget;
-        recipes.forEach(recipe -> byId.put(recipe.id(), recipe));
     }
 
     boolean step() {
@@ -171,11 +173,24 @@ final class RegionCounts<K> implements AutoCloseable {
             else countedProgram = new CountProgram<>(recipes, counts, budget);
         }
         if (countedProgram != null) {
-            if (!countedProgram.step()) return false;
-            SequenceSummary<K> summary = countedProgram.available() ? countedProgram.summary() : null;
-            Map<K, Long> seeds = summary == null ? null : seedRequirements(summary);
-            if (seeds != null) {
-                result = new RegionSelection.Choice<>(countedProgram.program(), summary, BigInteger.ONE, seeds);
+            if (computation == null) {
+                if (!countedProgram.step()) return false;
+                if (countedProgram.available())
+                    computation = SummaryComputation.borrowed(countedProgram.program(), byId, budget);
+            }
+            if (computation != null) {
+                // Only this local order needs a fold here. A lifted word
+                // going straight to count replay is folded by that owner.
+                long need = 1024L * model.keys.size() + computation.suspendedBytes();
+                if (need <= foldBytes || budget.tryReserve(need - foldBytes)) {
+                    foldBytes = Math.max(foldBytes, need);
+                    if (!computation.step()) return false;
+                    var summary = computation.result();
+                    var seeds = seedRequirements(summary);
+                    if (seeds != null)
+                        result = new RegionSelection.Choice<>(countedProgram.program(), summary, BigInteger.ONE, seeds);
+                }
+                closeFold();
             }
             countedProgram.close();
             countedProgram = null;
@@ -419,13 +434,19 @@ final class RegionCounts<K> implements AutoCloseable {
         return PlanningInventory.orderedCopy(seeds);
     }
 
+    private void closeFold() {
+        if (computation != null) computation.close();
+        computation = null;
+        budget.release(foldBytes);
+        foldBytes = 0;
+    }
+
     @Override
     public void close() {
         if (orders != null) orders.finish();
         orders = null;
         if (building != null) building.close();
-        if (computation != null) computation.close();
-        computation = null;
+        closeFold();
         if (recurrence != null) recurrence.close();
         if (bounds != null) bounds.close();
         if (returns != null) returns.close();

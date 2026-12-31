@@ -157,8 +157,8 @@ public final class RegionSelection<K> implements AutoCloseable {
                 return finish();
             }
             if (ticket == countTicket) {
-                if (counts == null) counts = new RegionCounts<>(region.recipes(), demand, stock, external,
-                        target, amount, forceTarget, preserve, budget).seedCredits(seedCredits);
+                if (counts == null) counts = new RegionCounts<>(region.recipes(), byId, demand, stock, external,
+                        target, amount, forceTarget && produced.contains(target), preserve, budget).seedCredits(seedCredits);
                 if (!counts.step()) return false;
                 counted = counts.result();
                 counts.close();
