@@ -187,7 +187,7 @@ final class CountBranchPortfolio {
         ready(CountAlgorithm.PRIMARY, !branch.companionsOnly && !projecting);
         ready(CountAlgorithm.VIEWS, views);
         ready(CountAlgorithm.RECOVERY, recovering);
-        ready(CountAlgorithm.FAILURE, branch.failureNeighborhood != null && !branch.failureCandidate);
+        ready(CountAlgorithm.FAILURE, branch.failureNeighborhood != null && !branch.failureProposal());
         return queue.select();
     }
 
@@ -216,7 +216,7 @@ final class CountBranchPortfolio {
             var source = task.reducedConflicts();
             if (source != null && !branch.importReducedConflicts(source, source::learnedConflicts))
                 return Outcome.CONTINUE;
-            if (solver instanceof CountComponents parts && (branch.network != null || branch.networkCandidate))
+            if (solver instanceof CountComponents parts && (branch.network != null || branch.networkProposal()))
                 branch.componentPartial = parts.partial();
         }
         task.close();
