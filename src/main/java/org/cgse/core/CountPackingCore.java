@@ -12,6 +12,7 @@ import org.cgse.core.CountPackingSchedule.Radius;
 /** One priced box and independent, resumable searches in that box. Fixing
  * any exterior column restricts the model; only checked points leave here. */
 final class CountPackingCore implements CountContinuation {
+    private static final String PRICE = "count_packing_price";
     private final PlanningBudget.Charges charges = new PlanningBudget.Charges();
     private final CountPackingStructure structure;
     private final PlanningBudget budget;
@@ -26,7 +27,8 @@ final class CountPackingCore implements CountContinuation {
     private int[] ranked;
     private int fractional;
     private boolean[] seed;
-    private boolean complete, closedBox, populationOffered, probing, explored;
+    private boolean complete, closedBox, populationOffered, explored;
+    private String origin;
     private BigInteger[] counts;
     private CountLpLearning.Cut explanation;
     private long[] aggregate;
@@ -44,7 +46,9 @@ final class CountPackingCore implements CountContinuation {
         profit = structure.profit;
         turns = new AnytimeQueue(budget);
         long before = budget.threadSearchTicks();
-        lp = new Relaxation(matrix, rhs, profit, budget);
+        try (var setup = budget.algorithm(PRICE)) {
+            lp = new Relaxation(matrix, rhs, profit, budget);
+        }
         work = charges.addSearch(budget, before);
     }
 
@@ -53,32 +57,44 @@ final class CountPackingCore implements CountContinuation {
         budget.checkpoint();
         long before = budget.threadSearchTicks();
         try {
-            if (!lp.done) {
-                relaxationSteps++;
-                if (!lp.step()) return complete = true;
-                return false;
-            }
             if (ranked == null) {
-                if (!prepare() || structure.span != null) return complete = true;
-                var point = decode();
-                if (structure.accepts(point)) {
-                    counts = point;
-                    return complete = true;
+                try (var setup = budget.algorithm(PRICE)) {
+                    if (!lp.done) {
+                        relaxationSteps++;
+                        return complete = !lp.step();
+                    }
+                    if (!prepare() || structure.span != null) return complete = true;
+                    if (publish(PRICE, decode())) return complete = true;
+                    start();
+                    return false;
                 }
-                start();
-                return false;
             }
             var next = turns.select();
             if (next == null) return complete = true;
             try (var turn = next.begin()) {
                 var frontier = (Frontier) next.key();
-                nodes++;
                 frontier.prioritize(turn);
-                if (frontier.step()) next.finish();
+                TaskState state;
+                do {
+                    nodes++;
+                    state = frontier.step(next);
+                } while (state == TaskState.RUNNABLE && !turn.yielded());
+                if (state == TaskState.FINISHED) frontier.finish();
             }
             return complete = counts != null || explored;
         } finally { work += charges.addSearch(budget, before); }
     }
+
+    private boolean publish(String id, BigInteger[] point) {
+        if (!structure.accepts(point)) return false;
+        counts = point;
+        origin = id;
+        budget.attribute(point, id);
+        budget.algorithmEvent(AlgorithmEvent.CANDIDATE);
+        return true;
+    }
+
+    @Override public String candidateOrigin() { return origin; }
 
     private BigInteger[] decode() {
         budget.wordOperations(columns.length, lower.length);
@@ -90,7 +106,7 @@ final class CountPackingCore implements CountContinuation {
     // An LP point, prices and ordering are sufficient to start crossover.
     // Waiting for every Boolean projection to fail would starve this peer.
     CountPackingPopulation continuedPopulation() {
-        if (probing || populationOffered || ranked == null || counts != null || closedBox
+        if (populationOffered || ranked == null || counts != null || closedBox
                 || !budget.algorithmEnabled("count_packing_population")) return null;
         // Declining a workspace is not a transfer. The same live core can
         // retry after a sibling returns memory, without rebuilding the LP.
@@ -127,6 +143,7 @@ final class CountPackingCore implements CountContinuation {
         double[] prices = new double[matrix.length];
         for (int r = 0; r < prices.length; r++) prices[r] = lp.price(r);
         explanation = structure.explain(prices);
+        budget.algorithmEvent(AlgorithmEvent.CONSTRAINT);
         // The price certificate is available to peers even when the exact
         // mask is already full of the original capacities and demand.
         if (matrix.length + 1 == Long.SIZE) return true;
@@ -150,12 +167,12 @@ final class CountPackingCore implements CountContinuation {
 
     private enum Trial {
         PAIRS, PAIRED, EXACT, FLIPS, FLEXIBLE, ASYMMETRIC, TRANSFER, ROUNDED, TAIL, CELL, ORDINAL, INTERLACE,
-        WIDE, RELAXATION, CENTER, SLACK, DISTANT, DISTANCE
+        WIDE, RELAXATION, CENTER, SLACK, DISTANT, DISTANCE, LEARNING;
+
+        final String id = "count_packing_face_" + name().toLowerCase(Locale.ROOT);
     }
 
-    private boolean prefixTested;
-
-    boolean pricing() { return !prefixTested; }
+    boolean pricing() { return ranked == null; }
 
     private void start() {
         // Pay for substituting the LP rounding in every row once.
@@ -167,31 +184,22 @@ final class CountPackingCore implements CountContinuation {
             budget.wordOperations(columns.length, columns.length);
             for (int j = 0; j < columns.length; j++) if (seed[j]) slack[r] -= coefficient(r, j);
         }
-        // Start with a compact table. If its radius cannot cover all
-        // single edits, broader searches also start immediately.
-        if (CountPackingSchedule.canRank(columns.length, fractional)) {
-            probing = true;
-            lane(Trial.PAIRS);
-        } else startBroad();
-    }
-
-    private void startBroad() {
-        probing = false;
-        lane(Trial.EXACT);
-        if (fractional == 0) return;
-        // Keep the prefix search, both edit distributions, and the LP
-        // repair independent. Each owns exactly one live projection.
-        // Use paged indices before materializing the larger exchange
-        // tables. Different centers can already run on the same LP.
-        lane(Trial.FLIPS, Trial.CELL, Trial.FLEXIBLE, Trial.ASYMMETRIC, Trial.DISTANCE);
-        lane(Trial.WIDE, Trial.RELAXATION);
-        if (columns.length >= Long.SIZE) {
-            lane(Trial.PAIRED, Trial.TRANSFER, Trial.ROUNDED, Trial.TAIL, Trial.ORDINAL, Trial.INTERLACE);
-            if (CountPackingSchedule.canRank(columns.length, fractional)) {
-                lane(Trial.CENTER);
-                lane(Trial.SLACK);
-                lane(Trial.DISTANT);
-            }
+        // A projection is a search in its own right. Register the cheap
+        // descriptors together, materialize a table only on its first visit.
+        boolean rankable = CountPackingSchedule.canRank(columns.length, fractional);
+        for (var trial : Trial.values()) {
+            boolean applicable = switch (trial) {
+                case EXACT -> true;
+                case LEARNING -> false; // shares the exact prefix and its lifetime
+                case PAIRS, PAIRED, ORDINAL, INTERLACE, CENTER, SLACK, DISTANT -> rankable;
+                case CELL, TRANSFER -> fractional != 0 && columns.length >= Long.SIZE;
+                case DISTANCE -> fractional != 0 && matrix.length + 1 < Long.SIZE;
+                default -> fractional != 0;
+            };
+            if (!applicable) continue;
+            boolean enabled = budget.algorithmEnabled(trial.id);
+            boolean learn = trial == Trial.EXACT && budget.algorithmEnabled(Trial.LEARNING.id);
+            if (enabled || learn) frontiers.add(new Frontier(trial, enabled, learn));
         }
     }
 
@@ -200,27 +208,27 @@ final class CountPackingCore implements CountContinuation {
         return r == matrix.length ? -profit[j] : aggregate[j];
     }
 
-    private void lane(Trial... trials) {
-        var task = new Frontier(trials);
-        frontiers.add(task);
-        turns.add(task);
-    }
-
     private final class Frontier implements AutoCloseable {
-        private final Trial[] trials;
-        private int current;
+        private final Trial trial;
+        private final boolean pairedLearning;
+        private final Trial source;
+        private final AnytimeQueue.Ticket primary;
+        private AnytimeQueue.Ticket learner;
         private long owned;
         private CountPackingNeighborhood search, learning;
         private CountPackingCenter center;
-        private AnytimeQueue exact;
-        private AnytimeQueue.Ticket propagation;
-        private int size;
+        private int size, coverage;
         private int[] free;
         private long[][] a;
         private long[] b;
         private long preferred;
 
-        Frontier(Trial[] trials) { this.trials = trials; }
+        Frontier(Trial trial, boolean enabled, boolean learn) {
+            this.trial = trial;
+            pairedLearning = enabled && learn;
+            source = enabled ? trial : Trial.LEARNING;
+            primary = turns.add(this, source.id);
+        }
 
         void prioritize(AnytimeQueue.Turn turn) {
             // Price decisions actually represented by the projection. On a
@@ -228,11 +236,11 @@ final class CountPackingCore implements CountContinuation {
             // window. A cell index only covers the fractional half-table.
             // All other projections keep competing at normal service.
             boolean compact = CountPackingSchedule.compact(fractional);
-            switch (trials[current]) {
-                case PAIRS, FLIPS -> turn.focus(columns.length);
+            switch (trial) {
+                case PAIRS, FLIPS -> turn.focus(Math.max(columns.length, coverage));
                 case CENTER, SLACK -> {
                     if (compact) turn.focus((long) columns.length + size);
-                    else if (trials[current] == Trial.CENTER) turn.focus(columns.length);
+                    else if (trial == Trial.CENTER) turn.focus(columns.length);
                 }
                 case CELL -> {
                     if (compact) turn.focus(CountPackingSchedule.coverage(columns.length, fractional));
@@ -244,47 +252,39 @@ final class CountPackingCore implements CountContinuation {
             }
         }
 
-        boolean step() {
-            if (free == null) {
-                if (!begin(trials[current])) return advance();
-                return false;
-            }
+        TaskState step(AnytimeQueue.Ticket ticket) {
+            if (free == null) return begin() ? TaskState.YIELDED : TaskState.FINISHED;
             if (search == null) {
-                if (!center.step()) return false;
-                if (center.ready() && (centerWindow(fractional) || narrower())) return false;
-                return advance();
+                if (!center.step()) return TaskState.RUNNABLE;
+                return center.ready() && (centerWindow(fractional) || narrower())
+                        ? TaskState.YIELDED : TaskState.FINISHED;
             }
-            if (exact != null) {
-                var task = exact.select();
-                try (var turn = task.begin()) {
-                    if (task == propagation) {
-                        if (!search.step()) return false;
-                        if (search.feasible()) accept(search.assignment());
-                        else if (search.provedInfeasible()) exhausted();
-                    } else {
-                        if (learning == null)
-                            learning = new CountPackingNeighborhood(a, b, preferred, budget, Mode.LEARNING);
-                        if (!learning.step()) {
-                            search.sample(learning);
-                            return false;
-                        }
-                        if (learning.feasible()) accept(learning.assignment());
-                        else if (learning.provedInfeasible()) exhausted();
-                        else {
-                            search.reuse(learning);
-                            learning.close();
-                            learning = null;
-                            task.finish();
-                            return false;
-                        }
-                    }
-                }
-            } else {
-                if (!search.step()) return false;
-                if (search.feasible()) accept(search.assignment());
-                else if (center != null && narrower()) return false;
+            // Propagation and CDCL read the same immutable face. They are
+            // distinct ready leaves; admission and service never nest here.
+            boolean secondary = ticket == learner;
+            if (secondary && learning == null)
+                learning = new CountPackingNeighborhood(a, b, preferred, budget, Mode.LEARNING);
+            var cursor = secondary ? learning : search;
+            if (!cursor.step()) {
+                if (secondary) search.sample(learning);
+                return TaskState.RUNNABLE;
             }
-            return advance();
+            if (cursor.feasible()) {
+                accept(secondary ? Trial.LEARNING.id : source.id, cursor.assignment());
+            } else if (trial == Trial.EXACT && cursor.provedInfeasible()) {
+                exhausted();
+                budget.algorithmEvent(AlgorithmEvent.CONFLICT);
+            } else if (secondary) {
+                // A declined CDCL allocation does not exhaust propagation.
+                search.reuse(learning);
+                closeLearner();
+                return TaskState.YIELDED;
+            } else if (center != null && narrower()) return TaskState.YIELDED;
+            if (trial == Trial.EXACT && !explored && counts == null && size < Math.min(Long.SIZE, columns.length)) {
+                close();
+                return TaskState.YIELDED;
+            }
+            return TaskState.FINISHED;
         }
 
         private void exhausted() {
@@ -294,24 +294,12 @@ final class CountPackingCore implements CountContinuation {
             explored = closedBox || size == Long.SIZE;
         }
 
-        private boolean advance() {
-            if (trials[current] == Trial.FLIPS) prefixTested = true;
-            if (trials[current] == Trial.PAIRS && probing && counts == null) startBroad();
-            boolean grow = exact != null && !explored && counts == null &&
-                    size < Math.min(Long.SIZE, columns.length);
-            close();
-            if (!grow) current++;
-            return current == trials.length;
-        }
-
-        private boolean begin(Trial trial) {
+        private boolean begin() {
             int n = columns.length;
             // Exact prefixes grow through the word address space. For a
             // bounded exchange use two equal half tables when possible.
-            if (trial == Trial.CELL && n < Long.SIZE) return false;
             boolean exhaustive = trial == Trial.EXACT;
             boolean distance = trial == Trial.DISTANCE;
-            if (distance && matrix.length + 1 == Long.SIZE) return false;
             boolean original = trial == Trial.FLIPS || trial == Trial.WIDE || trial == Trial.RELAXATION;
             boolean centered = trial == Trial.CENTER || trial == Trial.SLACK || trial == Trial.DISTANT;
             boolean ordinal = trial == Trial.PAIRS || trial == Trial.PAIRED || trial == Trial.ORDINAL || trial == Trial.INTERLACE;
@@ -331,10 +319,10 @@ final class CountPackingCore implements CountContinuation {
                 default -> Radius.WIDE;
             }) : null;
             if (ordinal && window == null) return false;
-            // If even singleton exchanges need more indexed states than
-            // four unrestricted changes, compete with the wider lanes
-            // from the start rather than waiting for this table to fill.
-            if (probing && window.radius() < size / 2) startBroad();
+            // A full singleton table represents all repairs of a single paid
+            // coordinate together with every free half-assignment. Give that
+            // bounded scan its represented choices while wider peers proceed.
+            if (trial == Trial.PAIRS && window.radius() == size / 2) coverage = window.points();
             if (trial == Trial.INTERLACE) window = window.interlace();
             free = Arrays.copyOf(ranked, size);
             int split = size / 2;
@@ -387,7 +375,7 @@ final class CountPackingCore implements CountContinuation {
                 return true;
             }
             Mode mode = switch (trial) {
-                case EXACT -> Mode.PROPAGATION;
+                case EXACT -> source == Trial.EXACT ? Mode.PROPAGATION : Mode.LEARNING;
                 case FLIPS, FLEXIBLE -> Mode.EXCHANGE;
                 case ASYMMETRIC -> Mode.EXCHANGE_ASYMMETRIC;
                 case TRANSFER -> Mode.EXCHANGE_ROUNDING_TRANSFER;
@@ -402,11 +390,7 @@ final class CountPackingCore implements CountContinuation {
             if (trial == Trial.RELAXATION)
                 search.warm(new CountPackingLpProjection.Root(a, b, budget, lp.tableau, lp.point, lp.cost,
                         lp.basis, lp.scales, lp.objectiveScale, free, seed));
-            if (exhaustive) {
-                exact = new AnytimeQueue(budget);
-                propagation = exact.add(Mode.PROPAGATION);
-                exact.add(Mode.LEARNING);
-            }
+            if (pairedLearning) learner = turns.add(this, Trial.LEARNING.id);
             return true;
         }
 
@@ -433,11 +417,11 @@ final class CountPackingCore implements CountContinuation {
             }
         }
 
-        private void accept(long assignment) {
+        private void accept(String id, long assignment) {
             var point = decode();
             for (int j = 0; j < size; j++) point[columns[free[j]]] =
                     (assignment & (1L << j)) != 0 ? BigInteger.ONE : BigInteger.ZERO;
-            if (structure.accepts(point)) counts = point;
+            publish(id, point);
         }
 
         private void cells(long flexible, CountPackingSchedule.Ranked window) {
@@ -465,12 +449,20 @@ final class CountPackingCore implements CountContinuation {
             return started;
         }
 
-        @Override public void close() {
+        private void closeLearner() {
+            if (learner != null) { learner.finish(); learner = null; }
             if (learning != null) { learning.close(); learning = null; }
+        }
+
+        void finish() {
+            primary.finish();
+            close();
+        }
+
+        @Override public void close() {
+            closeLearner();
             if (search != null) { search.close(); search = null; }
             if (center != null) { center.close(); center = null; }
-            exact = null;
-            propagation = null;
             a = null; b = null; free = null;
             budget.release(owned); owned = 0;
         }
@@ -483,7 +475,7 @@ final class CountPackingCore implements CountContinuation {
         for (var frontier : frontiers) {
             if (budget.shortage(request) == 0) break;
             // The exact lane owns a growing proof prefix, not a cache.
-            if (frontier.exact == null) frontier.close();
+            if (frontier.trial != Trial.EXACT) frontier.close();
         }
     }
 
@@ -495,7 +487,7 @@ final class CountPackingCore implements CountContinuation {
         return structure.rows.equals(other) && Arrays.equals(lower, low) && Arrays.equals(structure.upper, high);
     }
     @Override public void close() {
-        for (var frontier : frontiers) frontier.close();
+        for (var frontier : frontiers) frontier.finish();
         budget.release(memory); memory = 0;
     }
 

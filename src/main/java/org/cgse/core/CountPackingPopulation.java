@@ -128,8 +128,9 @@ final class CountPackingPopulation implements CountContinuation {
         if ((long) bins * words + 2L * n > Integer.MAX_VALUE) return null;
         // The view owns the exact rows. This arm copies per-unit coefficients,
         // its fractional seed and mutation ordering, never the simplex tableau.
-        // Population arrays plus the dependency graph, tickets and readers.
-        long bytes = (s.span == null ? 12288L : 3072L) + (144L + 8L * m) * n + (BREADTH + 1L) * (112L + 8L * (m + words));
+        // The genetic continuation remains available when the detached
+        // Boolean prior and its optional consumers would not fit.
+        long bytes = 3072L + (144L + 8L * m) * n + (BREADTH + 1L) * (112L + 8L * (m + words));
         bytes += m * (64L + 8L * bins * words);
         if (s.span == null) bytes += 112L + 8L * (m + words);
         if (s.span != null) bytes += 32L * (BREADTH + 1) + 8L * n * (BREADTH + 2);
@@ -209,17 +210,17 @@ final class CountPackingPopulation implements CountContinuation {
         child = new Member();
         endpoint = span == null ? new Member() : null;
         // Retain a detached hint. This does not keep the closed simplex tableau alive.
-        CountPackingVolume.Prior prior = null;
-        long extra = CountPackingVolume.Prior.bytes(n, m);
+        // Boolean tasks, tickets, topics and reader queues. Messages and
+        // per-task scratch space are charged separately as they materialize.
+        long extra = (9L << 10) + CountPackingVolume.Prior.bytes(n, m);
         if (span == null && b.tryReserveSpare(extra)) {
             try {
                 b.wordOperations(2 * n + 2 * m, 2 * n);
-                prior = new CountPackingVolume.Prior(lp, ranked);
+                tasks = new CountPackingTasks(this, new CountPackingVolume.Prior(lp, ranked));
                 this.memory += extra;
                 extra = 0;
             } finally { b.release(extra); }
-        }
-        tasks = new CountPackingTasks(this, prior);
+        } else tasks = new CountPackingTasks(this, null);
     }
 
     /** Work is charged in bounded chunks. The offspring and crossover mask
@@ -515,6 +516,8 @@ final class CountPackingPopulation implements CountContinuation {
         if (counts != null) return true;
         long start = budget.threadTicks();
         try {
+            // Once the LP face is stable, each ready search can exploit its
+            // full dimensionality. Price these visits at the leaf, once.
             var state = tasks.step(mature && n > Long.SIZE ? coverage : 0);
             return counts != null || state == TaskState.FINISHED;
         } finally {
@@ -552,9 +555,11 @@ final class CountPackingPopulation implements CountContinuation {
     }
 
     @Override public void close() {
-        tasks.close();
-        budget.release(memory);
-        memory = 0;
+        try { tasks.close(); }
+        finally {
+            budget.release(memory);
+            memory = 0;
+        }
     }
 
     boolean canOfferParent() {

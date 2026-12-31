@@ -11,7 +11,7 @@ import java.util.SplittableRandom;
  * A proposal distribution, never a cut. Condition a Bernoulli prior on the target and
  * capacities using a Gaussian approximation to the still-unassigned columns. Every
  * proposed prefix gets an exact, small suffix query. No failed query proves anything.
- * The population owns the clock, its incumbent and all state outside this trial.
+ * Each sampler owns its continuation and hands checked points to the view.
  */
 final class CountPackingVolume implements AutoCloseable {
     private static final int TAIL = Byte.SIZE; // one byte of exact assignments

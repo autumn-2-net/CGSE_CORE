@@ -3,6 +3,7 @@
 
 package org.cgse.core;
 
+import static org.cgse.core.CountPackingValues.PAGE;
 import static org.cgse.core.PlanningBudget.Operation.INTEGER;
 import static org.cgse.core.PlanningBudget.Operation.SCAN;
 
@@ -17,7 +18,6 @@ import static org.cgse.core.PlanningBudget.Operation.SCAN;
 final class CountPackingCells implements AutoCloseable {
     // Positive slot indices and a power-of-two mask derived from 4*points.
     static final int POINT_LIMIT = Integer.MAX_VALUE / 4;
-    private static final int PAGE = 256;
     private record Block(int[] first, int[] hashes, int[] next, long[] masks, CountPackingValues values) {}
     static final int PROBE_PAGE = 32;
     // Use half a probe page for adjacent buckets, leaving room for collisions.

@@ -145,9 +145,9 @@ final class TaskGroup implements AutoCloseable {
     Cursor add(String id, Task task) {
         registering();
         var cursor = new Cursor(Objects.requireNonNull(id), Objects.requireNonNull(task));
-        if (budget.algorithmEnabled(id)) {
+        cursor.ticket = queue.optional(cursor, id);
+        if (cursor.ticket != null) {
             tasks.add(cursor);
-            cursor.ticket = queue.add(cursor, id);
             live++;
         } else {
             cursor.task = null;
@@ -188,6 +188,7 @@ final class TaskGroup implements AutoCloseable {
 
         /** Require a current or pending value on every channel before waking. */
         Cursor joins(Topic<?>... topics) {
+            registering();
             join = true;
             return reads(topics);
         }

@@ -6,23 +6,27 @@ package org.cgse.core;
 /** Retained median partition for both packing indexes. No point is removed:
  * the sample guides layout only. The query bounds come from complete leaves. */
 final class CountPackingPartition {
+    interface Points {
+        long at(int point, int column, int dimensions);
+    }
+
     private int low, high, i, j, axis, pivot;
     private boolean active, backward;
 
-    boolean step(CountPackingValues vectors, int[] order, int begin, int end,
+    boolean step(Points vectors, int[] order, int begin, int end,
             long[] spread, long[] min, long[] max, boolean measured, PlanningBudget budget) {
         int dimensions = spread.length;
         if (!active) {
             if (!measured) {
-                int start = order[begin] * dimensions;
+                int start = order[begin];
                 budget.operations(PlanningBudget.Operation.SCAN, 0, 2 * dimensions);
-                vectors.copy(start, min, 0, dimensions);
-                vectors.copy(start, max, 0, dimensions);
+                for (int r = 0; r < dimensions; r++)
+                    min[r] = max[r] = vectors.at(start, r, dimensions);
                 for (int sample = 1; sample < 8; sample++) {
-                    int id = order[begin + (int) ((long) sample * (end - begin - 1) / 7)] * dimensions;
+                    int id = order[begin + (int) ((long) sample * (end - begin - 1) / 7)];
                     budget.operations(PlanningBudget.Operation.INTEGER, 64, 2 * dimensions);
                     for (int r = 0; r < dimensions; r++) {
-                        long value = vectors.get(id + r);
+                        long value = vectors.at(id, r, dimensions);
                         min[r] = Math.min(min[r], value);
                         max[r] = Math.max(max[r], value);
                     }
@@ -44,7 +48,7 @@ final class CountPackingPartition {
         for (int remaining = 1024; remaining > 0; remaining--) {
             int point = order[backward ? j : i];
             budget.operation(PlanningBudget.Operation.SCAN, 0);
-            int comparison = Long.compare(vectors.get(point * dimensions + axis), vectors.get(pivot * dimensions + axis));
+            int comparison = Long.compare(vectors.at(point, axis, dimensions), vectors.at(pivot, axis, dimensions));
             if (comparison == 0) comparison = Integer.compare(point, pivot);
             if (!backward) {
                 if (comparison < 0) i++;

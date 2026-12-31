@@ -8,7 +8,11 @@ package org.cgse.core;
  * signs. Bound its magnitude by the row 1-norm including transferred
  * columns. Prices, residuals, comparisons and box arithmetic stay long.
  */
-final class CountPackingValues {
+final class CountPackingValues implements CountPackingPartition.Points {
+    // At most 128 KiB of coordinates per point page for a 64-row word
+    // index, including the full-width case. The last page can be shorter.
+    static final int PAGE = 256;
+
     enum Width {
         SHORT(Short.BYTES), INT(Integer.BYTES), LONG(Long.BYTES);
 
@@ -46,6 +50,10 @@ final class CountPackingValues {
     }
 
     int length() { return small != null ? small.length : compact != null ? compact.length : wide.length; }
+
+    @Override public long at(int point, int column, int dimensions) {
+        return get(point * dimensions + column);
+    }
 
     long get(int index) {
         if (small != null) return small[index];

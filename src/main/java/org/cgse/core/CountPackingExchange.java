@@ -3,27 +3,35 @@
 
 package org.cgse.core;
 
+import static org.cgse.core.CountPackingValues.PAGE;
+
 /** Retained sparse-exchange matching inside a proposed Boolean face.
  * Each half may change a bounded number of seed coordinates (three by default).
- * An optional flexible mask allows all choices of selected LP-fractional coordinates;
- * its paid radius shrinks to keep both halves within the existing four-change table size.
- * Exhausting that
- * restricted neighborhood is never a proof about the original count model.
+ * A flexible mask can leave selected LP-fractional coordinates free.
+ * Exhausting this neighborhood never proves the original model infeasible.
  * A retained left table is queried by exact integer boxes, without allocating
  * a vector or traversing every left entry for each right-hand combination. */
-final class CountPackingExchange implements AutoCloseable {
+final class CountPackingExchange implements AutoCloseable, CountPackingPartition.Points {
+    // Only retained points contribute to the point pages and median index.
+    private enum Pass { COLLECT, BUILD, QUERY }
+    private Pass pass = Pass.COLLECT;
+    private record Page(long[] masks, CountPackingValues vectors) {}
+    private final java.util.ArrayList<Page> pages = new java.util.ArrayList<>();
+    private final CountPackingValues.Width width;
     private final PlanningBudget budget;
-    private final int[] rejected, rejectedPoint;
+    private int[] rejected, rejectedPoint;
     private final long[] slack, seedChange, query, prefix, leftLimit;
     private final long seed, transfer;
     private final int size, dimensions, split, points, leafSize, rightRadius;
-    private final CountPackingValues vectors;
-    private final long[] masks, minimum, maximum, spread, stricter;
-    private final int[] order, from, to, left, right, building, querying;
+    private long[] minimum, stricter;
+    private final long[] maximum, spread;
+    private int[] order, from, to, left, right;
+    private final int[] building, querying;
+    private int initialized;
     private final Subsets subsets;
     private final CountPackingPartition partition = new CountPackingPartition();
     private boolean measured;
-    private int cursor, phase, nodes = 1, builds, queries;
+    private int cursor, nodes = 1, builds, queries;
     private long memory, assignment, rightMask;
     private boolean complete, feasible;
     CountPackingExchange(long[][] a, long[] b, long seed, PlanningBudget budget) {
@@ -54,7 +62,7 @@ final class CountPackingExchange implements AutoCloseable {
         split = size / 2;
         if (size < 2 || size > 64 || a.length != dimensions)
             throw new IllegalArgumentException("Exchange shape");
-        long allRows = CountPackingQuery.rowMask(dimensions);
+        CountPackingQuery.rowMask(dimensions);
         if (size < 64 && (flexible >>> size) != 0) throw new IllegalArgumentException("Flexible coordinates outside face");
         this.budget = budget;
         this.seed = seed;
@@ -72,24 +80,22 @@ final class CountPackingExchange implements AutoCloseable {
             if (copies <= Integer.MAX_VALUE / dimensions - combinations) extra = copies;
         }
         var baseWidth = CountPackingValues.width(a, 0, split, budget);
-        var width = extra == 0 || baseWidth == CountPackingValues.Width.LONG ? baseWidth :
+        var projected = extra == 0 || baseWidth == CountPackingValues.Width.LONG ? baseWidth :
                 CountPackingValues.width(a, 0, Long.numberOfTrailingZeros(movable) + 1, budget);
-        long bytes = workspace(combinations + extra, width);
-        boolean reserved = bytes != Long.MAX_VALUE && budget.tryReserveSpare(bytes);
-        if (extra != 0 && !reserved) {
+        // The optional transferred coordinate can widen every point. Keep the
+        // ordinary domain when the larger table could displace it.
+        if (extra != 0 && workspace(combinations + extra, projected) > budget.availableBytes()) {
             extra = 0;
-            width = baseWidth;
-            bytes = workspace(combinations, width);
-            reserved = bytes != Long.MAX_VALUE && budget.tryReserveSpare(bytes);
+            projected = baseWidth;
         }
         transfer = extra == 0 ? 0 : Long.lowestOneBit(movable);
         points = combinations + extra;
-        int capacity = capacity(points);
-        if (!reserved) {
+        width = projected;
+        long bytes = baseBytes();
+        if (workspace(points, width) == Long.MAX_VALUE || !budget.tryReserveSpare(bytes)) {
             complete = true;
-            vectors = null;
-            slack = seedChange = query = prefix = leftLimit = masks = minimum = maximum = spread = stricter = null;
-            order = from = to = left = right = building = querying = rejected = rejectedPoint = null;
+            slack = seedChange = query = prefix = leftLimit = maximum = spread = null;
+            building = querying = null;
             subsets = null;
             return;
         }
@@ -139,26 +145,13 @@ final class CountPackingExchange implements AutoCloseable {
                 budget.operations(PlanningBudget.Operation.INTEGER, 64, rightRadius + 1);
                 for (long value : best) leftLimit[r] -= value;
             }
-            vectors = new CountPackingValues(points * dimensions, width);
-            masks = new long[points];
-            order = new int[points];
-            minimum = new long[capacity * dimensions];
             maximum = new long[dimensions];
             spread = new long[dimensions];
-            stricter = new long[capacity];
-            stricter[0] = allRows;
-            from = new int[capacity];
-            to = new int[capacity];
-            left = new int[capacity];
-            right = new int[capacity];
-            rejectedPoint = new int[points];
-            rejected = new int[capacity];
             building = new int[64];
             querying = new int[64];
             subsets = new Subsets(0, split, Math.max(radius, rightRadius), flexible, budget);
             subsets.radius = radius;
-        }
- catch (RuntimeException failure) {
+        } catch (RuntimeException | Error failure) {
             close();
             throw failure;
         }
@@ -171,32 +164,67 @@ final class CountPackingExchange implements AutoCloseable {
         return 2 * leaves;
     }
 
-    private long workspace(int count, CountPackingValues.Width width) {
-        // The streamed side has no cardinality limit. Indexing and the
-        // flattened point and node arrays must each fit Java int offsets.
-        if (count >= Integer.MAX_VALUE || count > Integer.MAX_VALUE / dimensions ||
-                capacity(count) > Integer.MAX_VALUE / dimensions) return Long.MAX_VALUE;
-        return 8192L + count * (16L + width.bytes * dimensions) +
-                capacity(count) * (28L + 8L * dimensions) + 32L * size * dimensions;
+    private long baseBytes() { return 8192L + 32L * size * dimensions; }
+
+    private long indexBytes(int count) {
+        return 8L * count + capacity(count) * (28L + 8L * dimensions);
     }
 
-    private void add(long mask, long[] values, int offset) {
-        if (leftLimit != null && CountPackingQuery.reject(values, offset, leftLimit, dimensions - 1, budget) >= 0) return;
-        masks[cursor] = mask;
-        order[cursor] = cursor;
+    private long workspace(int count, CountPackingValues.Width width) {
+        // The left ordinal and flattened node arrays still use signed offsets.
+        if (count >= Integer.MAX_VALUE || capacity(count) > Integer.MAX_VALUE / dimensions) return Long.MAX_VALUE;
+        return baseBytes() + indexBytes(count) + count * (8L + width.bytes * dimensions) +
+                ((count + PAGE - 1L) / PAGE) * 160;
+    }
+
+    @Override public long at(int point, int column, int dimensions) {
+        return pages.get(point / PAGE).vectors.at(point % PAGE, column, dimensions);
+    }
+
+    private boolean add(long mask, long[] values, int offset) {
+        if (leftLimit != null && CountPackingQuery.reject(values, offset, leftLimit, dimensions - 1, budget) >= 0) return true;
+        int within = cursor % PAGE;
+        if (within == 0) {
+            int count = Math.min(points - cursor, PAGE);
+            long bytes = 160L + count * (8L + width.bytes * dimensions);
+            if (!budget.tryReserveSpare(bytes)) return false;
+            memory += bytes;
+            pages.add(new Page(new long[count], new CountPackingValues(count * dimensions, width)));
+        }
+        var page = pages.get(cursor / PAGE);
+        page.masks[within] = mask;
         budget.operations(PlanningBudget.Operation.SCAN, 0, dimensions);
-        vectors.put(values, offset, cursor * dimensions, dimensions);
+        page.vectors.put(values, offset, within * dimensions, dimensions);
         cursor++;
+        return true;
+    }
+
+    private boolean index() {
+        long bytes = indexBytes(cursor);
+        if (!budget.tryReserveSpare(bytes)) return false;
+        memory += bytes;
+        int capacity = capacity(cursor);
+        order = new int[cursor];
+        rejectedPoint = new int[cursor];
+        minimum = new long[capacity * dimensions];
+        stricter = new long[capacity];
+        stricter[0] = CountPackingQuery.rowMask(dimensions);
+        from = new int[capacity];
+        to = new int[capacity];
+        left = new int[capacity];
+        right = new int[capacity];
+        rejected = new int[capacity];
+        return true;
     }
 
     boolean step() {
         if (complete) return true;
         budget.checkpoint();
-        if (phase == 0) {
+        if (pass == Pass.COLLECT) {
             long mask = subsets.next();
             if (mask == -1L) {
-                if (cursor == 0) { complete = true; return true; }
-                phase = 1;
+                if (cursor == 0 || !index()) return complete = true;
+                pass = Pass.BUILD;
                 from[0] = 0;
                 to[0] = cursor;
                 building[builds++] = 0;
@@ -211,15 +239,21 @@ final class CountPackingExchange implements AutoCloseable {
                 for (int r = 0; r < dimensions; r++)
                     query[r] = prefix[offset + r] + seedChange[r * size + bit];
                 // The ordinary right envelope still bounds its disjoint subset.
-                add(mask | transfer, query, 0);
+                if (!add(mask | transfer, query, 0)) return complete = true;
             }
-            add(mask, prefix, offset);
+            if (!add(mask, prefix, offset)) return complete = true;
             return false;
         }
 
-        if (phase == 1) {
+        if (pass == Pass.BUILD) {
+            if (initialized < cursor) {
+                int length = Math.min(PAGE, cursor - initialized);
+                budget.operations(PlanningBudget.Operation.SCAN, 0, length);
+                for (int end = initialized + length; initialized < end; initialized++) order[initialized] = initialized;
+                return false;
+            }
             if (builds == 0) {
-                phase = 2;
+                pass = Pass.QUERY;
                 subsets.radius = rightRadius;
                 subsets.reset(split, size);
                 return false;
@@ -262,16 +296,17 @@ final class CountPackingExchange implements AutoCloseable {
         for (int p = from[node]; p < to[node]; p++) {
             int id = order[p];
             int pointFirst = rejectedPoint[id] == 0 ? dimensions - 1 : rejectedPoint[id] - 1;
-            int pointRejection = CountPackingQuery.reject(vectors, id * dimensions, query, pointFirst, budget);
+            var page = pages.get(id / PAGE);
+            int pointRejection = CountPackingQuery.reject(page.vectors, (id % PAGE) * dimensions, query, pointFirst, budget);
             if (pointRejection >= 0) rejectedPoint[id] = pointRejection + 1;
             else {
                 // The transferred coordinate has a single physical owner.
                 // A duplicated flip would pass the sums but cancel under XOR.
                 if (transfer != 0) {
                     budget.operation(PlanningBudget.Operation.SCAN, 0);
-                    if ((masks[id] & rightMask) != 0) continue;
+                    if ((page.masks[id % PAGE] & rightMask) != 0) continue;
                 }
-                assignment = seed ^ masks[id] ^ rightMask;
+                assignment = seed ^ page.masks[id % PAGE] ^ rightMask;
                 feasible = complete = true;
                 return true;
             }
@@ -326,13 +361,13 @@ final class CountPackingExchange implements AutoCloseable {
     }
 
     private void build(int node) {
-        int begin = from[node], end = to[node], first = order[begin] * dimensions;
+        int begin = from[node], end = to[node], first = order[begin];
         if (node == 0 && end - begin > leafSize && !measured) {
             measure();
             measured = true;
         }
         if (end - begin > leafSize) {
-            if (!partition.step(vectors, order, begin, end, spread, query, maximum, node == 0, budget)) {
+            if (!partition.step(this, order, begin, end, spread, query, maximum, node == 0, budget)) {
                 building[builds++] = node;
                 return;
             }
@@ -344,11 +379,14 @@ final class CountPackingExchange implements AutoCloseable {
             return;
         }
         budget.operations(PlanningBudget.Operation.SCAN, 0, dimensions);
-        vectors.copy(first, minimum, node * dimensions, dimensions);
+        pages.get(first / PAGE).vectors.copy((first % PAGE) * dimensions, minimum, node * dimensions, dimensions);
         for (int p = begin + 1; p < end; p++) {
-            int id = order[p] * dimensions;
+            int id = order[p];
+            var row = pages.get(id / PAGE).vectors;
+            int offset = (id % PAGE) * dimensions;
             budget.operations(PlanningBudget.Operation.INTEGER, 64, dimensions);
-            for (int r = 0; r < dimensions; r++) minimum[node * dimensions + r] = Math.min(minimum[node * dimensions + r], vectors.get(id + r));
+            for (int r = 0; r < dimensions; r++)
+                minimum[node * dimensions + r] = Math.min(minimum[node * dimensions + r], row.get(offset + r));
         }
     }
 
@@ -366,6 +404,9 @@ final class CountPackingExchange implements AutoCloseable {
     }
 
     @Override public void close() {
+        pages.clear();
+        minimum = stricter = null;
+        order = from = to = left = right = rejected = rejectedPoint = null;
         budget.release(memory);
         memory = 0;
     }
