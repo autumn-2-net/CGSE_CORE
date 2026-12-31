@@ -31,6 +31,13 @@ public final class SourceBoundaryTest {
             var choices = Map.of("X", x, "Z", z, "Y", y);
             boolean rejected = proofs.sourceConflict(choices) != null;
             if (rejected != (x == 0 && z == 0)) throw new AssertionError("wrong support " + choices);
+            var sparse = new HashMap<>(choices);
+            sparse.values().removeIf(index -> index == 0);
+            if ((proofs.sourceConflict(sparse, choices.keySet()) != null) != rejected ||
+                    (proofs.sourceConflict(sparse, null) != null) != rejected ||
+                    proofs.sourceConflict(sparse, Set.of("X", "Y")) != null ||
+                    proofs.sourceConflict(sparse, Set.of("Z", "Y")) != null)
+                throw new AssertionError("default source escaped its active domain " + choices);
             if (!rejected) {
                 var graph = compiler.compile("P", choices, EXCLUDED, budget);
                 var word = new PlanStep.Sequence(List.of(new PlanStep.Batch("pair", 1),

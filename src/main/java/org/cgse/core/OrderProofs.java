@@ -250,15 +250,18 @@ final class OrderProofs<K> implements AutoCloseable, PlanningBudget.Reclaimable 
     }
 
     Map<K, Integer> sourceConflict(Map<K, Integer> assignment) {
-        return sourceConflict(assignment, false);
+        return sourceConflict(assignment, assignment.keySet());
     }
 
-    /** A complete source program uses source zero for every omitted choice. */
-    Map<K, Integer> sourceConflict(Map<K, Integer> assignment, boolean defaultSources) {
+    /** Before compilation all omitted choices mean source zero. After
+     * compilation only selected keys are in scope. Probe just the conflict
+     * literals instead of materializing a full map for every graph. */
+    Map<K, Integer> sourceConflict(Map<K, Integer> assignment, Set<K> selected) {
         outer: for (var core : sourceCores) {
             for (var entry : core.entrySet()) {
                 budget.operation(PlanningBudget.Operation.SCAN, 0);
-                Integer choice = defaultSources ? assignment.getOrDefault(entry.getKey(), 0) : assignment.get(entry.getKey());
+                if (selected != null && !selected.contains(entry.getKey())) continue outer;
+                Integer choice = assignment.getOrDefault(entry.getKey(), 0);
                 if (!entry.getValue().equals(choice)) continue outer;
             }
             jumps++;

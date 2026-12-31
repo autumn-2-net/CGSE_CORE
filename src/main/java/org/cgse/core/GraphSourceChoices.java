@@ -62,7 +62,7 @@ final class GraphSourceChoices<K> extends AbstractMap<K, Integer> {
     }
 
     long retainedBytes() {
-        // Ancestors stay owned by GraphPlanningWork.seen until order close.
+        // Ancestors stay owned by GraphSourceFrontier.seen until order close.
         return parent == null ? 256L + 48L * size : 288L;
     }
 

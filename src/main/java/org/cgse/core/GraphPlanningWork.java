@@ -6,15 +6,10 @@ package org.cgse.core;
 import org.cgse.core.GraphProposalReview.Producer;
 
 import java.math.BigInteger;
-import java.util.ArrayDeque;
 import java.util.ArrayList;
-import java.util.Collections;
-import java.util.Deque;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -54,10 +49,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
     private final Set<K> external, suppliedInputs;
     private final boolean preserve, forceCraft;
     private final PlanningBudget budget;
-    private final Deque<Map<K, Integer>> pending = new ArrayDeque<>();
-    private final Set<Map<K, Integer>> seen = new HashSet<>();
-    private final Set<Map<K, Integer>> queued = new HashSet<>();
-    private long frontierMemory;
+    private final GraphSourceFrontier<K> sources;
     private Map<K, Integer> choices;
     private GraphCompilation<K> compiling;
     private GraphCompiler.Compiled<K> graph;
@@ -83,7 +75,6 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
     private boolean proofAttempted;
     private SourceExplanation<K> explaining;
     private Map<K, Integer> sourceCore;
-    private Iterator<Map<K, Integer>> repairs;
     private SeedPortfolio<K> seedOptimization;
     private boolean seedEntryApproved;
     private GraphPlan<K> positiveOptionsApproved;
@@ -111,14 +102,9 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
     private Boolean quantityBlocked;
     private boolean needsMultipleSources;
     private Boolean stockBlocked;
-    private boolean allocationAttempted, countAttempted, frontierTruncated;
+    private boolean allocationAttempted, countAttempted;
     private boolean bootstrapTooLarge;
     private boolean triedTargetSeedConsumption;
-    private GraphSourceScout<K> sourceScout;
-    private boolean sourceScoutTried;
-    private InitialSources initialSources;
-    private Iterator<K> alternatives;
-    private GraphSourceOrder<K> alternativeOrder;
     private GraphPlan<K> candidate, best, verified, result;
     private SeriesBatchAllocation<K> series;
     private GraphPlan<K> mandatoryShipment;
@@ -296,8 +282,8 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         this.preserve = preserve;
         this.forceCraft = forceCraft;
         this.budget = budget;
-        pending.add(Map.of());
         this.order = new CapturedBounds.Order<>(target, amount, this.stock, this.external, this.requiredSeeds, forceCraft);
+        sources = new GraphSourceFrontier<>(order, budget);
         outcomes.capture(CapturedProof.Subject.fixed(compiler, order, preserve, mode, true));
         budget.note("source_search", "target=" + target + "; amount=" + amount + "; sources=" + compiler.producers(target).size());
         compiler.searchOpened();
@@ -518,7 +504,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
             quantityDeferred = true;
         }
         if (countSearch == null && countDemand == null && allocating == null && !waitingStock &&
-                !quantityDeferred && sourceScout == null && initialSources == null && !stockSupplyActive() &&
+                !quantityDeferred && !sources.scouting() && !stockSupplyActive() &&
                 !funding && !pricing)
             return stepSource(slice, costs);
         if (dispatch == null) dispatch = new SearchDispatch();
@@ -546,7 +532,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
 
         private final AnytimeQueue queue = new AnytimeQueue(budget);
         private final AnytimeQueue.Ticket source = queue.add("source");
-        private final AnytimeQueue.Ticket scout = queue.add("source assignments");
+        private final AnytimeQueue.Ticket scout = queue.add("source assignments", GraphSourceFrontier.SCOUT);
         private final AnytimeQueue.Ticket stockSupply = queue.add("stock allocation");
         private final AnytimeQueue.Ticket integer = queue.add("counts");
         private final AnytimeQueue.Ticket projection = queue.add("count proposals");
@@ -561,11 +547,11 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
                      boolean pricing, boolean refining) {
             // No path through a final negative handoff may strand a live
             // alternative. A completed positive check is published immediately.
-            boolean terminal = phase == 9 || phase == 0 && pending.isEmpty() &&
+            boolean terminal = phase == 9 || phase == 0 && sources.empty() &&
                     (allocationAttempted || best == null || singleSourceBill(best));
             source.ready(refining || !terminal && (!paying || balance != null));
             receipt.ready(pricing);
-            scout.ready(!refining && (sourceScout != null || initialSources != null));
+            scout.ready(!refining && sources.scouting());
             stockSupply.ready(!refining && stockSupplyActive() && graph != null);
             funding.ready(paying && (!refining || balance != null));
             integer.ready(!refining && countSearch != null);
@@ -615,20 +601,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
                 if (chosen == scout) {
                     if (costs != null) costs.select(PlanningCostTrace.Origin.SOURCE_GRAPH,
                             PlanningCostTrace.Stage.SEARCH);
-                    if (initialSources != null) {
-                        if (initialSources.step()) {
-                            boolean coupled = initialSources.coupled;
-                            boolean direct = initialSources.direct;
-                            closeInitialSources();
-                            if (coupled) scoutSources();
-                            else if (direct && !countAttempted && !inventoryBlocked()) startCountSearch();
-                        }
-                        return false;
-                    }
-                    boolean complete = sourceScout.step();
-                    var proposal = sourceScout.poll();
-                    if (proposal != null) queueChoice(proposal, true);
-                    if (complete) closeScout();
+                    if (sources.advanceScout() && !countAttempted && !inventoryBlocked()) startCountSearch();
                     return false;
                 }
                 if (chosen == stockSupply) {
@@ -687,12 +660,12 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         }
         if (!allocationAttempted && best != null && !singleSourceBill(best)) {
             scoutAllocation();
-            if (pending.isEmpty()) return false;
+            if (sources.empty()) return false;
         }
-        if (pending.isEmpty()) {
+        if (sources.empty()) {
             if (best == null || best.missingExact().isEmpty()) {
                 budget.failureDetail(compiler.producers(target).isEmpty() && forceCraft ?
-                        "NO_TARGET_PATTERN: " + target : "NO_EXECUTABLE_WITNESS: source_choices=" + seen.size());
+                        "NO_TARGET_PATTERN: " + target : "NO_EXECUTABLE_WITNESS: source_choices=" + sources.visited());
                 result = failure(GraphPlan.Result.UNKNOWN);
                 return finishResult();
             }
@@ -701,23 +674,15 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
             phase = 9;
             return false;
         }
-        budget.check();
-        choices = pending.removeFirst();
-        queued.remove(choices);
-        if (!seen.add(choices)) return false;
-        // Requeuing the first selection can empty seen while the shared
-        // coproduct scan still owns its position and scratch space.
-        if (seen.size() == 1 && !sourceScoutTried && initialSources == null &&
-                compiler.producers(target).size() > 1)
-            initialSources = new InitialSources();
+        choices = sources.select(compiler);
+        if (choices == null) return false;
         // Source explanations were checked with all unmentioned
         // choices free. Reusing one does not require rebuilding the
         // same rejected dependency graph first.
-        sourceCore = proofs == null || best == null ? null : proofs.sourceConflict(choices, true);
+        sourceCore = proofs == null || best == null ? null : proofs.sourceConflict(choices, null);
         if (sourceCore != null) {
             prepareAlternatives();
             budget.note("source_backjump", "before_compile; relevant_decisions=" + sourceCore.size());
-            phase = 5;
             return false;
         }
         budget.release(graphMemory);
@@ -741,10 +706,9 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         long bytes = graph.estimatedBytes();
         budget.reserve(bytes);
         graphMemory = bytes;
-        sourceCore = proofs == null ? null : proofs.sourceConflict(assignment());
+        sourceCore = proofs == null ? null : proofs.sourceConflict(choices, graph.selected().keySet());
         if (sourceCore != null && best != null) {
             prepareAlternatives();
-            phase = 5;
             return false;
         }
         if (sourceAttempts == 0 && firstSupply == null && graphMode == GraphMode.FULL &&
@@ -852,11 +816,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
             }
             if (firstSupply.ordinal > 0) {
                 var next = Map.of(firstSupply.key, firstSupply.ordinal);
-                queueChoice(next, true);
-                if (!pending.isEmpty() && pending.peekFirst().equals(next)) {
-                    // The first selection is still pending, not a rejected graph.
-                    seen.remove(choices);
-                    queueChoice(choices, false);
+                if (sources.prefer(next)) {
                     phase = 0;
                     return false;
                 }
@@ -870,7 +830,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         // Proven conflicts skipped above are not source attempts.
         sourceAttempts++;
         triedTargetSeedConsumption = false;
-        budget.note("compile", "choice=" + seen.size() + "; recipes=" + graph.recipes().size() + "; regions=" + graph.regions().size() +
+        budget.note("compile", "choice=" + sources.visited() + "; recipes=" + graph.recipes().size() + "; regions=" + graph.regions().size() +
                 "; cyclic=" + graph.regions().stream().filter(GraphCompiler.Region::cyclic).count());
         // A feedback component with competing sources can spend
         // most of its first pass trying to repair one bad mix.
@@ -1058,14 +1018,14 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
     // still gets the ordinary joint searches on failure.
     private void redirectUnfundedSource() {
         if (!forceCraft || firstSupply != null || stockSupplyActive() || graph.recipes().size() != 1 ||
-                !choices.isEmpty() || !pending.isEmpty() || compiler.producers(target).size() < 2 ||
+                !choices.isEmpty() || !sources.empty() || compiler.producers(target).size() < 2 ||
                 inventoryBlocked() || capturedShortage()) return;
         var key = candidate.missingExact().keySet().iterator().next();
         var recipe = graph.selected().get(target);
         if (recipe == null || external.contains(key) || !compiler.producers(key).isEmpty() ||
                 recipe.inputs().getOrDefault(key, 0L) <= stock.getOrDefault(key, 0L)) return;
-        queueNextSource(target, true);
-        if (!pending.isEmpty()) {
+        sources.queueNext(target, true);
+        if (!sources.empty()) {
             // The predecessor stays in seen. It never qualified for the
             // first stock attempt, so retain that admission for its sibling.
             sourceAttempts = 0;
@@ -1127,7 +1087,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
             phase = 29;
             return false;
         }
-        if (seen.size() >= 2 && !candidate.feasible() && graph.selected().keySet().stream().anyMatch(key -> compiler.producers(key).size() > 1)) {
+        if (sources.visited() >= 2 && !candidate.feasible() && graph.selected().keySet().stream().anyMatch(key -> compiler.producers(key).size() > 1)) {
             ensureProofs();
             if (proofs != null && proofs.model != null) {
                 explaining = new SourceExplanation<>(proofs, compiler, target, requiredSeeds.keySet(), Set.of(), graph, choices, budget);
@@ -1156,7 +1116,6 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
                 best = candidate;
             if (retryWithTargetSeed()) return false;
             prepareAlternatives();
-            phase = 5;
         }
         return result != null && finishResult();
     }
@@ -1231,7 +1190,6 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
                 if (best == null) best = new GraphPlan<>(target, amount, preserve, new PlanStep.Sequence(List.of()),
                         Map.of(), Map.of(), Map.of(), Map.of(), GraphPlan.Result.UNKNOWN, budget.nodes(), System.nanoTime() - started);
                 prepareAlternatives();
-                phase = 5;
                 return false;
             }
         }
@@ -1243,43 +1201,14 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         return acceptVerified();
     }
 
-    private boolean stepSourceAlternatives() {
-        if (repairs != null) {
-            budget.check();
-            if (repairs.hasNext()) queueChoice(repairs.next());
-            else {
-                repairs = null;
-                scoutSources();
-                phase = 0;
-            }
-            return false;
-        }
-        if (alternativeOrder != null) {
-            if (!alternativeOrder.step()) return false;
-            K preferred = alternativeOrder.poll();
-            if (preferred != null) {
-                queueNextSource(preferred, true);
-                return false;
-            }
-            alternativeOrder.close();
-            alternativeOrder = null;
-        }
-        budget.check();
-        if (!alternatives.hasNext()) {
-            clearAlternativeOrder();
-            scoutSources();
-            phase = 0;
-            return false;
-        }
-        queueNextSource(alternatives.next(), false);
-        return false;
+    private void prepareAlternatives() {
+        sources.prepare(graph, sourceCore, candidate, unresolvedRegion);
+        phase = 5;
     }
 
-    private void queueNextSource(K key, boolean preferred) {
-        int next = choices.getOrDefault(key, 0) + 1;
-        var sources = compiler.producers(key);
-        if (next >= sources.size()) return;
-        queueChoice(GraphSourceChoices.changed(choices, key, next), preferred);
+    private boolean stepSourceAlternatives() {
+        if (sources.advanceAlternatives() == TaskState.FINISHED) phase = 0;
+        return false;
     }
 
     private boolean stepAllocationTurn() {
@@ -2743,133 +2672,6 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         return true;
     }
 
-    private Map<K, Integer> assignment() {
-        Map<K, Integer> result = new LinkedHashMap<>();
-        graph.selected().keySet().forEach(key -> result.put(key, choices.getOrDefault(key, 0)));
-        return result;
-    }
-
-    private void prepareAlternatives() {
-        clearAlternativeOrder();
-        if (sourceCore == null) {
-            repairs = null;
-            alternatives = graph.selected().keySet().iterator();
-            if (candidate != null && (!candidate.missingExact().isEmpty() || unresolvedRegion != null)) {
-                var region = candidate.missingExact().isEmpty() ? unresolvedRegion : null;
-                alternativeOrder = new GraphSourceOrder<>(compiler, graph.selected(), candidate, region, budget);
-            }
-            return;
-        }
-        // A solution must differ on at least one explained decision. Directly
-        // revisit those levels, including lower indexed alternatives; jumping
-        // only forward would silently lose valid source combinations.
-        repairs = sourceCore.keySet().stream().flatMap(key -> java.util.stream.IntStream.range(0,
-                compiler.producers(key).size())
-                .filter(i -> i != choices.getOrDefault(key, 0)).mapToObj(i -> {
-                    budget.check();
-                    return GraphSourceChoices.changed(choices, key, i);
-                })).iterator();
-    }
-
-    private void clearAlternativeOrder() {
-        alternatives = null;
-        if (alternativeOrder != null) alternativeOrder.close();
-        alternativeOrder = null;
-    }
-
-    /** A coproduct dependency can justify an early whole-source scout.
-     * Inspect the family alongside, never ahead of, the ordinary source. */
-    private final class InitialSources {
-        final List<GraphRecipe<K>> family = compiler.producers(target);
-        final Map<K, GraphRecipe<K>> coproducts = new HashMap<>();
-        GraphRecipe<K> current;
-        Iterator<K> ports;
-        int at;
-        boolean inputs, coupled, direct, joint;
-        boolean terminal = true;
-        long memory;
-
-        boolean step() {
-            do {
-                budget.operation(PlanningBudget.Operation.SCAN, 0);
-                if (ports == null || !ports.hasNext()) {
-                    if (at == family.size()) {
-                        if (inputs) {
-                            direct = terminal && joint;
-                            return true;
-                        }
-                        // One-resource lots have a direct stock split. Do not
-                        // race that split or reorder equivalent suppliers.
-                        if (!joint && coproducts.isEmpty()) return true;
-                        inputs = true;
-                        at = 0;
-                    }
-                    current = family.get(at++);
-                    joint |= current.inputs().size() > 1;
-                    ports = (inputs ? current.inputs() : current.executionOutputs()).keySet().iterator();
-                    continue;
-                }
-                K key = ports.next();
-                if (inputs) {
-                    // A closed raw-input family is already the full
-                    // allocation problem, even without coproducts.
-                    terminal &= compiler.producers(key).isEmpty();
-                    if (!terminal && coproducts.isEmpty()) return true;
-                    if (coproducts.containsKey(key) && coproducts.get(key) != current)
-                        return coupled = true;
-                } else if (!key.equals(target)) {
-                    if (!coproducts.containsKey(key)) {
-                        if (!budget.tryReserveSpare(96)) return true;
-                        memory += 96;
-                        coproducts.put(key, current);
-                    } else if (coproducts.get(key) != current) coproducts.put(key, null);
-                }
-            } while (budget.continueTurn());
-            return false;
-        }
-    }
-
-    private void closeInitialSources() {
-        if (initialSources == null) return;
-        budget.release(initialSources.memory);
-        initialSources = null;
-    }
-
-    private void scoutSources() {
-        if (sourceScoutTried) return;
-        closeInitialSources();
-        sourceScoutTried = true;
-        // One-at-a-time repairs can require thousands of intermediate graphs
-        // when several stock-backed sources need to change together. These
-        // assignments only propose candidates: the original frontier remains,
-        // and every proposal uses the same cycle solve and exact verification.
-        sourceScout = new GraphSourceScout<>(compiler, target, stock, external, requiredSeeds.keySet(), forceCraft, budget);
-    }
-
-    private void closeScout() {
-        closeInitialSources();
-        if (sourceScout != null) sourceScout.close();
-        sourceScout = null;
-    }
-
-    private void queueChoice(Map<K, Integer> changed) {
-        queueChoice(changed, false);
-    }
-
-    private void queueChoice(Map<K, Integer> changed, boolean preferred) {
-        if (seen.contains(changed) || queued.contains(changed)) return;
-        var retained = GraphSourceChoices.retain(changed);
-        long bytes = retained.retainedBytes();
-        if (!budget.tryReserve(bytes)) {
-            frontierTruncated = true;
-            return;
-        }
-        frontierMemory += bytes;
-        queued.add(retained);
-        if (preferred) pending.addFirst(retained);
-        else pending.addLast(retained);
-    }
-
     private boolean retryWithTargetSeed() {
         if (graphMode != GraphMode.FULL || triedTargetSeedConsumption || !forceCraft || external.contains(target) ||
                 graph == null || !GraphSolve.canUseOpening(graph, target, stock, requiredSeeds, preserve))
@@ -3388,11 +3190,11 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         if (reason == GraphPlan.Result.UNKNOWN && inventoryBlocked()) {
             reason = GraphPlan.Result.INFEASIBLE;
             inventoryFailure("inventory blocked; no verified preview");
-        } else if (reason == GraphPlan.Result.UNKNOWN && frontierTruncated) {
+        } else if (reason == GraphPlan.Result.UNKNOWN && sources.truncated()) {
             budget.failureDetail("candidate_frontier=truncated; remaining strategies exhausted");
             reason = GraphPlan.Result.SEARCH_LIMIT;
         }
-        budget.note("planning_result", reason + "; phase=" + phase + "; choices=" + seen.size() + "; pending=" + pending.size() +
+        budget.note("planning_result", reason + "; phase=" + phase + "; choices=" + sources.visited() + "; pending=" + sources.queued() +
                 "; allocation_tried=" + allocationAttempted + "; counts_tried=" + countAttempted);
         return emptyResult(reason);
     }
@@ -3417,7 +3219,6 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
     }
 
     private void closeMeasured() {
-        closeScout();
         if (sourceBill != null) { sourceBill.reset(); sourceBill = null; }
         dropSupply();
         closeStockSupply();
@@ -3445,11 +3246,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         budget.release(graphMemory);
         graphMemory = 0;
         graph = null;
-        pending.clear();
-        queued.clear();
-        seen.clear();
-        budget.release(frontierMemory);
-        frontierMemory = 0;
+        sources.close();
         if (compiling != null) compiling.close();
         compiling = null;
         releaseWaves();
@@ -3468,7 +3265,6 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         positiveRefillRetained = null;
         if (missingExpansion != null) missingExpansion.close();
         missingExpansion = null;
-        clearAlternativeOrder();
         if (countSearch != null) countSearch.close();
         if (allocating != null) allocating.discard();
         if (bootstrap != null) bootstrap.close();
