@@ -14,6 +14,7 @@ public final class CountDerivedCompilerTest {
     private static final List<GraphRecipe<String>> ORIGINAL = new GraphCompiler<>(RECIPES).catalog();
 
     public static void main(String[] args) {
+        snapshotOwnership();
         var cache = new CountRecoveryTemplates<String>();
         var b = budget(4096, 4096, new AtomicBoolean());
         var reference = new CatalogIndex<>(RECIPES);
@@ -38,6 +39,24 @@ public final class CountDerivedCompilerTest {
         concurrentBuilds(cache, saved, required);
         hitAndDistinctViews(cache, saved);
         System.out.println("Recovery catalog required " + required + " compilation units, reused with both order accounts spent");
+    }
+
+    private static void snapshotOwnership() {
+        var b = budget(4096, 0, new AtomicBoolean());
+        var mutable = new ArrayList<>(RECIPES);
+        var index = new CatalogIndex<>(Collections.unmodifiableList(mutable));
+        mutable.clear();
+        CountFrontierChecks.finish(b, 1, () -> index.step(b));
+        check(index.result().fixedRecipes().equals(RECIPES), "Untrusted list changed a pending index");
+        var owned = FrozenRecipes.owned(new ArrayList<>(RECIPES));
+        try (var model = model(b); var child = new CountDerivedCompiler<>(model, owned, null)) {
+            CountFrontierChecks.finish(b, 1, child::step);
+            check(child.result().fixedRecipes() == owned && FrozenRecipes.freeze(child.result().catalog()) == owned,
+                    "The derived index copied an owned recipe order");
+            try { owned.remove(0); throw new AssertionError("Mutable recipe order"); }
+            catch (UnsupportedOperationException expected) {}
+        }
+        check(b.reservedBytes() == 0, "Snapshot fixture leaked");
     }
 
     private static void interrupt(CountRecoveryTemplates<String> cache, CountRecoveryTemplates.Template<String> saved,

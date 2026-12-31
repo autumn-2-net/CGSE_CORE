@@ -32,7 +32,7 @@ final class GraphRecipeCatalog<K> extends AbstractList<GraphRecipe<K>> implement
     GraphRecipeCatalog(List<GraphRecipe<K>> recipes, Map<K, List<GraphRecipe<K>>> index,
                        Map<K, List<Read<K>>> reads) {
         this.reads = reads == null ? Map.of() : reads;
-        this.recipes = List.copyOf(recipes);
+        this.recipes = FrozenRecipes.freeze(recipes);
         producers = index == null ? null : Collections.unmodifiableMap(index);
     }
 

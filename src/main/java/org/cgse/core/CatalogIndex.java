@@ -40,7 +40,7 @@ public final class CatalogIndex<K> {
     private CatalogIndex(List<GraphRecipe<K>> catalog, GraphMode mode, List<GraphRecipe<K>> verification,
                          GraphCompiler.Lifetime lifetime) {
         this.lifetime = lifetime;
-        this.catalog = List.copyOf(catalog);
+        this.catalog = FrozenRecipes.freeze(catalog);
         this.mode = mode;
         this.verification = verification;
     }

@@ -4,7 +4,6 @@
 package org.cgse.core;
 
 import java.util.Collection;
-import java.util.List;
 
 /** One requested recovery view. Only its completed physical index can be shared. */
 final class CountDerivedCompiler<K> implements AutoCloseable {
@@ -39,7 +38,7 @@ final class CountDerivedCompiler<K> implements AutoCloseable {
         if (result == null) try (var costs = budget.trace(PlanningCostTrace.Stage.PREPARE)) {
             if (index == null) {
                 if (!reserve(512L + 16L * view.size())) return done = true;
-                index = model.derivedIndex(List.copyOf(view));
+                index = model.derivedIndex(FrozenRecipes.freeze(view));
             }
             do {
                 if (!reserve(index.nextBytes())) return done = true;
