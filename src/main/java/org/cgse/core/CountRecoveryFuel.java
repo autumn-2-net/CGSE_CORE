@@ -219,7 +219,7 @@ final class CountRecoveryFuel<K> implements AutoCloseable {
         private final LongConsumer retain;
         private Map<String, BigInteger> counts;
         private PlanCountComputation counting;
-        private long indexBytes, modelBytes;
+        private long indexBytes, modelBytes, modelTerms;
         private final Map<K, Long> opening = stock;
         private CountFuelRows<K> building;
         private BigInteger[] runs;
@@ -299,6 +299,7 @@ final class CountRecoveryFuel<K> implements AutoCloseable {
                 memory = modelBytes;
                 runs = building.runs;
                 rows = building.rows;
+                modelTerms = building.terms;
                 lower = building.lower;
                 upper = building.upper;
                 if (building.burns != null) lifting = new Lift(building.burns, true);
@@ -333,7 +334,7 @@ final class CountRecoveryFuel<K> implements AutoCloseable {
                 // The ticket owns its setup, including its optional LP. A
                 // sibling that never runs must never reserve a second trail.
                 if (solver == null) {
-                    solver = CountLcg.proposal(rows, lower, upper, budget, false).integerRelaxation();
+                    solver = CountLcg.proposal(rows, lower, upper, budget, false, modelTerms).integerRelaxation();
                     if (ticket == ordinary) coupled = solver;
                     else rounding = solver.lockBranching();
                     if (budget.yieldRequested()) return false;

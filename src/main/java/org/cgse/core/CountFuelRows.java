@@ -25,6 +25,7 @@ final class CountFuelRows<K> {
     private Map<String, BigInteger> counts;
     private final int n;
     final List<ExactLinearProgram.Constraint> rows = new ArrayList<>();
+    long terms;
     final BigInteger[] runs, lower, upper;
     private final Map<K, Account> materials = new LinkedHashMap<>(), fuel = new LinkedHashMap<>();
     private Iterator<Map.Entry<K, Account>> accounts;
@@ -131,13 +132,16 @@ final class CountFuelRows<K> {
                     materials.get(route.fuel()).terms.add(n + index, BigInteger.valueOf(-route.fuelUnits()));
                     materials.get(route.catalyst()).terms.add(n + index, BigInteger.valueOf(route.catalystUnits()));
                     rows.add(ExactLinearProgram.Constraint.pair(index, BigInteger.ONE.negate(), n + index, ONE, ZERO));
+                    terms += 2;
                     if (++index == n) emit();
                 }
                 case EMIT -> {
                     if (accounts.hasNext()) {
                         scan();
                         var account = accounts.next().getValue();
-                        rows.add(account.terms.build(phaseFuel ? account.amount.negate() : account.amount));
+                        var row = account.terms.build(phaseFuel ? account.amount.negate() : account.amount);
+                        rows.add(row);
+                        terms += row.terms().size();
                     } else if (runs == null || phaseFuel) return ready = true;
                     else {
                         phaseFuel = true;

@@ -30,9 +30,15 @@ final class CountConditionalSearch implements AutoCloseable {
 
     CountConditionalSearch(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower, BigInteger[] upper,
                            PlanningBudget budget) {
+        this(rows, lower, upper, budget, -1);
+    }
+
+    CountConditionalSearch(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower, BigInteger[] upper,
+                           PlanningBudget budget, long terms) {
         this.rows = rows;
         this.budget = budget;
-        if (budget.algorithmEnabled(LCG)) lcg = new CountLcg(rows, lower, upper, budget);
+        if (budget.algorithmEnabled(LCG)) lcg = terms < 0 ? new CountLcg(rows, lower, upper, budget) :
+                new CountLcg(rows, lower, upper, budget, terms);
         // Without propagation the proposal sees only the declared box. It
         // checks finite bounds itself and has no authority to reject a tuple.
         else if (budget.algorithmEnabled(AFFINE)) lattice = new CountAffineLattice(rows, lower, upper, budget, true);

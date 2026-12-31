@@ -299,8 +299,7 @@ public final class CountLockCacheTest {
     }
 
     static CountColumns columns(int n, List<ExactLinearProgram.Constraint> rows) {
-        var columns = new CountColumns();
-        for (int i = 0; i < n; i++) columns.addVariable();
+        var columns = new CountColumns(n);
         for (int r = rows.size() - 1; r >= 0; r--) {
             // Exercise cuts indexed before the base matrix, not row-order insertion.
             for (var term : rows.get(r).terms().entrySet()) columns.add(r, term);

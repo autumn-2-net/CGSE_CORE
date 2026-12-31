@@ -12,32 +12,36 @@ import java.util.Map;
 final class CountColumns {
     record Incidence(int row, BigInteger coefficient) {}
 
-    private final List<List<Incidence>> sides = new ArrayList<>();
+    private final List<Incidence>[] sides;
+
+    @SuppressWarnings("unchecked")
+    CountColumns(int variables) {
+        sides = (List<Incidence>[]) new List<?>[Math.multiplyExact(variables, 2)];
+    }
 
     static int boundKey(int variable, boolean minimum) {
         return variable * 2 + (minimum ? 1 : 0);
     }
 
-    void addVariable() {
-        sides.add(new ArrayList<>());
-        sides.add(new ArrayList<>());
-    }
-
     void add(int row, Map.Entry<Integer, BigInteger> term) {
         int sign = term.getValue().signum();
-        if (sign != 0) sides.get(boundKey(term.getKey(), sign > 0)).add(new Incidence(row, term.getValue()));
+        if (sign == 0) return;
+        int key = boundKey(term.getKey(), sign > 0);
+        // Imported rows can arrive before the original variables are indexed.
+        if (sides[key] == null) sides[key] = new ArrayList<>(1);
+        sides[key].add(new Incidence(row, term.getValue()));
     }
 
-    List<Incidence> side(int key) { return sides.get(key); }
+    List<Incidence> side(int key) { return sides[key] == null ? List.of() : sides[key]; }
 
     /** All rows of either sign. Newly imported cuts may precede the
      * original rows in storage. This traversal is for invalidation only. */
     int row(int variable, int position) {
         int first = boundKey(variable, false);
-        var negative = sides.get(first);
+        var negative = side(first);
         if (position < negative.size()) return negative.get(position).row();
         int next = position - negative.size();
-        var positive = sides.get(first + 1);
+        var positive = side(first + 1);
         return next < positive.size() ? positive.get(next).row() : -1;
     }
 }

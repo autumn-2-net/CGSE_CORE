@@ -227,11 +227,11 @@ final class CountLcg implements CountCursor.Learning {
     private final BigInteger[] levelZeroLow, levelZeroHigh;
     private long rootVersion, minimizationWork, minimized;
     private CountModelViews.View rootOwner;
-    private int firstInteger = -1;
-    private boolean minimizationEnabled;
+    private int initialized, firstInteger = -1, minimizeFrom = -1;
+    private boolean minimizeRequested, minimizationEnabled;
     private final double[] activity;
     private RowActivity[] rowActivity;
-    private final CountColumns incident = new CountColumns();
+    private final CountColumns incident;
     private final List<List<Integer>> boundTrail = new ArrayList<>();
     private final Deque<Integer> queue = new ArrayDeque<>();
     private final BitSet queued = new BitSet();
@@ -258,7 +258,7 @@ final class CountLcg implements CountCursor.Learning {
     private AnytimeQueue peers;
     private AnytimeQueue.Ticket differenceTicket, treeTicket;
     private final boolean retainProof, ownCertificate;
-    private final CountProof.Source proofSource;
+    private CountProof.Source proofSource;
     private CountProof.Certificate certificate;
     private CountProof.Certificate differenceProof;
     private boolean lockBranching;
@@ -375,29 +375,38 @@ final class CountLcg implements CountCursor.Learning {
 
     /** The auxiliary portfolio arm uses shorter integer clauses; other arms retain their ordering. */
     CountLcg minimizeIntegerConflicts() {
-        if (minimizationEnabled || firstInteger < 0) return this;
-        // Only this arm needs to distinguish [a,a+1] from a wider interval.
-        // The first nontrivial coordinate was seen during indexing.
-        try {
-            for (int i = firstInteger; i < rootLow.length; i++) {
-                if (i != firstInteger) charge();
-                if (rootHigh[i] == null) {
-                    minimizationEnabled = true;
-                    break;
-                }
-                if (rootLow[i].equals(rootHigh[i]) || rootLow[i].signum() == 0 && BigInteger.ONE.equals(rootHigh[i])) continue;
-                integerCost(rootLow[i], BigInteger.ONE);
-                if (!rootLow[i].add(BigInteger.ONE).equals(rootHigh[i])) {
-                    minimizationEnabled = true;
-                    break;
-                }
-            }
-            firstInteger = -1;
-            return this;
-        } catch (RuntimeException | Error failure) {
-            close();
-            throw failure;
+        minimizeRequested = true;
+        return this;
+    }
+
+    private boolean initialize() {
+        while (initialized < low.length) {
+            charge();
+            int i = initialized++;
+            // Only nonnegative counts can use the root catalog dictionary.
+            if (proofSource != null && rootLow[i].signum() < 0) proofSource = null;
+            boundTrail.add(new ArrayList<>());
+            boundTrail.add(new ArrayList<>());
+            if (rootHigh[i] != null && rootLow[i].compareTo(rootHigh[i]) > 0) conflict = List.of();
+            if (firstInteger < 0 && (rootHigh[i] == null || !rootLow[i].equals(rootHigh[i]) &&
+                    !(rootLow[i].signum() == 0 && BigInteger.ONE.equals(rootHigh[i])))) firstInteger = i;
+            if (budget.yieldRequested()) return false;
         }
+        if (!minimizeRequested || minimizationEnabled || firstInteger < 0) return true;
+        // Only this arm needs to distinguish [a,a+1] from a wider interval.
+        if (minimizeFrom < 0) minimizeFrom = firstInteger;
+        while (minimizeFrom < rootLow.length && !minimizationEnabled) {
+            int i = minimizeFrom++;
+            if (i != firstInteger) charge();
+            if (rootHigh[i] == null) minimizationEnabled = true;
+            else if (!rootLow[i].equals(rootHigh[i]) && !(rootLow[i].signum() == 0 && BigInteger.ONE.equals(rootHigh[i]))) {
+                integerCost(rootLow[i], BigInteger.ONE);
+                minimizationEnabled = !rootLow[i].add(BigInteger.ONE).equals(rootHigh[i]);
+            }
+            if (budget.yieldRequested()) return false;
+        }
+        minimizeRequested = false;
+        return true;
     }
 
     /** After a propagation stall, try omitting neutral conversions before
@@ -459,12 +468,18 @@ final class CountLcg implements CountCursor.Learning {
         this(rows, lower, upper, budget, retainProof, Purpose.COUNT, null);
     }
 
+    /** The owner has measured every stored coefficient, including explicit zeros. */
+    CountLcg(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower, BigInteger[] upper,
+             PlanningBudget budget, long terms) {
+        this(rows, new CountModelViews.Domains(lower, upper, 0), budget, false, Purpose.COUNT, null, terms);
+    }
+
     // Only the owning search may bind a covering domain. Proposals and
     // conditional subproblems keep their roots private.
     CountLcg(CountModelViews.View view, CountModelViews.Domains scope, PlanningBudget budget,
              CountProof.Source source, boolean originalVisit) {
         this(view.rows(), scope, budget, false,
-                originalVisit ? Purpose.ORIGINAL : Purpose.ALTERNATIVE, source);
+                originalVisit ? Purpose.ORIGINAL : Purpose.ALTERNATIVE, source, view.shape().terms());
         if (scope.covers(view)) rootOwner = view;
     }
 
@@ -499,15 +514,22 @@ final class CountLcg implements CountCursor.Learning {
                 flow ? Purpose.FLOW_PROPOSAL : Purpose.PROPOSAL, null);
     }
 
+    static CountLcg proposal(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower, BigInteger[] upper,
+                             PlanningBudget budget, boolean flow, long terms) {
+        return new CountLcg(rows, new CountModelViews.Domains(lower, upper, 0), budget, false,
+                flow ? Purpose.FLOW_PROPOSAL : Purpose.PROPOSAL, null, terms);
+    }
+
     private CountLcg(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower, BigInteger[] upper,
                      PlanningBudget budget, boolean retainProof, Purpose purpose,
                      CountProof.Source source) {
-        this(rows, new CountModelViews.Domains(lower, upper, 0), budget, retainProof, purpose, source);
+        this(rows, new CountModelViews.Domains(lower, upper, 0), budget, retainProof, purpose, source,
+                rows.stream().mapToLong(r -> r.terms().size()).sum());
     }
 
     private CountLcg(List<ExactLinearProgram.Constraint> rows, CountModelViews.Domains box,
                      PlanningBudget budget, boolean retainProof, Purpose purpose,
-                     CountProof.Source source) {
+                     CountProof.Source source, long terms) {
         this.rows = rows;
         originalRows = rows.size();
         skipDifferences = !budget.algorithmEnabled("count_lcg_difference");
@@ -517,7 +539,6 @@ final class CountLcg implements CountCursor.Learning {
         this.ownCertificate = retainProof;
         this.retainProof = retainProof || journal != null;
         if (source != null && source.journal() != journal) source = null;
-        long terms = rows.stream().mapToLong(r -> r.terms().size()).sum();
         boolean admitted = CountModelViews.representable(box.size(), rows.size(), terms);
         long bytes = admitted ? workspaceBytes(box.size(), rows.size(), terms) : 0;
         admissionMemoryLimited = admitted && !budget.tryReserve(bytes);
@@ -533,21 +554,11 @@ final class CountLcg implements CountCursor.Learning {
             activity = new double[low.length];
             rowActivity = new RowActivity[admitted ? rows.size() : 0];
             watches = new Watch[low.length];
+            incident = new CountColumns(low.length);
             if (!admitted) {
                 proofSource = null;
                 complete = true;
                 return;
-            }
-            for (int i = 0; i < box.size(); i++) {
-                charge();
-                // Only nonnegative counts can use the root catalog dictionary.
-                if (source != null && rootLow[i].signum() < 0) source = null;
-                incident.addVariable();
-                boundTrail.add(new ArrayList<>());
-                boundTrail.add(new ArrayList<>());
-                if (rootHigh[i] != null && rootLow[i].compareTo(rootHigh[i]) > 0) conflict = List.of();
-                if (firstInteger < 0 && (rootHigh[i] == null || !rootLow[i].equals(rootHigh[i]) &&
-                        !(rootLow[i].signum() == 0 && BigInteger.ONE.equals(rootHigh[i])))) firstInteger = i;
             }
             proofSource = source;
         } catch (RuntimeException | Error failure) {
@@ -560,7 +571,9 @@ final class CountLcg implements CountCursor.Learning {
     /** Indexing shares one pass across propagation and the sparse dual.
      * The cursor, including the next nonzero, is independent of worker and slice. */
     boolean index() {
-        if (complete || indexed == originalRows) return true;
+        if (complete) return true;
+        if (!initialize()) return false;
+        if (indexed == originalRows) return true;
         indexingStarted = true;
         while (indexed < originalRows) {
             var row = rows.get(indexed);
@@ -658,6 +671,7 @@ final class CountLcg implements CountCursor.Learning {
 
     @Override public boolean step() {
         if (complete) return true;
+        if (!initialize()) return false;
         // A root conflict closes the model during propagation. Publishing it
         // needs neither another service turn nor conflict-analysis workspace.
         if (!rootConflict() && visit()) return true;
@@ -2246,7 +2260,7 @@ final class CountLcg implements CountCursor.Learning {
             else if (certificate != null) sink.add(certificate);
             else if (sink.prepare(originalRows + 2L * low.length, 128L + 64L * originalRows + 768L * low.length))
                 sink.addCertificate("lcg:" + detail, low.length, proofScope(), proofSteps,
-                        null, infeasible, derivedRows, proofSource);
+                        null, infeasible, derivedRows, initialized == rootLow.length ? proofSource : null);
         });
     }
 

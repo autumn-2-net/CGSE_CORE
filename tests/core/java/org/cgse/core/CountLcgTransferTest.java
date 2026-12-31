@@ -11,11 +11,36 @@ import static org.cgse.core.ExactLinearProgram.Constraint;
 /** Imported facts keep their complete premises, even after a memory retry. */
 public final class CountLcgTransferTest {
     public static void main(String[] args) {
+        setupTurns();
         pendingPoint();
         lateImports();
         longClause();
         wideRows();
         publishedHistory();
+    }
+
+    private static void setupTurns() {
+        int n = 512;
+        var b = budget();
+        var lo = filled(n, ZERO);
+        var hi = filled(n, ONE);
+        var original = List.of(new Constraint(Map.of(0, ONE), ONE));
+        try (var solver = new CountLcg(original, lo, hi, b, 1L)) {
+            check(b.serviceTicks() == 0, "Uninterruptible domain scan");
+            check(solver.learn(new Constraint(Map.of(n - 1, ONE.negate()), ONE.negate())), "Pre-index cut lost");
+            long start = b.serviceTicks();
+            while (true) {
+                long before = b.serviceTicks();
+                boolean done = CountFrontierChecks.visit(b, 1, solver::index);
+                check(b.serviceTicks() - before <= PlanningBudget.WORK_SCALE, "Uninterruptible indexing");
+                if (done) break;
+            }
+            check(b.serviceTicks() - start == 4L * (n + 2), "Index was charged twice");
+            CountFrontierChecks.finish(b, 1, solver::step);
+            lo[n - 1] = ONE;
+            check(Arrays.equals(solver.counts(), lo), "Pre-index incidence lost");
+        }
+        check(b.reservedBytes() == 0, "Domain scan leaked");
     }
 
     private static void pendingPoint() {
