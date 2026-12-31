@@ -136,11 +136,11 @@ public final class CountCoverSearchTest {
         }
         check(proof.reservedBytes() == 0, "proof refusal leaked");
         high[0] = BigInteger.TWO;
-        check(CountCoverSearch.create(rows, low, high, budget) == null, "unsupported domain");
+        declined(CountCoverSearch.create(rows, low, high, budget), "unsupported domain");
         high[0] = ONE;
         long all = budget.availableBytes();
         check(budget.tryReserve(all), "memory guard");
-        check(CountCoverSearch.create(rows, low, high, budget) == null, "unfunded search");
+        declined(CountCoverSearch.create(rows, low, high, budget), "unfunded search");
         budget.release(all);
         var price = new CountCoverPrice(new int[]{Integer.MAX_VALUE}, new int[]{Integer.MAX_VALUE},
                 new long[1], Integer.MAX_VALUE, budget);
@@ -182,6 +182,13 @@ public final class CountCoverSearchTest {
             throw new AssertionError("work limit ignored");
         } catch (PlanningBudget.Exhausted expected) {
             check(tiny.reservedBytes() == 0, "exhaustion leak");
+        }
+    }
+
+    private static void declined(CountCoverSearch search, String message) {
+        try (search) {
+            while (!search.step()) {}
+            check(search.counts() == null && !search.infeasible(), message);
         }
     }
 
