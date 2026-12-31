@@ -21,6 +21,10 @@ import java.util.function.Supplier;
 /** Resumable selected-graph construction and iterative SCC analysis. */
 public final class GraphCompilation<K> implements PlanningScheduler.Cursor<GraphCompiler.Compiled<K>>, AutoCloseable {
 
+    private enum Phase {
+        DISCOVER, REBIND, REGISTER, HUBS, EDGES, FREEZE, ORDER, COMPONENTS, PUBLISH
+    }
+
     private static final int EDGE_BLOCK = 64;
     private static final long EDGE_BYTES = 24L;
     private static final int[][] NO_EXTRA_LANES = new int[0][];
@@ -47,7 +51,10 @@ public final class GraphCompilation<K> implements PlanningScheduler.Cursor<Graph
     private final Map<String, GraphRecipe<K>> recipes = new LinkedHashMap<>();
     private final Set<K> seen = new HashSet<>();
     private final Deque<K> pending = new ArrayDeque<>();
-    private final Map<String, Integer> ids = new HashMap<>();
+    private boolean started;
+    private Iterator<K> discoveredInputs, physicalOutputs;
+    private int physicalPort;
+    private Phase phase = Phase.DISCOVER;
     private final Map<K, List<Integer>> outputIds = new HashMap<>();
     private final Map<Integer, List<Integer>> resourceHubs = new HashMap<>();
     private final List<GraphRecipe<K>> nodes = new ArrayList<>();
@@ -61,12 +68,13 @@ public final class GraphCompilation<K> implements PlanningScheduler.Cursor<Graph
     private Iterator<Map.Entry<K, List<Integer>>> sharedOutputs;
     private Iterator<K> edgeInputs;
     private Iterator<Integer> edgeProducers;
-    private int phase, cursor, depth, root, finishRoot;
+    private int cursor, depth, root, finishRoot;
     private int[] stack, nextEdge;
     private byte[] visited;
     private int[][] forward, reverse;
     private List<GraphRecipe<K>> members;
     private int componentSize;
+    private boolean selfEdge;
     private PlanningWave parallelEdges;
     private int mergeEnd, mergeEdge;
     private int[][] extraLanes;
@@ -111,8 +119,11 @@ public final class GraphCompilation<K> implements PlanningScheduler.Cursor<Graph
         this.stockLeaf = stockLeaf;
         this.budget = budget;
         catalogIndex = compiler.catalogIndex();
-        enqueue(target);
-        for (K key : additional) enqueue(key);
+        // Snapshot caller-owned roots in encounter order. Defer admission
+        // to the first turn so a cancelled constructor owns no reservation.
+        pending.addLast(target);
+        seen.add(target);
+        if (!additional.isEmpty()) discoveredInputs = List.copyOf(additional).iterator();
     }
 
     PlanningBudget ownerBudget() { return budget; }
@@ -133,7 +144,7 @@ public final class GraphCompilation<K> implements PlanningScheduler.Cursor<Graph
     }
 
     private boolean stepMeasured(PlanningScheduler.Slice slice) {
-        if (!closed && parallelEdges == null && slice != null && phase == 2 && nodes.size() >= 512 &&
+        if (!closed && parallelEdges == null && slice != null && phase == Phase.EDGES && nodes.size() >= 512 &&
                 slice.parallelism() > 1 && cursor < nodes.size() && cursor >= mergeEnd && edgeInputs == null &&
                 edgeProducers == null && packedEdges == null && packedInput == 0) {
             int width = slice.compilationWidth(1 + (nodes.size() - cursor - 1) / EDGE_BLOCK);
@@ -214,33 +225,47 @@ public final class GraphCompilation<K> implements PlanningScheduler.Cursor<Graph
             if (!indexing.prepare()) return false;
             indexing = null;
         }
+        if (!started) {
+            budget.phase(PlanningBudget.Phase.BUILD);
+            reserve(64);
+            started = true;
+        }
+        if (discoveredInputs != null) {
+            do {
+                budget.compilationScan();
+                var input = discoveredInputs.next();
+                if (seen.add(input)) {
+                    // Pay before another port can grow the frontier. Waiting
+                    // for dequeue let a single large recipe bypass its limit.
+                    reserve(64);
+                    pending.addLast(input);
+                }
+                if (!discoveredInputs.hasNext()) discoveredInputs = null;
+            } while (discoveredInputs != null && budget.continueTurn());
+            return false;
+        }
         budget.compilationCheck();
         switch (phase) {
-            case 0 -> discover();
-            case 1 -> register();
-            case 2 -> edges();
-            case 3 -> freezeEdges();
-            case 4 -> finishOrder();
-            case 5 -> components();
-            case 6 -> {
+            case DISCOVER -> discover();
+            case REBIND -> rebindTopology();
+            case REGISTER -> register();
+            case HUBS -> registerHubs();
+            case EDGES -> edges();
+            case FREEZE -> freezeEdges();
+            case ORDER -> finishOrder();
+            case COMPONENTS -> components();
+            case PUBLISH -> {
                 var partition = sharedRegions == null ? List.copyOf(regions) : sharedRegions;
                 result = new GraphCompiler.Compiled<>(Collections.unmodifiableMap(recipes),
                         Collections.unmodifiableMap(selected), partition);
                 if (sharedRegions == null || reboundTopology) compiler.rememberTopology(topology, partition);
-                phase = 7;
                 close();
-            }
-            case 8 -> registerHubs();
-            case 10 -> rebindTopology();
-            default -> {
-                return true;
             }
         }
         return result != null;
     }
 
     private void discover() {
-        budget.phase(PlanningBudget.Phase.BUILD);
         if (candidates != null) {
             if (!candidates.hasNext()) {
                 candidates = null;
@@ -252,7 +277,7 @@ public final class GraphCompilation<K> implements PlanningScheduler.Cursor<Graph
             selected.put(currentKey, recipe);
             if (recipes.putIfAbsent(recipe.id(), recipe) == null) {
                 reserve(384);
-                for (K key : recipe.inputs().keySet()) enqueue(key);
+                if (!recipe.inputs().isEmpty()) discoveredInputs = recipe.inputs().keySet().iterator();
                 if (catalogIndex != null) {
                     var packed = catalogIndex.ports(recipe);
                     if (packed == null) catalogIndex = null;
@@ -278,7 +303,7 @@ public final class GraphCompilation<K> implements PlanningScheduler.Cursor<Graph
                     if (sharedRegions != null) {
                         budget.phase(PlanningBudget.Phase.ANALYSE);
                         budget.note("graph_topology", "reused; recipes=" + recipes.size() + "; regions=" + sharedRegions.size());
-                        phase = 6;
+                        phase = Phase.PUBLISH;
                         return;
                     }
                     if (beginRebinding()) return;
@@ -288,8 +313,7 @@ public final class GraphCompilation<K> implements PlanningScheduler.Cursor<Graph
             return;
         }
         currentKey = pending.removeFirst();
-        reserve(64);
-            if (stockLeaf.test(currentKey)) return;
+        if (stockLeaf.test(currentKey)) return;
         var sources = compiler.producers(currentKey);
         candidateIndex = choices.getOrDefault(currentKey, 0);
         if (excluded.isEmpty()) {
@@ -300,12 +324,6 @@ public final class GraphCompilation<K> implements PlanningScheduler.Cursor<Graph
         } else candidates = sources.iterator();
     }
 
-    private void enqueue(K key) {
-        if (seen.add(key)) {
-            pending.addLast(key);
-        }
-    }
-
     private boolean beginRebinding() {
         var donor = compiler.topologyDonor(topology);
         if (donor == null) return false;
@@ -314,7 +332,7 @@ public final class GraphCompilation<K> implements PlanningScheduler.Cursor<Graph
         memory += bytes;
         rebindingMemory = bytes;
         rebinding = topology.rebind(donor.topology(), donor.regions(), budget);
-        phase = 10;
+        phase = Phase.REBIND;
         return true;
     }
 
@@ -327,7 +345,7 @@ public final class GraphCompilation<K> implements PlanningScheduler.Cursor<Graph
         if (reboundTopology) {
             budget.phase(PlanningBudget.Phase.ANALYSE);
             budget.note("graph_topology", "rebound_ports; recipes=" + recipes.size() + "; regions=" + sharedRegions.size());
-            phase = 6;
+            phase = Phase.PUBLISH;
         } else {
             budget.release(rebindingMemory);
             memory -= rebindingMemory;
@@ -353,51 +371,44 @@ public final class GraphCompilation<K> implements PlanningScheduler.Cursor<Graph
             }
         }
         registering = recipes.values().iterator();
-        phase = 1;
+        phase = Phase.REGISTER;
     }
 
     private void register() {
-        if (registering.hasNext()) {
+        if (physicalOutputs != null) {
+            K output = physicalOutputs.next();
+            if (packedTargets == null) {
+                reserve(48);
+                outputIds.computeIfAbsent(output, ignored -> new ArrayList<>()).add(nodes.size() - 1);
+            } else {
+                var key = ports.get(nodes.size() - 1).physicalOutputs()[physicalPort++];
+                if (firstProducers[key] == 0) firstProducers[key] = nodes.size();
+                else {
+                    if (packedOutputs[key] == null) {
+                        packedOutputs[key] = new Ints();
+                        packedOutputs[key].add(firstProducers[key] - 1);
+                    }
+                    packedOutputs[key].add(nodes.size() - 1);
+                }
+                // Match the cold path's key objects and computeIfAbsent.
+                // Both affect hub order for colliding keys and tree bins.
+                outputIds.computeIfAbsent(output, ignored -> List.of());
+            }
+            if (!physicalOutputs.hasNext()) physicalOutputs = null;
+        } else if (registering.hasNext()) {
             GraphRecipe<K> recipe = registering.next();
             edgeBound += recipe.inputs().size();
-            ids.put(recipe.id(), nodes.size());
             nodes.add(recipe);
             out.add(new Ints());
             in.add(new Ints());
-            if (packedTargets != null) {
-                var packed = catalogIndex.ports(recipe);
-                ports.add(packed);
-                var physicalKeys = recipe.executionOutputs().keySet().iterator();
-                for (int key : packed.physicalOutputs()) {
-                    budget.compilationCheck();
-                    if (firstProducers[key] == 0) firstProducers[key] = nodes.size();
-                    else {
-                        if (packedOutputs[key] == null) {
-                            packedOutputs[key] = new Ints();
-                            packedOutputs[key].add(firstProducers[key] - 1);
-                        }
-                        packedOutputs[key].add(nodes.size() - 1);
-                    }
-                    // Keep the cold traversal's material order without its
-                    // boxed producer lists. Hub order can affect later plan
-                    // heuristics even when the SCC partition is unchanged.
-                    // Use the cold path's insertion operation as well: HashMap
-                    // computeIfAbsent and putIfAbsent order colliding keys
-                    // differently, which otherwise changes hub/SCC priority.
-                    // Retain the original key object too: a canonical catalog
-                    // key may have different identity tie-breaks in tree bins.
-                    outputIds.computeIfAbsent(physicalKeys.next(), ignored -> List.of());
-                }
-                return;
-            }
-            for (K key : recipe.executionOutputs().keySet()) {
-                budget.compilationCheck();
-                reserve(48);
-                outputIds.computeIfAbsent(key, ignored -> new ArrayList<>()).add(nodes.size() - 1);
+            if (packedTargets != null) ports.add(catalogIndex.ports(recipe));
+            if (!recipe.executionOutputs().isEmpty()) {
+                physicalOutputs = recipe.executionOutputs().keySet().iterator();
+                physicalPort = 0;
             }
         } else {
             sharedOutputs = outputIds.entrySet().iterator();
-            phase = 8;
+            phase = Phase.HUBS;
         }
     }
 
@@ -440,7 +451,7 @@ public final class GraphCompilation<K> implements PlanningScheduler.Cursor<Graph
             visited = new byte[nodes.size()];
             forward = new int[nodes.size()][];
             reverse = new int[nodes.size()][];
-            phase = 2;
+            phase = Phase.EDGES;
         }
     }
 
@@ -459,7 +470,7 @@ public final class GraphCompilation<K> implements PlanningScheduler.Cursor<Graph
         if (extraLanes != null && nodes.size() - cursor <= 2 * EDGE_BLOCK) releaseLanes();
         if (cursor >= nodes.size()) {
             cursor = 0;
-            phase = 3;
+            phase = Phase.FREEZE;
             return;
         }
         if (packedTargets != null) {
@@ -634,7 +645,7 @@ public final class GraphCompilation<K> implements PlanningScheduler.Cursor<Graph
     private void freezeEdges() {
         if (cursor == nodes.size()) {
             cursor = 0;
-            phase = 4;
+            phase = Phase.ORDER;
             budget.phase(PlanningBudget.Phase.ANALYSE);
             return;
         }
@@ -650,7 +661,7 @@ public final class GraphCompilation<K> implements PlanningScheduler.Cursor<Graph
         if (depth == 0) {
             if (root == nodes.size()) {
                 finishRoot = finish.size - 1;
-                phase = 5;
+                phase = Phase.COMPONENTS;
                 return;
             }
             int id = root++;
@@ -679,25 +690,20 @@ public final class GraphCompilation<K> implements PlanningScheduler.Cursor<Graph
                     members = null;
                     return;
                 }
-                int member = ids.get(members.get(0).id());
-                boolean self = false;
-                for (int to : forward[member]) if (member == to) {
-                    self = true;
-                    break;
-                }
-                regions.add(new GraphCompiler.Region<>(List.copyOf(members), componentSize > 1 || self));
+                regions.add(new GraphCompiler.Region<>(members, componentSize > 1 || selfEdge));
                 members = null;
                 return;
             }
             if (finishRoot < 0) {
                 if (catalogIndex == null) indexing = GraphCatalogIndex.Builder.start(compiler, budget);
-                phase = 6;
+                phase = Phase.PUBLISH;
                 return;
             }
             int id = finish.data[finishRoot--];
             if (visited[id] == 2) return;
             members = new ArrayList<>();
             componentSize = 0;
+            selfEdge = false;
             visitReverse(id);
             return;
         }
@@ -707,7 +713,10 @@ public final class GraphCompilation<K> implements PlanningScheduler.Cursor<Graph
             return;
         }
         int child = reverse[id][nextEdge[id]++];
-        if (visited[child] != 2) visitReverse(child);
+        // The reverse walk already inspects every self-loop, including
+        // singleton SCCs. No id table or second adjacency scan is needed.
+        if (child == id) selfEdge = true;
+        else if (visited[child] != 2) visitReverse(child);
     }
 
     private void visitReverse(int id) {
