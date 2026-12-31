@@ -12,7 +12,65 @@ public final class CountRecoveryAllocationTest {
     public static void main(String[] args) {
         for (int order = 0; order < 8; order++) for (long fuel : new long[] {9, 0, 9}) run(order, fuel);
         for (int routes : new int[]{1, 67}) independentAccounts(routes);
+        for (int first = 0; first < 3; first++) for (int second = 0; second < 3; second++)
+            if (first != second) isolatedSeeds(first, second, 3 - first - second);
         System.out.println("Recovery allocation: joint source/burn repair, exact prefix verification, permutations and stock changes passed");
+    }
+
+    /** The two cheap returns have the same material delta. Only one can start. */
+    private static void isolatedSeeds(int... order) {
+        var recipes = new ArrayList<GraphRecipe<String>>();
+        for (int i : order) {
+            var inputs = new LinkedHashMap<String, Long>();
+            long catalyst = i == 1 ? 2L : 1L;
+            inputs.put("raw", 1L); inputs.put("c" + i, catalyst); inputs.put("fuel", i == 2 ? 5L : 1L);
+            recipes.add(CountChainScheduleTest.recipe("ret" + i, inputs, Map.of("c" + i, catalyst, "g", 1L)));
+            inputs.remove("fuel");
+            recipes.add(CountChainScheduleTest.recipe("burn" + i, inputs, Map.of("g", 1L)));
+        }
+        var stock = Map.of("raw", 1L, "fuel", 1L, "c1", 2L, "c2", 1L);
+        var seeds = Map.of("c1", 1L, "c2", 1L);
+        var goals = Map.of("g", BigInteger.ONE, "c1", BigInteger.ONE, "c2", BigInteger.ONE);
+        var budget = CountChainScheduleTest.budget(() -> false);
+        var retained = new AtomicLong();
+        try (var model = RecipeCountModel.forShell(recipes, goals, stock, Set.of(), budget)) {
+            var fuel = CountRecoveryFuel.compile(model, recipes, budget);
+            var free = new LinkedHashMap<String, GraphRecipe<String>>();
+            fuel.recipes().forEach(row -> free.put(row.id(), row));
+            var expensive = free.values().stream().filter(row -> row.inputs().containsKey("c2")).findFirst().orElseThrow();
+            var candidate = new GraphPlan<>("g", 1, false, new PlanStep.Batch(expensive.id(), 1), free, stock,
+                    seeds, Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+            PlanVerifier.verify(candidate);
+            try (var fixed = fuel.fixed(candidate, retained::addAndGet)) {
+                while (!fixed.step()) {}
+                CountChainScheduleTest.check(fixed.result() == null, "Expensive proposal consumed protected catalyst");
+            }
+            var real = new LinkedHashMap<String, GraphRecipe<String>>();
+            recipes.forEach(row -> real.put(row.id(), row));
+            var entry = Map.of("raw", 1L, "fuel", 1L, "c0", 1L, "c1", 1L, "c2", 1L);
+            for (var opening : List.of(stock, entry, stock)) {
+                fuel.initialStock(opening);
+                try (var repair = fuel.repair(candidate, retained::addAndGet)) {
+                    while (!repair.step()) {}
+                    CountChainScheduleTest.check(repair.result() != null, "Missing funded return " + Arrays.toString(order));
+                    var result = new GraphPlan<>("g", 1, false, repair.result(), real, opening,
+                            seeds, Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                    PlanVerifier.verify(result);
+                    PlanVerifier.verifyRuntimeInventory(result);
+                    var used = result.patternTimes();
+                    CountChainScheduleTest.check(opening == stock ? used.equals(Map.of("ret1", 1L)) :
+                            used.containsKey("ret0") || used.containsKey("burn0"), "Wrong startup choice");
+                }
+            }
+        } finally { budget.release(retained.get()); }
+        for (String supplied : List.of("fuel", "c" + order[0])) {
+            var pair = recipes.subList(0, 2);
+            try (var model = RecipeCountModel.forShell(pair, goals, stock, Set.of(supplied), budget)) {
+                CountChainScheduleTest.check(CountRecoveryFuel.compile(model, pair, budget) == null,
+                        "External supply treated as a private account");
+            }
+        }
+        CountChainScheduleTest.check(budget.reservedBytes() == 0, "Isolated seed repair leaked");
     }
 
     private static void independentAccounts(int routes) {

@@ -159,6 +159,10 @@ final class CountRecoveryFuel<K> {
         return PlanningInventory.exactAmount(stock, key).subtract(original.goal(key));
     }
 
+    private boolean seeded(Route<K> route) {
+        return stock.getOrDefault(route.catalyst, 0L) >= route.catalystUnits;
+    }
+
     /** Fixed program counts or a joint program/burn repair. Neither local
      * infeasibility nor an interrupted allocation constrains the parent. */
     final class Allocation implements AutoCloseable {
@@ -297,7 +301,7 @@ final class CountRecoveryFuel<K> {
                 BigInteger burn = burns.getOrDefault(route.id, BigInteger.ZERO), recover = n.subtract(burn);
                 // A rejected seed owns no result charge. The other joint
                 // search can still offer a different choice of programs.
-                if (recover.signum() > 0 && stock.getOrDefault(route.catalyst, 0L) < route.catalystUnits) return;
+                if (recover.signum() > 0 && !seeded(route)) return;
                 if (recover.signum() > 0) first.add(PlanStep.repeat(new PlanStep.Batch(route.returned.id(), 1), recover));
                 if (burn.signum() > 0) last.add(PlanStep.repeat(new PlanStep.Batch(route.burned.id(), 1), burn));
                 total = total.add(n);
@@ -458,7 +462,10 @@ final class CountRecoveryFuel<K> {
             rows = new ArrayList<>();
             for (int i = 0; i < n; i++) {
                 var route = routes.get(i);
-                BigInteger bound = null;
+                // Only this isolated projection has no other way to supply
+                // the catalyst. A return preserves it, a burn consumes it.
+                // Retain the material rows even for an unusable route.
+                BigInteger bound = seeded(route) ? null : BigInteger.ZERO;
                 for (var input : route.burned.inputs().entrySet()) {
                     budget.check();
                     if (input.getKey().equals(route.catalyst) || original.external.contains(input.getKey())) continue;
