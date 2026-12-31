@@ -25,7 +25,10 @@ final class AnytimeQueue {
     private final PlanningBudget budget;
     private final ArrayList<Ticket> tasks = new ArrayList<>();
     private final boolean variants;
-    private long floor, sequence;
+    // Virtual time alone can be fractional. Deadlines, visit costs and every
+    // charge to PlanningBudget stay in the original integer clock.
+    private double floor;
+    private long sequence;
 
     AnytimeQueue(PlanningBudget budget) {
         this(budget, false);
@@ -51,7 +54,7 @@ final class AnytimeQueue {
         if (paidTicks < 0 || estimatedVisitTicks < 0) throw new IllegalArgumentException("Negative service");
         Ticket ticket = new Ticket(Objects.requireNonNull(key));
         ticket.cost = Math.max(1, estimatedVisitTicks);
-        ticket.service += Math.min(paidTicks, Long.MAX_VALUE - floor);
+        ticket.credit(paidTicks);
         tasks.add(ticket);
         return ticket;
     }
@@ -64,11 +67,13 @@ final class AnytimeQueue {
 
     synchronized Ticket select() {
         Ticket best = null;
-        long other = Long.MAX_VALUE;
-        int ready = 0;
+        double other = Double.POSITIVE_INFINITY;
+        int ready = 0, available = 0;
         for (Ticket t : tasks) {
-            if (!t.ready || t.leased) continue;
+            if (!t.ready) continue;
             ready++;
+            if (t.leased) continue;
+            available++;
             if (best == null || t.precedes(best)) {
                 if (best != null) other = best.service;
                 best = t;
@@ -77,21 +82,25 @@ final class AnytimeQueue {
         if (best == null) return null;
         floor = Math.max(floor, best.service);
         best.leased = true;
-        best.peers = ready - 1;
+        // Leased siblings compete for service but cannot take this visit.
+        // Encodings share a lane even when they compete locally for a turn.
+        best.hasPeer = available > 1;
+        best.rivals = variants ? 0 : ready - 1;
         // Catch up to the next live peer. At equality give one observed
         // unit of service, initially a single operation. Always yield at a
         // continuation boundary, never abort a cursor to enforce fairness.
-        best.quantum = other == Long.MAX_VALUE ? best.cost : Math.max(best.cost, other - best.service);
+        best.quantum = best.hasPeer ? Math.max(best.cost, (long) Math.ceil(other - best.service)) : best.cost;
         return best;
     }
 
     final class Ticket {
         private final Object key;
-        private long service = floor, order = sequence++, cost = 1, quantum;
+        private double service = floor, correction;
+        private long order = sequence++, cost = 1, quantum;
         private volatile boolean ready = true;
         private boolean leased, active, done, progress;
-        private long weight, remainder;
-        private int peers;
+        private boolean hasPeer;
+        private int rivals;
 
         private Ticket(Object key) { this.key = key; }
 
@@ -106,40 +115,34 @@ final class AnytimeQueue {
         void account(long paidTicks) {
             if (paidTicks < 0) throw new IllegalArgumentException("Negative service");
             synchronized (AnytimeQueue.this) {
-                service += Math.min(paidTicks, Long.MAX_VALUE - service);
+                credit(paidTicks);
             }
         }
 
-        // No parent lock is acquired here. In particular a delayed
-        // donation may finish after its original dispatch turn.
-        private long forward(long ticks) {
+        // Preserve sub-tick preferences through every relay. Rounding a
+        // fraction on each view (or clearing its remainder on a weight
+        // change) would give a family extra service. Compensate additions
+        // so short visits still advance a long-lived cursor.
+        private void credit(double ticks) {
+            double delta = ticks - correction;
+            double next = service + delta;
+            correction = (next - service) - delta;
+            service = next;
+        }
+
+        // Never acquire the parent lock. A delayed donation can finish
+        // after its original dispatch turn. Relay the exact increment on
+        // a transparent path, without subtracting two large timestamps.
+        private double forward(double ticks) {
             synchronized (AnytimeQueue.this) {
-                long previous = service;
-                service += Math.min(ticks, Long.MAX_VALUE - service);
-                long next = service;
+                double advance = ticks;
                 if (!variants) {
-                    for (Ticket t : tasks) if (t.ready) next = Math.min(next, t.service);
+                    for (Ticket t : tasks) if (t != this && t.ready)
+                        advance = Math.min(advance, t.service - service);
                 }
-                return Math.max(0, next - previous);
+                credit(ticks);
+                return Math.max(0, advance);
             }
-        }
-
-        // The remainder belongs to this cursor. Rounding each short visit
-        // up to a tick would penalize the same work split into more visits.
-        // Service weights never change the global work or time counters.
-        private long normalize(long paid, long divisor) {
-            if (weight != divisor) {
-                weight = divisor;
-                remainder = 0;
-            }
-            long whole = paid / divisor;
-            long part = paid % divisor;
-            if (remainder >= divisor - part) {
-                remainder -= divisor - part;
-                return whole + 1;
-            }
-            remainder += part;
-            return whole;
         }
 
         private boolean precedes(Ticket other) {
@@ -150,7 +153,10 @@ final class AnytimeQueue {
 
         void ready(boolean value) {
             synchronized (AnytimeQueue.this) {
-                if (value && !ready) service = Math.max(service, floor);
+                if (value && !ready && service < floor) {
+                    service = floor;
+                    correction = 0;
+                }
                 ready = value && !done;
             }
         }
@@ -185,7 +191,11 @@ final class AnytimeQueue {
      * invitation to lease another cursor. All workers of a fork reuse
      * the same immutable route, even after the dispatch turn returns.
      */
-    record Route(Ticket ticket, Route parent) {
+    record Route(Ticket ticket, Route parent, long rivals, long focus) {
+        Route(Ticket ticket, Route parent) {
+            this(ticket, parent, ticket.rivals + (parent == null ? 0 : parent.rivals), 0);
+        }
+
         Turn enter(long ticks) {
             if (ticks <= 0) throw new IllegalArgumentException("Empty worker slice");
             return ticket.receive(this, ticks);
@@ -200,12 +210,17 @@ final class AnytimeQueue {
         private final Turn outer;
         private boolean progress, closed;
         private boolean relay;
-        private long children, forwarded, focus;
+        private final long rivals;
+        private long children, focus;
+        private double forwarded;
 
         private Turn(Ticket ticket, long quantum, Route remote) {
             this.ticket = ticket;
             this.remote = remote;
             outer = budget.enterTurn(this);
+            // A partition inherits the dispatch path once, regardless of
+            // inline execution, later re-leases or migration to another worker.
+            rivals = remote != null ? remote.rivals : ticket.rivals + (outer == null ? 0 : outer.rivals);
             if (outer == null) {
                 this.quantum = quantum;
             } else {
@@ -213,7 +228,7 @@ final class AnytimeQueue {
                 long left = Long.compareUnsigned(elapsed, outer.quantum) >= 0 ? 0 : outer.quantum - elapsed;
                 // A sole child has no peer to yield to. Inherit the
                 // existing owner's remaining visit without restarting it.
-                this.quantum = remote == null && ticket.peers == 0 ? left : Math.min(quantum, left);
+                this.quantum = remote == null && !ticket.hasPeer ? left : Math.min(quantum, left);
             }
         }
 
@@ -222,7 +237,7 @@ final class AnytimeQueue {
             // Even an empty dispatch will be paid by the worker receipt.
             // Do not charge a synthetic transition on each ancestor too.
             relay = true;
-            return new Route(ticket, outer == null ? null : outer.route());
+            return new Route(ticket, outer == null ? null : outer.route(), rivals, focus);
         }
 
         boolean yielded() { return budget.yieldRequested(this); }
@@ -243,16 +258,23 @@ final class AnytimeQueue {
             focus = Math.max(focus, decisions);
         }
 
-        private void receive(long work, long advance) {
+        private void receive(long work, double advance) {
             relay = true;
             children += Math.min(Long.MAX_VALUE - children, Math.max(0, work));
-            forwarded += Math.min(Long.MAX_VALUE - forwarded, advance);
+            forwarded += advance;
         }
 
-        private long advance(long used, long paid) {
+        private double advance(long used, long paid) {
             if (!relay) return paid;
             long direct = used < 0 ? Long.MAX_VALUE : Math.max(0, used - children);
-            return direct + Math.min(Long.MAX_VALUE - direct, forwarded);
+            return direct + forwarded;
+        }
+
+        // Multiple preferences cap the SAME paid interval. Dividing
+        // already weighted child service would compound nested hints.
+        private static double prefer(double service, long paid, long focus, long rivals) {
+            if (focus <= 0) return service;
+            return Math.min(service, (double) paid / Math.max(1 + rivals, focus));
         }
 
         @Override
@@ -265,7 +287,8 @@ final class AnytimeQueue {
                 // Local ancestors observe this interval on the same
                 // clock. A remote owner receives exactly one debit per
                 // participating worker before the barrier is released.
-                long advance = advance(used, used < 0 ? Long.MAX_VALUE : used);
+                long paid = used < 0 ? Long.MAX_VALUE : used;
+                double advance = prefer(advance(used, paid), paid, focus, rivals);
                 for (var r = remote; r != null; r = r.parent()) {
                     for (Turn t = outer; t != null; t = t.outer) {
                         if (t.ticket == r.ticket()) {
@@ -273,7 +296,7 @@ final class AnytimeQueue {
                             return;
                         }
                     }
-                    advance = r.ticket().forward(advance);
+                    advance = r.ticket().forward(prefer(advance, paid, r.focus, r.rivals));
                 }
                 return;
             }
@@ -286,18 +309,9 @@ final class AnytimeQueue {
                 else if (paid > quantum) ticket.cost += (paid - quantum) / 2;
                 // Only local work adds a new charge. A relay can advance
                 // by zero when a sibling is still on the same service.
-                long service = advance(used, paid);
-                // Cap against the original interval, never divide a child's
-                // forwarded service. Carry the fractional clock even when
-                // a sibling leaves the current minimum unchanged.
-                if (focus > 0) {
-                    long competitors = 1;
-                    for (var t = this; t != null && t.remote == null; t = t.outer)
-                        competitors += t.ticket.peers;
-                    service = Math.min(service, ticket.normalize(paid, Math.max(competitors, focus)));
-                }
+                double service = prefer(advance(used, paid), paid, focus, rivals);
                 if (outer == null) {
-                    ticket.service += Math.min(service, Long.MAX_VALUE - ticket.service);
+                    ticket.credit(service);
                 } else {
                     outer.receive(used, ticket.forward(service));
                 }
