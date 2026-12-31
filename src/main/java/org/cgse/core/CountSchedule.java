@@ -31,8 +31,8 @@ final class CountSchedule<K> implements AutoCloseable {
     private final Map<K, BigInteger> initialHeld = new LinkedHashMap<>();
     private final Map<K, BigInteger> held = new LinkedHashMap<>();
     private final List<PlanStep> program = new ArrayList<>(), pass = new ArrayList<>();
-    private final Deque<State> pending = new ArrayDeque<>();
-    private final Map<List<BigInteger>, List<BitSet>> seen = new HashMap<>();
+    private Deque<State> pending;
+    private Map<List<BigInteger>, List<BitSet>> seen;
     private PartialOrder<K> partialOrder;
     private long labels;
     private BigInteger[] remaining, used;
@@ -73,7 +73,7 @@ final class CountSchedule<K> implements AutoCloseable {
     private Expansion expanding;
     private List<SequenceSummary<K>> exactActions;
     private boolean reverseExact, reverseTried;
-    private long memory, labelMemory, programMemory;
+    private long memory, exactMemory, labelMemory, programMemory;
     private PlanStep.Batch[] lastBatch;
     private CountScheduleOrder<K> guidedOrder;
     private CountScheduleWord<K> word;
@@ -1151,12 +1151,11 @@ final class CountSchedule<K> implements AutoCloseable {
             return false;
         }
         memory += bytes;
+        exactMemory = bytes;
         partialOrder = new PartialOrder<>(summaries, budget);
         exactActions = summaries;
         preferEnabled = !smallMultiset();
-        List<BigInteger> counts = List.copyOf(Arrays.asList(original));
-        if (!remember(counts, new BitSet())) return finish(Result.UNKNOWN);
-        pending.add(new State(counts, new BitSet(), null, -1));
+        if (!restartExact()) return finish(Result.UNKNOWN);
         exact = true;
         return false;
     }
@@ -1678,7 +1677,14 @@ final class CountSchedule<K> implements AutoCloseable {
             if (restartExact()) return false;
         }
         if (value == Result.UNKNOWN && exact && !reverseTried && prepareReverse()) return false;
+        if (exact) budget.note("count_schedule_por", "components=" + independentComponents +
+                "; states=" + (seen == null ? 0 : seen.size()) + "; sleep_labels=" + labels +
+                "; independent_interleavings_skipped=" + orderedAway + "; reverse=" + reverseExact + "; result=" + value);
         if (value == Result.UNKNOWN && !boundedTried && !preferredOnly) {
+            // No POR continuation survives this handoff. In particular, a
+            // denied label must not strand all earlier labels and reverse
+            // actions while the complete-horizon encoding asks for space.
+            releaseExact();
             boundedTried = true;
             bounded = new CountBoundedSchedule<>(model, original, budget);
             if (bounded.result() == null) {
@@ -1689,9 +1695,6 @@ final class CountSchedule<K> implements AutoCloseable {
             bounded = null;
         }
         result = value;
-        if (exact) budget.note("count_schedule_por", "components=" + independentComponents +
-                "; states=" + seen.size() + "; sleep_labels=" + labels + "; independent_interleavings_skipped=" + orderedAway +
-                "; reverse=" + reverseExact + "; result=" + value);
         // Assembly retains the schedule, but no completed candidate needs this
         // optional word workspace. A rejected acceleration retries without it.
         if (word != null) { word.close(); word = null; }
@@ -1704,8 +1707,8 @@ final class CountSchedule<K> implements AutoCloseable {
     private void clearLabels() {
         expanding = null;
         exactMarking = null;
-        pending.clear();
-        seen.clear();
+        pending = null;
+        seen = null;
         budget.release(labelMemory);
         memory -= labelMemory;
         labelMemory = 0;
@@ -1714,6 +1717,8 @@ final class CountSchedule<K> implements AutoCloseable {
 
     private boolean restartExact() {
         clearLabels();
+        pending = new ArrayDeque<>();
+        seen = new HashMap<>();
         result = null;
         List<BigInteger> counts = List.copyOf(Arrays.asList(original));
         if (!remember(counts, new BitSet())) return false;
@@ -1726,11 +1731,13 @@ final class CountSchedule<K> implements AutoCloseable {
         // Reverse activation needs the released labels to buy its new rows.
         clearLabels();
         partialOrder.close();
+        partialOrder = null;
         long incidences = summaries.stream().mapToLong(summary -> summary.required().size() + summary.delta().size()).sum();
         if (incidences > (Long.MAX_VALUE - 1024L) / 384L) return false;
         long bytes = 1024L + 384L * incidences;
         if (!budget.tryReserve(bytes)) return false;
         memory += bytes;
+        exactMemory += bytes;
         var actions = new ArrayList<SequenceSummary<K>>();
         for (var summary : summaries) {
             Map<K, BigInteger> need = new LinkedHashMap<>(), delta = new LinkedHashMap<>(), peak = new LinkedHashMap<>();
@@ -1751,14 +1758,21 @@ final class CountSchedule<K> implements AutoCloseable {
         return restartExact();
     }
 
-    @Override
-    public void close() {
+    private void releaseExact() {
+        exact = false;
+        clearLabels();
         if (partialOrder != null) partialOrder.close();
         partialOrder = null;
-        expanding = null;
-        pending.clear();
-        seen.clear();
-        exactMarking = null;
+        components = null;
+        exactActions = null;
+        budget.release(exactMemory);
+        memory -= exactMemory;
+        exactMemory = 0;
+    }
+
+    @Override
+    public void close() {
+        releaseExact();
         completed = null;
         reverseRepair = null;
         if (topology != null) { topology.close(); topology = null; }
@@ -1784,7 +1798,6 @@ final class CountSchedule<K> implements AutoCloseable {
         lastBatch = null;
         budget.release(memory);
         memory = 0;
-        labelMemory = 0;
         programMemory = 0;
     }
 }
