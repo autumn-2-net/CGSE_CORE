@@ -16,6 +16,7 @@ final class CountBounds implements AutoCloseable {
     private final List<List<Integer>> affected = new ArrayList<>();
     private final ArrayDeque<Integer> queue = new ArrayDeque<>();
     private final BitSet queued = new BitSet();
+    private final Sweep sweep = new Sweep();
     private long memory, derivedBytes;
     private Seed inheritedRows;
     private boolean complete, blocked, declined;
@@ -59,6 +60,8 @@ final class CountBounds implements AutoCloseable {
         final BigInteger[] lower, upper;
         final BitSet[] lowerReasons, upperReasons;
         final List<Integer> pending;
+        final int notifying, edge;
+        final boolean high;
         final long extra;
         final int transfers;
 
@@ -75,6 +78,9 @@ final class CountBounds implements AutoCloseable {
             lowerReasons = source.lowerReasons.clone();
             upperReasons = source.upperReasons.clone();
             pending = List.copyOf(source.queue);
+            notifying = source.sweep.notifying;
+            edge = source.sweep.edge;
+            high = source.sweep.high;
             extra = source.derivedBytes;
         }
 
@@ -680,6 +686,9 @@ final class CountBounds implements AutoCloseable {
         inheritEndpoints(seed);
         for (var indices : seed.affected) affected.add(new ArrayList<>(indices));
         seed.pending.forEach(this::enqueue);
+        sweep.notifying = seed.notifying;
+        sweep.edge = seed.edge;
+        sweep.high = seed.high;
         for (int i = assumptionStart + seed.assumptions.size(); i < input.size(); i++) {
             BitSet reason = new BitSet();
             reason.set(i - assumptionStart);
@@ -752,6 +761,10 @@ final class CountBounds implements AutoCloseable {
             budget.checkCancellation();
             return true;
         }
+        if (sweep.row != null || sweep.notifying >= 0) {
+            budget.checkpoint();
+            return sweep.advance();
+        }
         budget.check();
         if (conflictCursor < checking.size()) {
             int scanned = conflictCursor;
@@ -794,80 +807,162 @@ final class CountBounds implements AutoCloseable {
             elimination = null;
         }
         propagated++;
-        int id = queue.removeFirst();
-        queued.clear(id);
-        var row = rows.get(id);
-        int unknown = -1;
-        if (lowerCycle != null) lowerCycle.beginRow();
-        BigInteger finite = BigInteger.ZERO;
-        for (var term : row.terms().entrySet()) {
-            budget.check();
-            int variable = term.getKey();
-            BigInteger bound = term.getValue().signum() >= 0 ? lower[variable] : upper[variable];
-            if (lowerCycle != null && bound != null && term.getValue().signum() != 0)
-                lowerCycle.observe(variable, term.getValue().signum() < 0);
-            if (bound != null) finite = addProduct(finite, term.getValue(), bound);
-            else if (unknown >= 0) return false; // Every residual still includes an unbounded term.
-            else unknown = variable;
+        sweep.begin(queue.getFirst());
+        return sweep.advance();
+    }
+
+    /**
+     * The row stays at the front until its last affected edge is delivered.
+     * A snapshot can replay that row from the current (tighter) endpoints,
+     * but must also carry any outstanding wakeups for an already paid change.
+     */
+    private final class Sweep {
+        private ExactLinearProgram.Constraint row;
+        private int id, unknown;
+        private Iterator<Map.Entry<Integer, BigInteger>> terms;
+        private BigInteger finite, slack;
+        private BitSet premises, repeated;
+        private int notifying = -1, edge;
+        private boolean high;
+
+        void begin(int id) {
+            this.id = id;
+            row = rows.get(id);
+            terms = row.terms().entrySet().iterator();
+            unknown = -1;
+            finite = BigInteger.ZERO;
+            slack = null;
+            if (lowerCycle != null) lowerCycle.beginRow();
+            if (explain) observe(rowReasons.get(id));
         }
-        BigInteger rowLimit = row.upper();
-        if (unknown >= 0) {
-            // Lower bounds are finite. Only this negative term has a
-            // finite residual, so a second walk over the row is unnecessary.
-            budget.check();
-            BigInteger slack = rowLimit.subtract(finite);
-            if (slack.signum() >= 0 && lower[unknown].signum() >= 0) return false;
-            BigInteger next = lowerQuotient(slack, row.terms().get(unknown));
-            if (next.bitLength() > 2048) return finish(false);
-            if (next.compareTo(lower[unknown]) > 0) {
-                if (explain) lowerReasons[unknown] = reason(id, unknown);
-                if (lowerCycle == null && lower[unknown].signum() != 0) watchCycles();
-                lower[unknown] = next;
-                if (lowerCycle != null && lowerCycle.update(unknown, false, id, propagated)) {
-                    if (explain) conflict = lowerCycle.conflict();
-                    return finish(true);
-                }
-                conflictCursor = firstConflict;
-                notifyRows(unknown, false);
-            }
+
+        private boolean done() {
+            queue.removeFirst();
+            queued.clear(id);
+            row = null;
+            terms = null;
+            premises = repeated = null;
             return false;
         }
-        if (finite.compareTo(rowLimit) > 0) return contradiction(() -> reason(id, -1));
 
-        BigInteger slack = rowLimit.subtract(finite);
-        for (var term : row.terms().entrySet()) {
-            budget.check();
-            int variable = term.getKey();
-            BigInteger coefficient = term.getValue();
-            BigInteger next = tightenedEnd(slack, coefficient, lower[variable], upper[variable]);
-            if (next == null) continue;
-            if (next.bitLength() > 2048) return finish(false);
-            boolean positive = coefficient.signum() > 0;
-            if (lowerCycle == null && propagated > rows.size() && (positive ? upper[variable] != null : lower[variable].signum() != 0))
-                watchCycles();
+        // Each bound excludes only its own minimizing term. A premise
+        // shared by two terms, or by a term and the row, must survive that
+        // exclusion. Build both sets once while paying for the minimum.
+        private void observe(BitSet reason) {
+            if (reason == null || reason.isEmpty()) return;
+            if (premises == null) {
+                premises = (BitSet) reason.clone();
+                return;
+            }
+            if (premises.intersects(reason)) {
+                var overlap = (BitSet) reason.clone();
+                overlap.and(premises);
+                if (repeated == null) repeated = overlap;
+                else repeated.or(overlap);
+            }
+            premises.or(reason);
+        }
+
+        private BitSet except(BitSet reason) {
+            if (premises == null || reason == null || reason.isEmpty()) return premises;
+            var result = (BitSet) premises.clone();
+            result.andNot(reason);
+            union(result, repeated);
+            return result;
+        }
+
+        boolean advance() {
+            do {
+                if (notifying >= 0) {
+                    var edges = affected.get(notifying);
+                    budget.operation(PlanningBudget.Operation.SCAN, 0);
+                    int next = edges.get(edge++);
+                    if ((next < 0) == high) enqueue(next < 0 ? ~next : next);
+                    if (edge == edges.size()) {
+                        notifying = -1;
+                        if (row == null) return false; // Resumed sibling wakeups.
+                    }
+                } else if (slack == null) {
+                    if (terms.hasNext()) {
+                        budget.check();
+                        var term = terms.next();
+                        int v = term.getKey();
+                        boolean negative = term.getValue().signum() < 0;
+                        var bound = negative ? upper[v] : lower[v];
+                        if (bound == null) {
+                            if (unknown >= 0) return done(); // Every residual is still unbounded.
+                            unknown = v;
+                        } else {
+                            if (lowerCycle != null) lowerCycle.observe(v, negative);
+                            if (explain) observe(negative ? upperReasons[v] : lowerReasons[v]);
+                            finite = addProduct(finite, term.getValue(), bound);
+                        }
+                        if (terms.hasNext()) continue;
+                    }
+                    slack = row.upper().subtract(finite);
+                    if (unknown < 0) {
+                        if (slack.signum() < 0) {
+                            if (explain) conflict = premises == null ? new BitSet() : premises;
+                            return finish(true);
+                        }
+                        terms = row.terms().entrySet().iterator();
+                    }
+                } else if (unknown >= 0) {
+                    // Only this negative term has a finite residual.
+                    budget.check();
+                    int v = unknown;
+                    unknown = -1;
+                    if (slack.signum() >= 0 && lower[v].signum() >= 0) return done();
+                    var next = lowerQuotient(slack, row.terms().get(v));
+                    if (next.compareTo(lower[v]) <= 0) return done();
+                    if (tighten(v, false, next, true)) return true;
+                } else {
+                    budget.check();
+                    var term = terms.next();
+                    int v = term.getKey();
+                    var next = tightenedEnd(slack, term.getValue(), lower[v], upper[v]);
+                    if (next != null && tighten(v, term.getValue().signum() > 0, next, false)) return true;
+                }
+                if (notifying < 0 && slack != null && unknown < 0 && !terms.hasNext()) return done();
+            } while (!budget.yieldRequested());
+            return false;
+        }
+
+        private boolean tighten(int v, boolean positive, BigInteger next, boolean open) {
+            if (next.bitLength() > 2048) {
+                done();
+                return finish(false);
+            }
+            if (lowerCycle == null && (open || propagated > rows.size()) &&
+                    (positive ? upper[v] != null : lower[v].signum() != 0)) watchCycles();
             if (positive) {
-                if (explain) upperReasons[variable] = reason(id, variable);
-                upper[variable] = next;
+                if (explain) upperReasons[v] = except(lowerReasons[v]);
+                upper[v] = next;
             } else {
-                if (explain) lowerReasons[variable] = reason(id, variable);
-                lower[variable] = next;
+                if (explain) lowerReasons[v] = except(upperReasons[v]);
+                lower[v] = next;
             }
             conflictCursor = firstConflict;
-            notifyRows(variable, positive);
-            if (lowerCycle != null && lowerCycle.update(variable, positive, id, propagated)) {
+            if (lowerCycle != null && lowerCycle.update(v, positive, id, propagated)) {
                 if (explain) conflict = lowerCycle.conflict();
                 return finish(true);
             }
-            if (upper[variable] != null && lower[variable].compareTo(upper[variable]) > 0) {
+            if (upper[v] != null && lower[v].compareTo(upper[v]) > 0) {
                 if (explain) {
                     conflict = new BitSet();
-                    union(conflict, lowerReasons[variable]);
-                    union(conflict, upperReasons[variable]);
+                    union(conflict, lowerReasons[v]);
+                    union(conflict, upperReasons[v]);
                 }
                 return finish(true);
             }
+            // The current row uses the other endpoint of this variable.
+            if (affected.get(v).size() > 1) {
+                notifying = v;
+                edge = 0;
+                high = positive;
+            }
+            return false;
         }
-        return false;
     }
 
     private boolean advanceRatios() {
@@ -1022,12 +1117,6 @@ final class CountBounds implements AutoCloseable {
             affected.get(term.getKey()).add(term.getValue().signum() < 0 ? ~id : id);
     }
 
-    private void notifyRows(int variable, boolean upperChanged) {
-        for (int edge : affected.get(variable)) {
-            if ((edge < 0) == upperChanged) enqueue(edge < 0 ? ~edge : edge);
-        }
-    }
-
     private CountLowerCycle lowerCycle;
 
     private void watchCycles() {
@@ -1176,20 +1265,6 @@ final class CountBounds implements AutoCloseable {
         return finish(true);
     }
 
-    private BitSet reason(int row, int except) {
-        // All rows are global at the root. No ancestor in a compatible
-        // seed can have assumed a local bound. Bound reasons can remain
-        // implicit, but a root contradiction still needs the empty clause.
-        if (assumptionStart == originalRows.size()) return except < 0 ? new BitSet() : null;
-        BitSet result = new BitSet();
-        union(result, rowReasons.get(row));
-        for (var term : rows.get(row).terms().entrySet()) {
-            budget.check();
-            int id = term.getKey();
-            if (id != except) union(result, term.getValue().signum() >= 0 ? lowerReasons[id] : upperReasons[id]);
-        }
-        return result;
-    }
 
     private static void union(BitSet into, BitSet from) {
         if (from != null) into.or(from);
