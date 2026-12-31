@@ -31,7 +31,8 @@ public final class CountLpCacheBudgetTest {
     }
 
     private static long run(Kind kind, boolean retained) {
-        var b = new PlanningBudget(0, 1_000_000, 1_000_000, 0, 16L << 20, () -> false, System::nanoTime);
+        long writes = retained && kind == Kind.EXACT ? 4096 : 0;
+        var b = new PlanningBudget(0, 1_000_000, 1_000_000, writes, 16L << 20, () -> false, System::nanoTime);
         var prior = matrix(false);
         var changed = new ArrayList<>(prior);
         changed.set(N, matrix(true).get(N));
@@ -56,6 +57,8 @@ public final class CountLpCacheBudgetTest {
                 }
             }
             try (var ancestor = basis) {
+                if (writes > 0) require(b.tryCacheCharge(b.remainingCachePreparationWork()), "Preparation setup");
+                long prepared = b.cachePreparationWork();
                 long before = b.threadTicks(), service = b.serviceTicks();
                 switch (kind) {
                     case DENSE -> require(dense.solve(N, changed, cost, b) != null && dense.reused() == 0, "Stale dense basis");
@@ -72,7 +75,7 @@ public final class CountLpCacheBudgetTest {
                 long paid = b.threadTicks() - before;
                 long access = b.serviceTicks() - service - paid;
                 System.out.println(kind + " retained=" + retained + " order_ticks=" + paid + " access_ticks=" + access);
-                require(paid > 0 && b.cachePreparationWork() == 0, "Lost real solve work");
+                require(paid > 0 && b.cachePreparationWork() == prepared, "Lost real solve work");
                 if (retained) require(access > 0 && b.cacheAccessWork() > 0, "Unmetered comparison " + kind);
                 return paid;
             }

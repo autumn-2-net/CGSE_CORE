@@ -83,6 +83,7 @@ final class CountSparseRelaxation implements AutoCloseable {
         // the entire border, including rows added before the last snapshot.
         // Compatibility and all actual reservations still belong to solve().
         boolean fitsProjection(int n, int m, long entries, long available, PlanningBudget account) {
+            account.cacheScan();
             var saved = data;
             if (saved == null || saved.owner != account || saved.costs.length != n || saved.rows.size() > m ||
                     entries < saved.nnz || entries >= Integer.MAX_VALUE) return false;
@@ -93,11 +94,13 @@ final class CountSparseRelaxation implements AutoCloseable {
             return HANDLE_BYTES + 32L * saved.factors.length + workspace(n, m, border) <= available;
         }
 
-        // tryReserve can invoke arbitrary cancellation hooks. Never hold a
+        // Admission can invoke arbitrary cancellation hooks. Never hold a
         // handle lock across that call or resurrect a concurrently closed lease.
         Snapshot retain() {
             var state = data;
-            if (state == null || !state.owner.tryReserve(HANDLE_BYTES)) return null;
+            if (state == null) return null;
+            state.owner.cacheScan();
+            if (!state.owner.tryReserveSpare(HANDLE_BYTES)) return null;
             boolean kept = false;
             try {
                 synchronized (this) {
@@ -145,7 +148,7 @@ final class CountSparseRelaxation implements AutoCloseable {
         long matrix = 32L * nnz + (borrowed ? 0 : 256L * ((long) n + nnz));
         long transfer = first ? matrix + factorBytes - 32L * factors.size() : 0;
         long extra = bytes - transfer + (first ? 2 : 1) * Snapshot.HANDLE_BYTES;
-        if (!budget.tryCacheCharge((copy + OPS - 1) / OPS) || !budget.tryReserve(extra)) return null;
+        if (!budget.tryCacheCharge((copy + OPS - 1) / OPS) || !budget.tryReserveSpare(extra)) return null;
         try {
             var frozen = new Frozen(this, bytes);
             var result = new Snapshot(frozen);

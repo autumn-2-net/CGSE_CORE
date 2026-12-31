@@ -159,11 +159,18 @@ public final class CountSparseSnapshotTest {
             p.solve(actor, b, false);
             long room = b.availableBytes();
             b.reserve(room);
-            check(actor.snapshot() == null);
+            try (var guard = b.retained((bytes, pressure) -> { throw new AssertionError("Snapshot displaced live work"); })) {
+                check(actor.snapshot() == null);
+            }
             b.release(room);
             try (var snap = actor.snapshot()) {
                 check(snap != null);
                 long live = b.reservedBytes();
+                room = b.availableBytes();
+                b.reserve(room);
+                try (var guard = b.retained((bytes, pressure) -> { throw new AssertionError("Handle displaced live work"); })) {
+                    check(snap.retain() == null);
+                } finally { b.release(room); }
                 try (var child = new CountSparseRelaxation(snap)) {
                     room = b.availableBytes();
                     b.reserve(room);

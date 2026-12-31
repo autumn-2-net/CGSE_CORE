@@ -74,6 +74,7 @@ public final class ExactRevisedRhsTest {
     }
 
     public static void main(String[] args) {
+        snapshotAdmission();
         var budget = new PlanningBudget(0, 1_000_000, 8L << 20, () -> false, System::nanoTime);
         budget.start();
         feasibility(budget);
@@ -111,5 +112,35 @@ public final class ExactRevisedRhsTest {
         }
         check(budget.reservedBytes() == 0, "Leaked basis storage");
         System.out.println("ExactRevisedRhsTest PASS");
+    }
+
+    private static void snapshotAdmission() {
+        var current = rows(1, 2);
+        for (boolean disabled : new boolean[] {false, true}) {
+            var armed = new java.util.concurrent.atomic.AtomicInteger();
+            var b = new PlanningBudget(0, 100_000, 100_000, disabled ? 0 : 4096, 1L << 20,
+                    () -> armed.get() > 0 && armed.decrementAndGet() == 0, System::nanoTime);
+            try (var root = new ExactRevisedProgram(2, current, COST, b)) {
+                while (!root.step()) {}
+                long before = b.threadTicks(), held = b.reservedBytes();
+                if (!disabled) {
+                    long room = b.availableBytes();
+                    b.reserve(room);
+                    try (var guard = b.retained((bytes, pressure) -> { throw new AssertionError("Snapshot reclaimed"); })) {
+                        check(root.snapshot() == null, "Snapshot ignored memory");
+                    } finally { b.release(room); }
+                    armed.set(3);
+                    try { root.snapshot(); throw new AssertionError("Cancelled before publication"); }
+                    catch (java.util.concurrent.CancellationException expected) { /* May retry with a fresh grant. */ }
+                    check(b.reservedBytes() == held, "Snapshot leaked after cancellation");
+                }
+                try (var basis = root.snapshot()) {
+                    check((basis == null) == disabled && (b.cachePreparationWork() == 0) == disabled,
+                            "Revised snapshot ignored write admission");
+                }
+                check(b.threadTicks() == before && b.reservedBytes() == held, "Basis preparation borrowed search");
+            }
+            check(b.reservedBytes() == 0, "Revised workspace leak");
+        }
     }
 }

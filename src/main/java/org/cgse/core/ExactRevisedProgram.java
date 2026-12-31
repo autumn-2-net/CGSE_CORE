@@ -565,10 +565,22 @@ final class ExactRevisedProgram implements AutoCloseable {
     }
 
     ExactLinearProgram.Basis snapshot() {
-        if (result != ExactLinearProgram.Result.OPTIMAL || Arrays.stream(basic).anyMatch(id -> id >= n + m)) return null;
+        if (result != ExactLinearProgram.Result.OPTIMAL) return null;
+        // Validate the basis IDs and retain the ordered rows, costs and
+        // indices. A future branch gets no claim on a live search's memory.
+        long scans = n + 3L * m;
+        if (scans > Integer.MAX_VALUE || !budget.tryCacheScan((int) scans) ||
+                Arrays.stream(basic).anyMatch(id -> id >= n + m)) return null;
         long bytes = 256L + 64L * n + 32L * m;
-        if (!budget.tryReserve(bytes)) return null;
-        return new ExactLinearProgram.Basis(n, List.copyOf(rows), objective, basic, budget, bytes);
+        if (!budget.tryReserveSpare(bytes)) return null;
+        try {
+            var saved = new ExactLinearProgram.Basis(n, List.copyOf(rows), objective, basic, budget, bytes);
+            budget.checkpoint();
+            return saved;
+        } catch (RuntimeException | Error failure) {
+            budget.release(bytes);
+            throw failure;
+        }
     }
 
     @Override

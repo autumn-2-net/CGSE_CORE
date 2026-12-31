@@ -314,7 +314,7 @@ final class ExactLinearProgram implements AutoCloseable {
                 // A fractional optimum can be tightened or split. The
                 // numerical history is never an exact tableau for cuts.
                 if (Arrays.stream(point).anyMatch(x -> !x.integral()))
-                    PlanRetention.optional(budget, "lp_hint", () -> savedHint = probe.snapshot());
+                    budget.prepareCache("lp_hint", () -> savedHint = probe.snapshot());
             }
             return true;
         } finally {
@@ -668,7 +668,7 @@ final class ExactLinearProgram implements AutoCloseable {
             certificate = sparse.certificate();
             optimumDual = sparse.optimumDual();
             if (keepBasis && result == Result.OPTIMAL)
-                PlanRetention.optional(budget, "lp_basis", () -> savedBasis = sparse.snapshot());
+                budget.prepareCache("lp_basis", () -> savedBasis = sparse.snapshot());
             hot = sparse.hot();
             sparse.close();
             sparse = null;
