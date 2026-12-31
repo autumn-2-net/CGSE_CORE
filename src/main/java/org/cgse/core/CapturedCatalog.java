@@ -2665,6 +2665,7 @@ public final class CapturedCatalog<K> {
             final int index;
             final CapturedRecipeDomain<K> domain;
             GraphRecipe<K> fixed;
+            private CapturedRecipeDomain<K>.FixedBinding binding;
             private Iterator<K> dependencies;
             final Set<BigInteger> additional = new java.util.LinkedHashSet<>();
             final CapturedRecipe<K> source;
@@ -2677,7 +2678,7 @@ public final class CapturedCatalog<K> {
                 var entry = entries.get(index);
                 source = entry.recipe();
                 fixed = sharedProducers ? cachedBinding(entry, budget) : null;
-                domain = fixed == null ? source.domain(budget) : CapturedRecipeDomain.boundSingleton(source, budget);
+                domain = source.size() == 1 ? CapturedRecipeDomain.singleton(source, budget) : source.domain(budget);
             }
 
             private boolean possibleFeed;
@@ -2687,9 +2688,15 @@ public final class CapturedCatalog<K> {
             boolean discoverEdges() {
                 if (singleton()) {
                     if (fixed == null) {
-                        budget.compilationCheck();
                         var entry = entries.get(index);
-                        fixed = domain.bind(BigInteger.ZERO, entry.id() + "#0", entry.binding());
+                        if (binding == null) {
+                            budget.compilationCheck();
+                            binding = domain.new FixedBinding(entry.id() + "#0", entry.binding());
+                            if (!budget.continueTurn()) return false;
+                        }
+                        fixed = binding.step();
+                        if (fixed == null) return false;
+                        binding = null;
                         // State projections already own an independent
                         // producer index. Don't pin a second projection.
                         if (sharedProducers && !stateFamilies)

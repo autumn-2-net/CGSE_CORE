@@ -25,48 +25,118 @@ public final class GraphRecipe<K> {
     private volatile Dispatch<K> dispatch;
 
     public GraphRecipe(String id, String binding, List<Slot<K>> slots, Map<K, Long> outputs) {
-        this.id = Objects.requireNonNull(id);
-        this.binding = Objects.requireNonNull(binding);
-        this.slots = List.copyOf(slots);
-        this.outputs = amounts(outputs);
-        if (this.outputs.isEmpty()) throw new IllegalArgumentException("Pattern without outputs");
-        Map<K, Long> aggregated = new LinkedHashMap<>();
-        Map<K, Long> configuration = null;
-        Map<K, Long> reusable = null;
-        boolean returns = false;
-        boolean inspectSlots = this.slots.size() <= this.outputs.size();
-        for (Slot<K> slot : this.slots) {
-            aggregated.merge(slot.key(), slot.amount(), CheckedAmounts::add);
+        this(Objects.requireNonNull(id), Objects.requireNonNull(binding),
+                new Assembly<>(List.copyOf(slots), amounts(outputs)), false);
+    }
+
+    /** Shared checked aggregation for public snapshots and streamed capture.
+     * Only the latter owns writable storage. After finish no caller can
+     * change the lists and maps backing the published recipe. */
+    static final class Assembly<K> {
+        private final List<Slot<K>> slots;
+        private final Map<K, Long> outputs;
+        private final int arity;
+        private Map<K, Long> inputs, configuration, reusable, actual;
+        private boolean returns, grows, sealed;
+        private int balanced;
+
+        private Assembly(int arity, List<Slot<K>> slots, Map<K, Long> outputs) {
+            this.arity = arity;
+            this.slots = slots;
+            this.outputs = outputs;
+            // The number of distinct keys is at most the arity, and may
+            // be far smaller. Never preallocate a wide table for repeats.
+            if (arity != 1) inputs = new LinkedHashMap<>((int) Math.min(16, (4L * arity + 2) / 3));
+        }
+
+        private Assembly(List<Slot<K>> frozen, Map<K, Long> products) {
+            this(frozen.size(), frozen, products);
+            for (var slot : slots) aggregate(slot);
+            // Only reusable inputs require a separate physical output map.
+            // Classify ordinary recipes on the smaller side.
+            if (reusable != null || outputs.size() < inputs.size()) {
+                outputs.forEach(this::inspect);
+            } else {
+                for (var entry : inputs.entrySet()) {
+                    Long supplied = outputs.get(entry.getKey());
+                    if (supplied != null) classify(entry.getValue(), supplied);
+                    if (grows) break;
+                }
+            }
+            sealed = true;
+        }
+
+        Assembly(int arity) {
+            this(arity, new ArrayList<>(arity), new LinkedHashMap<>());
+        }
+
+        void input(Slot<K> slot) {
+            if (sealed || slots.size() == arity) throw new IllegalStateException("Closed input list");
+            slots.add(slot);
+            aggregate(slot);
+        }
+
+        private void aggregate(Slot<K> slot) {
+            if (arity == 1) inputs = Collections.singletonMap(slot.key(), slot.amount());
+            else inputs.merge(slot.key(), slot.amount(), CheckedAmounts::add);
             if (slot.configuration()) {
                 if (configuration == null) configuration = new LinkedHashMap<>();
                 configuration.merge(slot.key(), slot.amount(), CheckedAmounts::add);
             }
             if (slot.reusable()) {
-                if (reusable == null) reusable = new LinkedHashMap<>();
+                if (reusable == null) {
+                    reusable = new LinkedHashMap<>();
+                    actual = new LinkedHashMap<>();
+                }
                 reusable.merge(slot.key(), slot.amount(), CheckedAmounts::add);
             }
-            if (inspectSlots && !returns && this.outputs.containsKey(slot.key())) returns = true;
         }
-        // Classify once on the smaller side; reuse the aggregation pass when
-        // inputs are smaller. A one-output recipe must not probe every input.
-        // Verification then needs no scan at each immutable batch boundary.
-        if (!inspectSlots) for (K key : this.outputs.keySet()) if (aggregated.containsKey(key)) { returns = true; break; }
-        this.inputReturns = returns;
-        this.productiveReturn = returns && grows(aggregated, this.outputs);
-        this.inputs = Collections.unmodifiableMap(aggregated);
-        this.configurationInputs = configuration == null ? Collections.emptyMap() : Collections.unmodifiableMap(configuration);
-        this.reusableInputs = reusable == null ? Map.of() : Collections.unmodifiableMap(reusable);
-        if (reusable == null) this.executionOutputs = this.outputs;
+
+        void output(K key, Long value) {
+            if (sealed || slots.size() != arity) throw new IllegalStateException("Unexpected output");
+            if (!positive(key, value)) return;
+            if (outputs.putIfAbsent(key, value) != null) throw new IllegalArgumentException("Duplicate output");
+            inspect(key, value);
+        }
+
+        private void classify(long debit, long supply) {
+            returns = true;
+            grows |= debit < supply;
+        }
+
+        private void inspect(K key, Long supply) {
+            Long debit = inputs.get(key);
+            if (debit != null) classify(debit, supply);
+            if (reusable == null) return;
+            long token = reusable.getOrDefault(key, 0L);
+            if (token > supply) throw new IllegalArgumentException("Missing reusable input balance");
+            if (token > 0) balanced++;
+            if (token < supply) actual.put(key, token == 0 ? supply : supply - token);
+        }
+
+        GraphRecipe<K> finish(String id, String binding) {
+            if (sealed || slots.size() != arity) throw new IllegalStateException("Incomplete or closed recipe assembly");
+            sealed = true;
+            return new GraphRecipe<>(id, binding, this, true);
+        }
+    }
+
+    private GraphRecipe(String id, String binding, Assembly<K> row, boolean owned) {
+        this.id = Objects.requireNonNull(id);
+        this.binding = Objects.requireNonNull(binding);
+        slots = owned ? Collections.unmodifiableList(row.slots) : row.slots;
+        outputs = owned ? Collections.unmodifiableMap(row.outputs) : row.outputs;
+        if (outputs.isEmpty()) throw new IllegalArgumentException("Pattern without outputs");
+        inputs = row.arity == 1 ? row.inputs : Collections.unmodifiableMap(row.inputs);
+        configurationInputs = row.configuration == null ? Collections.emptyMap() : Collections.unmodifiableMap(row.configuration);
+        reusableInputs = row.reusable == null ? Map.of() : Collections.unmodifiableMap(row.reusable);
+        inputReturns = row.returns;
+        productiveReturn = row.grows;
+        if (row.reusable == null) executionOutputs = outputs;
         else {
-            Map<K, Long> actual = new LinkedHashMap<>(this.outputs);
-            reusable.forEach((key, amount) -> {
-                long returned = actual.getOrDefault(key, 0L);
-                if (returned < amount) throw new IllegalArgumentException("Missing reusable input balance");
-                if (returned == amount) actual.remove(key);
-                else actual.put(key, returned - amount);
-            });
-            if (actual.isEmpty()) throw new IllegalArgumentException("Pattern without physical outputs");
-            this.executionOutputs = Collections.unmodifiableMap(actual);
+            if (row.balanced != row.reusable.size()) throw new IllegalArgumentException("Missing reusable input balance");
+            if (row.actual.isEmpty()) throw new IllegalArgumentException("Pattern without physical outputs");
+            executionOutputs = Collections.unmodifiableMap(row.actual);
         }
     }
 
@@ -177,14 +247,6 @@ public final class GraphRecipe<K> {
     /** Logical returns include reusable tokens, even without a physical output. */
     boolean hasInputReturns() { return inputReturns; }
 
-    private static <K> boolean grows(Map<K, Long> input, Map<K, Long> output) {
-        for (var key : input.size() <= output.size() ? input.keySet() : output.keySet()) {
-            Long debit = input.get(key);
-            if (debit != null && debit < output.getOrDefault(key, 0L)) return true;
-        }
-        return false;
-    }
-
     boolean productiveReturn() { return productiveReturn; }
 
     public Map<K, Long> configurationInputs() {
@@ -267,6 +329,11 @@ public final class GraphRecipe<K> {
         return "GraphRecipe[id=" + id + ", binding=" + binding + ", slots=" + slots + ", outputs=" + outputs + "]";
     }
 
+    private static boolean positive(Object key, Long value) {
+        Objects.requireNonNull(key);
+        return CheckedAmounts.nonNegative(value) != 0;
+    }
+
     public static <K> Map<K, Long> amounts(Map<K, Long> source) {
         return amounts(source, false);
     }
@@ -280,14 +347,14 @@ public final class GraphRecipe<K> {
         Map<K, Long> result = null;
         do {
             var entry = entries.next();
-            K key = Objects.requireNonNull(entry.getKey());
+            K key = entry.getKey();
             Long value = entry.getValue();
-            CheckedAmounts.nonNegative(value);
+            boolean keep = positive(key, value);
             if (result == null) {
-                if (!entries.hasNext()) return value == 0 ? Collections.emptyMap() : Collections.singletonMap(key, value);
+                if (!entries.hasNext()) return keep ? Collections.singletonMap(key, value) : Collections.emptyMap();
                 result = index ? new ReceiptAmounts<>() : new LinkedHashMap<>();
             }
-            if (value != 0) result.put(key, value);
+            if (keep) result.put(key, value);
         } while (entries.hasNext());
         return ReceiptAmounts.freeze(result);
     }

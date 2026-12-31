@@ -41,6 +41,10 @@ final class CapturedPlanReuse<K> implements AutoCloseable {
     private Iterator<Selection<K>> pending;
     private Selection<K> selection;
     private Decoded<K> decoded;
+    private CapturedRecipeDomain<K> fixedDomain;
+    private CapturedRecipeDomain<K>.FixedBinding assembling;
+    private String fixedSource;
+    private long fixedMark;
     private long pendingBytes;
     private final Map<String, GraphRecipe<K>> bindings = new LinkedHashMap<>();
     private final Map<String, String> renamed = new LinkedHashMap<>();
@@ -163,6 +167,7 @@ final class CapturedPlanReuse<K> implements AutoCloseable {
                 return false;
             }
             if (decoded != null) return compare();
+            if (assembling != null) return assemble();
             if (repair != null) {
                 budget.cacheScan();
                 if (!repair.hasNext()) return decline("recipe_removed", false);
@@ -247,10 +252,17 @@ final class CapturedPlanReuse<K> implements AutoCloseable {
             if (decoded != null) return false;
         }
         decodes++;
+        if (entry.recipe().size() == 1) {
+            if (repair == null && selection.ordinal().signum() != 0) return retry();
+            fixedSource = entry.id();
+            fixedDomain = CapturedRecipeDomain.singleton(entry.recipe(), budget);
+            fixedMark = fixedDomain.markResolved();
+            assembling = fixedDomain.new FixedBinding(entry.id() + "#0", entry.binding());
+            return false;
+        }
         try (var domain = entry.recipe().domain(budget)) {
-            // Keep the proposed alternative except on a singleton repair.
             // Never enumerate a Cartesian domain to find a new ordinal.
-            var choice = repair != null && domain.size().equals(BigInteger.ONE) ? BigInteger.ZERO : selection.ordinal();
+            var choice = selection.ordinal();
             if (choice.compareTo(domain.size()) >= 0) return retry();
             long mark = domain.markResolved();
             var current = domain.bind(choice, entry.id() + "#" + choice, entry.binding());
@@ -266,6 +278,18 @@ final class CapturedPlanReuse<K> implements AutoCloseable {
             decoded = new Decoded<>(entry.id(), choice, domain.size(), domain.captureComplete(),
                     new RecipeContract<>(selection.expected(), current));
         }
+        return false;
+    }
+
+    private boolean assemble() {
+        var current = assembling.step();
+        if (current == null) return false;
+        pendingBytes = fixedDomain.transferResolved(fixedMark);
+        decoded = new Decoded<>(fixedSource, BigInteger.ZERO, BigInteger.ONE, fixedDomain.captureComplete(),
+                new RecipeContract<>(selection.expected(), current));
+        fixedDomain.close();
+        fixedDomain = null;
+        assembling = null;
         return false;
     }
 
@@ -341,6 +365,8 @@ final class CapturedPlanReuse<K> implements AutoCloseable {
         if (startup != null) startup.close();
         if (production != null) production.close();
         if (verification != null) verification.close();
+        if (fixedDomain != null) fixedDomain.close();
+        assembling = null;
         budget.release(memory + pendingBytes);
         memory = pendingBytes = 0;
         decoded = null;

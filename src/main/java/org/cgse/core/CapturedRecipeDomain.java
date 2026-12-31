@@ -32,10 +32,10 @@ public final class CapturedRecipeDomain<K> implements AutoCloseable {
     private long memory, compositionScratch;
     private boolean closed;
 
-    /** Only an already decoded binding from this immutable capture proves
-     * that every slot was validated and has radix one. The request keeps
-     * its own coverage cursor and any future resolution reservations. */
-    static <K> CapturedRecipeDomain<K> boundSingleton(CapturedRecipe<K> recipe, PlanningBudget budget) {
+    /** A capped Cartesian size of one implies exactly one candidate per
+     * slot. Only a previously checked binding or a completed FixedBinding
+     * can advance this compact request-local cursor. */
+    static <K> CapturedRecipeDomain<K> singleton(CapturedRecipe<K> recipe, PlanningBudget budget) {
         if (recipe.size() != 1) throw new IllegalArgumentException("Expected fixed input choices");
         return new CapturedRecipeDomain<>(recipe, budget, true);
     }
@@ -44,11 +44,11 @@ public final class CapturedRecipeDomain<K> implements AutoCloseable {
         this(recipe, budget, false);
     }
 
-    private CapturedRecipeDomain(CapturedRecipe<K> recipe, PlanningBudget budget, boolean bound) {
+    private CapturedRecipeDomain(CapturedRecipe<K> recipe, PlanningBudget budget, boolean compact) {
         this.recipe = recipe;
         this.budget = budget;
         arity = recipe.inputs().size();
-        if (bound) {
+        if (compact) {
             choices = null;
             reserve(128);
             return;
@@ -60,8 +60,7 @@ public final class CapturedRecipeDomain<K> implements AutoCloseable {
             long productBytes = 0;
             for (int slot = 0; slot < choices.length; slot++) {
                 budget.compilationCheck();
-                var input = recipe.inputs().get(slot);
-                if (input.multiplier() <= 0) throw new IllegalArgumentException("Non-positive input multiplier");
+                var input = checkedInput(slot);
                 int n = input.candidates().size();
                 // A single candidate has one allocation even for a mixed
                 // stack. It changes neither the product nor its storage.
@@ -91,6 +90,63 @@ public final class CapturedRecipeDomain<K> implements AutoCloseable {
         } catch (RuntimeException | Error failure) {
             close();
             throw failure;
+        }
+    }
+
+    private CapturedRecipe.Input<K> checkedInput(int slot) {
+        var input = recipe.inputs().get(slot);
+        if (input.multiplier() <= 0) throw new IllegalArgumentException("Non-positive input multiplier");
+        return input;
+    }
+
+    /** The compact cursor avoids allocating a radix table containing
+     * only ones. Validation, materialization and aggregation stay on the
+     * compilation account. Its owner retires incomplete bindings on close. */
+    final class FixedBinding {
+        private final String id, binding;
+        private final GraphRecipe.Assembly<K> row;
+        private final Map<K, Long> totals = new LinkedHashMap<>();
+        private Iterator<Map.Entry<K, Long>> products;
+        private int checked, output, slot;
+
+        FixedBinding(String id, String binding) {
+            if (closed || choices != null) throw new IllegalStateException("Expected compact capture");
+            budget.compilationCheck();
+            reserve(resolvedBytes(arity));
+            this.id = id;
+            this.binding = binding;
+            row = new GraphRecipe.Assembly<>(arity);
+        }
+
+        GraphRecipe<K> step() {
+            if (closed) throw new IllegalStateException("Closed candidate domain");
+            do {
+                if (checked < arity) {
+                    budget.compilationCheck();
+                    checkedInput(checked++);
+                } else if (output < recipe.outputs().size()) {
+                    budget.compilationCheck();
+                    var product = recipe.outputs().get(output++);
+                    totals.merge(product.what(), product.amount(), CheckedAmounts::add);
+                } else if (slot < arity) {
+                    budget.compilationCheck();
+                    var input = recipe.inputs().get(slot);
+                    row.input(port(totals, slot, input.candidates().get(0), input.multiplier()));
+                    slot++;
+                }
+                if (slot == arity && output == recipe.outputs().size()) {
+                    // Finalizing one product is part of the last port.
+                    // Further logical outputs each need another scan.
+                    if (products == null) {
+                        products = totals.entrySet().iterator();
+                        if (!products.hasNext()) return row.finish(id, binding);
+                    } else budget.compilationScan();
+                    var entry = products.next();
+                    row.output(entry.getKey(), entry.getValue());
+                    if (!products.hasNext()) return row.finish(id, binding);
+                }
+            } while (budget.continueTurn());
+            return null;
         }
     }
 
@@ -565,11 +621,16 @@ public final class CapturedRecipeDomain<K> implements AutoCloseable {
     private void add(List<GraphRecipe.Slot<K>> slots, LinkedHashMap<K, Long> outputs, int slot,
                      CapturedRecipe.Candidate<K> candidate, long copies) {
         budget.compilationCheck();
-        long amount = CheckedAmounts.multiply(candidate.stack().amount(), copies);
         if (slots.size() >= arity) reserve(256L);
-        slots.add(new GraphRecipe.Slot<>(candidate.stack().what(), amount, slot, candidate.configuration(), candidate.reusable()));
+        slots.add(port(outputs, slot, candidate, copies));
+    }
+
+    private GraphRecipe.Slot<K> port(Map<K, Long> outputs, int slot, CapturedRecipe.Candidate<K> candidate, long copies) {
+        long amount = CheckedAmounts.multiply(candidate.stack().amount(), copies);
+        var port = new GraphRecipe.Slot<>(candidate.stack().what(), amount, slot, candidate.configuration(), candidate.reusable());
         if (candidate.reusable()) outputs.merge(candidate.stack().what(), amount, CheckedAmounts::add);
         if (candidate.remaining() != null) outputs.merge(candidate.remaining(), copies, CheckedAmounts::add);
+        return port;
     }
 
     private interface Selection { void add(int at, long copies); }
