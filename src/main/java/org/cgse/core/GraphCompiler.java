@@ -7,6 +7,7 @@ import java.math.BigInteger;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -23,7 +24,10 @@ public final class GraphCompiler<K> {
     private final GraphMode mode;
     private final List<GraphRecipe<K>> verificationCatalog;
     private final Map<K, List<GraphRecipe<K>>> producers;
-    private final Map<CacheKey<K>, CachedGraph<K>> cache = new LinkedHashMap<>(16, 0.75f, true);
+    // One LRU by entry identity. A reader may pause over a collision bucket
+    // without a monitor or a copy of the graph, its roots or preferences.
+    private final Map<CachedGraph<K>, Boolean> cache = new LinkedHashMap<>(16, 0.75f, true);
+    private final Map<Integer, List<CachedGraph<K>>> selections = new HashMap<>();
     private final Map<CountKey<K>, CountCatalog<K>> countCatalogs = new LinkedHashMap<>(16, 0.75f, true);
     private final Map<ClosureKey<K>, CountClosure<K>> countClosures = new LinkedHashMap<>(16, 0.75f, true);
     // LRU footprint in selected rows plus retained regions.
@@ -105,7 +109,7 @@ public final class GraphCompiler<K> {
     private synchronized CacheMetrics localCacheMetrics() {
         Map<String, CacheEntry> values = new LinkedHashMap<>();
         long graphBytes = 0;
-        for (var entry : cache.values()) graphBytes += entry.estimatedBytes();
+        for (var entry : cache.keySet()) graphBytes += entry.estimatedBytes();
         values.put("compiled", entry("compiled", cache.size(), compiledWeight, graphBytes));
         values.put("topology", entry("topology", topologies.size(), topologyWeight, 64L * topologyWeight));
         // Port-equivalent reuse borrows the existing bounded topology cache.
@@ -645,15 +649,18 @@ public final class GraphCompiler<K> {
     public Compiled<K> cached(K target, Set<K> additional, Map<K, Integer> choices, Set<String> excluded) {
         var key = new CacheKey<>(target, List.copyOf(additional), GraphSourceChoices.freeze(choices),
                 Set.copyOf(excluded), false);
-        synchronized (this) {
-            var entry = cache.get(key);
-            return lookup("compiled", entry == null ? null : entry.graph());
-        }
+        var probe = new GraphCompilation.Lookup<>(key);
+        probe.advance(this, null);
+        checkedSelection(probe.entry != null);
+        return probe.entry == null ? null : probe.entry.graph;
     }
 
-    synchronized CachedGraph<K> candidate(CacheKey<K> key) {
-        var entry = cache.get(key);
-        return entry != null && entry.owned() ? entry : null;
+    synchronized List<CachedGraph<K>> selections(int hash) {
+        return selections.get(hash);
+    }
+
+    synchronized void touch(CachedGraph<K> entry) {
+        cache.get(entry);
     }
 
     synchronized void checkedSelection(boolean accepted) {
@@ -674,29 +681,69 @@ public final class GraphCompiler<K> {
                 Set.copyOf(excluded), false);
         var snapshot = new Compiled<>(Collections.unmodifiableMap(new LinkedHashMap<>(result.recipes())),
                 Collections.unmodifiableMap(new LinkedHashMap<>(result.selected())), List.copyOf(result.regions()));
-        retain(key, snapshot, null);
+        // A concurrent replacement can invalidate the observed bucket.
+        // Public publication is mandatory, so retry against the newer one.
+        for (;;) {
+            var probe = new GraphCompilation.Lookup<>(key);
+            probe.advance(this, null);
+            if (retain(probe, snapshot, null)) return;
+        }
     }
 
     // A null boundary denotes an untrusted public snapshot. An empty
     // boundary can be an internally compiled graph with no external roots.
-    synchronized void retain(CacheKey<K> key, Compiled<K> graph, List<K> leaves) {
-        // The key can dwarf a small selected graph. Account for frozen
-        // preferences and exclusions on both replacement and LRU eviction.
-        long choices = key.choices() instanceof GraphSourceChoices<?> shared ? shared.storedDecisions() : key.choices().size();
-        long keySize = 1L + key.additional().size() + choices + key.excluded().size() + (leaves == null ? 0 : leaves.size());
-        var entry = new CachedGraph<>(graph, leaves, keySize);
-        var previous = cache.put(key, entry);
-        compiledWeight += entry.weight() - (previous == null ? 0 : previous.weight());
+    synchronized boolean retain(GraphCompilation.Lookup<K> probe, Compiled<K> graph, List<K> leaves) {
+        if (selections.get(probe.hash) != probe.bucket) return false;
+        var entry = new CachedGraph<>(probe, graph, leaves);
+        if (probe.entry != null) {
+            cache.remove(probe.entry);
+            compiledWeight -= probe.entry.weight();
+        }
+        changeBucket(probe.hash, probe.bucket, probe.entry, entry);
+        cache.put(entry, Boolean.TRUE);
+        compiledWeight += entry.weight();
         // Keep the newest entry on its own if it exceeds the normal allowance.
         while (cache.size() > 1 && (cache.size() > 128 || compiledWeight > 32_768)) {
-            compiledWeight -= evictOldest(cache, "compiled").getValue().weight();
+            var expired = evictOldest(cache, "compiled").getKey();
+            compiledWeight -= expired.weight();
+            changeBucket(expired.hash, selections.get(expired.hash), expired, null);
+        }
+        return true;
+    }
+
+    // Only copy identities on an actual hash collision. No host hash or
+    // equality callback may run while the compiler is locked.
+    private void changeBucket(int hash, List<CachedGraph<K>> bucket, CachedGraph<K> old, CachedGraph<K> next) {
+        if (bucket == null || old != null && bucket.size() == 1) {
+            if (next == null) selections.remove(hash);
+            else selections.put(hash, List.of(next));
+        } else {
+            var changed = new ArrayList<>(bucket);
+            if (old != null) changed.remove(old);
+            if (next != null) changed.add(next);
+            selections.put(hash, Collections.unmodifiableList(changed));
         }
     }
 
-    record CachedGraph<K>(Compiled<K> graph, List<K> leaves, long keySize) {
-        boolean owned() { return leaves != null; }
+    static final class CachedGraph<K> {
+        final int hash;
+        final CacheKey<K> key;
+        final Compiled<K> graph;
+        final List<K> leaves;
+        private final long keySize;
+
+        CachedGraph(GraphCompilation.Lookup<K> probe, Compiled<K> graph, List<K> leaves) {
+            hash = probe.hash;
+            key = probe.key;
+            this.graph = graph;
+            this.leaves = leaves;
+            // A small graph can retain a large frozen decision history.
+            long choices = key.choices() instanceof GraphSourceChoices<?> shared ? shared.storedDecisions() : key.choices().size();
+            keySize = 1L + key.additional().size() + choices + key.excluded().size() + (leaves == null ? 0 : leaves.size());
+        }
+
         long weight() { return keySize + graph.recipes().size() + graph.selected().size() + graph.regions().size(); }
-        long estimatedBytes() { return graph.estimatedBytes() + 64L * keySize; }
+        long estimatedBytes() { return graph.estimatedBytes() + 64L * keySize + 96L; }
     }
 
     public record Region<K>(List<GraphRecipe<K>> recipes, boolean cyclic) {

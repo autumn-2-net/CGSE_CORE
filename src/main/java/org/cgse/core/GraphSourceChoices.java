@@ -4,6 +4,7 @@
 package org.cgse.core;
 
 import java.util.AbstractMap;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
@@ -103,6 +104,54 @@ final class GraphSourceChoices<K> extends AbstractMap<K, Integer> {
         return hash;
     }
 
+    /** Compare equally sized frozen maps one decision at a time. Walk
+     * overlays to their common ancestor. Independent roots need only one
+     * base scan, including keys removed or overwritten by an overlay. */
+    static final class Comparison {
+        private final Map<?, ?> first, second;
+        private GraphSourceChoices<?> left, right;
+        private Iterator<? extends Entry<?, ?>> entries;
+
+        Comparison(Map<?, ?> first, Map<?, ?> second) {
+            if (first instanceof GraphSourceChoices<?> && !(second instanceof GraphSourceChoices<?>)) {
+                this.first = second;
+                this.second = first;
+            } else {
+                this.first = first;
+                this.second = second;
+            }
+            if (this.first instanceof GraphSourceChoices<?> shared) {
+                left = shared;
+                right = (GraphSourceChoices<?>) this.second;
+            } else entries = this.first.entrySet().iterator();
+        }
+
+        boolean hasNext() {
+            if (entries == null) {
+                if (left == right) return false;
+                if (left.depth != 0 || right.depth != 0) return true;
+                entries = left.base.entrySet().iterator();
+            }
+            return entries.hasNext();
+        }
+
+        boolean matchesNext() {
+            Object decision;
+            if (entries != null) {
+                var entry = entries.next();
+                decision = entry.getKey();
+                if (left == null || first == left) return entry.getValue().equals(second.get(decision));
+            } else if (left.depth >= right.depth) {
+                decision = left.key;
+                left = left.parent;
+            } else {
+                decision = right.key;
+                right = right.parent;
+            }
+            return Objects.equals(first.get(decision), second.get(decision));
+        }
+    }
+
     @Override
     public boolean equals(Object other) {
         if (this == other) return true;
@@ -110,27 +159,9 @@ final class GraphSourceChoices<K> extends AbstractMap<K, Integer> {
             if (size != shared.size || hash != shared.hash) return false;
             if (parent != null && parent == shared.parent)
                 return key.equals(shared.key) && Objects.equals(value, shared.value);
-            GraphSourceChoices<?> left = this, right = shared;
-            while (left.parent != null) left = left.parent;
-            while (right.parent != null) right = right.parent;
-            if (left == right) {
-                // Siblings commonly have identical map hashes (changing 1 to
-                // 2 changes an entry hash by only a few values). Compare just
-                // the decisions after their common ancestor, without building
-                // full maps for every HashSet collision.
-                left = this;
-                right = shared;
-                while (left != right) {
-                    if (left.depth >= right.depth) {
-                        if (!Objects.equals(get(left.key), shared.get(left.key))) return false;
-                        left = left.parent;
-                    } else {
-                        if (!Objects.equals(get(right.key), shared.get(right.key))) return false;
-                        right = right.parent;
-                    }
-                }
-                return true;
-            }
+            var comparison = new Comparison(this, shared);
+            while (comparison.hasNext()) if (!comparison.matchesNext()) return false;
+            return true;
         }
         return super.equals(other);
     }
