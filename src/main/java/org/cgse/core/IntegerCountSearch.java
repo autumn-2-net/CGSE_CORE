@@ -387,7 +387,7 @@ final class IntegerCountSearch<K> implements AutoCloseable {
     }
 
     private boolean retireUnpriced(IntegerCountBranch<K> branch) {
-        if (branch.assembling != null || branch.verifying != null) return false;
+        if (branch.replay != null) return false;
         branch.close();
         return true;
     }
@@ -732,8 +732,8 @@ final class IntegerCountSearch<K> implements AutoCloseable {
             // root starts solving or needs a different physical order.
             if (compileRecovery && !shellPrepared && best == null && branch.ownsPartition &&
                     branch.current.isEmpty() && branch.state == IntegerCountBranch.State.OPEN &&
-                    !branch.partitioned && branch.scheduling == null && branch.assembling == null &&
-                    branch.verifying == null && branch.lower != null && branch.upper != null) {
+                    !branch.partitioned && branch.scheduling == null && branch.replay == null &&
+                    branch.lower != null && branch.upper != null) {
                 shellPrepared = true;
                 shellLane = lanes.add("suffix", "count_suffix", (model.incidences + model.recipes.size()) * PlanningBudget.WORK_SCALE, 0);
             }
@@ -899,7 +899,7 @@ final class IntegerCountSearch<K> implements AutoCloseable {
 
     private void retain(IntegerCountBranch<K> branch) {
         if (!sameOrder(branch) || branch.plan == null || !branch.plan.feasible() || !branch.plan.missingExact().isEmpty()) return;
-        if (branch.workspace == 0) return; // Already transferred or disposed.
+        if (branch.workspace() == 0) return; // Already transferred or disposed.
         // Strict preference is transitive, including a strict win on
         // a known prefix. A previous nonwinner cannot dominate a later
         // improvement. Only the incumbent needs a live workspace.

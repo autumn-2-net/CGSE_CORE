@@ -23,8 +23,8 @@ public final class CountCacheOwnershipTest {
         boolean fired;
         Clock(String mode) { this.mode = mode; }
         public long getAsLong() {
-            if (!mode.isEmpty() && !fired && owner != null && owner.assembling != null &&
-                    owner.assembling.summary != null && owner.verifying == null) {
+            if (!mode.isEmpty() && !fired && owner != null && owner.replay != null &&
+                    owner.replay.folded()) {
                 fired = true;
                 switch (mode) {
                     case "fault" -> throw new Marker();

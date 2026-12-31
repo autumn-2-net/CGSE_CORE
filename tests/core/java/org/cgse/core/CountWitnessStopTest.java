@@ -39,10 +39,12 @@ public final class CountWitnessStopTest {
                 BranchTurns.drive(branch);
                 boolean found = branch.state == IntegerCountBranch.State.FOUND;
                 boolean verified = false;
-                if (branch.verifying != null) {
-                    try { branch.verifying.summary(); verified = true; }
+                if (branch.replay != null) {
+                    try { branch.replay.verifiedSummary(); verified = true; }
                     catch (IllegalStateException unfinished) { /* An unfinished fold is never a witness. */ }
                 }
+                if (!found && branch.plan != null)
+                    throw new AssertionError("An unverified or unrepresentable word escaped replay");
                 if (branch.proofContradiction || found && (!verified || wide || shortOne))
                     throw new AssertionError("Improper conclusion " + mode + " grant=" + grant);
                 if (verified && firstVerified < 0) firstVerified = grant;

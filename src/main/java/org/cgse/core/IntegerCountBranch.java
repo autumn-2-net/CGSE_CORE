@@ -133,8 +133,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
     CountSupportSearch<K> supportSearch;
     private CountStartup<K> startup;
     CountProgram<K> program;
-    AllocationSearch.Candidate<K> assembling;
-    PlanVerification<K> verifying;
+    CountWitnessReplay<K> replay;
     BigInteger[] counts, lower, upper;
     GraphPlan<K> plan;
     PlanPreference<K> preference, lowerCost;
@@ -166,8 +165,8 @@ final class IntegerCountBranch<K> implements AutoCloseable {
     private final PlanningBudget.Charges charges = new PlanningBudget.Charges();
     private String measuredStrategy, proposalSource;
     private long unmergedTicks, unmergedServiceTicks;
-    long memory, workspace, work;
-    private long assemblyMemory, programEdges;
+    long memory, work;
+    private long workspace;
 
     private boolean admitWorkspace() {
         if (state != State.OPEN) return false;
@@ -417,24 +416,21 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             else branch(cut);
             return;
         }
-        if (verifying != null) {
-            if (verifying.step()) acceptWitness();
-            return;
-        }
-        if (assembling != null) {
-            if (!assembling.step()) {
-                prepareAssemblyStep();
-                return;
+        if (replay != null) {
+            if (replay.advance() != TaskState.FINISHED) return;
+            switch (replay.result()) {
+                case VERIFIED -> {
+                    plan = replay.plan();
+                    acceptWitness();
+                }
+                case REJECTED, OUT_OF_RANGE -> {
+                    if (retryScheduleOrder()) return;
+                    candidateFeedback(CountViewSearch.CandidateOutcome.REJECTED);
+                    unresolved();
+                }
+                // A workspace refusal has no bearing on this word or domain.
+                case NO_WORKSPACE -> state = State.UNRESOLVED;
             }
-            plan = assembling.plan;
-            if (plan == null) {
-                if (retryScheduleOrder()) return;
-                candidateFeedback(CountViewSearch.CandidateOutcome.REJECTED);
-                unresolved();
-                return;
-            }
-            verifying = assembling.pendingReplay();
-            if (verifying == null) acceptWitness();
             return;
         }
         if (program != null) {
@@ -503,7 +499,8 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             }
             if (status == CountSchedule.Result.WITNESS) {
                 witnessSchedule = scheduling;
-                beginAssembly(scheduling.witness());
+                scheduling = null;
+                beginAssembly(witnessSchedule.witness());
             } else scheduling.close();
             scheduling = null;
             if (status == CountSchedule.Result.DEAD) {
@@ -1029,8 +1026,8 @@ final class IntegerCountBranch<K> implements AutoCloseable {
 
     private String activeStrategy() {
         // Match the dispatch precedence in advance(), including parked tools.
-        if (verifying != null) return "count_verify";
-        if (assembling != null || program != null) return "count_assemble";
+        if (replay != null) return replay.service();
+        if (program != null) return "count_program";
         if (startup != null) return "count_startup";
         if (scheduling != null) return "count_schedule";
         if (supportSearch != null) return "count_support";
@@ -1612,11 +1609,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             witnessSchedule = null;
             return false;
         }
-        if (assembling != null) assembling.close();
-        if (verifying != null) verifying.close();
-        releaseAssemblyMemory();
-        assembling = null;
-        verifying = null;
+        closeReplay();
         plan = null;
         preference = null;
         scheduling = witnessSchedule;
@@ -1642,15 +1635,11 @@ final class IntegerCountBranch<K> implements AutoCloseable {
         if (scheduling != null && (!retainSchedule || !scheduleContinuations.retain(scheduling))) scheduling.close();
         if (witnessSchedule != null) witnessSchedule.close();
         if (program != null) program.close();
-        if (assembling != null) assembling.close();
-        if (verifying != null) verifying.close();
-        releaseAssemblyMemory();
+        closeReplay();
         scheduling = null;
         witnessSchedule = null;
         proposalSource = null;
         program = null;
-        assembling = null;
-        verifying = null;
         plan = null;
         preference = null;
     }
@@ -1728,14 +1717,6 @@ final class IntegerCountBranch<K> implements AutoCloseable {
     }
 
     private void acceptWitness() {
-        // Widths were checked while assembling these exact initial amounts.
-        // Retain the dispatch limit without a post-verification budget gate.
-        if (assembling.initialBeyondLong) {
-            if (retryScheduleOrder()) return;
-            candidateFeedback(CountViewSearch.CandidateOutcome.REJECTED);
-            unresolved();
-            return;
-        }
         // Execution and representability are established. Neither pricing
         // nor optional improvement work is part of the feasibility receipt.
         state = State.FOUND;
@@ -1752,7 +1733,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
 
     private void priceWitness() {
         witnessExecutions = Arrays.stream(counts).reduce(BigInteger.ZERO, BigInteger::add);
-        preference = PlanPreference.of(plan, assembling.summary, witnessExecutions);
+        preference = PlanPreference.of(plan, replay.verifiedSummary(), witnessExecutions);
         if (lowerCost != null && lowerCost.cannotImprove(preference)) {
             partitioned = true;
             budget.note("count_cost_bound", "witness_attains_componentwise_lower_bound; no_improvement_branches");
@@ -1768,78 +1749,33 @@ final class IntegerCountBranch<K> implements AutoCloseable {
     private void beginAssembly(PlanStep witness) {
         // A lifted program can arrive before this branch's first worker run.
         if (!admitWorkspace()) return;
-        Map<String, GraphRecipe<K>> recipes = new LinkedHashMap<>();
-        // Live schedules retain their own program storage through replay.
-        // Other producers may be closed as soon as the proposal is handed off.
+        if (replay != null) throw new IllegalStateException("Pending witness replay");
+        replay = new CountWitnessReplay<>(this);
         boolean lifted = witnessSchedule == null && counts != null && counts.length == model.recipes.size();
-        long estimate = 0;
-        for (int i = 0; i < model.recipes.size(); i++) {
-            var recipe = model.recipes.get(i);
-            recipes.put(recipe.id(), recipe);
-            if (lifted) estimate = CountBranchWorkspace.include(estimate, counts[i]);
-        }
-        assembling = new AllocationSearch.Candidate<>(witness, recipes, target, amount, stock, seeds, external,
-                preserve, force, false, budget, started, model.graphMode);
-        if (model.verificationRecipes != null) assembling.startupCatalog(model.verificationRecipes, model.verificationExcluded);
-        assembling.sharedSummaries = scheduleContinuations.programs;
-        long opening = CountBranchWorkspace.opening(estimate, assembling.witness,
-                CountBranchWorkspace.model(model, current.size()));
-        if (coverAssembly(opening)) prepareAssemblyStep();
+        replay.open(this, witness, scheduleContinuations.programs, lifted);
+        if (replay.result() == CountWitnessReplay.Result.NO_WORKSPACE) state = State.UNRESOLVED;
     }
 
-    // Follow the existing identity traversal. Account for every outgoing
-    // edge of each parent once, before its children are put on the deque.
-    // No second walk or late reservation after physical verification.
-    private void prepareAssemblyStep() {
-        if (assembling.summary != null) return;
-        long nodes = assembling.collected.size();
-        long pending = assembling.collecting.size();
-        PlanStep next = assembling.collecting.peek();
-        if (next != null) {
-            long edges = 0;
-            if (next instanceof PlanStep.Sequence sequence && !assembling.collected.contains(next))
-                edges = sequence.children().size();
-            else if (next instanceof PlanStep.Repeat && !assembling.collected.contains(next)) edges = 1;
-            programEdges += edges;
-            pending += edges - 1;
-            nodes++;
-        }
-        int frames = assembling.computation == null ? 0 : assembling.computation.activeFrames();
-        coverAssembly(CountBranchWorkspace.additional(model, seeds.size(), nodes, programEdges, pending, frames));
+    private void closeReplay() {
+        if (replay != null) replay.close();
+        replay = null;
     }
 
-    // Opening estimates, collection and replay share a single reservation.
-    private boolean coverAssembly(long extra) {
-        if (extra <= assemblyMemory) return true;
-        long increase = extra - assemblyMemory;
-        if (!budget.tryReserve(increase)) {
-            state = State.UNRESOLVED;
-            assembling.close();
-            assembling = null;
-            releaseAssemblyMemory();
-            return false;
-        }
-        workspace += increase;
-        assemblyMemory = extra;
-        return true;
-    }
-
-    private void releaseAssemblyMemory() {
-        if (assemblyMemory > 0) budget.release(assemblyMemory);
-        workspace -= assemblyMemory;
-        assemblyMemory = programEdges = 0;
+    long workspace() {
+        return workspace + (replay == null ? 0 : replay.reservation());
     }
 
     long witnessWorkspace() {
-        if (assembling == null || assembling.plan != plan) return workspace;
-        return Math.min(workspace, CountBranchWorkspace.retained(assembling, programEdges));
+        long total = workspace();
+        return plan != null && replay != null && replay.plan() == plan ? Math.min(total, replay.retained()) : total;
     }
 
     void transferWorkspace(long retained) {
-        // The coordinator now owns the word. Keep all other branch storage
-        // charged until close(), including any suspended solver and fold.
-        memory += workspace - retained;
-        workspace = assemblyMemory = 0;
+        // The coordinator takes the receipt. Other charged storage, including
+        // the suspended fold and solver, stays with this branch until close.
+        memory += workspace() - retained;
+        if (replay != null) replay.detachReservation();
+        workspace = 0;
     }
 
     /** A lifted optional kernel exports a witness, never a proof or search exclusion. */
@@ -2085,6 +2021,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
         if (finiteParameters != null) finiteParameters.close();
         finiteParameters = null;
         if (network != null) network.close();
+        network = null;
         if (groups != null) groups.close();
         if (conditioning != null) conditioning.close();
         if (startup != null) startup.close();
@@ -2096,6 +2033,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
         gomory = null;
         if (covering != null) covering.close();
         if (cliques != null) cliques.close();
+        cliques = null;
         covering = null;
         if (rounding != null) rounding.close();
         rounding = null;
@@ -2112,12 +2050,12 @@ final class IntegerCountBranch<K> implements AutoCloseable {
         branchProbePoint = neighborhoodPoint = null;
         coverPoint = coverFallback = null;
         if (congruence != null) congruence.close();
+        congruence = null;
         if (scheduling != null) scheduling.close();
         if (witnessSchedule != null) witnessSchedule.close();
         if (supportSearch != null) supportSearch.close();
         if (program != null) program.close();
-        if (assembling != null) assembling.close();
-        if (verifying != null) verifying.close();
+        closeReplay();
         linear = null;
         propagating = null;
         groups = null;
@@ -2127,11 +2065,9 @@ final class IntegerCountBranch<K> implements AutoCloseable {
         witnessSchedule = null;
         supportSearch = null;
         program = null;
-        assembling = null;
-        verifying = null;
         tightRows = mirrored = null;
         budget.release(workspace);
-        workspace = assemblyMemory = programEdges = 0;
+        workspace = 0;
     }
 
     private void refineSupport() {

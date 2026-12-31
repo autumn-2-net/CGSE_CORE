@@ -62,7 +62,7 @@ public final class CountBranchWorkspaceTest {
             try (var branch = s.proposal(new BigInteger[]{n, n}, word(shape, pairs))) {
                 worker.submit(() -> {
                     try (var paid = b.work(PlanningBudget.Phase.SOLVE)) {
-                        long opening = branch.workspace;
+                        long opening = branch.workspace();
                         check(opening > 0, "unowned lifted word before first turn");
                         long held = refuse ? b.availableBytes() : 0;
                         b.reserve(held);
@@ -73,7 +73,7 @@ public final class CountBranchWorkspaceTest {
                             b.release(held);
                         }
                         if (!refuse && shape.equals("deep"))
-                            check(branch.workspace > opening, "suspended folds were not accounted");
+                            check(branch.workspace() > opening, "suspended folds were not accounted");
                     }
                 }).get(30, TimeUnit.SECONDS);
                 check(!s.confirmedInfeasible() && !branch.proofContradiction, "proposal closed a model");
@@ -84,8 +84,8 @@ public final class CountBranchWorkspaceTest {
                 }
                 check(branch.state == IntegerCountBranch.State.FOUND && s.confirmedPlan() == branch.plan,
                         "missing physically checked result before handoff");
-                active = branch.workspace;
-                if (shape.equals("repeat")) check(branch.workspace < (256L << 10), "charged per repeated firing");
+                active = branch.workspace();
+                if (shape.equals("repeat")) check(branch.workspace() < (256L << 10), "charged per repeated firing");
                 // Worker has stopped. The coordinator can transfer even when no further debit is possible.
                 b.charge(b.remainingWork());
                 long held = b.availableBytes();
@@ -93,7 +93,7 @@ public final class CountBranchWorkspaceTest {
                 try {
                     s.collectSettled(List.of(branch));
                     s.collectSettled(List.of(branch));
-                    check(branch.workspace == 0 && b.availableBytes() == 0, "unpaid or duplicate transfer");
+                    check(branch.workspace() == 0 && b.availableBytes() == 0, "unpaid or duplicate transfer");
                     check(s.confirmedPlan() == branch.plan, "lost a published plan");
                 } finally {
                     b.release(held);
