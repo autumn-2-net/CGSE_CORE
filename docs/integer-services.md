@@ -122,6 +122,72 @@ five unresolved. Peak reservation at that allowance rose from 1,059,313
 to 1,221,357 bytes. One normalization row and optional equation
 sparsification can still span a grant.
 
+## Admission on the order's service
+
+`IntegerCountSearch` registers a frontier and checks cancellation. Its first
+scheduled visits discover the backward closure, build balances and attach
+proofs. A source conflict and the full count tree can both advance the same
+`CountOrderModel`. The graph owns that exact request until completion. A
+withdrawn branch cannot close rows already adopted by the proof pool.
+An interrupted builder publishes neither partial rows nor conclusions.
+
+`CountClosureCompilation` keeps FIFO key order and the current producer
+and input position. One frozen id-to-column table supports recipe lookup
+and translates proof coordinates. `CountModelCompilation` preserves the
+current goal and row, including balances with no input ports. A cache hit
+can reuse coefficients. The new inventory, production requirements and
+all changed rows still cost order work. Each supply or cyclic projection
+owns its terminal goals. Demand builds its sparse producer index and
+applies the next incidence on its own visits.
+
+A support scout checks its original bindings against the destination
+producer index during admission. `CountSourceMatch` retains a marker per
+column until it has checked every local edge and every destination source
+at the reachable keys. A custom index can omit one output edge of a
+co-product. Seeing its recipe at a different key is insufficient.
+Preserving startup stock also requires the same physical recipe sequence
+and exclusions. Changed order can share checked clauses while the original
+frontier remains independent. Transfer requires the same first occurrences
+and ordered goals. An interrupted or declined match authorizes neither
+transfer nor an original-order contradiction.
+
+`CountClosureCompilationTest`, `CountModelCompilationTest`,
+`CountPreparationTest`, `CountOrderModelTest`, `CountProjectionAdmissionTest`
+and `CountTransferTurnsTest` cover one-unit visits, cancellation, exact
+inventory, memory refusal, ownership and changes to the source index.
+At 257 alternatives with distinct inputs, the closure still fits 49,952
+bytes and declines with one byte less.
+
+### First visits with cache writes disabled
+
+One worker requested a single visit of one work unit, with 2 million units
+each of search and compilation. The 512 alternatives each consume a
+distinct input and return a shared tool with the target. Only the second
+input and the tool are stocked. These are service units for the first
+visit, including cache reads. A final indivisible operation can cross the
+yield point. The remaining work resumes in later visits.
+
+| Path | Cold before | Cold after | Warm closure before | Warm closure after | Warm rows before | Warm rows after |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Demand | 7,945 | 1.5 | 6,151 | 1 | 5,256.75 | 1.5 |
+| Supply or cyclic stock | 3,843 | 1.5 | 2,049 | 1 | 1,154.75 | 1.5 |
+| Scout transfer | 2,052.25 | 1 | 258 | 1 | 258 | 1 |
+
+Cold transfer previously spent 1,794 compilation units on a second
+closure. The matching cursor consumes only cache service. The transfer
+test exhausts compilation before matching, then checks ownership after
+resumption. Translation of actual clauses still costs search work.
+
+The public graph probe used 256 reactions moving one token around a ring.
+Each consumes one fuel. The finish needs the first two token types at
+once. With stock views, count proposals, allocation and stock supply
+disabled, the call registering the count tree fell from 1,674 service
+units to 1. The count service retained all 643.5 cold compilation units
+and 1,028 search units across 470 visits with preparation work. A warm
+closure removed the compilation. Warm rows reduced search to 515.
+With the other services enabled, registration fell from 1,033 to 3.
+The probe stopped at the first tree dispatch. It measures admission only.
+
 ## Cache accounting in integer search
 
 The request records lookup and transfer in `cacheAccessWork()`, and optional
@@ -173,7 +239,7 @@ can change an end-to-end search even at equal order budgets.
 
 * `CountCatalogRemapTest` independently rebuilds 6,230 rows. Replacing all
   sources costs 626 search units with either a donor or a cold start. A
-  sparse request with additional goals costs 2 in both runs. On the dense
+  sparse request with additional goals costs 26 in both runs. On the dense
   overlap in `CountRowReuseTest`, order work falls from 127,072 to 29,488.
 * `CountSessionReuseTest` adds a producer. With no raw stock, two supporting
   rows permit a checked extension costing 36 search units. With stock, the
