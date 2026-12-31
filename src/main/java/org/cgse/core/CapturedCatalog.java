@@ -1054,7 +1054,7 @@ public final class CapturedCatalog<K> {
             private RefillPublication<K> merged;
             private RefillPreviewSelection.Display<K> display;
             private int challenge = -1;
-            private GraphPlan<K> repriced;
+            private GraphPlan<K> repriced, minimumStartup;
             private CapturedBounds.Floor<K> priceFloor;
 
             void start() {
@@ -1622,6 +1622,7 @@ public final class CapturedCatalog<K> {
             }
 
             private GraphPlan<K> supportSample, supportReceipt;
+            private boolean supportAccounted;
             private final ReceiptOptions.Storage supportOptions = new ReceiptOptions.Storage(budget);
 
             // A live support's checked prefix is already usable, but must
@@ -1845,8 +1846,13 @@ public final class CapturedCatalog<K> {
             void ready(GraphPlan<K> plan, GraphPlan.Result reason) {
                 if (from(Source.SUPPORT) && solving != null && !limitedHandoff) {
                     var sample = plan.restrictedChoice();
+                    var previous = supportReceipt;
                     supportReceipt = supportReceipt == null ? sample : supportOptions.retain(supportReceipt,
                             RefillPublication.interrupted(supportReceipt, sample, budget));
+                    // A different source can occupy the startup cursor before
+                    // this paid word wins the invoice comparison.
+                    supportAccounted = PlanRetention.sameWitness(accountedStartup, supportReceipt) ||
+                            supportAccounted && PlanRetention.sameWitness(previous, supportReceipt);
                     outcomes.selectArchive(supportReceipt, false);
                     return;
                 }
@@ -1878,7 +1884,9 @@ public final class CapturedCatalog<K> {
                     // Feed both paid archives to the ordinary comparison.
                     // The producer's preferred invoice remains visible along
                     // with its predecessor until dominance is established.
-                    merged = RefillPublication.merge(prior, offer, savedPreview == null ? offer : prior, budget);
+                    var leader = savedPreview == null || PlanRetention.sameWitness(outcomes.latest().plan(), offer)
+                            ? offer : prior;
+                    merged = RefillPublication.merge(prior, offer, leader, budget);
                     cursor = Cursor.SYMBOLIC;
                     outcomes.selectArchive(merged.result(), false);
                     if (limitedHandoff) completeMerge();
@@ -1898,7 +1906,8 @@ public final class CapturedCatalog<K> {
                 display = null;
                 merged.close();
                 merged = null;
-                if (accountedStartup != null && !PlanRetention.sameWitness(plan, accountedStartup)) accountedStartup = null;
+                if (supportAccounted && PlanRetention.sameWitness(plan, supportReceipt)) accountedStartup = plan;
+                else if (!PlanRetention.sameWitness(plan, accountedStartup)) accountedStartup = null;
                 approved(plan, GraphPlan.Result.INCOMPLETE_MODEL);
             }
 
@@ -1962,14 +1971,61 @@ public final class CapturedCatalog<K> {
                 private final Iterator<DomainState> recording = active.values().iterator();
                 private List<DomainCoverage> rows = new ArrayList<>(active.size());
                 private Coverage completed;
+                private Iterator<Map.Entry<K, BigInteger>> invoice;
+                private Iterator<Map.Entry<K, Long>> required;
+                private BigInteger due;
 
                 Delivery(GraphPlan<K> verified, GraphPlan.Result verdict, boolean provisional) {
                     this.verified = verified;
                     this.verdict = verdict;
                     this.provisional = provisional;
+                    if (limitedHandoff || !certified(CapturedProof.Claim.ORIGINAL_INFEASIBLE) ||
+                            !PlanRetention.preview(publication.result().plan()) ||
+                            PlanRetention.sameWitness(verified, publication.result().plan())) return;
+                    var bill = CapturedProof.refillBill(verified.missingExact(), target);
+                    if (bill.isEmpty()) return;
+                    // The previous word's claims cannot follow a replacement.
+                    // Compare this word with the order's checked lower bounds
+                    // while the binding rows are still owned by this delivery.
+                    if (publication.facts().floor() != null && !PlanRetention.sameWitness(repriced, verified)) {
+                        priceFloor = publication.facts().floor();
+                        due = priceFloor.lower();
+                        invoice = bill.entrySet().iterator();
+                    }
+                    if (preserve && PlanRetention.sameWitness(accountedStartup, verified) &&
+                            verified.seeds().size() == requiredSeeds.size())
+                        required = requiredSeeds.entrySet().iterator();
                 }
 
                 TaskState step() {
+                    if (invoice != null) {
+                        budget.check();
+                        var entry = invoice.next();
+                        var cost = priceFloor.debit(entry.getKey(), entry.getValue());
+                        if (cost == null || cost.compareTo(due) > 0) invoice = null;
+                        else {
+                            due = due.subtract(cost);
+                            if (!invoice.hasNext()) {
+                                if (due.signum() == 0) repriced = verified;
+                                invoice = null;
+                            }
+                        }
+                        return TaskState.YIELDED;
+                    }
+                    if (required != null) {
+                        if (required.hasNext()) {
+                            budget.check();
+                            var entry = required.next();
+                            if (!entry.getValue().equals(verified.seeds().get(entry.getKey()))) {
+                                required = null;
+                                return TaskState.YIELDED;
+                            }
+                            if (required.hasNext()) return TaskState.YIELDED;
+                        }
+                        minimumStartup = verified;
+                        required = null;
+                        return TaskState.YIELDED;
+                    }
                     if (!recording.hasNext()) return TaskState.FINISHED;
                     recordOne(recording.next());
                     return TaskState.YIELDED;
@@ -2270,6 +2326,8 @@ public final class CapturedCatalog<K> {
                     var facts = publication.facts().inventory().funded(bill);
                     if (!bill.isEmpty() && PlanRetention.sameWitness(symbolic.repriced, plan))
                         facts = facts.tight(symbolic.priceFloor);
+                    if (!bill.isEmpty() && PlanRetention.sameWitness(symbolic.minimumStartup, plan))
+                        facts = facts.minimumStartup();
                     publishBound(restrict(plan, reason), facts);
                     settlePublication();
                     return;

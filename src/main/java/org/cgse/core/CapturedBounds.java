@@ -107,6 +107,13 @@ final class CapturedBounds<K> {
             joined.add(CapturedProof.Claim.REFILL_PARETO);
             return new Facts<>(joined, prices, projections, floor);
         }
+
+        Facts<K> minimumStartup() {
+            var joined = EnumSet.copyOf(claims);
+            joined.add(CapturedProof.Claim.SEED_TYPES);
+            joined.add(CapturedProof.Claim.SEED_PARETO);
+            return new Facts<>(joined, prices, projections, floor);
+        }
     }
 
     private final List<Rule<K>> rules;

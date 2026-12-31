@@ -91,6 +91,48 @@ public final class ReceiptRelationTest {
         if (budget.reservedBytes() != 0) throw new AssertionError("Leaked workspace");
     }
 
+    private static void evidence(GraphCompiler<String> compiler, List<GraphRecipe<String>> recipes) {
+        // The fee is necessary for every recipe. Only the incumbent has a
+        // receipt for this fact. Both words meet the two explicit reserves.
+        var priced = word(2 * 9 + 27, recipes, false)
+                .withRefillOptimality(new GraphPlan.RefillOptimality(true, true));
+        var lean = word(9 + 27, recipes, false);
+        var trade = word(9 + 2 * 27, recipes, false);
+        var required = Map.of("p", 1L, "q", 1L);
+        for (var second : List.of(lean, trade)) for (var saved : List.of(priced, second))
+            for (boolean replay : List.of(false, true)) {
+                var next = saved == priced ? second : priced;
+                var budget = new PlanningBudget(0, 4096, 1L << 20, () -> false, System::nanoTime);
+                try (var work = new RefillPublication<>(saved, next, budget)) {
+                    if (replay) work.recheck(new RefillWitnessCheck<>(compiler, STOCK, Set.of(),
+                            required, Set.of(), true, budget));
+                    boolean done;
+                    do {
+                        done = work.step();
+                        var result = work.result();
+                        if (!done && result.alternatives().isEmpty()) continue;
+                        var expected = second == lean ? lean : saved;
+                        if (!PlanRetention.sameWitness(result, expected) || result.alternatives().size() != 1)
+                            throw new AssertionError("Lost payment or changed an incomparable preference");
+                        for (var member : List.of(result, result.alternatives().get(0))) {
+                            if ((member.refillOptimality() != null) != PlanRetention.sameWitness(priced, member))
+                                throw new AssertionError("Price evidence moved between physical words");
+                            PlanVerifier.verify(member.fundedForVerification());
+                        }
+                    } while (!done);
+                }
+                if (budget.reservedBytes() != 0) throw new AssertionError("Leaked comparison");
+            }
+        var budget = new PlanningBudget(0, 4096, 1L << 20, () -> false, System::nanoTime);
+        try (var work = new RefillPublication<>(priced, lean, budget)) {
+            work.recheck(new RefillWitnessCheck<>(compiler, STOCK, Set.of(), priced.seeds(), Set.of(), true, budget));
+            while (!work.step()) {}
+            if (!PlanRetention.sameWitness(work.result(), priced) || !work.result().alternatives().isEmpty())
+                throw new AssertionError("Improvement omitted a required reserve");
+        }
+        if (budget.reservedBytes() != 0) throw new AssertionError("Leaked rejection");
+    }
+
     public static void main(String[] args) {
         var recipes = new ArrayList<GraphRecipe<String>>();
         for (int id = 0; id < STATES; id++) {
@@ -102,6 +144,7 @@ public final class ReceiptRelationTest {
                     Map.of("unit", 1L, "p", 2L, "q", 2L)));
         }
         var compiler = new GraphCompiler<>(recipes);
+        evidence(compiler, recipes);
         for (int a = 0; a < STATES; a++)
             for (int b = 0; b < STATES; b++) {
                 pair(compiler, recipes, a, b, false);

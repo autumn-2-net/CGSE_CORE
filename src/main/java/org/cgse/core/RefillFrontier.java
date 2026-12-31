@@ -80,7 +80,7 @@ final class RefillFrontier<K> {
         if (joined != candidate) budget.inherit(joined, candidate);
         candidate = joined;
         var pair = new Comparison<>(candidate, right, budget);
-        pair.price = Relation.of(candidate, right, false, false, false, false, 0);
+        pair.price = Relation.of(candidate, right, false, false, false, false);
         return pair;
     }
 
@@ -103,19 +103,18 @@ final class RefillFrontier<K> {
 
     // A relation only describes this pair of approved sparse vectors. It
     // has no authority over the rest of the archive or a different problem.
-    record Relation(boolean missingLess, boolean missingMore, boolean leftBetter, boolean rightBetter, int openingOrder) {
-        // openingOrder records strict opening savings before evidence is
-        // compared. Opposing seed costs remove this display preference.
+    record Relation(boolean missingLess, boolean missingMore, boolean leftBetter, boolean rightBetter, int physicalOrder) {
         static Relation of(GraphPlan<?> left, GraphPlan<?> right, boolean saves, boolean costs,
-                           boolean less, boolean more, int openingOrder) {
+                           boolean less, boolean more) {
             if (saves || costs || less && more) return new Relation(saves, costs, less, more, 0);
-            // Same invoice. A smaller opening is preferable for execution,
-            // but cannot transfer or erase a certificate on a different word.
+            // At equal payment, prefer strict savings across the opening and
+            // final reserves together. A proof can keep the other word in the
+            // archive without moving its claims or reversing this preference.
             return new Relation(false, false, less || provesMore(left, right),
-                    more || provesMore(right, left), openingOrder);
+                    more || provesMore(right, left), Boolean.compare(less, more));
         }
 
-        boolean prefer(boolean ranked) { return openingOrder > 0 || openingOrder == 0 && ranked; }
+        boolean prefer(boolean ranked) { return physicalOrder > 0 || physicalOrder == 0 && ranked; }
         boolean improvesMissing() { return missingLess && !missingMore; }
         boolean dominated() { return rightBetter && !leftBetter; }
 
@@ -203,7 +202,6 @@ final class RefillFrontier<K> {
         private GraphCompiler<K> sources;
         private boolean leftIntermediate, rightIntermediate;
         private boolean leftBetter, rightBetter, missingLess, missingMore;
-        private int openingOrder;
         private Relation price;
         Comparison(GraphPlan<K> left, GraphPlan<K> right, PlanningBudget budget) {
             super(left, right, budget);
@@ -213,7 +211,7 @@ final class RefillFrontier<K> {
 
         boolean step() {
             if (price == null && advance())
-                price = Relation.of(left, right, missingLess, missingMore, leftBetter, rightBetter, openingOrder);
+                price = Relation.of(left, right, missingLess, missingMore, leftBetter, rightBetter);
             return price != null;
         }
 
@@ -245,10 +243,7 @@ final class RefillFrontier<K> {
             if (leftBetter && rightBetter) return false;
             if (dimension == 3) return false;
             if (dimension == 1) compare(left.initialExact(), right.initialExact());
-            else {
-                openingOrder = Boolean.compare(leftBetter, rightBetter);
-                compare(left.seeds(), right.seeds());
-            }
+            else compare(left.seeds(), right.seeds());
             return true;
         }
 

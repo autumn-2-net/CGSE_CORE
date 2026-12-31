@@ -100,10 +100,51 @@ public final class ProofContinuationTest {
         check(intermediate, "no intermediate checked claim");
     }
 
+    private static void interruptedReplacement(List<CapturedCatalog.Entry<String>> entries, Map<String, Long> stock) {
+        var account = account(WORK);
+        var required = Map.of("X", 1L);
+        var owner = new CapturedCatalog<>(entries).begin("T", 4, stock, Set.of(), required, true, true, account)
+                .exploreRefillAllocations();
+        var scope = owner.proofTarget(WORK, BYTES);
+        GraphPlan<String> priced = null;
+        long revision = 0;
+        try (owner) {
+            while (!owner.step()) {
+                var live = owner.latest();
+                if (live.revision() == revision) continue;
+                revision = live.revision();
+                var plan = live.plan();
+                if (plan == null) continue;
+                if (priced == null && live.receipt() != null && !plan.seeds().equals(required) &&
+                        live.receipt().claims().contains(REFILL_PARETO)) {
+                    checkEvidence(live.receipt().certificate(WORK, BYTES), scope,
+                            Set.of(ORIGINAL_INFEASIBLE, REFILL_TYPES, REFILL_PARETO));
+                    priced = plan;
+                }
+                if (priced == null || !plan.missingExact().equals(priced.missingExact()) ||
+                        !plan.initialExact().equals(priced.initialExact()) || !plan.seeds().equals(required)) continue;
+                long search = account.searchWork(), compile = account.compilationWork();
+                var result = owner.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.MEMORY_LIMIT));
+                check(result.plan() == owner.latest().plan() && PlanRetention.sameWitness(result.plan(), plan), result);
+                check(search == account.searchWork() && compile == account.compilationWork(), "charged after cutoff");
+                var old = priced;
+                check(result.plan().alternatives().stream().anyMatch(p -> PlanRetention.sameWitness(p, old)),
+                        "lost the previous priced word");
+                AnytimeCaptureChecks.replay(result.plan(), stock, "T", 4);
+                checkEvidence(owner.certificate(WORK, BYTES), scope, Set.of(ORIGINAL_INFEASIBLE, REFILL_TYPES));
+                return;
+            }
+            throw new AssertionError("missing cross-source replacement");
+        } finally {
+            check(account.reservedBytes() == 0, account.reservedBytes());
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         var stock = Map.of("A", 1L, "B", 1L, "C", 2L, "D", 2L, "X", 1L);
         var billBudget = account(WORK);
         var entries = model();
+        interruptedReplacement(entries, stock);
         var owner = new CapturedCatalog<>(entries).begin("T", 4, stock, Set.of(), Map.of("X", 1L), true, true, billBudget).exploreRefillAllocations();
         var input = owner.proofTarget(WORK, BYTES);
         try (owner) {
@@ -118,6 +159,10 @@ public final class ProofContinuationTest {
         checkEvidence(owner.certificate(WORK, BYTES), input, earned);
         var cheapest = java.util.stream.Stream.concat(java.util.stream.Stream.of(primary), primary.alternatives().stream())
                 .filter(p -> p.missingExact().size() == 1).findFirst().orElseThrow();
+        check(cheapest.seeds().equals(Map.of("X", 1L)), cheapest.seeds());
+        check(primary.alternatives().stream().anyMatch(p -> p.missingExact().equals(cheapest.missingExact()) &&
+                p.initialExact().equals(cheapest.initialExact()) && p.seeds().containsKey("A")),
+                "lost the earlier priced payment");
         AnytimeCaptureChecks.replay(cheapest, stock, "T", 4);
         var selected = new CapturedCatalog.Result<>(cheapest, owner.result().coverage());
         var offered = CapturedProof.capture(entries, true, "T", 4, stock, Set.of(), Map.of("X", 1L),

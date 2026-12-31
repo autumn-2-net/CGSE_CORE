@@ -133,6 +133,14 @@ comparisons after the deadline. A restricted update to the same primary
 keeps any stock proof already established by the receiving order. Its
 siblings receive no such proof.
 
+For equal bills the comparison includes both opening stock and final
+reserves. A strict physical saving takes precedence even if another word
+has a certificate that keeps it in the archive. The capture remembers
+which support word passed startup accounting. A replacement can meet an
+existing order price bound with its own payments and meet the explicit
+reserve lower bound with its own checked startup. These comparisons yield
+between keys. A cutoff keeps only the claims checked for that word.
+
 `PlanningSubmission.poll()` withholds evidence after cancellation,
 conflicting proofs or a fatal error, including when an asynchronous
 callback wraps a previous resource stop. `join()` preserves the original

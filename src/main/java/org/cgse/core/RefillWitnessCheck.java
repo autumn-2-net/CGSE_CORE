@@ -114,7 +114,7 @@ final class RefillWitnessCheck<K> {
         boolean less = saves || coveredOpening < paid.initialExact().size();
         boolean more = costlier || increasedOpening;
         return RefillFrontier.Relation.of(offered, paid, saves, costlier,
-                less || coveredReserve < paid.seeds().size(), more || increasedReserve, Boolean.compare(less, more));
+                less || coveredReserve < paid.seeds().size(), more || increasedReserve);
     }
 
     boolean reducesBill(GraphPlan<K> paid) {
