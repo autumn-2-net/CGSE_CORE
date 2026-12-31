@@ -119,6 +119,15 @@ restart. Only replayed candidates are handed to `PlanChannel`. A preview
 and a proof about the original stock can coexist. Stopping the task never
 converts local exhaustion into a global proof.
 
+For a symbolic capture, a live support trial can deliver a checked bill
+before another allocation produces a different one. Both enter the same
+archive after stock and startup verification. The capture keeps the
+support's binding ordinals available while the child continues searching.
+An interrupted review can return the published union without repeating
+comparisons after the deadline. A restricted update to the same primary
+keeps any stock proof already established by the receiving order. Its
+siblings receive no such proof.
+
 ## Targeted checks
 
 - `AllocationFrontierTest` checks independent prefix ablation, cancellation,
@@ -128,6 +137,9 @@ converts local exhaustion into a global proof.
 - `GraphDeliveryReviewTest`, `FixedProgramAssemblyTest` and
   `GraphBootstrapInventoryTest` cover interruption, sparse funding,
   beyond-long amounts, startup loans and forced production.
+- `CapturedSupportArchiveTest` and `PublicationBoundaryTest` check early
+  alternatives, recovered binding coverage and proof scope across
+  deadlines, resource cuts, cancellation and delayed updates.
 - `StockViewFeedbackTest`, `RegionBootstrapTest`,
   `CapturedStateRecoveryPipelineTest` and `SeedOrderContinuationTest` check
   rejected witnesses, state changes, deferred activation, retained siblings,

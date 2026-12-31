@@ -13,7 +13,7 @@ final class VerifiedChoices<K> {
     private final PlanningBudget budget;
     private final PlanChannel<K> channel;
     private final GraphPlan<K> prior;
-    private GraphPlan<K> current, checked;
+    private GraphPlan<K> current, checked, combined;
     private int index;
 
     VerifiedChoices(GraphPlan<K> source, PlanningBudget budget, PlanChannel<K> channel, GraphPlan<K> prior) {
@@ -25,6 +25,7 @@ final class VerifiedChoices<K> {
 
     GraphPlan<K> current() { return current; }
     GraphPlan<K> result() { return checked; }
+    GraphPlan<K> combined() { return combined; }
     boolean primary() { return index == 0; }
 
     boolean advance(GraphPlan<K> verified) {
@@ -49,9 +50,12 @@ final class VerifiedChoices<K> {
 
     private void publish(boolean primary) {
         if (channel == null) return;
-        if (prior != null && !checked.feasible())
-            channel.selectArchive(RefillPublication.interrupted(prior, checked, budget), false);
-        else if (primary) channel.witness(checked, false);
-        else channel.selectArchive(checked, false);
+        if (prior != null && !checked.feasible()) {
+            combined = RefillPublication.interrupted(prior, checked, budget);
+            channel.selectArchive(combined, false);
+        } else if (primary) {
+            combined = null;
+            channel.witness(checked, false);
+        } else channel.selectArchive(checked, false);
     }
 }

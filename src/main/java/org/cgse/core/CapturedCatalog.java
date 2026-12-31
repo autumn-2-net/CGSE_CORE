@@ -1124,7 +1124,10 @@ public final class CapturedCatalog<K> {
                         if (supportTicket != null) supportTicket.ready(true);
                     }
                     case SUPPORT -> {
-                        if (supportTrial != null) supportTrial.close();
+                        if (supportTrial != null) {
+                            if (supportReceipt != null) savedBindings.add(supportTrial);
+                            else supportTrial.close();
+                        }
                         supportTrial = null;
                     }
                     case COUNTS -> { if (counts != null) counts.close(); counts = null; }
@@ -1619,6 +1622,13 @@ public final class CapturedCatalog<K> {
             }
 
             private GraphPlan<K> supportSample, supportReceipt;
+            private final ReceiptOptions.Storage supportOptions = new ReceiptOptions.Storage(budget);
+
+            // A live support's checked prefix is already usable, but must
+            // not suppress another producer's pending stock or credit turn.
+            private GraphPlan<K> priorPreview() {
+                return savedPreview != null ? savedPreview : supportReceipt;
+            }
 
             private GraphPlan<K> supportProposal(PlanningScheduler.Slice slice) {
                 if (solving != null) {
@@ -1755,8 +1765,9 @@ public final class CapturedCatalog<K> {
             }
 
             private void unknown() {
-                if (savedPreview != null) {
-                    ready(savedPreview, GraphPlan.Result.INCOMPLETE_MODEL);
+                var prior = priorPreview();
+                if (prior != null) {
+                    ready(prior, GraphPlan.Result.INCOMPLETE_MODEL);
                     return;
                 }
                 budget.failureDetail("SYMBOLIC_ASSIGNMENT_INCONCLUSIVE: mode=" + graphMode + "; no verified physical witness");
@@ -1808,7 +1819,7 @@ public final class CapturedCatalog<K> {
 
             private boolean checkSupport(GraphPlan<K> plan) {
                 if (!from(Source.SUPPORT)) return false;
-                supportChecks = new VerifiedChoices<>(plan, budget, preserve ? null : outcomes, savedPreview);
+                supportChecks = new VerifiedChoices<>(plan, budget, preserve ? null : outcomes, priorPreview());
                 checkSupport();
                 return true;
             }
@@ -1833,10 +1844,10 @@ public final class CapturedCatalog<K> {
 
             void ready(GraphPlan<K> plan, GraphPlan.Result reason) {
                 if (from(Source.SUPPORT) && solving != null && !limitedHandoff) {
-                    // Keep this fallback separate from savedPreview. A pending
-                    // support does not settle the other payment producers.
-                    supportReceipt = plan.restrictedChoice();
-                    outcomes.improve(supportReceipt, false);
+                    var sample = plan.restrictedChoice();
+                    supportReceipt = supportReceipt == null ? sample : supportOptions.retain(supportReceipt,
+                            RefillPublication.interrupted(supportReceipt, sample, budget));
+                    outcomes.selectArchive(supportReceipt, false);
                     return;
                 }
                 if (exchanges != null && trial != null && !plan.feasible() && plan != savedPreview) {
@@ -1861,9 +1872,15 @@ public final class CapturedCatalog<K> {
                     }
                     plan = savedPreview;
                 }
-                if (savedPreview != null && !plan.feasible() && plan != savedPreview) {
-                    merged = RefillPublication.merge(savedPreview, plan.restrictedArchive(), savedPreview, budget);
+                var prior = priorPreview();
+                if (prior != null && !plan.feasible() && !PlanRetention.sameArchive(plan, prior)) {
+                    var offer = plan.restrictedArchive();
+                    // Feed both paid archives to the ordinary comparison.
+                    // The producer's preferred invoice remains visible along
+                    // with its predecessor until dominance is established.
+                    merged = RefillPublication.merge(prior, offer, savedPreview == null ? offer : prior, budget);
                     cursor = Cursor.SYMBOLIC;
+                    outcomes.selectArchive(merged.result(), false);
                     if (limitedHandoff) completeMerge();
                     return;
                 }
@@ -1963,10 +1980,12 @@ public final class CapturedCatalog<K> {
                     if (exchanges != null) resolved = List.copyOf(state.additional);
                     else if (verified == savedPreview) resolved = List.of();
                     else resolved = trial == null ? List.copyOf(state.additional) : trial.selected(state.index);
-                    if (!verified.feasible() && !savedBindings.isEmpty()) {
+                    boolean liveSupport = supportReceipt != null && supportTrial != null;
+                    if (!verified.feasible() && (!savedBindings.isEmpty() || liveSupport)) {
                         var all = new LinkedHashSet<BigInteger>();
                         for (var prior : savedBindings) all.addAll(prior.selected(state.index));
                         all.addAll(resolved);
+                        if (liveSupport) all.addAll(supportTrial.selected(state.index));
                         resolved = List.copyOf(all);
                     }
                     retained += resolved.size();
@@ -2024,6 +2043,7 @@ public final class CapturedCatalog<K> {
                 if (merged != null) merged.close();
                 if (endpoints != null) endpoints.close();
                 if (supportTrial != null) supportTrial.close();
+                supportOptions.close();
                 if (stockCheck != null) stockCheck.close();
                 if (pendingPrice != null) pendingPrice.close();
             }
@@ -2168,7 +2188,7 @@ public final class CapturedCatalog<K> {
                     finishUnchecked(empty(GraphPlan.Result.UNKNOWN), GraphPlan.Result.UNKNOWN);
                 } else {
                     startupChoices = new VerifiedChoices<>(plan, budget, outcomes,
-                            symbolic == null ? null : symbolic.savedPreview);
+                            symbolic == null ? null : symbolic.priorPreview());
                     startupReason = reason;
                     accountedStartup = null;
                     startupVerification = new CapturedStartupVerification<>(entries, producers, plan, stock, external, budget, stateFamilies, this::fixedSource);
@@ -2413,6 +2433,17 @@ public final class CapturedCatalog<K> {
             if (recoveryChoices != null) {
                 completeRecovery();
                 return result;
+            }
+            if (symbolic != null) {
+                // A partial review may already have published the union of
+                // two verified prefixes. Repeating it at a deadline loses
+                // the paid equality checks and can duplicate a receipt.
+                var review = startupChoices != null ? startupChoices : symbolic.supportChecks;
+                if (review != null && review.combined() != null) {
+                    symbolic.approved(review.combined(), GraphPlan.Result.INCOMPLETE_MODEL);
+                    symbolic.deliver();
+                    return result;
+                }
             }
             if (startupChoices != null && startupChoices.result() != null) {
                 completeVerified(startupChoices.result(), startupReason);
