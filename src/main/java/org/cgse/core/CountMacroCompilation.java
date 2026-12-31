@@ -21,6 +21,7 @@ final class CountMacroCompilation<K> implements AutoCloseable {
     private long memory;
     private CountRecoveryTemplates.Template<K> template;
     private CountRecoveryTemplates<K>.Match matching;
+    private CountRecoveryTemplates<K>.Preparation writing;
     private Map<String, PlanStep> bodies = new LinkedHashMap<>();
     private List<GraphRecipe<K>> recipes, preferred;
     enum View { BUILDING, UNAVAILABLE, UNCHANGED, CONTRACTED, EXTENDED }
@@ -58,6 +59,12 @@ final class CountMacroCompilation<K> implements AutoCloseable {
 
     boolean step() {
         if (view != View.BUILDING) return true;
+        if (writing != null) {
+            if (!writing.step()) return false;
+            template = writing.result();
+            writing = null;
+            return finish(View.CONTRACTED);
+        }
         if (preference != null) return advancePreference();
         if (pass == null) {
             if (model.recoveryTemplates != null) {
@@ -96,10 +103,10 @@ final class CountMacroCompilation<K> implements AutoCloseable {
     private boolean advancePreference() {
         if (!preference.step()) return false;
         preferred = preference.preferred();
-        if (reusable && model.recoveryTemplates != null)
-            budget.prepareCache("count_recovery_cache",
-                    () -> template = model.recoveryTemplates.remember(model, recipes, preferred, bodies));
-        return finish(View.CONTRACTED);
+        preference = null;
+        if (!reusable || model.recoveryTemplates == null) return finish(View.CONTRACTED);
+        writing = model.recoveryTemplates.prepare(model, recipes, preferred, bodies);
+        return false;
     }
 
     private boolean finish(View result) {
@@ -375,6 +382,7 @@ final class CountMacroCompilation<K> implements AutoCloseable {
     }
 
     @Override public void close() {
+        if (writing != null) { writing.close(); writing = null; }
         pass = null;
         matching = null;
         preference = null;

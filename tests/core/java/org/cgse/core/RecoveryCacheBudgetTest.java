@@ -15,6 +15,8 @@ public final class RecoveryCacheBudgetTest {
 
     public static void main(String[] args) throws Exception {
         accounts();
+        preparationTurns();
+        sharedClosure();
         matchingTurns();
         missAtTurnBoundary();
         scopes();
@@ -59,6 +61,83 @@ public final class RecoveryCacheBudgetTest {
                         "Source matching must use service time without using order work");
             }
         }
+    }
+
+    private static void preparationTurns() {
+        int width = 256;
+        var b = budget();
+        var cache = new CountRecoveryTemplates<String>();
+        var macros = new ArrayList<GraphRecipe<String>>();
+        var bodies = new LinkedHashMap<String, PlanStep>();
+        var external = new LinkedHashSet<String>();
+        var goals = new LinkedHashMap<String, BigInteger>();
+        for (int i = 0; i < width; i++) {
+            macros.add(recipe("macro" + i, "ore", "g" + i));
+            bodies.put("macro" + i, new PlanStep.Batch("b", 1));
+            external.add("s" + i);
+            goals.put("g" + i, BigInteger.ONE);
+        }
+        var retained = new ArrayList<>(macros.subList(0, width / 2));
+        goals.put("unused", BigInteger.ZERO);
+        try (var model = RecipeCountModel.forShell(RECIPES, goals, Map.of(), external, b)) {
+            lookup(cache, model); lookup(cache, model);
+            b.charge(b.remainingWork());
+            long order = b.threadTicks(), bytes = b.reservedBytes();
+            try (var interrupted = cache.prepare(model, macros, retained, bodies)) {
+                check(!CountFrontierChecks.visit(b, 1, interrupted::step), "Unsliced recovery writer");
+                try { interrupted.result(); throw new AssertionError("Incomplete template escaped"); }
+                catch (IllegalStateException expected) {}
+                long before = b.serviceTicks();
+                check(cache.remember(model, macros, retained, bodies) == null && b.serviceTicks() == before &&
+                        cache.cacheMetrics().preparation().entries() == 1 && lookup(cache, model) == null,
+                        "Contender stole a live preparation or matched partial data");
+            }
+            check(cache.cacheMetrics().preparation().entries() == 0, "Closed preparation blocked retry");
+            try (var retry = cache.prepare(model, macros, retained, bodies)) {
+                long start = b.serviceTicks();
+                while (true) {
+                    long mark = b.serviceTicks();
+                    boolean finished = CountFrontierChecks.visit(b, 1, retry::step);
+                    check(b.serviceTicks() - mark <= PlanningBudget.WORK_SCALE, "Oversized recovery copy");
+                    if (finished) break;
+                    check(cache.cacheMetrics().entry().entries() == 0, "Partially published a template");
+                }
+                long scans = 1L + RECIPES.size() + macros.size() + retained.size() + goals.size() + external.size() + bodies.size();
+                check(b.serviceTicks() - start == scans * PlanningBudget.Operation.SCAN.ticks &&
+                        b.threadTicks() == order && b.reservedBytes() == bytes, "Repeated or misattributed copy");
+                var saved = retry.result();
+                long finished = b.serviceTicks();
+                check(saved != null && retry.step() && b.serviceTicks() == finished && lookup(cache, model) == saved,
+                        "A completed copy restarted or was not visible");
+                check(saved.weight == 3L + 10L * width, "Reduced the independent capacity bound");
+                macros.clear(); retained.clear(); bodies.clear(); external.clear(); goals.clear();
+                check(saved.recipes.size() == width && saved.retained.size() == width / 2 &&
+                        saved.goals.size() == width && saved.external.size() == width && saved.bodies.size() == width &&
+                        saved.recipes.get(width - 1).id().equals("macro" + (width - 1)), "Retained borrowed builders");
+                try { saved.bodies.clear(); throw new AssertionError("Exposed mutable bodies"); }
+                catch (UnsupportedOperationException expected) {}
+            }
+        }
+        check(b.reservedBytes() == 0 && cache.cacheMetrics().preparation().entries() == 0, "Sliced copy leaked");
+    }
+
+    private static void sharedClosure() {
+        var compiler = new GraphCompiler<>(RECIPES);
+        var cache = compiler.recoveryTemplates;
+        var b = budget();
+        var macros = FrozenRecipes.owned(new ArrayList<>(MACROS));
+        try (var source = RecipeCountModel.create(compiler, "out", 1, Map.of("ore", 1L), Map.of(), Set.of(), Set.of(), false, b);
+             var fresh = RecipeCountModel.create(compiler, "out", 3, Map.of("ore", 3L), Map.of(), Set.of(), Set.of(), false, b)) {
+            lookup(cache, source); lookup(cache, source);
+            var value = cache.remember(source, macros, macros, BODIES);
+            check(value != null && value.sources == source.recipes && value.recipes == macros && source.recipes == fresh.recipes,
+                    "Copied an immutable closure or completed recipe view");
+            long start = b.serviceTicks();
+            check(lookup(cache, fresh) == value && b.serviceTicks() - start ==
+                    (2L + fresh.goals.size() + fresh.external.size()) * PlanningBudget.Operation.SCAN.ticks,
+                    "Rescanned a shared closure on hit");
+        }
+        check(b.reservedBytes() == 0, "Closure handoff leaked");
     }
 
     private static void matchingTurns() {
@@ -133,6 +212,16 @@ public final class RecoveryCacheBudgetTest {
             var template = cache.remember(model, MACROS, distinct, BODIES);
             check(template != null && template.recipes != template.retained,
                     "Equal-sized but distinct macro views shared an incorrect index");
+            var rebound = recipe("macro", "ore", "out");
+            var equal = cache.remember(model, MACROS, List.of(rebound), BODIES);
+            check(rebound.equals(MACROS.get(0)) && equal != null && equal.retained.get(0) == rebound,
+                    "An equal recipe record replaced another binding");
+            try (var writer = cache.prepare(model, MACROS, MACROS, BODIES)) {
+                check(!CountFrontierChecks.visit(model.budget, 1, writer::step), "Writer did not pause");
+                model.graphMode = GraphMode.ACYCLIC;
+                CountFrontierChecks.finish(model.budget, 1, writer::step);
+                check(writer.result() == null && lookup(cache, model) == null, "Writer crossed a scope change");
+            }
         }
     }
 
@@ -169,7 +258,7 @@ public final class RecoveryCacheBudgetTest {
                 try { cache.remember(model, MACROS, MACROS, BODIES); } catch (CancellationException expected) {}
                 check(b.nodes() == before && b.peakBytes() == peak && cache.cacheMetrics().preparation().estimatedBytes() == 0,
                         "Cancelled retention leaked or charged the solver");
-                if (cut <= 3) check(cache.cacheMetrics().entry().entries() == 0, "Cancelled template was published");
+                if (cut <= 7) check(cache.cacheMetrics().entry().entries() == 0, "Cancelled template was published");
             }
             check(b.reservedBytes() == 0, "Cancelled fixture leaked");
             try (var retry = model(RECIPES, 1, 1, Set.of(), budget())) {
@@ -181,9 +270,12 @@ public final class RecoveryCacheBudgetTest {
             try (var model = model(RECIPES, 1, 1, Set.of(), b)) {
                 lookup(cache, model); lookup(cache, model); long before = b.nodes(), peak = b.peakBytes();
                 check(b.tryCacheScan((int) PlanningBudget.CACHE_PREPARATION_WORK * 4 - scans), "Cannot set partial quota");
-                // Nine structural entries and one recipe-size probe. Actual
-                // producer indexing starts only when this view is requested.
-                check((cache.remember(model, MACROS, MACROS, BODIES) != null) == (scans >= 10), "Wrong partial retention boundary: " + scans);
+                // One scope, two sources, one shared view, one goal and one body.
+                // Port sizes and payload weights bound residency independently.
+                long mark = b.serviceTicks();
+                check((cache.remember(model, MACROS, MACROS, BODIES) != null) == (scans >= 6) &&
+                        b.serviceTicks() - mark == (scans >= 6 ? 6L * PlanningBudget.Operation.SCAN.ticks : 0),
+                        "Wrong partial retention boundary: " + scans);
                 check(b.nodes() == before && b.peakBytes() == peak && b.failureDetail().isEmpty() &&
                         cache.cacheMetrics().preparation().estimatedBytes() == 0, "Partial retention leaked");
             }

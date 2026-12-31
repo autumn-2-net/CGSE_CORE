@@ -35,12 +35,34 @@ public final class RecoveryCacheFaultTest {
             lookupFailure(stop);
             writerFailure(stop);
         }
+        stoppedLookup();
         unopened();
         opened();
     }
 
     private static RuntimeException signal(boolean stop) {
         return stop ? new CompletionException(new CancellationException()) : new IllegalStateException("old scope");
+    }
+
+    private static void stoppedLookup() {
+        var cache = new CountRecoveryTemplates<Object>();
+        var b = budget();
+        var old = new Boundary();
+        var rows = recipes("out");
+        try (var source = RecipeCountModel.forShell(rows, Map.of("out", BigInteger.ONE), Map.of(), Set.of(old), b);
+             var fresh = RecipeCountModel.forShell(rows, Map.of("out", BigInteger.ONE), Map.of(), Set.of(new Boundary()), b)) {
+            prime(cache, source); prime(cache, source);
+            check(cache.remember(source, rows, rows, Map.of()) != null, "Missing cancelled-read fixture");
+            var lookup = cache.match(fresh);
+            old.failure = signal(true);
+            try { CountFrontierChecks.finish(b, 1, lookup::step); throw new AssertionError("Ignored read stop"); }
+            catch (CancellationException expected) {}
+            old.failure = null;
+            CountFrontierChecks.finish(b, 1, lookup::step);
+            check(lookup.result() == null && cache.cacheMetrics().entry().hits() == 0,
+                    "Retried lookup skipped a key whose comparison had been interrupted");
+        }
+        check(b.reservedBytes() == 0, "Cancelled read leaked");
     }
 
     private static void lookupFailure(boolean stop) {

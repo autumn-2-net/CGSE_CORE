@@ -22,14 +22,15 @@ final class CountRecoveryTemplates<K> {
         final List<GraphRecipe<K>> verification;
         private GraphCompiler<K> completeCompiler, retainedCompiler;
 
-        Template(RecipeCountModel<K> model, List<GraphRecipe<K>> recipes, List<GraphRecipe<K>> retained,
-                 Map<String, PlanStep> bodies, Set<K> goals, long weight) {
-            sources = List.copyOf(model.recipes);
-            this.recipes = List.copyOf(recipes);
-            this.retained = List.copyOf(retained);
-            this.bodies = Collections.unmodifiableMap(new LinkedHashMap<>(bodies));
-            this.goals = goals;
-            external = Set.copyOf(model.external);
+        private Template(RecipeCountModel<K> model, List<GraphRecipe<K>> sources, List<GraphRecipe<K>> recipes,
+                         List<GraphRecipe<K>> retained, Map<String, PlanStep> bodies,
+                         Set<K> goals, Set<K> external, long weight) {
+            this.sources = sources;
+            this.recipes = recipes;
+            this.retained = retained;
+            this.bodies = Collections.unmodifiableMap(bodies);
+            this.goals = Collections.unmodifiableSet(goals);
+            this.external = Collections.unmodifiableSet(external);
             this.weight = weight;
             mode = model.graphMode;
             verification = model.verificationRecipes;
@@ -100,8 +101,9 @@ final class CountRecoveryTemplates<K> {
             try {
                 return advance();
             } catch (RuntimeException failure) {
-                model.budget.failedLookup("count_recovery_cache", failure);
                 candidate = null;
+                slot = snapshot.size();
+                model.budget.failedLookup("count_recovery_cache", failure);
                 return complete();
             }
         }
@@ -159,58 +161,182 @@ final class CountRecoveryTemplates<K> {
         }
     }
 
+    Preparation prepare(RecipeCountModel<K> model, Collection<GraphRecipe<K>> recipes,
+                        Collection<GraphRecipe<K>> retained, Map<String, PlanStep> bodies) {
+        return new Preparation(model, recipes, retained, bodies);
+    }
+
     Template<K> remember(RecipeCountModel<K> model, Collection<GraphRecipe<K>> recipes,
                          Collection<GraphRecipe<K>> retained, Map<String, PlanStep> bodies) {
-        if (recipes.isEmpty()) return null;
-        synchronized (this) {
-            if (!reusable || preparing) return null;
-            preparing = true;
+        try (var writing = prepare(model, recipes, retained, bodies)) {
+            while (!writing.step()) {}
+            return writing.result();
         }
-        Template<K> value = null;
-        try {
-            value = prepare(model, recipes, retained, bodies);
-            return value;
-        } finally {
-            synchronized (this) {
-                preparing = false;
+    }
+
+    /** Visit each row once, taking a snapshot only when the caller did not transfer ownership. */
+    private static final class Rows<K> {
+        final Iterator<GraphRecipe<K>> cursor;
+        final List<GraphRecipe<K>> rows;
+        final boolean borrowed;
+
+        Rows(Collection<GraphRecipe<K>> values) {
+            borrowed = values instanceof FrozenRecipes<?> || values instanceof GraphRecipeCatalog<?>;
+            rows = borrowed ? FrozenRecipes.freeze(values) : new ArrayList<>(values.size());
+            cursor = values.iterator();
+        }
+
+        GraphRecipe<K> next() {
+            var row = Objects.requireNonNull(cursor.next());
+            if (!borrowed) rows.add(row);
+            return row;
+        }
+
+        List<GraphRecipe<K>> freeze() { return borrowed ? rows : FrozenRecipes.owned(rows); }
+    }
+
+    /** Only completed programs enter here. Discovery and indexing are current-order work. */
+    final class Preparation implements AutoCloseable {
+        private final RecipeCountModel<K> model;
+        private final Collection<GraphRecipe<K>> recipes, retained;
+        private final Map<String, PlanStep> bodies;
+        private final GraphMode mode;
+        private final List<GraphRecipe<K>> verification;
+        private Rows<K> sources, complete, kept;
+        private Iterator<Map.Entry<K, BigInteger>> goals;
+        private Iterator<K> external;
+        private Iterator<Map.Entry<String, PlanStep>> programs;
+        private Set<K> positive, supply;
+        private Map<String, PlanStep> saved;
+        private long size, retainedOutputs;
+        private int index;
+        private boolean active, done, identical;
+        private Template<K> result;
+
+        private Preparation(RecipeCountModel<K> model, Collection<GraphRecipe<K>> recipes,
+                            Collection<GraphRecipe<K>> retained, Map<String, PlanStep> bodies) {
+            this.model = model;
+            this.recipes = recipes;
+            this.retained = retained;
+            this.bodies = bodies;
+            mode = model.graphMode;
+            verification = model.verificationRecipes;
+        }
+
+        boolean step() {
+            if (done) return true;
+            try {
+                do {
+                    if (!active) {
+                        if (!open()) return finish(null);
+                    } else if (sources != null && sources.cursor.hasNext()) {
+                        if (!model.budget.tryCacheScan(1)) return finish(null);
+                        sources.next();
+                    } else if (complete.cursor.hasNext()) {
+                        if (!model.budget.tryCacheScan(1)) return finish(null);
+                        var row = complete.next();
+                        size += row.inputs().size() + (long) row.outputs().size();
+                        if (size > MAX_WEIGHT) return finish(null);
+                    } else if (kept != null && kept.cursor.hasNext()) {
+                        if (!model.budget.tryCacheScan(1)) return finish(null);
+                        var row = kept.next();
+                        // Sharing a compiler requires the same ordered bindings, not record equality.
+                        if (identical && complete.rows.get(index++) != row) identical = false;
+                        retainedOutputs += row.executionOutputs().size();
+                        if (!identical && size + retainedOutputs > MAX_WEIGHT) return finish(null);
+                    } else if (goals.hasNext()) {
+                        if (!model.budget.tryCacheScan(1)) return finish(null);
+                        var goal = goals.next();
+                        if (goal.getValue().signum() != 0) positive.add(Objects.requireNonNull(goal.getKey()));
+                    } else if (external.hasNext()) {
+                        if (!model.budget.tryCacheScan(1)) return finish(null);
+                        supply.add(Objects.requireNonNull(external.next()));
+                    } else if (programs.hasNext()) {
+                        if (!model.budget.tryCacheScan(1)) return finish(null);
+                        var body = programs.next();
+                        saved.put(body.getKey(), body.getValue());
+                    } else {
+                        model.budget.checkpoint();
+                        if (mode != model.graphMode || verification != model.verificationRecipes) return finish(null);
+                        var all = complete.freeze();
+                        return finish(new Template<>(model, sources == null ? model.recipes : sources.freeze(),
+                                all, identical ? all : kept.freeze(), saved, positive, supply,
+                                identical ? size : size + retainedOutputs));
+                    }
+                } while (model.budget.continueTurn());
+                return false;
+            } catch (RuntimeException failure) {
+                close();
+                model.budget.failedPreparation("count_recovery_cache", failure);
+                return true;
+            } catch (Error failure) {
+                close();
+                throw failure;
+            }
+        }
+
+        private boolean open() {
+            synchronized (CountRecoveryTemplates.this) {
+                if (!reusable || preparing) return false;
+                preparing = active = true;
+            }
+            // One bounded independent workspace per catalog. Capacity includes
+            // aliases and body payloads, but only actual visits consume service.
+            size = (long) model.recipes.size() + recipes.size() + retained.size() + 4L * bodies.size()
+                    + model.goals.size() + model.external.size();
+            if (recipes.isEmpty() || size > MAX_WEIGHT) return false;
+            boolean shared = model.closure != null && model.recipes == model.closure.recipes();
+            long scans = 1L + (shared ? 0 : model.recipes.size()) + recipes.size()
+                    + (retained == recipes ? 0 : retained.size()) + model.goals.size() + model.external.size() + bodies.size();
+            if (scans > model.budget.remainingCachePreparationTicks() / PlanningBudget.Operation.SCAN.ticks) {
+                model.budget.checkpoint();
+                return false;
+            }
+            if (!model.budget.tryCacheScan(1)) return false;
+            // Closure compilation relinquishes the immutable ordered list before model admission.
+            if (!shared) sources = new Rows<>(model.recipes);
+            complete = new Rows<>(recipes);
+            if (retained != recipes) kept = new Rows<>(retained);
+            identical = retained.size() == recipes.size();
+            goals = model.goals.entrySet().iterator();
+            external = model.external.iterator();
+            programs = bodies.entrySet().iterator();
+            positive = new HashSet<>(1 + model.goals.size() * 4 / 3);
+            supply = new HashSet<>(1 + model.external.size() * 4 / 3);
+            saved = new LinkedHashMap<>(1 + bodies.size() * 4 / 3);
+            return true;
+        }
+
+        private boolean finish(Template<K> value) {
+            sources = complete = kept = null;
+            goals = null;
+            external = null;
+            programs = null;
+            positive = supply = null;
+            saved = null;
+            if (active) synchronized (CountRecoveryTemplates.this) {
                 if (value != null) {
                     templates.add(0, value);
                     weight += value.weight;
-                    // Each entry also owns up to two child compiler caches.
-                    // Bound their number separately from the shared structural weight.
+                    // Each entry can also own two child compiler caches.
                     while (templates.size() > 8 || weight > MAX_WEIGHT) {
                         weight -= templates.remove(templates.size() - 1).weight;
                         evictions++;
                     }
                 }
+                preparing = active = false;
             }
+            result = value;
+            return done = true;
         }
-    }
 
-    private Template<K> prepare(RecipeCountModel<K> model, Collection<GraphRecipe<K>> recipes,
-                                Collection<GraphRecipe<K>> retained, Map<String, PlanStep> bodies) {
-        // One bounded independent workspace per catalog. Discovery is
-        // current-order work, matching is a read and these copies are writes.
-        long size = (long) model.recipes.size() + recipes.size() + retained.size() + 4L * bodies.size()
-                + model.goals.size() + model.external.size();
-        if (size > MAX_WEIGHT || !model.budget.tryCacheScan((int) size)) return null;
-        for (var recipe : recipes) {
-            long ports = recipe.inputs().size() + (long) recipe.outputs().size();
-            size += ports;
-            if (size > MAX_WEIGHT || !model.budget.tryCacheScan(1)) return null;
+        Template<K> result() {
+            if (!done) throw new IllegalStateException("Incomplete template preparation");
+            return result;
         }
-        var complete = List.copyOf(recipes);
-        var kept = List.copyOf(retained);
-        if (complete.equals(kept)) kept = complete;
-        else for (var recipe : kept) {
-            int outputs = recipe.executionOutputs().size();
-            size += outputs;
-            if (size > MAX_WEIGHT || !model.budget.tryCacheScan(1)) return null;
+
+        @Override public void close() {
+            if (!done) finish(null);
         }
-        Set<K> goals = new HashSet<>();
-        for (var goal : model.goals.entrySet()) if (goal.getValue().signum() != 0) goals.add(goal.getKey());
-        var value = new Template<>(model, complete, kept, bodies, Set.copyOf(goals), size);
-        model.budget.checkpoint();
-        return value;
     }
 }
