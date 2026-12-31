@@ -77,7 +77,56 @@ public final class CountTemplateTransferTest {
         } finally { check(source.reservedBytes() == 0 && b.reservedBytes() == 0); }
     }
 
+    private static long prepare(GraphCompiler<String> compiler, long stock, boolean hit) {
+        var b = account(100_000, 0, 16L << 20);
+        long before = compiler.rowTemplates.cacheMetrics().hits();
+        try (var search = new IntegerCountSearch<>(compiler, "out", 3, Map.of("ore", stock),
+                Map.of(), Set.of(), Set.of(), false, false, b, System.nanoTime())) {
+            while (!search.prepare()) {}
+            check(search.admitted() && compiler.rowTemplates.cacheMetrics().hits() == before + (hit ? 1 : 0));
+            return b.threadTicks();
+        } finally { check(b.reservedBytes() == 0); }
+    }
+
+    private static void admission() {
+        var compiler = new GraphCompiler<>(RECIPES);
+        var b = owner();
+        try (var model = RecipeCountModel.create(compiler, "out", 3, Map.of("ore", 5L), Map.of(),
+                Set.of(), Set.of(), false, b)) {
+            prepare(compiler, 5, false);
+            long control = prepare(compiler, 5, false), changed = prepare(compiler, 9, false);
+            var raw = new ExactLinearProgram.Constraint(Map.of(model.recipes.get(0).id().equals("b") ? 0 : 1, TWO), TWO);
+            var cut = new CountLpLearning.Cut(raw,
+                    Map.of(model.rowKeys.indexOf("ore"), ONE, model.rowKeys.indexOf("out"), ONE), ONE);
+            RowTemplateChecks.offer(compiler.rowTemplates, model, model.constraints, cut, b);
+            check(prepare(compiler, 5, true) == control);
+            check(prepare(compiler, 9, true) > changed);
+            check(prepare(compiler, 5, true) == control);
+
+            var replay = compiler.rowTemplates.reuse(model, b).get(0);
+            check(replay.row() == raw && replay.normalized().equals(consequence(model, 1)));
+            long bytes;
+            var ordinary = owner();
+            try (var pool = new CountCutPool(ordinary)) {
+                check(pool.offer(raw));
+                bytes = ordinary.reservedBytes();
+            }
+            check(ordinary.reservedBytes() == 0);
+            for (long available : new long[]{bytes - 1, bytes}) {
+                var limited = account(1, 0, available);
+                limited.check();
+                try (var pool = new CountCutPool(limited)) {
+                    check(pool.offer(replay) == (available == bytes));
+                    check(limited.reservedBytes() == (available == bytes ? bytes : 0));
+                    check(limited.cacheAccessWork() > 0 && !limited.workRejected());
+                }
+                check(limited.reservedBytes() == 0);
+            }
+        } finally { check(b.reservedBytes() == 0); }
+    }
+
     public static void main(String[] args) {
+        admission();
         var cache = new CountRowTemplates();
         publish(cache, 5, true, false);
         check(cache.cacheMetrics().entries() == 0);

@@ -21,7 +21,22 @@ final class CountRowTemplates {
     private record Snapshot(List<Template> templates, long bytes, long revision) {}
     private record Placement(long revision, Template replace) {}
     private record Binding(int row, BigInteger divisor, BigInteger weight) {}
-    record Consequence(ExactLinearProgram.Constraint row) {}
+    /** A fresh derivation still needs ordinary pool admission. Exact hits
+     * also own the normalized row previously produced by CountViewCuts. */
+    static final class Consequence {
+        private final ExactLinearProgram.Constraint row, normalized;
+        private final long bytes;
+
+        private Consequence(ExactLinearProgram.Constraint row, ExactLinearProgram.Constraint normalized, long bytes) {
+            this.row = row;
+            this.normalized = normalized;
+            this.bytes = bytes;
+        }
+
+        ExactLinearProgram.Constraint row() { return row; }
+        ExactLinearProgram.Constraint normalized() { return normalized; }
+        long bytes() { return bytes; }
+    }
     private final Deque<Template> templates = new ArrayDeque<>();
     private long hits, misses, evictions, memory, revision, preparationMemory;
 
@@ -44,7 +59,8 @@ final class CountRowTemplates {
                   PlanningBudget budget) {
         var cut = certified.cut;
         if (!owner.sharesCuts(certified.view) || certified.view.inverse() != null ||
-                certified.view.substitution() != null || cut.parents().isEmpty() || cut.parents().size() > MAX_PARENTS || cut.divisor().signum() <= 0 ||
+                certified.view.substitution() != null || cut.parents().isEmpty() ||
+                cut.parents().size() > MAX_PARENTS || cut.divisor().signum() <= 0 ||
                 cut.divisor().bitLength() > MAX_BITS || cut.row().terms().size() > MAX_TERMS ||
                 model.recipes.size() > 16384 || cut.row().upper().bitLength() > 2 * MAX_BITS) return;
         var source = certified.view.rows();
@@ -97,7 +113,11 @@ final class CountRowTemplates {
             }
             steps.add(new CountProof.Combination(localParents, cut.divisor(), copy(cut.row(), budget)));
             var proof = new CountProof.Derivation("current_inventory_template", scope.variables, axioms, steps);
-            var candidate = new Template(List.copyOf(parents), cut.divisor(), scope, new Consequence(cut.row()), proof, bytes);
+            long normalizedBytes = CountConflictPool.rowBytes(certified.normalized, () -> save(budget));
+            if (certified.normalized != cut.row()) bytes += 128L + normalizedBytes;
+            if (bytes > 262144) return;
+            var result = new Consequence(cut.row(), certified.normalized, normalizedBytes);
+            var candidate = new Template(List.copyOf(parents), cut.divisor(), scope, result, proof, bytes);
             if (publish(candidate, placement, budget)) budget.note("count_row_template", "retained; parents=" + parents.size() +
                     "; material_derivation_steps=" + steps.size());
         } catch (Stop ignored) {
@@ -401,7 +421,7 @@ final class CountRowTemplates {
         var proof = new CountProof.Derivation("current_inventory_template", model.recipes.size(), axioms, steps);
         if (CountProof.replay(proof, budget, CountProof::verify) != CountProof.Verdict.VERIFIED) return null;
         budget.exportProof(sink -> sink.add(proof));
-        return new Consequence(row);
+        return new Consequence(row, null, 0);
     }
 
     private static ExactLinearProgram.Constraint divide(Map<Integer, BigInteger> terms, BigInteger upper,

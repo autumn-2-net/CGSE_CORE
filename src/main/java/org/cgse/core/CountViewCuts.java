@@ -32,10 +32,12 @@ final class CountViewCuts extends CountViewFacts {
     static final class Certified {
         final CountModelViews.View view;
         final CountLpLearning.Cut cut;
+        final ExactLinearProgram.Constraint normalized;
 
-        private Certified(CountModelViews.View view, CountLpLearning.Cut cut) {
+        private Certified(CountModelViews.View view, CountLpLearning.Cut cut, ExactLinearProgram.Constraint normalized) {
             this.view = view;
             this.cut = cut;
+            this.normalized = normalized;
         }
     }
 
@@ -80,7 +82,7 @@ final class CountViewCuts extends CountViewFacts {
                         view.lower().length, view.rows().stream().map(CountProof::row).toList(),
                         List.of(new CountProof.Combination(cut.parents(), cut.divisor(), CountProof.row(cut.row()))));
                 facts.add(new Fact(origin, row, proof, proof == null ? List.of() : CountAffineProof.mapping(view)));
-                if (retained != null) retained.accept(new Certified(view, cut));
+                if (retained != null) retained.accept(new Certified(view, cut, row));
             }
         }
     }

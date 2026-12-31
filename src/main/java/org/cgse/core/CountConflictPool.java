@@ -158,10 +158,14 @@ final class CountConflictPool implements AutoCloseable, PlanningBudget.Reclaimab
     }
 
     static long rowBytes(ExactLinearProgram.Constraint row, PlanningBudget budget) {
-        budget.operation(PlanningBudget.Operation.SCAN, 0);
+        return rowBytes(row, () -> budget.operation(PlanningBudget.Operation.SCAN, 0));
+    }
+
+    static long rowBytes(ExactLinearProgram.Constraint row, Runnable scan) {
+        scan.run();
         long bytes = integerBytes(row.upper());
         for (BigInteger value : row.terms().values()) {
-            budget.operation(PlanningBudget.Operation.SCAN, 0);
+            scan.run();
             bytes += 128 + integerBytes(value);
         }
         return bytes;

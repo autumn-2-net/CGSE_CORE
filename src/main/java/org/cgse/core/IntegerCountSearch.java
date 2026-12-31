@@ -216,7 +216,7 @@ final class IntegerCountSearch<K> implements AutoCloseable {
             return true;
         }
         choiceConflicts.add(checked);
-        for (var cut : compiler.rowTemplates.reuse(model, budget)) materialConflicts.offer(cut.row());
+        for (var cut : compiler.rowTemplates.reuse(model, budget)) materialConflicts.offer(cut);
         return false;
     }
 

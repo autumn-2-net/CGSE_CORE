@@ -36,15 +36,21 @@ final class CountCutPool implements AutoCloseable, PlanningBudget.Reclaimable {
     }
 
     boolean offer(Constraint candidate) {
-        return offer(CountReduction.normalize(candidate), null);
+        return offer(CountReduction.normalize(candidate), null, 0);
+    }
+
+    boolean offer(CountRowTemplates.Consequence candidate) {
+        if (candidate.normalized() == null) return offer(candidate.row());
+        budget.cacheScan();
+        return offer(candidate.normalized(), null, candidate.bytes());
     }
 
     void offer(CountGuard condition) {
-        offer(condition.required(), condition);
+        offer(condition.required(), condition, 0);
     }
 
     // Compare right hand sides only within the same implication.
-    private boolean offer(Constraint row, CountGuard condition) {
+    private boolean offer(Constraint row, CountGuard condition, long knownBytes) {
         var key = new Scope(condition == null ? null : condition.recipe(), row.key());
         var old = entries.get(key);
         if (old != null && old.row.upper().compareTo(row.upper()) <= 0) return false;
@@ -54,7 +60,7 @@ final class CountCutPool implements AutoCloseable, PlanningBudget.Reclaimable {
             row = new Constraint(old.row.terms(), row.upper());
             if (condition != null) condition = new CountGuard(condition.recipe(), row);
         }
-        long bytes = 320 + CountConflictPool.rowBytes(row, budget);
+        long bytes = 320 + (knownBytes == 0 ? CountConflictPool.rowBytes(row, budget) : knownBytes);
         long extra = bytes - (old == null ? 0 : old.bytes);
         if (extra > 0 && !budget.tryReserveSpare(extra)) return false;
         try {
