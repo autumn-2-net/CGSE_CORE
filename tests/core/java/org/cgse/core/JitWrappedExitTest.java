@@ -11,6 +11,7 @@ import java.util.Map;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executor;
+import java.util.concurrent.RejectedExecutionException;
 
 /** Compare exactly the same fatal signal before/after crossing standard future wrappers. */
 public final class JitWrappedExitTest {
@@ -20,10 +21,12 @@ public final class JitWrappedExitTest {
 
     private JitWrappedExitTest(String mode) {
         this.mode = mode;
-        fatal = mode.contains("Cancel") ? new java.util.concurrent.CancellationException() : new LinkageError("service unloaded");
+        fatal = mode.contains("Cancel") ? new java.util.concurrent.CancellationException() :
+                mode.contains("Conflict") ? new PlanChannel.Conflict() : new LinkageError("service unloaded");
     }
     private boolean fail() {
         faults++;
+        if (mode.endsWith("Reject")) throw new RejectedExecutionException(new CompletionException(fatal));
         if (mode.endsWith("Wrap")) throw new CompletionException(new ExecutionException(fatal));
         if (fatal instanceof Error error) throw error;
         throw (RuntimeException) fatal;
@@ -102,8 +105,13 @@ public final class JitWrappedExitTest {
     }
 
     public static void main(String[] args) {
-        for (String mode : args.length == 0 ? new String[]{"submit", "submitWrap", "body", "bodyWrap",
-                "next", "nextWrap", "shadow", "shadowWrap", "submitCancel", "submitCancelWrap", "bodyCancel",
-                "bodyCancelWrap", "nextCancel", "nextCancelWrap", "shadowCancel", "shadowCancelWrap"} : args) new JitWrappedExitTest(mode).run();
+        if (args.length > 0) {
+            for (String mode : args) new JitWrappedExitTest(mode).run();
+            return;
+        }
+        for (var point : List.of("submit", "body", "next", "shadow"))
+            for (var signal : List.of("", "Cancel", "Conflict"))
+                for (var wrapper : List.of("", "Wrap", "Reject"))
+                    new JitWrappedExitTest(point + signal + wrapper).run();
     }
 }

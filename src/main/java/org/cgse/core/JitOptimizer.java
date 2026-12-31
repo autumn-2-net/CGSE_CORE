@@ -9,7 +9,6 @@ import java.util.ArrayDeque;
 import java.util.IdentityHashMap;
 import java.util.Map;
 import java.util.concurrent.Executor;
-import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -238,7 +237,7 @@ final class JitOptimizer<K> {
             try {
                 work.step(start + SLICE_NANOS);
                 computeNanos += System.nanoTime() - start;
-            } catch (Error | java.util.concurrent.CancellationException error) {
+            } catch (RuntimeException | Error error) {
                 abort();
                 throw error;
             }
@@ -437,7 +436,7 @@ final class JitOptimizer<K> {
             } catch (RuntimeException | Error unavailable) {
                 if (attempt.started(unavailable)) return true;
                 submitted--;
-                if (unavailable instanceof RejectedExecutionException) {
+                if (JitSubmission.retryable(unavailable)) {
                     rejected++;
                     if (pending.remove(slot, slice)) {
                         retryAfter = tick + 4;

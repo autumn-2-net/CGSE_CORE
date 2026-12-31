@@ -7,7 +7,6 @@ import java.util.ArrayDeque;
 import java.util.HashSet;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.Executor;
-import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Predicate;
 
@@ -203,7 +202,7 @@ final class JitShadowPlanner {
                 queued += start - enqueued;
                 advance(start + JitOptimizer.SLICE_NANOS);
             } catch (RuntimeException | Error error) {
-                rethrowSignal(error);
+                JitSubmission.checkSignal(error, this::abort);
                 failed = true;
             } finally {
                 nanos += System.nanoTime() - start;
@@ -219,15 +218,6 @@ final class JitShadowPlanner {
             continuation = null;
             failed = true;
             pass.returned.add(this);
-        }
-
-        private void rethrowSignal(Throwable failure) {
-            try {
-                PlanRetention.checkSignal(failure);
-            } catch (Error | java.util.concurrent.CancellationException signal) {
-                abort();
-                throw signal;
-            }
         }
     }
 
@@ -394,7 +384,7 @@ final class JitShadowPlanner {
             if (attempt.started(stopped)) return true;
             submitted--;
             task.continuation = null;
-            if (stopped instanceof RejectedExecutionException) {
+            if (JitSubmission.retryable(stopped)) {
                 rejected++;
                 if (pending == pass) {
                     pass.resume.addFirst(task);

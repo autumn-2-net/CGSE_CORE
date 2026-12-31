@@ -4,7 +4,7 @@
 package org.cgse.core;
 
 import java.lang.ref.WeakReference;
-import java.util.concurrent.CancellationException;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Predicate;
 
@@ -39,17 +39,27 @@ final class JitSubmission implements Runnable {
         return true;
     }
 
+    /** A refusal can wrap a terminal signal from the executor. Only an
+     * ordinary queue rejection leaves a slice eligible for resubmission. */
+    static boolean retryable(Throwable failure) {
+        return failure instanceof RejectedExecutionException && PlanRetention.severity(PlanRetention.cause(failure)) == 0;
+    }
+
+    static void checkSignal(Throwable failure, Runnable aborted) {
+        try {
+            PlanRetention.checkSignal(failure);
+        } catch (RuntimeException | Error signal) {
+            aborted.run();
+            throw signal;
+        }
+    }
+
     boolean forward(Predicate<Runnable> queue, Runnable aborted) {
         try {
             return queue.test(this) || ticket.getAndSet(null) == null;
         } catch (RuntimeException | Error failure) {
             if (started(failure)) return true;
-            try {
-                PlanRetention.checkSignal(failure);
-            } catch (CancellationException | Error signal) {
-                aborted.run();
-                throw signal;
-            }
+            checkSignal(failure, aborted);
             return false;
         }
     }
