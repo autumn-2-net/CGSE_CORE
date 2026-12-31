@@ -8,6 +8,8 @@ import java.util.List;
 
 /** A scoped local portfolio: retain the proving frontier while repairing its integer kernel. */
 final class CountConditionalSearch implements AutoCloseable {
+    private static final String LCG = "count_conditional_lcg";
+    private static final String AFFINE = "count_conditional_affine";
     private final List<ExactLinearProgram.Constraint> rows;
     private final PlanningBudget budget;
     private boolean triedRepair;
@@ -18,16 +20,28 @@ final class CountConditionalSearch implements AutoCloseable {
     private boolean complete, infeasible;
     private long inspected;
 
+    static boolean enabled(PlanningBudget budget) {
+        return budget.algorithmEnabled(LCG) || budget.algorithmEnabled(AFFINE);
+    }
+
+    static long workspaceBytes(int variables, int rows, long terms, PlanningBudget budget) {
+        return budget.algorithmEnabled(LCG) ? CountLcg.workspaceBytes(variables, rows, terms) : 0;
+    }
+
     CountConditionalSearch(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower, BigInteger[] upper,
                            PlanningBudget budget) {
         this.rows = rows;
         this.budget = budget;
-        lcg = new CountLcg(rows, lower, upper, budget);
+        if (budget.algorithmEnabled(LCG)) lcg = new CountLcg(rows, lower, upper, budget);
+        // Without propagation the proposal sees only the declared box. It
+        // checks finite bounds itself and has no authority to reject a tuple.
+        else if (budget.algorithmEnabled(AFFINE)) lattice = new CountAffineLattice(rows, lower, upper, budget, true);
+        else complete = true;
     }
 
     private void repair() {
         triedRepair = true;
-        if (!budget.algorithmEnabled("count_conditional_affine")) return;
+        if (!budget.algorithmEnabled(AFFINE)) return;
         var box = lcg.rootBox();
         var low = box.lower();
         var high = box.upper();
@@ -42,8 +56,8 @@ final class CountConditionalSearch implements AutoCloseable {
         // The immutable root snapshot is only a proposal, never a proof.
         lattice = new CountAffineLattice(rows, low, high, budget, true);
         competition = new AnytimeQueue(budget);
-        competition.add(lcg, "count_conditional_lcg", 0, inspected);
-        competition.add(lattice, "count_conditional_affine");
+        competition.add(lcg, LCG, 0, inspected);
+        competition.add(lattice, AFFINE);
     }
 
     boolean offerAnotherTuple() {
@@ -73,7 +87,7 @@ final class CountConditionalSearch implements AutoCloseable {
     }
 
     private boolean advance(boolean proving) {
-        try (var service = budget.algorithm(proving ? "count_conditional_lcg" : "count_conditional_affine")) {
+        try (var service = budget.algorithm(proving ? LCG : AFFINE)) {
             return consume(proving);
         }
     }

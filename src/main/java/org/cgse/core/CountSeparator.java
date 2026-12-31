@@ -12,6 +12,7 @@ import java.util.*;
  * admitted by induced domain product; large domains never expand per unit.
  */
 final class CountSeparator implements CountContinuation.WithProof {
+    private static final String TABLE = "count_separator_table";
     private final PlanningBudget.Meter meter = new PlanningBudget.Meter();
     private static final class Bucket {
 
@@ -48,7 +49,7 @@ final class CountSeparator implements CountContinuation.WithProof {
     private int[] domains, assignment;
     private BigInteger[] counts;
     private long memory, states, completedTuples, structure, retainedValues;
-    private boolean triedInterface, indexable = true;
+    private boolean triedInterface, indexable;
     private int live;
     private int cursor, maxSeparator;
     private boolean prepared, complete, infeasible;
@@ -57,6 +58,7 @@ final class CountSeparator implements CountContinuation.WithProof {
     CountSeparator(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower, BigInteger[] upper, PlanningBudget budget) {
         this.original = rows;
         this.budget = budget;
+        indexable = budget.algorithmEnabled(TABLE);
         long bytes = baseBytes(lower.length);
         if (budget.tryReserveSpare(bytes)) memory = bytes;
         else complete = true;
@@ -68,7 +70,12 @@ final class CountSeparator implements CountContinuation.WithProof {
 
     public boolean step() {
         if (complete) return true;
-        try (var ignored = meter.enter(budget)) {
+        if (!indexable && !triedInterface) {
+            startInterface();
+            if (complete) return true;
+        }
+        try (var ignored = meter.enter(budget);
+             var service = interfaceSearch == null ? budget.algorithm(TABLE) : null) {
             if (interfaceSearch != null) {
                 budget.relay();
                 if (!interfaceSearch.step()) return false;
@@ -378,7 +385,9 @@ final class CountSeparator implements CountContinuation.WithProof {
 
     private void startInterface() {
         triedInterface = true;
-        interfaceSearch = new CountInterfaceSearch(original, lower, upper, budget);
+        if (CountInterfaceSearch.enabled(budget)) {
+            interfaceSearch = new CountInterfaceSearch(original, lower, upper, budget);
+        } else if (!indexable) complete = true;
     }
 
     private int key(Bucket bucket) {

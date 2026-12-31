@@ -14,7 +14,15 @@ import java.util.*;
  * Component memo entries belong to this exact model and their interface values.
  */
 final class CountInterfaceSearch implements AutoCloseable {
+    private static final String SERVICE = "count_interface";
+    private static final String ASSIGN = "count_interface_assign";
+    private static final String TUPLE = "count_interface_tuple";
     private final PlanningBudget.Charges charges = new PlanningBudget.Charges();
+
+    static boolean enabled(PlanningBudget budget) {
+        return budget.algorithmEnabled(SERVICE) && budget.algorithmEnabled(ASSIGN) &&
+                budget.algorithmEnabled(TUPLE) && CountConditionalSearch.enabled(budget);
+    }
 
     private static final class Block {
         final int[] variables;
@@ -32,6 +40,24 @@ final class CountInterfaceSearch implements AutoCloseable {
         BigInteger[] values;
         boolean impossible, diverged;
         long projectionBytes;
+        private List<AnytimeQueue.Ticket> readers;
+
+        // Only the tuple that opened this block may advance its mutable
+        // cursor. Other tuples with the same projection borrow its result.
+        void await(AnytimeQueue.Ticket ticket) {
+            if (readers == null) readers = new ArrayList<>();
+            readers.add(ticket);
+            ticket.ready(false);
+        }
+
+        void settle() {
+            values = search.counts();
+            impossible = search.infeasible();
+            search.close();
+            search = null;
+            if (readers != null) readers.forEach(ticket -> ticket.ready(true));
+            readers = null;
+        }
     }
 
     private static final class Tuple {
@@ -64,7 +90,7 @@ final class CountInterfaceSearch implements AutoCloseable {
         long terms = rows.stream().mapToLong(row -> row.terms().size()).sum();
         int n = lower.length;
         long bytes = 2048L + 448L * n + 192L * terms + 128L * rows.size() + ((n + 63L) / 64) * 16L * n;
-        if (bytes < 0 || !budget.tryReserve(bytes)) complete = true;
+        if (!enabled(budget) || bytes < 0 || !budget.tryReserve(bytes)) complete = true;
         else memory = bytes;
         this.lower = complete ? null : lower.clone();
         this.upper = complete ? null : upper.clone();
@@ -74,7 +100,7 @@ final class CountInterfaceSearch implements AutoCloseable {
         if (complete) return true;
         budget.checkpoint();
         stepStarted = budget.threadSearchTicks();
-        try {
+        try (var service = budget.algorithm(SERVICE)) {
             if (!prepared) {
                 prepared = true;
                 prepare();
@@ -117,7 +143,7 @@ final class CountInterfaceSearch implements AutoCloseable {
         }
         memory += tupleBytes;
         producer.ready(false);
-        queue.add(new Tuple(next.clone()), "count_interface_tuple");
+        queue.add(new Tuple(next.clone()), TUPLE);
         open++;
         for (int id : cutset) {
             charge();
@@ -143,8 +169,14 @@ final class CountInterfaceSearch implements AutoCloseable {
             var block = blocks.get(tuple.cursor);
             var key = Arrays.stream(block.interfaceVariables).mapToObj(i -> tuple.assignment[i]).toList();
             var local = block.answers.get(key);
-            if (local != null) hits++;
-            else {
+            if (local != null) {
+                hits++;
+                if (local.search != null) {
+                    tuple.solving = local;
+                    local.await(ticket);
+                    return false;
+                }
+            } else {
                 local = begin(block, tuple.assignment, key);
                 if (local == null) {
                     if (producer != null) producer.ready(false);
@@ -169,10 +201,7 @@ final class CountInterfaceSearch implements AutoCloseable {
                 }
                 return false;
             }
-            local.values = local.search.counts();
-            local.impossible = local.search.infeasible();
-            local.search.close();
-            local.search = null;
+            local.settle();
             running--;
             release(local.projectionBytes);
             while (!waiting.isEmpty()) waiting.removeFirst().ready(true);
@@ -307,8 +336,8 @@ final class CountInterfaceSearch implements AutoCloseable {
         }
         tupleBytes = 256L + 8L * lower.length + 64L * cutset.length;
         next = lower.clone();
-        producer = queue.add(this, "count_interface_assign");
-        budget.note("count_interface", "admitted; interface=" + cutset.length +
+        producer = queue.add(this, ASSIGN);
+        budget.note(SERVICE, "admitted; interface=" + cutset.length +
                 "; blocks=" + blocks.size() + "; largest=" + largest(parts));
     }
     private static int largest(List<int[]> parts) {
@@ -340,7 +369,7 @@ final class CountInterfaceSearch implements AutoCloseable {
         long projection = 512L + 16L * block.variables.length + 160L * block.rows.size() + 160L * block.terms;
         long bytes = projection + 224L + 64L * (key.size() + (long) block.variables.length);
         for (var value : key) bytes += (value.bitLength() + 7L) / 8;
-        long matrix = CountLcg.workspaceBytes(block.variables.length, block.rows.size(), block.terms);
+        long matrix = CountConditionalSearch.workspaceBytes(block.variables.length, block.rows.size(), block.terms, budget);
         if (budget.availableBytes() - bytes < matrix || !budget.tryReserve(bytes)) return null;
         memory += bytes;
         var local = new Local();
@@ -411,7 +440,7 @@ final class CountInterfaceSearch implements AutoCloseable {
     }
     private boolean finish(String reason) {
         complete = true;
-        budget.note("count_interface", reason + "; calls=" + calls + "; hits=" + hits +
+        budget.note(SERVICE, reason + "; calls=" + calls + "; hits=" + hits +
                 "; rejected=" + rejected + "; unknown=" + unknown +
                 "; work=" + used() + "; infeasible=" + infeasible);
         return true;

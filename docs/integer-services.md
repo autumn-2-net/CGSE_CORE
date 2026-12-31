@@ -162,14 +162,26 @@ view labels and correcting peer admission preserved all 72 witnesses and
 | `packing_core`, `packing_population` | Capacity view with prices and ranked columns. See [packing services](packing-services.md) for the parent pool, genetic, local, pair exchange and face services. |
 | `lcg_tree`, `lcg_difference`, `lcg_cycle`, `lp_lcg`, `lp_core`, `lp_proximity` | `CountLcg` retains the proving trail while optional difference and cycle separators produce checked deductions. `CountLpSearch` shares LP information with its bound engine, core and proximity subproblems. Restricted misses remain local. |
 | `subset_exact`, `subset_closest`, `subset_lattice`, `affine_enumerate`, `affine_kernel`, `jump_walk`, `jump_exchange` | `CountMeetInMiddle` retains its exact subset search. Closest and lattice offers are proposals. `CountAffineLattice` owns integer coordinates and the residual kernel. `CountJump` owns a move trajectory and an optional exchange scout. |
-| `component_quick`, `component_scale`, `conditional_lcg`, `conditional_affine`, `interface_tuple`, `interface_assign` | `CountComponents`, `CountConditionalSearch` and `CountInterfaceSearch` retain a component map, conditional root trail or interface cursor. A guessed tuple or affine repair cannot close other tuples. |
+| `component_quick`, `component_scale` | `CountComponents` retains an independent component map and restores local points to the original columns. Only an exact component contradiction excludes the corresponding box. |
+| `separator_table`, `interface`, `interface_tuple`, `interface_assign`, `conditional_lcg`, `conditional_affine` | `CountSeparator` can use finite bucket elimination or cutset decomposition. The cutset requires its assignment producer, tuple service and at least one conditional solver. The affine proposal can run on declared bounds alone. Only complete tuple coverage with valid local contradictions can refute the box. |
 | `vector_match`, `vector_affine`, `vector_centered`, `vector_relaxed`, `vector_repair` | `CountVectorPartition` and `CountVectorNeighborhood` retain bin choices and a residual box. Only an exact residual contradiction may transfer under those choices. |
 | `proposal_demand`, `proposal_cycle`, `proposal_tree`, `cyclic_forward`, `cyclic_reverse` | `CountProposals` shares immutable terminal rows. Demand, conditional cyclic direction and count tree keep separate overlays. Cyclic startup belongs to FULL only. A word requires independent physical replay. |
 | `supply_corner`, `supply_pricing`, `terminal_lots`, `terminal_model`, `terminal_jump`, `terminal_restricted`, `terminal_unrestricted`, `transfer_backward`, `transfer_exchange`, `transfer_bound` | `CountSupplySearch`, `CountTerminalBalance` and `CountTransfers` work on offers, ending debts and transfers. A proposed payment or transfer must be repriced with its schedule. A restricted miss never becomes a global lower bound. |
 | `payment_prefix`, `payment_seeds`, `payment_mix`, `payment_loan`, `payment_sources`, `payment_balance`, `payment_prune`, `payment_period`, `payment_transfer`, `payment_fund`, `payment_openings`, `payment_entry`, `payment_masks`, `payment_fresh`, `payment_order` | `CountPayments` owns one current bill and individual optional move cursors. Prefix pricing is required. Repricing coalesces descendants of a stale leader while preserving validated alternatives. |
 | `lot_proposal`, `lot_integer`, `burn_counts`, `burn_rounding`, `reorder_fixed`, `reorder_demand` | `CountLotMix`, `CountRecoveryFuel` and `CountReordering` retain model-specific proposal state. A restored point or order still needs replay. |
 
-Names such as `lcg_tree`, `jump_walk` and `conditional_lcg` identify the
+Each conditional block is keyed by exactly the cutset coordinates in its
+rows. The opening tuple owns the search until it settles. Other tuples
+with the same key wait for the point, scoped contradiction or unresolved
+outcome. In `CountInterfaceOwnershipTest` a disjoint star yields two
+assignments with an identical odd-cycle block. On 20 paired runs with
+5–13 cycle vertices, both row orders and two demands, both revisions
+retained 10 points and 10 proofs. Five points changed on the star.
+Total proof work stayed at 24,554 units. Positive search work rose from
+23,302 to 23,417 units. Peak memory stayed at 149,576 bytes. The new
+ownership rule leaves one tuple forwarding work to the shared cursor.
+
+Names such as `lcg_tree` and `jump_walk` identify the
 primary continuation when a companion competes. Disable the owning service
 to remove the continuation. Optional companions can be disabled separately.
 An attribution name for a mandatory phase does not create another solver.
