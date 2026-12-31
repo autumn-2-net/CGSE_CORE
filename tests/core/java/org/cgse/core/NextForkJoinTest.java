@@ -89,13 +89,16 @@ public final class NextForkJoinTest {
     private static void proposal(List<GraphRecipe<String>> recipes, long times, Map<String, Long> stock,
                                  boolean complete) {
         var b = budget(new AtomicBoolean());
-        try (var model = RecipeCountModel.forShell(recipes, Map.of("target", BigInteger.valueOf(times)), stock, Set.of(), b);
+        b.enableAlgorithmMetrics();
+        try (var scope = b.algorithm("count_suffix");
+             var model = RecipeCountModel.forShell(recipes, Map.of("target", BigInteger.valueOf(times)), stock, Set.of(), b);
              var suffix = CountShellProjectionTest.compile(model, "target");
              var work = CountForkJoin.create(model, suffix)) {
             check(work != null, "Expected a catalyst proposal");
-            while (!work.step()) {}
+            while (!work.step()) check(work.counts() == null && work.witness() == null, "Partial fork escaped");
             check((work.witness() != null) == complete, "Incorrectly funded fork/join");
             if (complete) {
+                CountShellTransferTest.joint(b, work, "count_suffix");
                 HistoricalFixtures.verify(new HistoricalFixtures.Fixture("fork", recipes, stock, "target", times, false),
                         HistoricalFixtures.summary(work.witness(), index(recipes)));
                 var counts = PlanCountComputation.of(work.witness());

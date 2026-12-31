@@ -42,6 +42,7 @@ final class CountRendezvous<K> implements CountShellCompilation.Proposal {
     private BigInteger initial = BigInteger.ZERO, goal = BigInteger.ZERO;
     private BigInteger[] counts;
     private PlanStep witness;
+    private boolean complete;
     private Node current, left, right;
     private int scan, bit, compile, transition, layer;
     private boolean reversed, met;
@@ -76,6 +77,11 @@ final class CountRendezvous<K> implements CountShellCompilation.Proposal {
 
     @Override
     public boolean step() {
+        if (!complete) complete = advance();
+        return complete;
+    }
+
+    private boolean advance() {
         budget.check();
         if (scan < counts.length) return !inspect(scan++);
         if (bit < keys.size()) return !boundary(keys.get(bit++));
@@ -216,7 +222,7 @@ final class CountRendezvous<K> implements CountShellCompilation.Proposal {
         }
         counts = shell.restorePrefixAndCheck(model, counts);
         if (counts != null) {
-            witness = shell.lift(model, new PlanStep.Sequence(List.copyOf(program)));
+            witness = shell.lift(model, new PlanStep.Sequence(List.copyOf(program)), counts);
             budget.note("count_rendezvous", "steps=" + program.size() + "; forward=" + forward.seen.size() +
                     "; backward=" + backward.seen.size());
         }
@@ -224,13 +230,14 @@ final class CountRendezvous<K> implements CountShellCompilation.Proposal {
     }
 
     @Override
-    public BigInteger[] counts() { return counts; }
+    public BigInteger[] counts() { return witness == null ? null : counts; }
 
     @Override
     public PlanStep witness() { return witness; }
 
     @Override
     public void close() {
+        complete = true;
         budget.release(memory);
         memory = 0;
     }

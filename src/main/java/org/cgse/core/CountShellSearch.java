@@ -74,7 +74,7 @@ final class CountShellSearch<K> implements CountShellCompilation.Proposal {
                 if (budget.yieldRequested()) return false;
             }
             if (candidate.length == 0) {
-                witness = compilation.lift(original, new PlanStep.Sequence(List.of()));
+                witness = compilation.lift(original, new PlanStep.Sequence(List.of()), counts);
                 return finish();
             }
             scheduling = new CountSchedule<>(residual, candidate, budget);
@@ -86,7 +86,7 @@ final class CountShellSearch<K> implements CountShellCompilation.Proposal {
             if (scheduling.result() == CountSchedule.Result.WITNESS && budget.yieldRequested()) return false;
         }
         if (scheduling.result() == CountSchedule.Result.WITNESS)
-            witness = compilation.lift(original, scheduling.witness());
+            witness = compilation.lift(original, scheduling.witness(), counts);
         return finish();
     }
 

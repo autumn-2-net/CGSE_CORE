@@ -74,12 +74,15 @@ public final class NextRendezvousTest {
         expected.put("deliver", BigInteger.ONE);
         var stock = stock(length);
         var probeBudget = budget(new AtomicBoolean());
-        try (var model = RecipeCountModel.forShell(recipes, Map.of("goal", BigInteger.ONE), stock, Set.of(), probeBudget);
+        probeBudget.enableAlgorithmMetrics();
+        try (var scope = probeBudget.algorithm("count_suffix");
+             var model = RecipeCountModel.forShell(recipes, Map.of("goal", BigInteger.ONE), stock, Set.of(), probeBudget);
              var shell = CountShellProjectionTest.compile(model, "goal");
              var probe = CountRendezvous.create(model, shell)) {
             check(probe != null, "Missing exchange probe");
-            while (!probe.step()) {}
+            while (!probe.step()) check(probe.counts() == null && probe.witness() == null, "Partial exchange escaped");
             check(probe.witness() != null, "No shortest exchange");
+            CountShellTransferTest.joint(probeBudget, probe, "count_suffix");
             CountPeriodBoundaryTest.replay(probe.witness(), recipes, stock, expected);
             for (int i = 0; i < recipes.size(); i++)
                 check(probe.counts()[i].equals(expected.getOrDefault(recipes.get(i).id(), BigInteger.ZERO)),

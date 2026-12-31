@@ -29,6 +29,7 @@ final class CountForkJoin<K> implements CountShellCompilation.Proposal {
     private final Map<K, BigInteger> held = new HashMap<>();
     private BigInteger[] counts;
     private PlanStep witness;
+    private boolean complete;
     private int cursor, nextJoin;
     private Iterator<Integer> adjacent = Collections.emptyIterator();
     private K from;
@@ -59,11 +60,13 @@ final class CountForkJoin<K> implements CountShellCompilation.Proposal {
 
     @Override
     public boolean step() {
+        if (complete) return true;
         try {
-            return advance();
+            complete = advance();
         } catch (Stop stop) {
-            return true;
+            complete = true;
         }
+        return complete;
     }
 
     private void charge(int bits) {
@@ -99,7 +102,7 @@ final class CountForkJoin<K> implements CountShellCompilation.Proposal {
         }
         counts = shell.restorePrefixAndCheck(model, counts);
         if (counts != null) {
-            witness = shell.lift(model, new PlanStep.Sequence(program));
+            witness = shell.lift(model, new PlanStep.Sequence(program), counts);
             budget.note("count_fork_join", "blocks=" + program.size() + "; paths=" + paths.size());
         }
         return true;
@@ -242,13 +245,14 @@ final class CountForkJoin<K> implements CountShellCompilation.Proposal {
     }
 
     @Override
-    public BigInteger[] counts() { return counts; }
+    public BigInteger[] counts() { return witness == null ? null : counts; }
 
     @Override
     public PlanStep witness() { return witness; }
 
     @Override
     public void close() {
+        complete = true;
         budget.release(memory);
         memory = 0;
     }

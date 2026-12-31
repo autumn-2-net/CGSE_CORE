@@ -241,6 +241,10 @@ final class CountShellCompilation<K> implements AutoCloseable {
     }
 
     PlanStep lift(RecipeCountModel<K> source, PlanStep prefix) {
+        return lift(source, prefix, null);
+    }
+
+    PlanStep lift(RecipeCountModel<K> source, PlanStep prefix, BigInteger[] counts) {
         List<PlanStep> children = new ArrayList<>();
         children.add(prefix);
         for (int i = suffix.size() - 1; i >= 0; i--) {
@@ -248,7 +252,20 @@ final class CountShellCompilation<K> implements AutoCloseable {
             int id = suffix.get(i);
             if (fixed[id].signum() > 0) children.add(PlanStep.batch(source.recipes.get(id).id(), fixed[id]));
         }
-        return new PlanStep.Sequence(children);
+        var word = new PlanStep.Sequence(children);
+        if (budget.tracingAlgorithms()) {
+            // Scheduling can produce a word independently of the count
+            // search. A constructive prefix produces both together.
+            budget.inherit(word, prefix);
+            if (counts != null) {
+                if (!budget.hasSource(counts)) {
+                    budget.inherit(counts, word);
+                    CountCursor.produced(counts, budget, null);
+                }
+                if (!budget.hasSource(word)) budget.inherit(word, counts);
+            }
+        }
+        return word;
     }
 
     BigInteger fixed(int recipe) {
