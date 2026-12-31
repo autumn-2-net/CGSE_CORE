@@ -17,6 +17,7 @@ final class CountBounds implements AutoCloseable {
     private final ArrayDeque<Integer> queue = new ArrayDeque<>();
     private final BitSet queued = new BitSet();
     private long memory, derivedBytes;
+    private Seed inheritedRows;
     private boolean complete, blocked, declined;
     private boolean combined;
     private Elimination elimination;
@@ -75,22 +76,40 @@ final class CountBounds implements AutoCloseable {
             extra = source.derivedBytes;
         }
 
-        boolean compatible(List<ExactLinearProgram.Constraint> next, int start, PlanningBudget budget) {
-            if (start < 0 || next.size() - start < assumptions.size()) return false;
+        enum Reuse { NONE, ENDPOINTS, WORKLIST }
+
+        Reuse match(List<ExactLinearProgram.Constraint> next, int start, PlanningBudget budget) {
+            if (start < 0 || next.size() - start < assumptions.size()) return Reuse.NONE;
             for (int i = 0; i < assumptions.size(); i++) {
                 budget.cacheScan();
-                if (!next.get(start + i).equals(assumptions.get(i))) return false;
+                if (!next.get(start + i).equals(assumptions.get(i))) return Reuse.NONE;
             }
-            var current = new HashSet<ExactLinearProgram.Constraint>();
-            for (int i = 0; i < start; i++) {
+            boolean same = start == globals.size();
+            for (int i = 0; same && i < start; i++) {
                 budget.cacheScan();
-                current.add(next.get(i));
+                same = globals.get(i).equals(next.get(i));
             }
-            for (var row : globals) {
+            if (!same) {
+                var current = new HashSet<ExactLinearProgram.Constraint>();
+                for (int i = 0; i < start; i++) {
+                    budget.cacheScan();
+                    current.add(next.get(i));
+                }
+                for (var row : globals) {
+                    budget.cacheScan();
+                    if (!current.contains(row)) return Reuse.NONE;
+                }
+                return Reuse.ENDPOINTS;
+            }
+            // Extra variable bounds can wake the parent's existing rows.
+            // A new joint guard can also create opposite pairs, shared
+            // demands and capacity cancellations, even with no tighter
+            // individual endpoint. Rebuild those indices in child order.
+            for (int i = start + assumptions.size(); i < next.size(); i++) {
                 budget.cacheScan();
-                if (!current.contains(row)) return false;
+                if (next.get(i).terms().size() > 1) return Reuse.ENDPOINTS;
             }
-            return true;
+            return Reuse.WORKLIST;
         }
     }
 
@@ -236,7 +255,7 @@ final class CountBounds implements AutoCloseable {
             try (var retained = seed == null ? null : budget.retained(seed.cache)) {
                 if (!budget.tryReserve(bytes)) {
                     declined = true;
-                    complete = true;
+                    finish(false);
                     return;
                 }
             }
@@ -290,6 +309,7 @@ final class CountBounds implements AutoCloseable {
                 combinePairs(known, distinct);
                 combineSharedDemands(distinct);
                 combineCapacityGroups(distinct);
+                if (inheritedRows != null) replayConsequences(distinct);
             }
             // Seed the worklist with the narrowest equations. A triangular
             // count chain can then propagate from its fixed boundary in one
@@ -582,8 +602,13 @@ final class CountBounds implements AutoCloseable {
     }
 
     private boolean retainConsequence(ExactLinearProgram.Constraint reduced, BitSet reason, Set<ExactLinearProgram.Constraint> known) {
+        return retainConsequence(reduced, reason, known, false);
+    }
+
+    private boolean retainConsequence(ExactLinearProgram.Constraint reduced, BitSet reason,
+                                      Set<ExactLinearProgram.Constraint> known, boolean spare) {
         long bytes = 192L + 128L * reduced.terms().size() + (reason == null ? 0 : 32L + reason.size() / 8L);
-        if (!budget.tryReserve(bytes)) return false;
+        if (!(spare ? budget.tryReserveSpare(bytes) : budget.tryReserve(bytes))) return false;
         memory += bytes;
         derivedBytes += bytes;
         known.add(reduced);
@@ -596,18 +621,51 @@ final class CountBounds implements AutoCloseable {
         if (saved == null) { budget.cacheScan(); return false; }
         try {
             budget.cacheScan();
-            if (lower.length != saved.lower.length || !budget.tryReserveSpare(bytes + saved.extra)) return false;
-            memory = bytes + saved.extra;
-            if (!saved.compatible(input, assumptionStart, budget)) {
-                budget.release(memory);
-                memory = 0;
+            if (lower.length != saved.lower.length) return false;
+            var reuse = saved.match(input, assumptionStart, budget);
+            if (reuse == Image.Reuse.NONE) return false;
+            if (reuse == Image.Reuse.ENDPOINTS || !budget.tryReserveSpare(bytes + saved.extra)) {
+                budget.cacheScans(4 * lower.length);
+                inheritEndpoints(saved);
+                if (saved.extra != 0) inheritedRows = seed.retain();
                 return false;
             }
+            memory = bytes + saved.extra;
             derivedBytes = saved.extra;
             inherit(saved, input);
             return true;
         } finally {
             seed.release(true);
+        }
+    }
+
+    private void inheritEndpoints(Image seed) {
+        System.arraycopy(seed.lower, 0, lower, 0, lower.length);
+        System.arraycopy(seed.upper, 0, upper, 0, upper.length);
+        System.arraycopy(seed.lowerReasons, 0, lowerReasons, 0, lower.length);
+        System.arraycopy(seed.upperReasons, 0, upperReasons, 0, lower.length);
+    }
+
+    // New structural rows can change which cancellations are available.
+    // Keep additional parent consequences (including learned implications
+    // with no finite endpoints yet) if the child has room after its own work.
+    private void replayConsequences(Set<ExactLinearProgram.Constraint> known) {
+        try (var owner = inheritedRows) {
+            inheritedRows = null;
+            budget.cacheScan();
+            var saved = owner.acquire();
+            if (saved == null) return;
+            try {
+                for (int i = 0; i < saved.rows.size(); i++) {
+                    budget.cacheScan();
+                    var row = saved.rows.get(i);
+                    if (known.contains(row)) continue;
+                    if (!retainConsequence(row, saved.rowReasons.get(i), known, true)) return;
+                    if (saved.propagated.contains(row)) propagatedRows.add(row);
+                }
+            } finally {
+                owner.release(true);
+            }
         }
     }
 
@@ -617,17 +675,9 @@ final class CountBounds implements AutoCloseable {
         rows.addAll(seed.rows);
         propagatedRows.addAll(seed.propagated);
         rowReasons.addAll(seed.rowReasons);
-        System.arraycopy(seed.lower, 0, lower, 0, lower.length);
-        System.arraycopy(seed.upper, 0, upper, 0, upper.length);
-        System.arraycopy(seed.lowerReasons, 0, lowerReasons, 0, lower.length);
-        System.arraycopy(seed.upperReasons, 0, upperReasons, 0, lower.length);
+        inheritEndpoints(seed);
         for (var indices : seed.affected) affected.add(new ArrayList<>(indices));
         seed.pending.forEach(this::enqueue);
-        Set<ExactLinearProgram.Constraint> globals = new HashSet<>(seed.globals);
-        for (int i = 0; i < assumptionStart; i++) {
-            budget.cacheScan();
-            if (!globals.contains(input.get(i))) append(input.get(i), null);
-        }
         for (int i = assumptionStart + seed.assumptions.size(); i < input.size(); i++) {
             BitSet reason = new BitSet();
             reason.set(i - assumptionStart);
@@ -645,9 +695,9 @@ final class CountBounds implements AutoCloseable {
         // A saved worklist is optional. New child rows still run through
         // normalisation, subscriptions and propagation on the child's ledger.
         long transfers = 4L * lower.length + rows.size() + propagatedRows.size() + rowReasons.size() +
-                affected.size() + queue.size() + assumptionStart;
+                affected.size() + queue.size();
         for (var indices : affected) transfers += indices.size();
-        long copies = transfers + originalRows.size() - assumptionStart;
+        long copies = transfers + originalRows.size();
         if (copies > Integer.MAX_VALUE || !budget.tryCacheScan((int) copies)) return null;
         long entries = originalRows.stream().mapToLong(row -> row.terms().size()).sum();
         long bytes = 512 + 256L * lower.length + 128L * originalRows.size() + 128L * entries + derivedBytes;
@@ -1163,6 +1213,8 @@ final class CountBounds implements AutoCloseable {
 
     @Override
     public void close() {
+        if (inheritedRows != null) inheritedRows.close();
+        inheritedRows = null;
         if (parameters != null) parameters.close();
         parameters = null;
         candidate = null;
