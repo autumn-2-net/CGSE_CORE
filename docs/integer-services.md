@@ -202,7 +202,28 @@ view labels and correcting peer admission preserved all 72 witnesses and
 | `proposal_demand`, `proposal_cycle`, `proposal_tree`, `cyclic_forward`, `cyclic_reverse` | `CountProposals` shares immutable terminal rows. Demand, conditional cyclic direction and count tree keep separate overlays. Cyclic startup belongs to FULL only. A word requires independent physical replay. |
 | `supply_corner`, `supply_pricing`, `terminal_lots`, `terminal_model`, `terminal_jump`, `terminal_restricted`, `terminal_unrestricted`, `transfer_backward`, `transfer_exchange`, `transfer_bound` | `CountSupplySearch`, `CountTerminalBalance` and `CountTransfers` work on offers, ending debts and transfers. A proposed payment or transfer must be repriced with its schedule. A restricted miss never becomes a global lower bound. |
 | `payment_prefix`, `payment_seeds`, `payment_mix`, `payment_loan`, `payment_sources`, `payment_balance`, `payment_prune`, `payment_period`, `payment_transfer`, `payment_fund`, `payment_openings`, `payment_entry`, `payment_masks`, `payment_fresh`, `payment_order` | `CountPayments` owns one current bill and individual optional move cursors. Prefix pricing is required. Repricing coalesces descendants of a stale leader while preserving validated alternatives. |
-| `lot_proposal`, `lot_integer`, `burn_counts`, `burn_rounding`, `reorder_fixed`, `reorder_demand` | `CountLotMix`, `CountRecoveryFuel` and `CountReordering` retain model-specific proposal state. A restored point or order still needs replay. |
+| `lot_proposal`, `lot_integer`, `reorder_fixed`, `reorder_demand` | `CountLotMix` and `CountReordering` retain model-specific proposal state. A restored point or order still needs replay. |
+| `burn_greedy`, `burn_fixed`, `burn_counts`, `burn_rounding` | `CountRecoveryFuel` first prices burns at fixed run counts by fuel saved per catalyst. The fixed integer solver can run independently. Two joint searches can also change the run counts. All four produce proposals for one opening stock. A miss cannot exclude the original model. |
+
+The two joint fuel searches share one queue slot. Each reserves its own
+trail on its first visit. The fixed solver delegates to the quick queue.
+Disabling both services for either model skips even an uncached count
+index for that model. Otherwise a private cursor indexes the shared word
+once and passes the required counts to the model. After a funded choice,
+the allocation retires the solvers before restoring the word. It transfers
+storage and producer identity only on completion. A missing catalyst,
+cancellation or failed transfer leaves no private result charge.
+
+`CountRecoveryFuelTransferTest` uses two routes competing for four catalyst
+units. Saving five fuel for three catalyst can prevent saving the required
+six for four. The fixed solver and either joint service recover the latter
+choice in both recipe orders. In 356 comparisons covering both orders,
+missing seeds and memory pressure, verified words rose from 266 to 270.
+The four gains were greedy lifts with 5 or 6 KiB available. Aggregate work
+rose from 60,210 to 64,178, including previously uncharged indexing.
+The maximum unpressured reservation stayed at 47,105 bytes. With no seed,
+the old fixed and joint paths transferred 1,280 and 2,560 bytes respectively
+for discarded proposals. Both now transfer zero.
 
 Each conditional block is keyed by exactly the cutset coordinates in its
 rows. The opening tuple owns the search until it settles. Other tuples

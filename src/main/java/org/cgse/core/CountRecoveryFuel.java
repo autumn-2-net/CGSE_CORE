@@ -9,6 +9,8 @@ import java.util.function.LongConsumer;
 
 /** Optional recovery/burn allocation over verified, raw-fed programs. Witness only. */
 final class CountRecoveryFuel<K> {
+    private static final String GREEDY = "count_burn_greedy", FIXED = "count_burn_fixed";
+    private static final String COUNTS = "count_burn_counts", ROUNDING = "count_burn_rounding";
 
     private record Route<K>(String id, GraphRecipe<K> returned, GraphRecipe<K> burned,
                             K catalyst, long catalystUnits, K fuel, long fuelUnits) {}
@@ -153,30 +155,6 @@ final class CountRecoveryFuel<K> {
         return new Allocation(plan, true, retain);
     }
 
-    private PlanStep lift(GraphPlan<K> plan, Map<String, BigInteger> counts, Map<String, BigInteger> burns, LongConsumer retain) {
-        long bytes = 256L + 512L * routes.size();
-        if (!budget.tryReserve(bytes)) return null;
-        retain.accept(bytes);
-        List<PlanStep> first = new ArrayList<>(), last = new ArrayList<>();
-        Set<String> removed = new HashSet<>();
-        BigInteger total = BigInteger.ZERO, burned = BigInteger.ZERO;
-        for (var route : routes) {
-            budget.check();
-            removed.add(route.id);
-            BigInteger n = counts.getOrDefault(route.id, BigInteger.ZERO), burn = burns.getOrDefault(route.id, BigInteger.ZERO), recover = n.subtract(burn);
-            // The free-fuel model never proves the presence of a physical seed.
-            if (recover.signum() > 0 && stock.getOrDefault(route.catalyst, 0L) < route.catalystUnits) return null;
-            if (recover.signum() > 0) first.add(PlanStep.repeat(new PlanStep.Batch(route.returned.id(), 1), recover));
-            if (burn.signum() > 0) last.add(PlanStep.repeat(new PlanStep.Batch(route.burned.id(), 1), burn));
-            total = total.add(n);
-            burned = burned.add(burn);
-        }
-        first.addAll(last);
-        first.add(PlanRewrite.batches(plan.steps(), batch -> removed.contains(batch.recipe()) ? new PlanStep.Sequence(List.of()) : batch, budget, retain));
-        budget.note("count_recovery_fuel", "lifted; runs=" + total + "; burns=" + burned);
-        return new PlanStep.Sequence(first);
-    }
-
     private BigInteger available(K key) {
         return PlanningInventory.exactAmount(stock, key).subtract(original.goal(key));
     }
@@ -187,13 +165,20 @@ final class CountRecoveryFuel<K> {
         private final GraphPlan<K> plan;
         private final boolean joint;
         private final LongConsumer retain;
-        private final Map<String, BigInteger> counts;
+        private Map<String, BigInteger> counts;
+        private PlanCountComputation counting;
+        private long indexBytes;
         private List<ExactLinearProgram.Constraint> rows;
-        private BigInteger[] upper;
+        private BigInteger[] lower, upper;
         private CountQuickSolve fixed;
         private CountLcg coupled, rounding;
         private AnytimeQueue orders;
         private AnytimeQueue.Ticket ordinary;
+        private BigInteger[] proposed;
+        private List<PlanStep> prefix;
+        private Set<String> removed;
+        private PlanRewrite.Cursor rewrite;
+        private String liftDetail;
         private PlanStep result;
         private long memory;
         private boolean started, done;
@@ -202,21 +187,57 @@ final class CountRecoveryFuel<K> {
             this.plan = plan;
             this.joint = joint;
             this.retain = retain;
-            counts = plan.patternTimesExact();
+            done = !budget.algorithmEnabled(joint ? COUNTS : GREEDY) && !budget.algorithmEnabled(joint ? ROUNDING : FIXED);
+            if (!done) counts = plan.knownPatternTimes();
         }
 
         boolean step() {
             if (done) return true;
+            boolean paused = false;
+            try {
+                budget.checkpoint();
+                paused = !advance();
+                return !paused;
+            } finally {
+                if (!paused) close();
+            }
+        }
+
+        private boolean advance() {
+            if (prefix != null) return rewriteStep();
+            if (proposed != null) {
+                accept(proposed);
+                proposed = null;
+                return settled();
+            }
             if (!started) {
+                // A verified plan normally owns the immutable counts already.
+                // A missing index is local work, never a synchronous plan scan.
+                if (counts == null) {
+                    if (counting == null) counting = new PlanCountComputation(plan.steps());
+                    long needed = counting.nextIndexBytes();
+                    if (needed > indexBytes && !budget.tryReserveSpare(needed - indexBytes)) return true;
+                    indexBytes = Math.max(indexBytes, needed);
+                    budget.check();
+                    if (counting.step(null)) {
+                        counts = counting.result();
+                        counting = null;
+                    }
+                    return false;
+                }
                 started = true;
                 if (joint) prepareRepair();
                 else prepareFixed();
-                return done = fixed == null && coupled == null && rounding == null;
+                return settled();
             }
             if (!joint) {
-                if (!fixed.step()) return false;
-                accept(fixed.counts());
-                return done = true;
+                try (var service = budget.algorithm(FIXED)) {
+                    if (fixed.advance() != TaskState.FINISHED) return false;
+                    proposed = fixed.counts();
+                    fixed.close();
+                    fixed = null;
+                }
+                return settled();
             }
             // The same bounded burn equations admit opposite useful dives.
             // Share one service slot. A stalled dive keeps its deductions
@@ -224,21 +245,33 @@ final class CountRecoveryFuel<K> {
             var ticket = orders.select();
             var solver = ticket == ordinary ? coupled : rounding;
             try (var turn = ticket.begin()) {
+                // The ticket owns its setup, including its optional LP. A
+                // sibling that never runs must never reserve a second trail.
+                if (solver == null) {
+                    solver = CountLcg.proposal(rows, lower, upper, budget, false).integerRelaxation();
+                    if (ticket == ordinary) coupled = solver;
+                    else rounding = solver.lockBranching();
+                    if (budget.yieldRequested()) return false;
+                }
                 if (!solver.step()) return false;
+                proposed = solver.counts();
+                CountCursor.produced(proposed, budget, ticket);
             }
             ticket.finish();
-            var values = solver.counts();
             solver.close();
             if (ticket == ordinary) coupled = null;
             else rounding = null;
-            accept(values);
-            return done = result != null || coupled == null && rounding == null;
+            return settled();
+        }
+
+        private boolean settled() {
+            return prefix == null && proposed == null && fixed == null && (orders == null || orders.readyPeers() == 0);
         }
 
         private void accept(BigInteger[] values) {
             if (values != null && valid(values)) {
                 var burns = new HashMap<String, BigInteger>();
-                var repaired = joint ? new HashMap<>(counts) : counts;
+                var repaired = joint ? new HashMap<String, BigInteger>() : counts;
                 int n = routes.size();
                 for (int i = 0; i < n; i++) {
                     budget.check();
@@ -248,12 +281,75 @@ final class CountRecoveryFuel<K> {
                 }
                 budget.note("count_recovery_fuel", (joint ? "joint_account_repair" : "exact_account_allocation")
                         + "; variables=" + values.length);
-                result = lift(plan, repaired, burns, retain);
+                prepareLift(repaired, burns);
+                if (prefix != null) budget.inherit(prefix, values);
             }
+        }
+
+        private void prepareLift(Map<String, BigInteger> runs, Map<String, BigInteger> burns) {
+            List<PlanStep> first = new ArrayList<>(), last = new ArrayList<>();
+            Set<String> replaced = new HashSet<>();
+            BigInteger total = BigInteger.ZERO, burned = BigInteger.ZERO;
+            for (var route : routes) {
+                budget.check();
+                replaced.add(route.id);
+                BigInteger n = runs.getOrDefault(route.id, BigInteger.ZERO);
+                BigInteger burn = burns.getOrDefault(route.id, BigInteger.ZERO), recover = n.subtract(burn);
+                // A rejected seed owns no result charge. The other joint
+                // search can still offer a different choice of programs.
+                if (recover.signum() > 0 && stock.getOrDefault(route.catalyst, 0L) < route.catalystUnits) return;
+                if (recover.signum() > 0) first.add(PlanStep.repeat(new PlanStep.Batch(route.returned.id(), 1), recover));
+                if (burn.signum() > 0) last.add(PlanStep.repeat(new PlanStep.Batch(route.burned.id(), 1), burn));
+                total = total.add(n);
+                burned = burned.add(burn);
+            }
+            first.addAll(last);
+            prefix = first;
+            removed = replaced;
+            liftDetail = "lifted; runs=" + total + "; burns=" + burned;
+        }
+
+        private boolean rewriteStep() {
+            try {
+                if (rewrite == null) {
+                    // The existing allocation includes the route lists. Keep
+                    // only those lists while rewriting the shared program.
+                    releaseSearch();
+                    long bytes = 256L + 512L * routes.size();
+                    budget.release(memory - bytes);
+                    memory = bytes;
+                    var empty = new PlanStep.Sequence(List.of());
+                    rewrite = new PlanRewrite.Cursor(plan.steps(), budget, step ->
+                            step instanceof PlanStep.Batch batch && removed.contains(batch.recipe()) ? empty : step);
+                }
+                if (!rewrite.step()) return false;
+            } catch (PlanningBudget.Exhausted exhausted) {
+                if (exhausted.limit() == PlanningBudget.Limit.MEMORY_LIMIT &&
+                        exhausted.site() == PlanningBudget.LimitSite.OTHER) return true;
+                throw exhausted;
+            }
+            prefix.add(rewrite.take(bytes -> memory += bytes));
+            var word = new PlanStep.Sequence(prefix);
+            budget.inherit(word, prefix);
+            budget.note("count_recovery_fuel", liftDetail);
+            retain.accept(memory);
+            memory = 0;
+            result = word;
+            return true;
         }
 
         PlanStep result() { return result; }
         boolean isRepair() { return joint; }
+
+        // The temporary topological index is gone. The model reservation
+        // includes the completed input map for the columns it consumes.
+        private boolean reserveModel(long bytes) {
+            if (bytes > indexBytes && !budget.tryReserve(bytes - indexBytes)) return false;
+            if (bytes < indexBytes) budget.release(indexBytes - bytes);
+            memory = bytes;
+            indexBytes = 0;
+            return true;
+        }
 
         private boolean valid(BigInteger[] values) {
             if (values.length != upper.length) return false;
@@ -275,9 +371,16 @@ final class CountRecoveryFuel<K> {
         /** Only burn choices are variables. Try one linear pass by best
          * avoided fuel per catalyst, then let exact allocation choose jointly. */
         private void prepareFixed() {
-            long bytes = 2048L + 1536L * routes.size();
-            if (!budget.tryReserve(bytes)) return;
-            memory = bytes;
+            if (indexBytes > 0 && counts.size() > routes.size()) {
+                var used = new HashMap<String, BigInteger>();
+                for (var route : routes) {
+                    budget.check();
+                    var count = counts.get(route.id);
+                    if (count != null) used.put(route.id, count);
+                }
+                counts = used;
+            }
+            if (!reserveModel(2048L + 1536L * routes.size())) return;
             Map<K, BigInteger> fuelNeed = new LinkedHashMap<>(), catAvailable = new LinkedHashMap<>();
             for (var route : routes) {
                 budget.check();
@@ -291,11 +394,23 @@ final class CountRecoveryFuel<K> {
                 if (available.signum() < 0) return;
                 entry.setValue(entry.getValue().subtract(available).max(BigInteger.ZERO));
             }
-            var burns = greedy(counts, fuelNeed, catAvailable);
-            if (burns != null) {
-                result = lift(plan, counts, burns, retain);
-                return;
+            if (budget.algorithmEnabled(GREEDY)) {
+                try (var service = budget.algorithm(GREEDY)) {
+                    var burns = greedy(counts, fuelNeed, catAvailable);
+                    if (burns != null) {
+                        prepareLift(counts, burns);
+                        if (prefix != null) budget.produced(prefix, null);
+                        return;
+                    }
+                }
             }
+            if (!budget.algorithmEnabled(FIXED)) return;
+            try (var service = budget.algorithm(FIXED)) {
+                prepareExact(fuelNeed, catAvailable);
+            }
+        }
+
+        private void prepareExact(Map<K, BigInteger> fuelNeed, Map<K, BigInteger> catAvailable) {
             BigInteger[] lower = new BigInteger[routes.size()];
             upper = new BigInteger[routes.size()];
             Arrays.fill(lower, BigInteger.ZERO);
@@ -319,8 +434,7 @@ final class CountRecoveryFuel<K> {
             if (n > (Integer.MAX_VALUE - 8) / 2) return;
             long bytes = 4096L + 2048L * n + 128L * original.keys.size() + 512L * recipes.values().stream()
                     .mapToLong(r -> (long) r.inputs().size() + r.outputs().size()).sum();
-            if (!budget.tryReserve(bytes)) return;
-            memory = bytes;
+            if (!reserveModel(bytes)) return;
             Set<String> variable = new HashSet<>();
             routes.forEach(r -> variable.add(r.id));
             Map<K, BigInteger> available = new LinkedHashMap<>();
@@ -329,7 +443,7 @@ final class CountRecoveryFuel<K> {
                 available.put(key, available(key));
             }
             Map<K, Map<Integer, BigInteger>> materials = new LinkedHashMap<>();
-            BigInteger[] lower = new BigInteger[2 * n];
+            lower = new BigInteger[2 * n];
             upper = new BigInteger[2 * n];
             Arrays.fill(lower, BigInteger.ZERO);
             for (var recipe : recipes.values()) if (!variable.contains(recipe.id())) {
@@ -340,6 +454,7 @@ final class CountRecoveryFuel<K> {
                     available.compute(term.getKey(), (key, value) -> (value == null ? available(key) : value).add(term.getValue().multiply(times)));
                 }
             }
+            counts = null;
             rows = new ArrayList<>();
             for (int i = 0; i < n; i++) {
                 var route = routes.get(i);
@@ -366,18 +481,32 @@ final class CountRecoveryFuel<K> {
             }
             materials.forEach((key, terms) -> rows.add(new ExactLinearProgram.Constraint(terms, available.getOrDefault(key, available(key)))));
             orders = AnytimeQueue.variants(budget);
-            ordinary = orders.optional("joint burn counts", "count_burn_counts");
-            if (ordinary != null)
-                coupled = CountLcg.proposal(rows, lower, upper, budget, false).integerRelaxation();
-            if (orders.optional("joint burn rounding", "count_burn_rounding") != null)
-                rounding = CountLcg.proposal(rows, lower, upper, budget, false).integerRelaxation().lockBranching();
+            ordinary = orders.optional("joint burn counts", COUNTS);
+            orders.optional("joint burn rounding", ROUNDING);
         }
 
-        @Override public void close() {
+        private void releaseSearch() {
             if (orders != null) orders.finish();
+            orders = null;
+            ordinary = null;
             if (fixed != null) { fixed.close(); fixed = null; }
             if (coupled != null) { coupled.close(); coupled = null; }
             if (rounding != null) { rounding.close(); rounding = null; }
+            rows = null;
+            lower = upper = proposed = null;
+            counting = null;
+            counts = null;
+            budget.release(indexBytes);
+            indexBytes = 0;
+        }
+
+        @Override public void close() {
+            releaseSearch();
+            if (rewrite != null) rewrite.close();
+            rewrite = null;
+            prefix = null;
+            removed = null;
+            liftDetail = null;
             budget.release(memory);
             memory = 0;
             done = true;
