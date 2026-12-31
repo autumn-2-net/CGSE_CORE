@@ -15,7 +15,7 @@ final class ConservationElimination implements AutoCloseable {
     private final int[] pivots;
     private final PlanningBudget budget;
     private final List<BigInteger[]> basis = new ArrayList<>();
-    private int rank, column, row, j, free, nextPivot;
+    private int rank, column, row, j, free, nextPivot, filled;
     private BigInteger factor, gcd, sum, scale;
     private BigInteger[] vector;
     private boolean reducing, dividing, solving, done, declined;
@@ -37,6 +37,17 @@ final class ConservationElimination implements AutoCloseable {
     }
 
     static long vectorBytes(int n) { return rowBytes(n, n); }
+
+    /** Initialize only the part of an exact row paid for by this visit. */
+    static int initialize(BigInteger[] values, int from, PlanningBudget budget) {
+        do {
+            int size = budget.scanBatch(values.length - from);
+            budget.operations(SCAN, 0, size);
+            Arrays.fill(values, from, from + size, BigInteger.ZERO);
+            from += size;
+        } while (from < values.length && budget.continueTurn());
+        return from;
+    }
 
     static long extra(BigInteger value) {
         return 8L * (value.bitLength() / 64);
@@ -148,11 +159,15 @@ final class ConservationElimination implements AutoCloseable {
                 return;
             }
             if (!reserve(rowBytes(columns, 1))) return;
-            budget.operations(SCAN, 0, columns);
             vector = new BigInteger[columns];
-            Arrays.fill(vector, BigInteger.ZERO);
+            filled = 0;
+        }
+        if (filled < columns) {
+            filled = initialize(vector, filled, budget);
+            if (filled != columns) return;
             vector[free++] = BigInteger.ONE;
             row = rank - 1;
+            if (budget.yieldRequested()) return;
         }
         if (row < 0) {
             basis.add(vector);

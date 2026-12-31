@@ -13,7 +13,7 @@ import java.util.*;
  * claims before assigning another batch. A miss has no proof value.
  */
 final class SupplySchedule<K> implements AutoCloseable {
-    private final Map<K, BigInteger> upper, produced;
+    private final ConservationSupply.Limits<K> limits;
     private final Set<String> excluded;
     private final List<GraphRecipe<K>> exits;
     private final Map<K, Long> stock;
@@ -39,14 +39,13 @@ final class SupplySchedule<K> implements AutoCloseable {
         return a.recipe().id().compareTo(b.recipe().id());
     }
 
-    SupplySchedule(List<Source<K>> activated, Map<K, BigInteger> upper, Map<K, BigInteger> produced,
+    SupplySchedule(List<Source<K>> activated, ConservationSupply.Limits<K> limits,
                    List<GraphRecipe<K>> exits, Set<String> excluded, Map<K, Long> stock,
                    K target, BigInteger required, PlanningBudget budget, long bytes) {
         this.activated = activated;
-        this.upper = upper;
+        this.limits = limits;
         this.exits = exits;
         this.excluded = excluded;
-        this.produced = produced;
         this.stock = stock;
         this.budget = budget;
         this.bytes = bytes;
@@ -63,80 +62,115 @@ final class SupplySchedule<K> implements AutoCloseable {
         demand.put(key, after);
     }
 
-    private void offer(Source<K> source) {
-        // Order suppliers by their share of the attainable output for
-        // each requested product. Approximation changes ordering only.
-        double score = 0;
-        boolean needed = false;
-        for (var entry : source.recipe().outputs().entrySet()) {
-            budget.check();
-            K key = entry.getKey();
-            BigInteger due = demand.get(key);
-            if (due == null) continue;
-            BigInteger gap = due.subtract(PlanningInventory.exactAmount(stock, key));
-            if (gap.signum() <= 0) continue;
-            needed = true;
-            BigInteger total = produced.get(key);
-            BigInteger part = source.runs().multiply(BigInteger.valueOf(entry.getValue()));
-            int shift = Math.max(0, total.bitLength() - 64);
-            score += part.shiftRight(shift).doubleValue() / total.shiftRight(shift).doubleValue();
-        }
-        if (needed) pending.add(new Offer<>(source.recipe(), score));
-    }
+    private enum Stage { SELECT, RANK, NEED, LIMIT, DEBIT, CREDIT }
+    private Stage stage = Stage.SELECT;
+    private Iterator<Map.Entry<K, Long>> ports;
+    private GraphRecipe<K> recipe;
+    private BigInteger runs;
+    private boolean needed;
+    private double score;
 
-    boolean step() {
-        if (open == 0 || cursor == 0 && pending.isEmpty()) return true;
+    private void select() {
         budget.check();
-        GraphRecipe<K> recipe;
+        runs = BigInteger.ZERO;
         if (cursor > activated.size()) {
             recipe = exits.get(--cursor - activated.size());
-            if (excluded.contains(recipe.id()) || !recipe.configurationInputs().isEmpty()) return false;
+            if (excluded.contains(recipe.id()) || !recipe.configurationInputs().isEmpty()) return;
         } else if (cursor == first && !pending.isEmpty()) {
             recipe = pending.remove().recipe();
         } else {
-            Source<K> source = activated.get(--cursor);
+            var source = activated.get(--cursor);
+            recipe = source.recipe();
             first = source.start();
             if (first < cursor || !pending.isEmpty()) {
-                offer(source);
-                return false;
+                score = 0;
+                needed = false;
+                runs = source.runs();
+                stage = Stage.RANK;
             }
-            recipe = source.recipe();
         }
-        BigInteger runs = BigInteger.ZERO;
-        for (var entry : recipe.outputs().entrySet()) {
-            budget.check();
-            K key = entry.getKey();
-            BigInteger due = demand.get(key);
-            if (due == null) continue;
-            BigInteger gap = due.subtract(PlanningInventory.exactAmount(stock, key));
-            if (gap.signum() > 0) runs = runs.max(CheckedAmounts.ceilDiv(gap, BigInteger.valueOf(entry.getValue())));
-        }
-        if (runs.signum() == 0) return false;
-        for (var input : recipe.inputs().entrySet()) {
-            budget.check();
-            K key = input.getKey();
-            BigInteger limit = upper.get(key);
-            if (limit == null) {
-                limit = produced.getOrDefault(key, BigInteger.ZERO).add(PlanningInventory.exactAmount(stock, key));
-            }
-            BigInteger room = limit.subtract(demand.getOrDefault(key, BigInteger.ZERO));
-            runs = runs.min(room.divide(BigInteger.valueOf(input.getValue())));
-            if (runs.signum() <= 0) return false;
-        }
-        for (var entry : recipe.inputs().entrySet()) {
-            budget.check();
-            adjust(entry.getKey(), runs.multiply(BigInteger.valueOf(entry.getValue())));
-        }
-        for (var entry : recipe.outputs().entrySet()) {
-            budget.check();
-            adjust(entry.getKey(), runs.multiply(BigInteger.valueOf(-entry.getValue())));
-        }
-        chosen.put(recipe.id(), recipe);
-        ordered.addFirst(PlanStep.batch(recipe.id(), runs));
-        return open == 0;
+        if (stage != Stage.RANK) stage = Stage.NEED;
+        ports = recipe.outputs().entrySet().iterator();
     }
 
-    boolean funded() { return open == 0 && !ordered.isEmpty(); }
+    private void visit(K key, long amount) {
+        switch (stage) {
+            case RANK, NEED -> {
+                BigInteger due = demand.get(key);
+                if (due == null) return;
+                BigInteger gap = due.subtract(PlanningInventory.exactAmount(stock, key));
+                if (gap.signum() <= 0) return;
+                if (stage == Stage.NEED) {
+                    runs = runs.max(CheckedAmounts.ceilDiv(gap, BigInteger.valueOf(amount)));
+                    return;
+                }
+                // Only ranking uses approximate shares. Both capacity and
+                // the resulting physical batch count stay exact.
+                needed = true;
+                var total = limits.produced(key);
+                var part = runs.multiply(BigInteger.valueOf(amount));
+                int shift = Math.max(0, total.bitLength() - Long.SIZE);
+                score += part.shiftRight(shift).doubleValue() / total.shiftRight(shift).doubleValue();
+            }
+            case LIMIT -> {
+                BigInteger limit = limits.upper(key);
+                if (limit == null) {
+                    var produced = limits.produced(key);
+                    limit = PlanningInventory.exactAmount(stock, key);
+                    if (produced != null) limit = limit.add(produced);
+                }
+                BigInteger room = limit.subtract(demand.getOrDefault(key, BigInteger.ZERO));
+                runs = runs.min(room.divide(BigInteger.valueOf(amount)));
+                if (runs.signum() <= 0) stage = Stage.SELECT;
+            }
+            case DEBIT, CREDIT -> adjust(key, runs.multiply(BigInteger.valueOf(stage == Stage.DEBIT ? amount : -amount)));
+            default -> throw new IllegalStateException();
+        }
+    }
+
+    private void next() {
+        switch (stage) {
+            case RANK -> {
+                if (needed) pending.add(new Offer<>(recipe, score));
+                stage = Stage.SELECT;
+            }
+            case NEED, LIMIT -> {
+                if (runs.signum() <= 0) stage = Stage.SELECT;
+                else {
+                    stage = stage == Stage.NEED ? Stage.LIMIT : Stage.DEBIT;
+                    ports = recipe.inputs().entrySet().iterator();
+                }
+            }
+            case DEBIT -> {
+                stage = Stage.CREDIT;
+                ports = recipe.outputs().entrySet().iterator();
+            }
+            case CREDIT -> {
+                chosen.put(recipe.id(), recipe);
+                ordered.addFirst(PlanStep.batch(recipe.id(), runs));
+                stage = Stage.SELECT;
+            }
+            default -> throw new IllegalStateException();
+        }
+    }
+
+    boolean step() {
+        do {
+            // The open count can reach zero in the middle of a multi-output
+            // credit. Only a complete batch may be handed to verification.
+            if (stage == Stage.SELECT) {
+                if (open == 0 || cursor == 0 && pending.isEmpty()) return true;
+                select();
+            } else if (ports.hasNext()) {
+                budget.check();
+                var port = ports.next();
+                visit(port.getKey(), port.getValue());
+            } else next();
+        } while (budget.continueTurn());
+        return stage == Stage.SELECT && open == 0;
+    }
+
+    boolean funded() { return stage == Stage.SELECT && open == 0 && !ordered.isEmpty(); }
     PlanStep steps() { return new PlanStep.Sequence(List.copyOf(ordered)); }
     Map<String, GraphRecipe<K>> bindings() { return chosen; }
 

@@ -18,6 +18,7 @@ final class ConservationPorts<K> {
     private final List<IntRow> consumers = new ArrayList<>();
     private final int[] inputs;
     private long ports, bytes;
+    private int produced;
 
     private ConservationPorts(List<GraphRecipe<K>> domain) {
         this.domain = domain;
@@ -32,6 +33,7 @@ final class ConservationPorts<K> {
     long bytes() { return bytes; }
     List<K> keys() { return Collections.unmodifiableList(keys); }
     Map<K, Integer> ids() { return Collections.unmodifiableMap(ids); }
+    int terminals() { return keys.size() - produced; }
     int producers(int key) { return producerCounts.get(key); }
     int dependencies(int recipe) { return inputs[recipe]; }
     IntRow consumers(int key) { return consumers.get(key); }
@@ -85,7 +87,9 @@ final class ConservationPorts<K> {
                     inputs = row.inputs().entrySet().iterator();
                     result.ports += row.outputs().size() + (long) row.inputs().size();
                 } else if (outputs.hasNext()) {
-                    result.producerCounts.increment(key(outputs.next()));
+                    int column = key(outputs.next());
+                    if (result.producers(column) == 0) result.produced++;
+                    result.producerCounts.increment(column);
                 } else {
                     var in = inputs.next();
                     int id = key(in.getKey());

@@ -72,7 +72,57 @@ public final class SupplyScheduleTest {
         }
     }
 
+    private static boolean turn(PlanningBudget b, int width, java.util.function.BooleanSupplier op) {
+        long before = b.serviceTicks();
+        boolean done = CountFrontierChecks.visit(b, 1, op);
+        if (b.serviceTicks() - before >= (long) width * PlanningBudget.Operation.SCAN.ticks)
+            throw new AssertionError("A complete wide row occupied one service unit");
+        return done;
+    }
+
+    // Both suppliers can start. Counting one as the only producer partway
+    // through the other row, or stopping halfway through its credit, is unsafe.
+    private static void wide(boolean reverse) {
+        int width = 192;
+        var outputs = new LinkedHashMap<String, Long>();
+        outputs.put(T, 1L);
+        for (int i = 0; i < width; i++) outputs.put("side" + i, 1L);
+        var arc = List.of(new GraphRecipe.Slot<>("raw", 1));
+        var wide = new GraphRecipe<>("a", "a", arc, outputs);
+        var other = new GraphRecipe<>("b", "b", arc, Map.of(T, 1L));
+        var c = new GraphCompiler<>(reverse ? List.of(other, wide) : List.of(wide, other));
+        var initial = Map.of("raw", 2L);
+        for (int attempt = 0; attempt < 3; attempt++) {
+            var b = new PlanningBudget(0, 4_000_000, 4_000_000, 8192, 32L << 20, () -> false, System::nanoTime);
+            try (var q = new ConservationAnalysis<>(c, T, 2, initial, Set.of(), Map.of(), Set.of(), b)) {
+                while (!turn(b, width, () -> q.step() || q.readyForElimination())) {
+                    if (q.takeProposal(true) != null) throw new AssertionError("Partial propagation escaped");
+                }
+                try (var s = q.takeProposal(true)) {
+                    if (s == null) throw new AssertionError("Missing complete activation");
+                    while (!turn(b, width, s::step))
+                        if (s.funded()) throw new AssertionError("Unfinished batch");
+                    if (!s.funded()) throw new AssertionError("Lost funded schedule");
+                    var stock = new HashMap<>(initial);
+                    replay(s.steps(), s.bindings(), stock);
+                    if (stock.get(T) != 2L || stock.get("raw") != 0L)
+                        throw new AssertionError("Wrong physical delivery");
+                    for (var key : outputs.keySet()) if (!key.equals(T) &&
+                            stock.getOrDefault(key, 0L) !=
+                                    stock.getOrDefault("side0", 0L).longValue())
+                        throw new AssertionError("Partial output credit");
+                }
+                while (!turn(b, width, q::step)) {}
+                if (q.blocked()) throw new AssertionError("Rejected a replayed witness");
+            } finally {
+                if (b.reservedBytes() != 0) throw new AssertionError("Leaked activation or matrix");
+            }
+        }
+    }
+
     public static void main(String[] args) {
+        wide(false);
+        wide(true);
         for (int n : new int[]{7, 23, 48})
             for (boolean rev : List.of(false, true))
                 for (boolean feedback : List.of(false, true))
