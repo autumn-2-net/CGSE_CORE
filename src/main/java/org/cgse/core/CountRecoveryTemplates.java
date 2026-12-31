@@ -79,6 +79,16 @@ final class CountRecoveryTemplates<K> {
 
         boolean step() {
             if (done) return true;
+            try {
+                return advance();
+            } catch (RuntimeException failure) {
+                model.budget.failedLookup("count_recovery_cache", failure);
+                candidate = null;
+                return complete();
+            }
+        }
+
+        private boolean advance() {
             do {
                 model.budget.cacheScan();
                 if (candidate == null) {

@@ -53,7 +53,6 @@ final class CountMacroCompilation<K> implements AutoCloseable {
     boolean openInterfaces() {
         if (view != View.CONTRACTED) return false;
         if (memory == 0 && !allocatePass()) return false;
-        if (template != null) bodies = new LinkedHashMap<>(bodies);
         view = View.BUILDING;
         pass = new Pass(true);
         return true;
@@ -100,7 +99,8 @@ final class CountMacroCompilation<K> implements AutoCloseable {
         if (!preference.step()) return false;
         preferred = preference.preferred();
         if (reusable && model.recoveryTemplates != null)
-            template = model.recoveryTemplates.remember(model, recipes, preferred, bodies);
+            budget.prepareCache("count_recovery_cache",
+                    () -> template = model.recoveryTemplates.remember(model, recipes, preferred, bodies));
         return finish(View.CONTRACTED);
     }
 
@@ -258,6 +258,12 @@ final class CountMacroCompilation<K> implements AutoCloseable {
         }
 
         private void add(Macro<K> call) {
+            if (template != null && bodies == template.bodies) {
+                // Opening a view often finds no new calls. Detach only for
+                // the first mutation, keeping the cached expansion immutable.
+                budget.cacheScans(bodies.size());
+                bodies = new LinkedHashMap<>(bodies);
+            }
             compiled.put(call.recipe().id(), call.recipe());
             bodies.put(call.recipe().id(), call.body());
         }
