@@ -17,6 +17,7 @@ public final class ExactParentBudgetTest {
 
     public static void main(String[] args) {
         preserveParkedFrontier();
+        collisionsAndOrder();
         for (boolean changed : new boolean[]{false, true}) {
             transfer(changed, false);
             transfer(changed, true);
@@ -27,6 +28,40 @@ public final class ExactParentBudgetTest {
             if (cold.paid() <= 0 || cold.paid() != miss.paid() || miss.access() <= cold.access())
                 throw new AssertionError("unaffordable parent cost " + cold + " / " + miss);
         }
+    }
+
+    private static void collisionsAndOrder() {
+        var b = new PlanningBudget(0, 100_000, 100_000, 0, 1L << 20, () -> false, System::nanoTime);
+        // 2^32 and 31 have the same BigInteger hash. The older bound
+        // strictly forbids the new optimum x = 1 even when y = 0.
+        var old = new Constraint(Map.of(0, ONE.shiftLeft(32), 1, ONE), valueOf(31));
+        var changed = new Constraint(Map.of(0, valueOf(31), 1, ONE), valueOf(31));
+        var upper = new Constraint(Map.of(1, ONE), TWO);
+        var cost = new BigInteger[]{ONE, ZERO};
+        if (old.hashCode() != changed.hashCode()) throw new AssertionError("expected colliding rows");
+        try (var parent = new ExactLinearProgram(2, List.of(old, upper), cost, b, null, true)) {
+            while (!parent.step()) {}
+            try (var basis = parent.takeBasis();
+                 var child = new ExactLinearProgram(2, List.of(changed, upper), cost, b, basis, true)) {
+                CountFrontierChecks.finish(b, 1, child::step);
+                if (child.hot() || child.result() != ExactLinearProgram.Result.OPTIMAL ||
+                        !child.point()[0].equals(ExactRational.ONE))
+                    throw new AssertionError("inherited a colliding constraint");
+            }
+        }
+        var x = new Constraint(Map.of(0, ONE), TEN);
+        cost[1] = TWO;
+        try (var parent = new ExactLinearProgram(2, List.of(x, upper), cost, b, null, true)) {
+            while (!parent.step()) {}
+            try (var basis = parent.takeBasis();
+                 var child = new ExactLinearProgram(2, List.of(upper, x, x), cost, b, basis, true)) {
+                CountFrontierChecks.finish(b, 1, child::step);
+                var expected = new ExactRational[]{ExactRational.of(TWO), ExactRational.ONE, ExactRational.ZERO};
+                if (!child.hot() || !Arrays.equals(child.optimumDual(), expected))
+                    throw new AssertionError("dual did not follow input order");
+            }
+        }
+        if (b.reservedBytes() != 0) throw new AssertionError("leaked parent index");
     }
 
     private static void transfer(boolean changed, boolean cancel) {

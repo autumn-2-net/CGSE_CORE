@@ -33,7 +33,14 @@ final class ExactLinearProgram implements AutoCloseable {
             return terms instanceof Coefficients values ? values.rowHash() : mix(terms);
         }
 
-        private static int mix(int key, BigInteger value) {
+        // An uncached wide vector must be hashed by the caller's resumable
+        // scan. Singleton and pair representations have constant size.
+        static Integer cached(Map<Integer, BigInteger> terms) {
+            if (terms instanceof Coefficients values && !values.vectorHashed) return null;
+            return rowHash(terms);
+        }
+
+        static int mix(int key, BigInteger value) {
             int pair = key * 0x9e3779b9 + value.hashCode();
             pair = (pair ^ pair >>> 16) * 0x85ebca6b;
             return pair ^ pair >>> 13;
@@ -206,11 +213,12 @@ final class ExactLinearProgram implements AutoCloseable {
         }
     }
 
-    private final List<Constraint> constraints;
-    private final List<Constraint> inputRows;
+    private List<Constraint> constraints;
+    private List<Constraint> inputRows;
     private final BigInteger[] objective;
     private final PlanningBudget budget;
-    private final int rows, variables;
+    private final int variables;
+    private int rows;
     private ExactRational[][] table;
     private int[] basic, nonbasic;
     private int phase, pivotRow = -1, pivotColumn;
@@ -228,6 +236,7 @@ final class ExactLinearProgram implements AutoCloseable {
     private boolean feasibilityOnly;
     private boolean hot;
     private Basis savedBasis;
+    private CountLpMatch.Parent matching;
     // Held across handoffs until a mutable child has copied its last row,
     // or through verification when the completed table stays read-only.
     private Basis parent;
@@ -398,24 +407,23 @@ final class ExactLinearProgram implements AutoCloseable {
         this.budget = budget;
         this.keepBasis = keepBasis;
         this.objective = objective.clone();
-        if (ancestor != null && (ancestor.variables != variables ||
-                !CountLpMatch.objective(ancestor.objective, objective, budget))) ancestor = null;
-        // Only a revised index vector can survive a change to the RHS.
-        // Keep the current b, including a loosening in a sibling.
-        var match = ExactRevisedProgram.match(ancestor, constraints, budget);
-        Matrix model = null;
-        if (match != null) {
-            model = matrix(match.rows, budget, false);
-            budget.note("count_revised_matrix", "reuse_indices_only; rows=" + model.rows.size());
-        } else if (ancestor != null) {
-            model = extension(ancestor, constraints, budget);
-            if (model == null) ancestor = null;
+        if (ancestor != null && ancestor.variables == variables) {
+            matching = CountLpMatch.Parent.begin(ancestor, constraints, this.objective, budget);
+            if (matching != null) return;
         }
-        if (model == null) model = matrix(constraints, budget, true);
+        cold(constraints);
+    }
+
+    private void cold(List<Constraint> input) {
+        Matrix model = matrix(input, budget, true);
+        if (model.rows.size() != input.size()) inputRows = List.copyOf(input);
+        install(model, null, null);
+    }
+
+    private void install(Matrix model, Basis ancestor, ExactRevisedProgram.Match match) {
         this.constraints = List.copyOf(model.rows);
         rows = this.constraints.size();
         entries = model.entries;
-        inputRows = this.constraints.equals(constraints) ? null : List.copyOf(constraints);
         long revised = ExactRevisedProgram.workspace(variables, rows, entries);
         if (ancestor == null && revised <= budget.availableBytes() &&
                 numericalCandidate(variables, rows, entries, model.coupled) &&
@@ -433,46 +441,43 @@ final class ExactLinearProgram implements AutoCloseable {
         return replay + CountSparseRelaxation.setupWork(n, m, entries) < (coupled + 2L) * (n + 2L);
     }
 
-    private static Matrix extension(Basis ancestor, List<Constraint> rows, PlanningBudget budget) {
-        long count = rows.size() + (long) ancestor.constraints.size();
-        long scratch = 256L + 192L * count;
-        if (count > Integer.MAX_VALUE - 8L || !budget.tryReserveSpare(scratch)) return null;
-        try {
-            if (!retainsConstraints(rows, ancestor.constraints, budget)) return null;
-            // A tighter bound can imply an old row without replacing its
-            // position in the parent tableau. Check the resulting dimensions
-            // before charging for a matrix that cannot be installed.
-            var known = new HashSet<Constraint>();
-            long entries = 0;
-            for (var old : ancestor.constraints) {
-                budget.cacheScan();
-                known.add(old);
-                entries += old.terms().size();
+    private void startMatched() {
+        try (var found = matching) {
+            matching = null;
+            Matrix model = null;
+            if (found.revised != null) {
+                // A revised index vector can survive a different RHS. Keep
+                // the current b, including a loosening in a sibling.
+                model = matrix(found.revised.rows, budget, false);
+                budget.note("count_revised_matrix", "reuse_indices_only; rows=" + model.rows.size());
+            } else if (found.matched()) model = extension(found);
+            found.releaseIndex();
+            if (model == null) cold(found.rows);
+            else {
+                if (!found.aligned) inputRows = found.rows;
+                install(model, found.basis, found.revised);
             }
-            var additions = new ArrayList<Constraint>();
-            for (var row : rows) {
-                budget.cacheScan();
-                if (!known.add(row)) continue;
-                additions.add(row);
-                entries += row.terms().size();
-            }
-            int size = ancestor.constraints.size() + additions.size();
-            if (additions.isEmpty() && ancestor.table != null && ancestor.budget == budget)
-                return matrix(ancestor.constraints, budget, false);
-            long bytes = ancestor.revised == null ? denseBytes(ancestor.variables, size) :
-                    ExactRevisedProgram.workspace(ancestor.variables, size, entries);
-            if (bytes == Long.MAX_VALUE || bytes - scratch > budget.availableBytes()) return null;
-            if (additions.isEmpty()) return matrix(ancestor.constraints, budget, false);
-            var union = new ArrayList<Constraint>(size);
-            union.addAll(ancestor.constraints);
-            for (var row : additions) {
-                budget.wordOperations(0, row.terms().size());
-                union.add(row);
-            }
-            return matrix(union, budget, false);
-        } finally {
-            budget.release(scratch);
         }
+    }
+
+    private Matrix extension(CountLpMatch.Parent found) {
+        var ancestor = found.basis;
+        if (found.additions.isEmpty() && ancestor.table != null && ancestor.budget == budget)
+            return matrix(ancestor.constraints, budget, false);
+        // Check capacity before charging for an augmented matrix that
+        // cannot be installed. The index is released before table setup.
+        int size = ancestor.constraints.size() + found.additions.size();
+        long bytes = ancestor.revised == null ? denseBytes(variables, size) :
+                ExactRevisedProgram.workspace(variables, size, found.entries);
+        if (!found.fits(bytes)) return null;
+        if (found.additions.isEmpty()) return matrix(ancestor.constraints, budget, false);
+        var union = new ArrayList<Constraint>(size);
+        union.addAll(ancestor.constraints);
+        for (var row : found.additions) {
+            budget.wordOperations(0, row.terms().size());
+            union.add(row);
+        }
+        return matrix(union, budget, false);
     }
 
     private void propose(boolean cold) {
@@ -612,21 +617,6 @@ final class ExactLinearProgram implements AutoCloseable {
         }
     }
 
-    private static boolean retainsConstraints(List<Constraint> rows, List<Constraint> ancestor, PlanningBudget budget) {
-        Map<RowKey, BigInteger> limits = new HashMap<>();
-        for (var row : rows) {
-            budget.cacheScan();
-            limits.merge(row.key(), row.upper(), BigInteger::min);
-        }
-        for (var row : ancestor) {
-            budget.cacheScan();
-            if (row.terms().isEmpty() && row.upper().signum() >= 0) continue;
-            BigInteger limit = limits.get(row.key());
-            if (limit == null || limit.compareTo(row.upper()) > 0) return false;
-        }
-        return true;
-    }
-
     private void copyParent() {
         int oldRows = parent.constraints.size();
         // The identifier vectors precede the old rows and objective. Never
@@ -691,6 +681,10 @@ final class ExactLinearProgram implements AutoCloseable {
 
     boolean step() {
         if (result != null) { budget.checkCancellation(); return true; }
+        if (matching != null) {
+            if (matching.advance()) startMatched();
+            return result != null;
+        }
         if (parent != null && !hot) {
             try {
                 copyParent();
@@ -1080,6 +1074,10 @@ final class ExactLinearProgram implements AutoCloseable {
 
     @Override
     public void close() {
+        if (matching != null) {
+            matching.close();
+            matching = null;
+        }
         if (proposal != null) {
             proposal.close();
             proposal = null;
