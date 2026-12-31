@@ -730,7 +730,7 @@ final class IntegerCountSearch<K> implements AutoCloseable {
             // A root already validating a candidate does not need a duplicate
             // count model. Offer the structural projection once the ordinary
             // root starts solving or needs a different physical order.
-            if (compileRecovery && !shellPrepared && best == null && branch.ownsPartition &&
+            if (compileRecovery && budget.algorithmEnabled("count_suffix") && !shellPrepared && best == null && branch.ownsPartition &&
                     branch.current.isEmpty() && branch.state == IntegerCountBranch.State.OPEN &&
                     !branch.partitioned && branch.scheduling == null && branch.replay == null &&
                     branch.lower != null && branch.upper != null) {
@@ -1017,7 +1017,7 @@ final class IntegerCountSearch<K> implements AutoCloseable {
 
     private void prepareReachability() {
         reachabilityAttempted = true;
-        if (!compileRecovery) return;
+        if (!compileRecovery || !budget.algorithmEnabled("count_reachability")) return;
         long before = budget.threadTicks();
         long service = budget.turnTicks();
         try {
@@ -1107,7 +1107,7 @@ final class IntegerCountSearch<K> implements AutoCloseable {
         // Queue descriptors only. Workspace is acquired when a branch runs.
         int offered = 0;
         for (var role : CountBranchRole.COMPANIONS) {
-            if (!budget.algorithmEnabled(role.id)) continue;
+            if (!budget.algorithmEnabled(role.id) || role.proofOnly() && !CountAlgorithm.VIEWS.enabled(budget)) continue;
             var branch = new IntegerCountBranch<>(model, execution, target, amount, stock, seeds, external,
                     preserve, force, budget, started, List.of()).shareSchedules(scheduleContinuations);
             if (branch.state != IntegerCountBranch.State.OPEN) {

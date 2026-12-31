@@ -737,6 +737,9 @@ final class IntegerCountBranch<K> implements AutoCloseable {
                 // The tightened model gets its own reduction, view portfolio and
                 // sample. probed prevents an immediate repeat of the early LP visit.
                 closeViews();
+                // A new inverse map can change both the dimension and the
+                // finite/binary shape of the relaxation. Recompute them.
+                linearCoordinates = false;
                 sampled = false;
                 closeCompanions();
                 if (recovery != null) peers();
@@ -760,10 +763,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             } else if (impossible) {
                 learnContradiction();
             } else {
-                peers().startDecomposition();
-                network = new CountNetwork(reduction.rows(), reduction.lower(), reduction.upper(), budget)
-                        .minimize(Arrays.stream(reduction.objective(model.objective(true)))
-                                .map(BigInteger::negate).toArray(BigInteger[]::new));
+                beginNetwork();
             }
             return;
         }
@@ -792,8 +792,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             else if (counts != null) {
                 refineSupport();
             } else {
-                peers().startMatching();
-                beginBoolean();
+                afterConditioning();
             }
             return;
         }
@@ -1037,7 +1036,8 @@ final class IntegerCountBranch<K> implements AutoCloseable {
         if (obbt != null) return "count_obbt";
         if (diagram != null) return "count_diagram";
         if (propagating != null) return "count_bounds";
-        return compiled ? CountAlgorithm.EXACT.id : "count_compile";
+        if (linear != null) return linear.probing() ? "count_lp_probe" : CountAlgorithm.EXACT.id;
+        return "count_compile";
     }
 
     private void useRelaxation(ExactRational[] point) {
@@ -1150,8 +1150,10 @@ final class IntegerCountBranch<K> implements AutoCloseable {
         repairExhausted = true;
         // Rounding is only a proposal. Keep the unrounded relaxation and
         // the ordinary branch available even if the residue table is wide.
-        neighborhoodPoint = point;
-        neighborhood = new CountNeighborhood(reduction.rows(), low, high, reduced, budget);
+        if (budget.algorithmEnabled("count_neighborhood")) {
+            neighborhoodPoint = point;
+            neighborhood = new CountNeighborhood(reduction.rows(), low, high, reduced, budget);
+        } else branchPoint(point);
     }
 
     /**
@@ -1242,7 +1244,8 @@ final class IntegerCountBranch<K> implements AutoCloseable {
                 if (direct.admitted()) peers().originalBoolean(direct);
                 else direct.close();
             }
-            zeroHalf = CountZeroHalfCuts.pairs(linearConstraints, lower, upper, budget);
+            if (budget.algorithmEnabled("count_zero_half"))
+                zeroHalf = CountZeroHalfCuts.pairs(linearConstraints, lower, upper, budget);
         }
         if (zeroHalf == null) beginReduction();
     }
@@ -1251,7 +1254,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
         reduction = new CountReduction(linearConstraints, lower, upper, budget, role.proofOnly());
         if (current.isEmpty()) reduction.strengthenCapacities();
         if (role.proofOnly()) reduction.retainStrideView();
-        if (current.isEmpty() && role.primary()) {
+        if (current.isEmpty() && role.primary() && CountAlgorithm.VIEWS.enabled(budget)) {
             modelViews = CountModelViews.create(linearConstraints, lower, upper, budget);
             if (modelViews != null) {
                 modelViews.retainTemplates(model);
@@ -1307,7 +1310,13 @@ final class IntegerCountBranch<K> implements AutoCloseable {
                 return;
             }
         }
-        congruence = new CountCongruence(reduction.rows(), reduction.variables(), budget);
+        beginCongruence();
+    }
+
+    private void beginCongruence() {
+        if (budget.algorithmEnabled("count_congruence"))
+            congruence = new CountCongruence(reduction.rows(), reduction.variables(), budget);
+        else peers().startEquation();
     }
 
     private void afterStructure() {
@@ -1333,7 +1342,9 @@ final class IntegerCountBranch<K> implements AutoCloseable {
 
     private void beginProbing() {
         probed = true;
-        probing = new CountProbing(reduction.rows(), reduction.lower(), reduction.upper(), budget);
+        if (budget.algorithmEnabled("count_probing"))
+            probing = new CountProbing(reduction.rows(), reduction.lower(), reduction.upper(), budget);
+        else dispatchCompiledStrategies();
     }
 
     private void finishCountSearch() {
@@ -1343,12 +1354,30 @@ final class IntegerCountBranch<K> implements AutoCloseable {
 
     private void beginGroups() {
         peers().startScale();
-        groups = new CountGroups(reduction.rows(), reduction.lower(), reduction.upper(), budget);
+        if (budget.algorithmEnabled("count_groups"))
+            groups = new CountGroups(reduction.rows(), reduction.lower(), reduction.upper(), budget);
+        else beginNetwork();
+    }
+
+    private void beginNetwork() {
+        peers().startDecomposition();
+        if (CountAlgorithm.NETWORK.enabled(budget))
+            network = new CountNetwork(reduction.rows(), reduction.lower(), reduction.upper(), budget)
+                    .minimize(Arrays.stream(reduction.objective(model.objective(true)))
+                            .map(BigInteger::negate).toArray(BigInteger[]::new));
+        else beginConditioning();
     }
 
     private void beginConditioning() {
-        conditioning = new CountConditioning(reduction.rows(), reduction.lower(), reduction.upper(), componentPartial, budget);
+        if (budget.algorithmEnabled("count_conditioning"))
+            conditioning = new CountConditioning(reduction.rows(), reduction.lower(), reduction.upper(), componentPartial, budget);
+        else afterConditioning();
         componentPartial = null;
+    }
+
+    private void afterConditioning() {
+        peers().startMatching();
+        beginBoolean();
     }
 
     private void beginDiagram() {
@@ -1380,7 +1409,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
     }
 
     private void branchPoint(ExactRational[] point) {
-        if (!incumbentTried && incumbentCounts != null && reduction != null && fractionalChoice(point) >= 0) {
+        if (!incumbentTried && budget.algorithmEnabled("count_neighborhood") && incumbentCounts != null && reduction != null && fractionalChoice(point) >= 0) {
             incumbentTried = true;
             neighborhoodPoint = point;
             int[] representatives = reduction.representatives();
@@ -1403,14 +1432,18 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             // In small recycle regions inference exposes seed competition;
             // objective probes often favor a cheaper but unstartable count
             // vector. Leave the original inference search its opportunity.
-            if (current.isEmpty() && !obbtTried && !feedbackRegion) {
+            if (current.isEmpty() && !obbtTried && !feedbackRegion && budget.algorithmEnabled("count_obbt")) {
                 obbtTried = true;
                 obbtPoint = point;
                 ExactRational[] local = Arrays.stream(reduction.representatives()).mapToObj(i -> point[i]).toArray(ExactRational[]::new);
                 obbt = new CountObbt(reduction.rows(), reduction.lower(), reduction.upper(), local, budget);
                 return;
             }
-            if (current.size() <= 3) {
+            // Probe while the suggested split has no reliable history.
+            // Guard count is not a depth or domain measure: a single
+            // partition can import an arbitrarily wide prefix of bounds.
+            if (budget.algorithmEnabled("count_branch_probe") &&
+                    (current.isEmpty() || branchHistory != null && !branchHistory.reliable(chosen))) {
                 int[] representatives = reduction.representatives();
                 int localChoice = Arrays.binarySearch(representatives, chosen);
                 if (localChoice < 0) {
@@ -1465,6 +1498,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
     }
 
     private boolean startProbe() {
+        if (!CountAlgorithm.EXACT.enabled(budget) || !budget.algorithmEnabled("count_lp_probe")) return false;
         selectLinearCoordinates();
         try {
             linear = ExactLinearProgram.probe(relaxationRows(),
@@ -1478,6 +1512,12 @@ final class IntegerCountBranch<K> implements AutoCloseable {
     }
 
     private void beginLinear() {
+        if (!CountAlgorithm.EXACT.enabled(budget)) {
+            // No split was produced. A different pending strategy may still
+            // deliver a point, and this node remains explicitly unresolved.
+            finishCountSearch();
+            return;
+        }
         if (deferred != null) {
             linear = deferred;
             deferred = null;
@@ -2255,7 +2295,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
     private void afterViewSearch(AfterView continuation) {
         switch (continuation) {
             case NONE -> throw new IllegalStateException("No view continuation");
-            case CONGRUENCE -> congruence = new CountCongruence(reduction.rows(), reduction.variables(), budget);
+            case CONGRUENCE -> beginCongruence();
             case DIAGRAM -> beginDiagram();
             case YIELD -> {
                 if (failureNeighborhood == null) state = State.UNRESOLVED;
