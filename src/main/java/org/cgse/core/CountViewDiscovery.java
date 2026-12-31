@@ -15,7 +15,17 @@ import org.cgse.core.CountViewCursor.Engine;
 final class CountViewDiscovery {
     interface Registry {
         CountViewCursor register(CountModelViews.View view, Engine engine);
+        CountViewCursor register(CountModelViews.View view, Engine family, String service);
         boolean offered(Engine engine);
+    }
+
+    // Select one implementation for this face. The family owns one share
+    // of service regardless of how many equivalent encodings are possible.
+    private enum Face {
+        ROUTES, BASIS, BOX;
+        static final Face[] SPARSE = {ROUTES, BASIS, BOX};
+        static final Face[] DENSE = {BASIS, BOX, ROUTES};
+        final String id = "count_view_tight_" + name().toLowerCase(Locale.ROOT);
     }
 
     private final CountModelViews models;
@@ -58,33 +68,33 @@ final class CountViewDiscovery {
         if (!Engine.TIGHT_FACE.enabled(budget)) tight = null;
         if (!table && tight == null) return false;
         var domains = models.domains(view);
-        CountContinuation frontier = table ? CountCarrierProjection.create(view.rows(),
-                domains.lower(), domains.upper(), budget, mirrored) : null;
-        Engine engine = Engine.PRICED_TABLE;
-        if (frontier == null && tight != null) {
-            engine = Engine.TIGHT_FACE;
-            // Prefer the sparse support trial on the higher-dimensional
-            // face. Dimension predicts cost, not applicability: a declined
-            // basis or interval search still leaves finite supports.
-            boolean routesFirst = shape.unfixed() > tight.cardinality();
-            if (routesFirst)
-                frontier = CountRouteSupports.open(view.rows(), tight, domains.lower(), domains.upper(), budget);
-            if (frontier == null)
-                frontier = CountTightFace.open(view.rows(), tight, domains.lower(), domains.upper(), budget);
-            if (frontier == null)
-                frontier = CountTightBox.open(view.rows(), tight, domains.lower(), domains.upper(), budget);
-            if (frontier == null && !routesFirst)
-                frontier = CountRouteSupports.open(view.rows(), tight, domains.lower(), domains.upper(), budget);
+        var rows = view.rows();
+        var low = domains.lower();
+        var high = domains.upper();
+        if (table) {
+            var carrier = CountCarrierProjection.create(rows, low, high, budget, mirrored);
+            if (carrier != null) {
+                registry.register(view, Engine.PRICED_TABLE).attach(carrier);
+                return true;
+            }
         }
-        if (frontier == null) return false;
-        registry.register(view, engine).attach(frontier);
-        // A priced face is already evidence of coupling. Finite row
-        // support can compete with face elimination on the same box
-        // before reduction. A successful offer keeps its one family
-        // ticket when normalized and substituted views arrive.
-        if (engine == Engine.TIGHT_FACE && Engine.EQUALITY_MESSAGE.enabled(budget) && shape.messageRows() && budget.proofJournal() == null)
-            tryEquality(view, Engine.EQUALITY_MESSAGE);
-        return true;
+        if (tight == null) return false;
+        var order = shape.unfixed() > tight.cardinality() ? Face.SPARSE : Face.DENSE;
+        for (var option : order) {
+            if (!budget.algorithmEnabled(option.id)) continue;
+            CountContinuation frontier = switch (option) {
+                case ROUTES -> CountRouteSupports.open(rows, tight, low, high, budget);
+                case BASIS -> CountTightFace.open(rows, tight, low, high, budget);
+                case BOX -> CountTightBox.open(rows, tight, low, high, budget);
+            };
+            if (frontier == null) continue;
+            registry.register(view, Engine.TIGHT_FACE, option.id).attach(frontier);
+            // Finite row support competes with the chosen face before reduction.
+            if (Engine.EQUALITY_MESSAGE.enabled(budget) && shape.messageRows() && budget.proofJournal() == null)
+                tryEquality(view, Engine.EQUALITY_MESSAGE);
+            return true;
+        }
+        return false;
     }
 
     boolean groupedPartition(boolean proving) {
@@ -130,7 +140,7 @@ final class CountViewDiscovery {
             var offer = CountAllocationLayout.offer(view.rows(), domains.lower(), domains.upper(), budget);
             partitionViews.put(view, new PartitionCheck(version, fixed, offer.pendingBytes()));
             if (offer.search() == null) continue;
-            registry.register(view, Engine.GROUPED_PARTITION).attach(offer.search());
+            registry.register(view, Engine.GROUPED_PARTITION, offer.service()).attach(offer.search());
             groupedPartitionAttempted = true;
             return true;
         }
@@ -156,11 +166,13 @@ final class CountViewDiscovery {
         if (reduced == null) return;
         strideScoutAttempted = true;
         Engine engine = null;
-        if (widest(stride) < widest(reduced)) engine = Engine.FINITE;
-        else if (CountMeetInMiddle.supports(stride.rows(), stride.lower(), stride.upper(), budget) &&
-                !CountMeetInMiddle.supports(reduced.rows(), reduced.lower(), reduced.upper(), budget))
+        if (Engine.FINITE.enabled(budget) && widest(stride) < widest(reduced)) engine = Engine.FINITE;
+        else if (Engine.MITM.enabled(budget) &&
+                CountMeetInMiddle.supports(stride.rows(), stride.lower(), stride.upper(), budget) &&
+                (!CountAlgorithm.JOIN.enabled(budget) ||
+                        !CountMeetInMiddle.supports(reduced.rows(), reduced.lower(), reduced.upper(), budget)))
             engine = Engine.MITM;
-        if (engine != null && engine.enabled(budget)) {
+        if (engine != null) {
             registry.register(stride, engine);
             budget.note("count_stride_scout", "new_domain_admission; engine=" + engine.name().toLowerCase(Locale.ROOT) + "; bounded_equivalent_domain");
         }

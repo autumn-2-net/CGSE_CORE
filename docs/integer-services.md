@@ -88,12 +88,24 @@ producer ID, view and receipt ID travel with the restored point. Feedback
 identifies a physical witness, rejection, verified plan or unknown result.
 An adopted finite cursor must match the rows and bounds exactly.
 
+A family gate disables all of its implementations. Traces and candidate
+receipts identify the selected leaf. Disabling a peer removes it from
+admission decisions too. In `CountViewServicesTest`, the weighted join
+on the equivalent coordinates of `x + 12y + 24z = 60` remains available
+with the finite separator and the reduced-coordinate join disabled.
+Previously those disabled peers still suppressed it. On the same 48 signed
+and 72 forced branch runs as the service-lifetime controls, splitting the
+view labels and correcting peer admission preserved all 72 witnesses and
+48 proofs, costs (316,475 and 534,470 work), and per-run peak charges.
+
 | IDs | Entry, admissible inputs, state and evidence |
 | --- | --- |
 | `view_lcg`, `view_locks`, `view_integer_lp`, `view_pb` | Lazy bounds with optional lock or integer LP guidance, or a supported pseudo-Boolean encoding. Box trail and learned rows. A transferable contradiction requires checked coverage. |
 | `view_finite`, `view_mitm`, `view_resource_flow` | Finite separator continuation, half sums or resource network. A covered search or a valid infeasible relaxation can refute a view. |
 | `view_transport`, `view_jump`, `view_integer_lp_hint`, `view_relaxation_neighborhood` | Transportation, jump point, numerical scout or a retained LP neighborhood. Reusable points and priorities only. |
-| `view_grouped_partition`, `view_ratio_parameters`, `view_priced_table`, `view_tight_face`, `view_equality_support`, `view_equality_domains`, `view_equality_message` | Compiled groups, ratio coordinates, priced table, trial tight capacities, support sets or equality messages. Each retains its own row indices and partial choices. Restricted search yields proposals. |
+| `view_grouped_partition` family | `view_grouped_scalar` solves the single capacity dimension by group DP. `view_grouped_vector` solves multi-dimensional residual bins. One layout scan selects the representation. Both yield proposals checked against all original rows. |
+| `view_tight_face` family | `view_tight_routes` retains finite row supports, `view_tight_basis` eliminates a modular matrix, `view_tight_box` intersects intervals. The chosen cursor shares the same family slot. A contradiction on a trial tight face leaves the original box open. |
+| `view_ratio_parameters`, `view_priced_table`, `view_equality_support`, `view_equality_domains`, `view_equality_message` | Ratio coordinates, priced table, support sets or equality messages. Each retains its own row indices and partial choices. Restricted search yields proposals. |
 | `packing_core`, `packing_population` | Capacity view with prices and ranked columns. See [packing services](packing-services.md) for the parent pool, genetic, local, pair exchange and face services. |
 | `lcg_tree`, `lcg_difference`, `lcg_cycle`, `lp_lcg`, `lp_core`, `lp_proximity` | `CountLcg` retains the proving trail while optional difference and cycle separators produce checked deductions. `CountLpSearch` shares LP information with its bound engine, core and proximity subproblems. Restricted misses remain local. |
 | `subset_exact`, `subset_closest`, `subset_lattice`, `affine_enumerate`, `affine_kernel`, `jump_walk`, `jump_exchange` | `CountMeetInMiddle` retains its exact subset search. Closest and lattice offers are proposals. `CountAffineLattice` owns integer coordinates and the residual kernel. `CountJump` owns a move trajectory and an optional exchange scout. |

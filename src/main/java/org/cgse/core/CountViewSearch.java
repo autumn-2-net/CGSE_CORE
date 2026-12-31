@@ -101,13 +101,15 @@ final class CountViewSearch implements AutoCloseable, PlanningBudget.Reclaimable
 
     private final class Search extends CountViewCursor {
         final Family family;
+        final String service;
         final AnytimeQueue.Ticket ticket;
         final PlanningBudget.Charges charges = new PlanningBudget.Charges();
         long progress, work, candidates, verified, dead, unknown, downstreamWork;
         boolean done;
 
-        Search(CountModelViews.View view, Engine engine) {
+        Search(CountModelViews.View view, Engine engine, String service) {
             super(view, engine);
+            this.service = service;
             // Start from the actual size of the indexed domain. The first
             // slice is an estimate, not a local limit or an admission test.
             long pass = CountLcg.rootVisit(view.lower().length, view.rows().size(), view.shape().terms());
@@ -119,7 +121,7 @@ final class CountViewSearch implements AutoCloseable, PlanningBudget.Reclaimable
             // A shared LP is input, not a shared cursor. Only alternative
             // coordinates of the same engine compete as one family.
             family = families.computeIfAbsent(engine, key -> new Family(key, estimate));
-            ticket = family.variants.add(this, engine.id, estimate, 0);
+            ticket = family.variants.add(this, service, estimate, 0);
             boolean ready = eligible();
             if (!ready) ticket.ready(false);
             if (family.live++ == 0) family.ticket.ready(ready);
@@ -306,8 +308,14 @@ final class CountViewSearch implements AutoCloseable, PlanningBudget.Reclaimable
 
     @Override
     public Search register(CountModelViews.View view, Engine engine) {
-        if (!engine.enabled(budget)) throw new IllegalStateException("Disabled engine " + engine.id);
-        var cursor = new Search(view, engine);
+        return register(view, engine, engine.id);
+    }
+
+    @Override
+    public Search register(CountModelViews.View view, Engine engine, String service) {
+        if (!budget.algorithmEnabled(service) || !engine.id.equals(service) && !engine.enabled(budget))
+            throw new IllegalStateException("Disabled service " + service);
+        var cursor = new Search(view, engine, service);
         searches.add(cursor);
         return cursor;
     }
@@ -425,7 +433,7 @@ final class CountViewSearch implements AutoCloseable, PlanningBudget.Reclaimable
                     String origin = budget.sourceOf(counts);
                     if (origin == null && search.cursor() != null) origin = search.cursor().candidateOrigin();
                     candidateOrigin = new CandidateOrigin(++candidateSequence, search.view.name(),
-                            search.engine.name().toLowerCase(Locale.ROOT), origin == null ? search.engine.id : origin);
+                            search.engine.name().toLowerCase(Locale.ROOT), origin == null ? search.service : origin);
                     budget.algorithmEvent(AlgorithmEvent.CANDIDATE);
                     search.candidates++;
                 }

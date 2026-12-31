@@ -49,17 +49,22 @@ final class CountAllocationLayout {
     private final PlanningBudget budget;
     final long started;
 
-    record Offer(CountContinuation search, long pendingBytes) {
-        static final Offer DECLINED = new Offer(null, 0);
+    private static final String SCALAR = "count_view_grouped_scalar";
+    private static final String VECTOR = "count_view_grouped_vector";
+
+    record Offer(CountContinuation search, String service, long pendingBytes) {
+        static final Offer DECLINED = new Offer(null, null, 0);
+        Offer(long bytes) { this(null, null, bytes); }
     }
 
     /** The original rows and coordinates are borrowed for this admission
      * only. The chosen continuation owns its domain and its memory claim. */
     static Offer offer(List<ExactLinearProgram.Constraint> rows, BigInteger[] low, BigInteger[] high,
                        PlanningBudget budget) {
-        if (low.length < 4 || low.length != high.length || rows.size() < 4) return Offer.DECLINED;
+        if (low.length < 4 || low.length != high.length || rows.size() < 4 ||
+                !budget.algorithmEnabled(SCALAR) && !budget.algorithmEnabled(VECTOR)) return Offer.DECLINED;
         long minimum = workspace(low.length, rows.size(), 0);
-        if (minimum > budget.availableBytes()) return new Offer(null, minimum);
+        if (minimum > budget.availableBytes()) return new Offer(minimum);
         long started = budget.threadTicks();
         long terms = 0;
         for (var row : rows) {
@@ -67,24 +72,27 @@ final class CountAllocationLayout {
             terms += row.terms().size();
         }
         long bytes = workspace(low.length, rows.size(), terms);
-        if (!budget.tryReserveSpare(bytes)) return new Offer(null, bytes);
+        if (!budget.tryReserveSpare(bytes)) return new Offer(bytes);
         CountContinuation result = null;
         try {
             var input = new Input(rows, low, high);
             var layout = new CountAllocationLayout(budget, started);
             layout.prepare(input);
-            if (layout.dimensions.size() == 1) {
+            boolean scalar = layout.dimensions.size() == 1;
+            String service = scalar ? SCALAR : VECTOR;
+            if (!budget.algorithmEnabled(service)) return Offer.DECLINED;
+            if (scalar) {
                 result = new CountGroupedPartition(input, layout, budget, bytes);
             } else {
                 // Two signed projections per dimension in a bin. The
                 // vector layout retains those extra coordinates and rows.
                 if (layout.dimensions.size() > Integer.MAX_VALUE / 2) return Offer.DECLINED;
                 long more = 256L * low.length + 128L * terms;
-                if (!budget.tryReserveSpare(more)) return new Offer(null, bytes + more);
+                if (!budget.tryReserveSpare(more)) return new Offer(bytes + more);
                 bytes += more;
                 result = new CountVectorPartition(input, layout, budget, bytes);
             }
-            return new Offer(result, 0);
+            return new Offer(result, service, 0);
         } catch (Declined ignored) {
             return Offer.DECLINED;
         } finally {
