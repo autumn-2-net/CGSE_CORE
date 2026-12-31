@@ -48,6 +48,7 @@ final class CountDemandSearch<K> implements AutoCloseable {
     private GraphPlan<K> result;
     private long work, memory;
     private int attempt, phase;
+    private int[] netSources;
     private boolean done;
     private Map<K, Long> startupSeeds;
     private final Map<K, BigInteger> oldStartupGoals = new LinkedHashMap<>();
@@ -209,6 +210,9 @@ final class CountDemandSearch<K> implements AutoCloseable {
                 if (deficits[row].signum() <= 0) continue;
                 int[] choices = producers.get(row);
                 if (choices.length == 0 || orbit.repeats(row, deficits, pending, queued)) return nextAttempt();
+                // A passive return can increase the target deficit. Prefer
+                // net producers for gross output in both greedy sweeps only.
+                if (row == model.rowKeys.size() && netSources != null) choices = netSources;
                 int recipe = choices[attempt == 0 ? choices.length - 1 : 0];
                 BigInteger gain = model.constraints.get(row).terms().get(recipe).negate();
                 BigInteger runs = CheckedAmounts.ceilDiv(deficits[row], gain);
@@ -286,11 +290,21 @@ final class CountDemandSearch<K> implements AutoCloseable {
             if (!structuralOnly) { ids.put(recipe.id(), i); columns.add(new ArrayList<>()); }
         }
         if (structuralOnly) return true;
+        // requireProduction appends gross output after the material rows,
+        // then a gain row when the target balance alone does not require
+        // growth. Either signed row identifies possible net producers,
+        // including recipes with configuration costs per physical push.
+        int gross = model.rowKeys.size();
+        int gain = model.constraints.size() == gross + 2 ? gross + 1 : -1;
         for (int i = 0; i < model.constraints.size(); i++) {
             var row = model.constraints.get(i); var choices = new LinkedHashSet<Integer>();
-            if (i < model.rowKeys.size()) for (var recipe : compiler.producers(model.rowKeys.get(i))) {
-                budget.check(); Integer id = ids.get(recipe.id());
-                if (id != null && row.terms().getOrDefault(id, BigInteger.ZERO).signum() < 0) choices.add(id);
+            if (i < gross) {
+                K key = model.rowKeys.get(i);
+                if (force && gain < 0 && target.equals(key)) gain = i;
+                for (var recipe : compiler.producers(key)) {
+                    budget.check(); Integer id = ids.get(recipe.id());
+                    if (id != null && row.terms().getOrDefault(id, BigInteger.ZERO).signum() < 0) choices.add(id);
+                }
             }
             for (var term : row.terms().entrySet()) {
                 budget.check(); columns.get(term.getKey()).add(new Incidence(i, term.getValue()));
@@ -298,6 +312,12 @@ final class CountDemandSearch<K> implements AutoCloseable {
                 if (term.getValue().signum() < 0) choices.add(term.getKey());
             }
             producers.add(choices.stream().mapToInt(Integer::intValue).toArray());
+        }
+        // Borrow the existing list. Keep all columns for the reversible
+        // allocator and for coproducts that consume a target seed.
+        if (force && gain >= 0 && gross < producers.size()) {
+            int[] positive = producers.get(gain);
+            if (positive.length > 0 && positive.length < producers.get(gross).length) netSources = positive;
         }
         counts = new BigInteger[model.recipes.size()]; deficits = new BigInteger[model.constraints.size()];
         return true;
