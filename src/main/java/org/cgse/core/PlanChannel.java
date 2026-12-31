@@ -80,7 +80,8 @@ final class PlanChannel<K> implements PlanningSnapshot.Source<K> {
         boolean exact = scope == Scope.EXACT;
         boolean proof = exact && head.originalInfeasible() && head.requestedAmount() == parent.head.requestedAmount();
         var receipt = head.receipt();
-        if (!exact && receipt != null && receipt.mode() != GraphMode.ACYCLIC) receipt = null;
+        if (!exact && receipt != null && (receipt.mode() != GraphMode.ACYCLIC || !receipt.claims().isEmpty()))
+            receipt = null;
         parent.commit(plan, proof, exact, token, true, receipt, proof ? head.originalReceipt() : null,
                 verifiedAt, producer == null ? tracing : producer);
     }
@@ -156,6 +157,15 @@ final class PlanChannel<K> implements PlanningSnapshot.Source<K> {
         commit(candidate, proof, exact, source, selected, null, null, System.nanoTime(), tracing);
     }
 
+    // Both receipts attest to this same immutable witness. Retain one
+    // independently replayable certificate, never a union of claim flags
+    // whose cuts or binding catalogues might come from different proofs.
+    private CapturedProof.Receipt<K> retainCertificate(CapturedProof.Receipt<K> current, CapturedProof.Receipt<K> offer) {
+        if (current == null) return offer;
+        if (current.mode() != offer.mode()) return current.mode() == GraphMode.FULL ? current : offer;
+        return offer.claims().containsAll(current.claims()) ? offer : current;
+    }
+
     private synchronized void commit(GraphPlan<K> candidate, boolean proof, boolean exact, Object source, boolean selected,
                                      CapturedProof.Receipt<K> offered, CapturedProof.Receipt<K> original,
                                      long checked, WeakReference<PlanningBudget> issuer) {
@@ -183,6 +193,11 @@ final class PlanChannel<K> implements PlanningSnapshot.Source<K> {
                             candidate.searchNodes(), candidate.planningNanos());
                 else next = candidate;
                 next = PlanRetention.join(next, previous);
+                // A delayed copy of the same word can predate the stock
+                // proof. It carries no authority to reopen that question.
+                if (exact && old.originalInfeasible() && next.conditionalPreview() &&
+                        PlanRetention.sameWitness(next, previous) && !previous.conditionalPreview())
+                    next = next.reportedInDomain(previous.result(), next.searchNodes(), next.planningNanos());
                 adopted = true;
             } else if (exact && !partial && previous != null) {
                 // A second worker can contribute a bound without taking over
@@ -197,10 +212,10 @@ final class PlanChannel<K> implements PlanningSnapshot.Source<K> {
         // Encode against the owner's model, never an inner binding list.
         if (capture != null && offered != null && offered.fixed() &&
                 offered.mode() == capture.mode() && offered.amount() == old.requestedAmount()) offered = null;
-        if (offered != null && offered.matches(next)) receipt = offered;
+        if (offered != null && offered.matches(next)) receipt = retainCertificate(receipt, offered);
         if (capture != null && next != null && next.amount() == old.requestedAmount() &&
                 (receipt == null || original != null && offered != receipt && !next.feasible()))
-            receipt = CapturedProof.Receipt.live(capture, next, shortage);
+            receipt = retainCertificate(receipt, CapturedProof.Receipt.live(capture, next, shortage));
         if (previous == next && old.originalInfeasible() == blocked &&
                 receipt == old.receipt() && shortage == old.originalReceipt()) return;
         if (blocked && next != null && next.feasible() && next.amount() == old.requestedAmount())

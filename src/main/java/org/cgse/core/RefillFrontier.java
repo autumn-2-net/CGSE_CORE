@@ -66,8 +66,22 @@ final class RefillFrontier<K> {
         start = 0;
         kept = ReceiptOptions.empty();
         promote = replace = preferSeed = false;
-        comparison = new Comparison<>(candidate, primary, budget);
+        comparison = compare(primary);
         if (primary.conditionalPreview() && !candidate.conditionalPreview()) comparison.sources = sources;
+    }
+
+    // Two independent proofs can arrive on metadata copies of one paid
+    // word. Compare the joined evidence, otherwise the final sweep could
+    // split a certificate that was already visible during the handoff.
+    private Comparison<K> compare(GraphPlan<K> right) {
+        if (candidate.conditionalPreview() != right.conditionalPreview() ||
+                !PlanRetention.sameWitness(candidate, right)) return new Comparison<>(candidate, right, budget);
+        var joined = PlanRetention.join(candidate, right);
+        if (joined != candidate) budget.inherit(joined, candidate);
+        candidate = joined;
+        var pair = new Comparison<>(candidate, right, budget);
+        pair.price = Relation.of(candidate, right, false, false, false, false, 0);
+        return pair;
     }
 
     boolean step() {
@@ -80,7 +94,7 @@ final class RefillFrontier<K> {
         }
         if (at < options.size()) {
             int end = options.skipTrades(at, candidate, budget);
-            if (end == at) comparison = new Comparison<>(candidate, options.get(at), budget);
+            if (end == at) comparison = compare(options.get(at));
             at = end;
             if (at < options.size()) return false;
         }
@@ -120,7 +134,8 @@ final class RefillFrontier<K> {
     }
 
     void priced(Relation price) {
-        if (price == null || comparison.sources != null || comparison.left.feasible() != comparison.right.feasible()) return;
+        if (price == null || comparison.price != null || comparison.sources != null ||
+                comparison.left.feasible() != comparison.right.feasible()) return;
         comparison.price = price;
     }
 
@@ -171,6 +186,9 @@ final class RefillFrontier<K> {
 
     static boolean provesMore(GraphPlan<?> a, GraphPlan<?> b) {
         if (PlanRetention.strongerSeedEvidence(a, b)) return true;
+        var seed = a.seedOptimality();
+        if (seed != null && seed.quantitiesParetoProven() &&
+                (b.seedOptimality() == null || !b.seedOptimality().quantitiesParetoProven())) return true;
         var x = a.refillOptimality();
         var y = b.refillOptimality();
         return x != null && (x.cardinalityProven() && (y == null || !y.cardinalityProven()) ||

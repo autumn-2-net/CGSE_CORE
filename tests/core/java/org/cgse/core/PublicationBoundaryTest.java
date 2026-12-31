@@ -103,6 +103,39 @@ public final class PublicationBoundaryTest {
         check(b.reservedBytes() == 0, "publication reservation");
     }
 
+    static void lateReceipt() {
+        var recipe = new CapturedRecipe<>(List.of(port("R")), List.of(new CapturedRecipe.Amount<>("T", 1)), true, false);
+        var entries = List.of(new CapturedCatalog.Entry<>("make", "p", recipe));
+        var order = new CapturedBounds.Order<>("T", 1L, Map.of(), Set.of(), Map.of(), true);
+        var catalog = new CapturedCatalog<>(entries);
+        var budget = budget();
+        try (var work = catalog.begin("T", 1, Map.of(), false, true, budget)) {
+            var target = work.proofTarget(WORK, MEMORY);
+            var owner = new PlanChannel<String>(1);
+            work.forward(owner, PlanChannel.Scope.EXACT);
+            while (!work.step()) {}
+            var paid = owner.latest();
+            var claims = Set.of(ORIGINAL_INFEASIBLE, REFILL_TYPES, REFILL_PARETO);
+            check(paid.receipt().claims().equals(claims) && paid.originalInfeasible(), "control");
+
+            // A second publisher verified the same word before certification.
+            // Releasing that callback later may not erase the paid certificate.
+            var stale = paid.plan().reported(GraphPlan.Result.INCOMPLETE_MODEL, 0, 0);
+            var delayed = new PlanChannel<String>(1);
+            delayed.capture(new Subject<>(entries, true, order, false, GraphMode.FULL));
+            delayed.publish(new CapturedCatalog.Result<>(stale, work.result().coverage()), CapturedBounds.Facts.empty());
+            delayed.forward(owner, PlanChannel.Scope.EXACT);
+            check(owner.latest().receipt().claims().equals(claims), "weaker callback replaced checked evidence");
+            var answer = owner.settle(stale);
+            var latest = owner.latest();
+            check(answer == latest.plan() && !answer.conditionalPreview() && latest.originalInfeasible() &&
+                    latest.originalReceipt() == paid.originalReceipt(), "settlement downgraded proof status");
+            var replay = verifyAgainst(latest.receipt().certificate(WORK, MEMORY), target, WORK, MEMORY);
+            check(replay.anchored() && replay.conditional() == VERIFIED && replay.checked().equals(claims), replay);
+        }
+        check(budget.reservedBytes() == 0, "callback reservation");
+    }
+
     static void loan(boolean withClaim, boolean mixed) {
         var snap = new Snapshot(2, List.of(), true);
         var goal = new Request(0, 1, Map.of(), Set.of(), mixed ? Map.of(1, 1L) : Map.of(), false, false);
@@ -188,6 +221,7 @@ public final class PublicationBoundaryTest {
 
     public static void main(String[] args) {
         plan();
+        lateReceipt();
         for (boolean first : List.of(false, true)) for (boolean second : List.of(false, true)) {
             catalog(first, second);
             loan(first, second);
