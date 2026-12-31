@@ -49,21 +49,15 @@ final class CountSchedule<K> implements AutoCloseable {
     private final Map<K, BigInteger> initialHeld = new LinkedHashMap<>();
     private final Map<K, BigInteger> held = new LinkedHashMap<>();
     private final List<PlanStep> program = new ArrayList<>(), pass = new ArrayList<>();
-    private Deque<State> pending;
-    private Map<List<BigInteger>, List<BitSet>> seen;
-    private PartialOrder<K> partialOrder;
-    private long labels;
+    private CountSchedulePor<K> por;
     private BigInteger[] remaining, used;
     private SummaryComputation<K> summarizing;
     private PlanStep passBody, witness;
     private boolean cannotRepeat, stalledOrder;
     private boolean hasActivationLoop;
     private int attempt, cursor, passes;
-    private boolean labelRefused, startupChecked, batchSensitive;
+    private boolean startupChecked, batchSensitive;
     private boolean limitedStart, recurrenceTried;
-    private int[] components;
-    private int independentComponents;
-    private long orderedAway;
     private Result result;
     private CountRecurrence<K> recurrence;
     private CountPeriodSchedule<K> period;
@@ -89,12 +83,8 @@ final class CountSchedule<K> implements AutoCloseable {
     }
     private CountScheduleTopology<K> topology;
     private boolean repairTried, repairingOrder, componentOrderTried;
-    private boolean preferEnabled, reordered;
-    private State exactMarking;
-    private Expansion expanding;
-    private List<SequenceSummary<K>> exactActions;
     private boolean reverseExact;
-    private long memory, exactMemory, labelMemory, programMemory;
+    private long memory, programMemory;
     private PlanStep.Batch[] lastBatch;
     private CountScheduleOrder<K> guidedOrder;
     private CountScheduleWord<K> word;
@@ -435,8 +425,7 @@ final class CountSchedule<K> implements AutoCloseable {
 
     boolean step() {
         if (result != null) return true;
-        try (var costs = budget.trace(PlanningCostTrace.Stage.SCHEDULE);
-             var cache = partialOrder == null ? null : budget.retained(partialOrder)) {
+        try (var costs = budget.trace(PlanningCostTrace.Stage.SCHEDULE)) {
             // A window checks a suspended order. Widening can give the same
             // scan back its turn without reconstructing either continuation.
             if (probing && !pausedWindow) {
@@ -1272,43 +1261,43 @@ final class CountSchedule<K> implements AutoCloseable {
 
     private boolean stepProof(AnytimeQueue.Ticket ticket, Strategy strategy) {
         budget.checkpoint();
-        if (partialOrder != null) return exactStep(ticket);
-        if (exactMemory == 0 && !prepareExact()) {
-            ticket.finish();
-            if (earlyOrder) {
-                earlyOrder = false;
-                orders.ready(true);
-                reset();
+        if (por == null) {
+            por = CountSchedulePor.open(model, original, summaries, initialHeld, held, budget);
+            if (por == null) {
+                ticket.finish();
+                if (earlyOrder) {
+                    earlyOrder = false;
+                    orders.ready(true);
+                    reset();
+                    return false;
+                }
+                proof = Strategy.BOUNDED;
                 return false;
             }
-            proof = Strategy.BOUNDED;
-            return false;
+            if (earlyOrder) orders.finish();
+            earlyOrder = false;
         }
-        if (earlyOrder) orders.finish();
-        earlyOrder = false;
-        if (strategy == Strategy.REVERSE) {
-            if (!prepareReverse()) return declineProof(ticket);
-        } else {
-            partialOrder = new PartialOrder<>(summaries, budget);
-            exactActions = summaries;
-            preferEnabled = !smallMultiset();
-            if (!restartExact()) return declineProof(ticket);
+        if (!por.started()) {
+            boolean reverse = strategy == Strategy.REVERSE;
+            boolean done = por.start(reverse, reverse || !smallMultiset());
+            reverseExact = por.reverse();
+            if (!done) return false;
+        } else if (!por.step(rejectedWitness)) return false;
+
+        if (por.result() == Result.WITNESS) {
+            witness = por.witness();
+            witnessSource = WitnessSource.EXACT;
+            return finish(Result.WITNESS);
         }
+        if (por.result() == Result.DEAD) return finish(Result.DEAD);
+        ticket.finish();
+        proof = strategy == Strategy.POR ? Strategy.REVERSE : Strategy.BOUNDED;
+        if (proof == Strategy.BOUNDED) releaseExact();
         return false;
     }
 
-    private boolean prepareExact() {
-        long bytes = 4096 + 64L * original.length;
-        if (!budget.tryReserve(bytes)) return false;
-        memory += bytes;
-        exactMemory = bytes;
-        components = independentComponents();
-        BitSet activeComponents = new BitSet();
-        for (int i = 0; i < original.length; i++) if (original[i].signum() > 0) {
-            activeComponents.set(components[i]);
-        }
-        independentComponents = activeComponents.cardinality();
-        return true;
+    private void releaseExact() {
+        if (por != null) { por.close(); por = null; }
     }
 
     /**
@@ -1451,14 +1440,12 @@ final class CountSchedule<K> implements AutoCloseable {
     // by the greedy scans. This comparison only changes exploration order.
     private int orderVariants() { return 8 * Math.min(4, original.length); }
 
-    private long labelBytes() { return 160L + 48L * original.length; }
-
     private boolean smallMultiset() {
         if (batchSensitive) return false;
         // Compare the upper bound on distinct markings to the port
         // visits of the greedy policies at unit firing granularity. This
         // only orders proposals. Each actual label still buys its memory.
-        long room = budget.availableBytes() / labelBytes(), states = 1, visits = 0;
+        long room = budget.availableBytes() / CountSchedulePor.labelBytes(original.length), states = 1, visits = 0;
         for (int i = 0; i < original.length; i++) if (original[i].signum() > 0) {
             budget.check();
             var count = original[i];
@@ -1536,193 +1523,6 @@ final class CountSchedule<K> implements AutoCloseable {
         } finally {
             budget.release(bytes);
         }
-    }
-
-    private boolean exactStep(AnytimeQueue.Ticket ticket) {
-        if (expanding != null) return expandState(ticket);
-        if (pending.isEmpty()) return rejectedWitness ? declineProof(ticket) : finish(Result.DEAD);
-        State state = pending.removeLast();
-        if (state.counts.stream().allMatch(value -> value.signum() == 0)) {
-            var path = new ArrayList<PlanStep>();
-            for (State current = state; current.parent != null; current = current.parent)
-                path.add(new PlanStep.Batch(model.recipes.get(current.recipe).id(), 1));
-            if (!reverseExact) Collections.reverse(path);
-            witness = new PlanStep.Sequence(path);
-            witnessSource = WitnessSource.EXACT;
-            return finish(Result.WITNESS);
-        }
-        // A direct child differs by exactly one firing in the current
-        // direction. Other paths restart from the unique initial marking.
-        var previous = exactMarking;
-        exactMarking = null;
-        if (previous != null && state.parent == previous) {
-            apply(exactActions.get(state.recipe), BigInteger.ONE);
-        } else {
-            held.clear();
-            held.putAll(initialHeld);
-            budget.operations(PlanningBudget.Operation.SCAN, 0, original.length);
-            for (int i = 0; i < original.length; i++) {
-                var count = reverseExact ? state.counts.get(i) : original[i].subtract(state.counts.get(i));
-                if (count.signum() != 0) apply(summaries.get(i), count);
-            }
-            // Reverse execution starts at the exact final inventory. An
-            // inverse of a pure debit could otherwise credit a negative
-            // balance without ever testing that port as an input.
-            if (reverseExact && state.parent == null) for (var port : held.entrySet()) {
-                budget.operation(PlanningBudget.Operation.SCAN, 0);
-                if (port.getValue().signum() < 0 && !model.external.contains(port.getKey()))
-                    return finish(Result.DEAD);
-            }
-        }
-        exactMarking = state;
-        expanding = new Expansion(state);
-        return expandState(ticket);
-    }
-
-    private boolean expandState(AnytimeQueue.Ticket ticket) {
-        if (!expanding.step()) return false;
-        expanding = null;
-        if (labelRefused || pending.isEmpty() && rejectedWitness) return declineProof(ticket);
-        return pending.isEmpty() && finish(Result.DEAD);
-    }
-
-    /** One marking owns its closure, ranking and sleeping alternatives
-     * across turns. A suspended expansion is never an empty search queue. */
-    private final class Expansion {
-        final State state;
-        final BitSet active = new BitSet(), available = new BitSet(), sleeping;
-        final List<State> children = new ArrayList<>();
-        final List<Integer> order = new ArrayList<>();
-        PartialOrder<K>.Closure closure;
-        int position, component = -1, scoring, next;
-        long[] scores;
-        boolean ready;
-
-        Expansion(State state) {
-            this.state = state;
-            sleeping = (BitSet) state.sleeping.clone();
-        }
-
-        boolean step() {
-            while (position < original.length) {
-                int i = position++;
-                budget.operation(PlanningBudget.Operation.SCAN, 0);
-                if (state.counts.get(i).signum() > 0) {
-                    if (component < 0) component = components[i];
-                    if (component != components[i]) orderedAway++;
-                    else {
-                        active.set(i);
-                        if (limit(exactActions.get(i), BigInteger.ONE).signum() > 0) available.set(i);
-                    }
-                }
-                if (budget.yieldRequested()) return false;
-            }
-            if (!ready) {
-                if (closure == null) closure = partialOrder.new Closure(active, available,
-                        key -> held.getOrDefault(key, BigInteger.ZERO), model.external);
-                BitSet persistent = closure.step();
-                if (persistent == null) return false;
-                closure = null;
-                persistent.andNot(sleeping);
-                orderedAway += available.cardinality() - persistent.cardinality();
-                for (int i = persistent.nextSetBit(0); i >= 0; i = persistent.nextSetBit(i + 1)) order.add(i);
-                if (preferEnabled && order.size() > 1) scores = new long[original.length];
-                ready = true;
-            }
-            if (scores != null) {
-                while (scoring < order.size()) {
-                    int i = order.get(scoring++);
-                    scores[i] = enabledScore(i, state.counts, active);
-                    if (scoring > 1 && scores[i] > scores[order.get(scoring - 2)]) reordered = true;
-                    if (budget.yieldRequested()) return false;
-                }
-                order.sort((a, b) -> {
-                    budget.operation(PlanningBudget.Operation.SCAN, 0);
-                    return Long.compare(scores[b], scores[a]);
-                });
-                scores = null;
-            }
-            while (next < order.size()) {
-                int i = order.get(next++);
-                var counts = new ArrayList<>(state.counts);
-                counts.set(i, counts.get(i).subtract(BigInteger.ONE));
-                var frozen = List.copyOf(counts);
-                BitSet childSleep = partialOrder.after(sleeping, i);
-                sleeping.set(i);
-                if (remember(frozen, childSleep)) children.add(new State(frozen, childSleep, state, i));
-                if (labelRefused) return true;
-                if (budget.yieldRequested() && next < order.size()) return false;
-            }
-            for (int i = children.size() - 1; i >= 0; i--) pending.addLast(children.get(i));
-            return true;
-        }
-    }
-
-    /** Prefer firings that keep the remaining startup requirements funded. No order is excluded. */
-    private long enabledScore(int action, List<BigInteger> counts, BitSet active) {
-        long score = 0;
-        for (int other = active.nextSetBit(0); other >= 0; other = active.nextSetBit(other + 1)) {
-            if (other == action && counts.get(other).equals(BigInteger.ONE)) continue;
-            int support = 1024;
-            for (var input : exactActions.get(other).required().entrySet()) {
-                budget.check();
-                if (model.external.contains(input.getKey())) continue;
-                BigInteger amount = held.getOrDefault(input.getKey(), BigInteger.ZERO).add(exactActions.get(action).delta(input.getKey()));
-                if (amount.compareTo(input.getValue()) < 0)
-                    support = Math.min(support, amount.max(BigInteger.ZERO).multiply(BigInteger.valueOf(1024)).divide(input.getValue()).intValue());
-            }
-            score += support;
-        }
-        return score;
-    }
-
-    private boolean remember(List<BigInteger> counts, BitSet sleeping) {
-        List<BitSet> previous = seen.get(counts);
-        if (previous != null && previous.stream().anyMatch(old -> PartialOrder.subset(old, sleeping))) return false;
-        long bytes = labelBytes();
-        if (!budget.tryReserve(bytes)) {
-            labelRefused = true;
-            return false;
-        }
-        memory += bytes;
-        labelMemory += bytes;
-        labels++;
-        // A marking reached with MORE sleeping actions must not suppress a
-        // later arrival that can explore additional orders.
-        if (previous == null) seen.put(counts, previous = new ArrayList<>());
-        previous.removeIf(old -> PartialOrder.subset(sleeping, old));
-        previous.add((BitSet) sleeping.clone());
-        return true;
-    }
-
-    private record State(List<BigInteger> counts, BitSet sleeping, State parent, int recipe) {}
-
-    private int[] independentComponents() {
-        int[] root = new int[original.length];
-        for (int i = 0; i < root.length; i++) root[i] = i;
-        Map<K, Integer> touched = new HashMap<>();
-        for (int i = 0; i < original.length; i++) if (original[i].signum() > 0) {
-            Set<K> keys = new HashSet<>(model.recipes.get(i).inputs().keySet());
-            keys.addAll(model.recipes.get(i).outputs().keySet());
-            for (K key : keys) {
-                budget.check();
-                Integer other = touched.putIfAbsent(key, i);
-                if (other != null) {
-                    int a = component(root, i), b = component(root, other);
-                    root[Math.max(a, b)] = Math.min(a, b);
-                }
-            }
-        }
-        for (int i = 0; i < root.length; i++) root[i] = component(root, i);
-        return root;
-    }
-
-    private static int component(int[] root, int id) {
-        while (root[id] != id) {
-            root[id] = root[root[id]];
-            id = root[id];
-        }
-        return id;
     }
 
     PlanStep witness() {
@@ -1814,38 +1614,10 @@ final class CountSchedule<K> implements AutoCloseable {
                 if (preferredOnly) finish(Result.UNKNOWN);
                 else retryOrder = true;
             }
-            case EXACT -> {
-                // Continue remaining prefixes. Marking/POR deduplication is
-                // exact for executability, not for inferred seed requirements.
-            }
+            case EXACT -> por.rejectWitness();
             case BOUNDED -> finish(Result.UNKNOWN);
         }
         return result == null;
-    }
-
-    private boolean declineProof(AnytimeQueue.Ticket ticket) {
-        if (labelRefused && preferEnabled && reordered && proof == Strategy.POR) {
-            // A refused label is a local memory failure. Retry with a fresh
-            // sleep set under the unchanged request account.
-            budget.note("count_schedule_order", "preferred_cutoff; labels=" + labels + "; original_order_retained");
-            preferEnabled = false;
-            if (restartExact()) return false;
-        }
-        reportProof(Result.UNKNOWN);
-        ticket.finish();
-        clearLabels();
-        if (partialOrder != null) partialOrder.close();
-        partialOrder = null;
-        orderedAway = 0;
-        proof = proof == Strategy.POR ? Strategy.REVERSE : Strategy.BOUNDED;
-        if (proof == Strategy.BOUNDED) releaseExact();
-        return false;
-    }
-
-    private void reportProof(Result value) {
-        budget.note("count_schedule_por", "components=" + independentComponents +
-                "; states=" + (seen == null ? 0 : seen.size()) + "; sleep_labels=" + labels +
-                "; independent_interleavings_skipped=" + orderedAway + "; reverse=" + reverseExact + "; result=" + value);
     }
 
     private boolean finish(Result value) {
@@ -1853,7 +1625,6 @@ final class CountSchedule<K> implements AutoCloseable {
         // not create a count-wide impossibility certificate. Seed/force checks
         // may distinguish prefixes collapsed by the scheduling state cache.
         if (value == Result.DEAD && rejectedWitness) value = Result.UNKNOWN;
-        if (partialOrder != null) reportProof(value);
         if (value == Result.WITNESS) budget.produced(witness, null);
         if (value == Result.DEAD) budget.algorithmEvent(AlgorithmEvent.PROOF);
         result = value;
@@ -1864,66 +1635,6 @@ final class CountSchedule<K> implements AutoCloseable {
         // assembly. Keep its reservation until accepted, retried, or closed.
         if (value != Result.WITNESS || !retainWitness) close();
         return true;
-    }
-
-    private void clearLabels() {
-        expanding = null;
-        exactMarking = null;
-        pending = null;
-        seen = null;
-        budget.release(labelMemory);
-        memory -= labelMemory;
-        labelMemory = 0;
-        labels = 0;
-        labelRefused = false;
-    }
-
-    private boolean restartExact() {
-        clearLabels();
-        pending = new ArrayDeque<>();
-        seen = new HashMap<>();
-        List<BigInteger> counts = List.copyOf(Arrays.asList(original));
-        if (!remember(counts, new BitSet())) return false;
-        pending.add(new State(counts, new BitSet(), null, -1));
-        return true;
-    }
-
-    private boolean prepareReverse() {
-        long incidences = summaries.stream().mapToLong(summary -> summary.required().size() + summary.delta().size()).sum();
-        if (incidences > (Long.MAX_VALUE - 1024L) / 384L) return false;
-        long bytes = 1024L + 384L * incidences;
-        if (!budget.tryReserve(bytes)) return false;
-        memory += bytes;
-        exactMemory += bytes;
-        var actions = new ArrayList<SequenceSummary<K>>();
-        for (var summary : summaries) {
-            Map<K, BigInteger> need = new LinkedHashMap<>(), delta = new LinkedHashMap<>(), peak = new LinkedHashMap<>();
-            for (K key : summary.keys()) {
-                budget.check();
-                BigInteger change = summary.delta(key).negate();
-                BigInteger required = summary.required(key).add(summary.delta(key));
-                if (required.signum() > 0) need.put(key, required);
-                delta.put(key, change);
-                peak.put(key, change.max(BigInteger.ZERO));
-            }
-            actions.add(new SequenceSummary<>(need, delta, peak));
-        }
-        exactActions = actions;
-        reverseExact = preferEnabled = true;
-        partialOrder = new PartialOrder<>(actions, budget);
-        budget.note("count_schedule_order", "reverse_fixed_multiset; original_prefix_verification_required");
-        return restartExact();
-    }
-
-    private void releaseExact() {
-        clearLabels();
-        if (partialOrder != null) partialOrder.close();
-        partialOrder = null;
-        components = null;
-        exactActions = null;
-        budget.release(exactMemory);
-        memory -= exactMemory;
-        exactMemory = 0;
     }
 
     @Override
