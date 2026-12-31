@@ -159,6 +159,7 @@ final class GraphSourceRanking<K> implements AutoCloseable {
     }
 
     private boolean discoverInputs() {
+        boolean resumed = inputs.key != null;
         while (inputs.hasNext()) {
             budget.check();
             inputs.next();
@@ -168,7 +169,8 @@ final class GraphSourceRanking<K> implements AutoCloseable {
                 visited.add(input);
                 frontier.addLast(input);
             }
-            if (inputs.hasNext() && !budget.continueTurn()) return false;
+            if (inputs.pause(budget, resumed)) return false;
+            resumed = false;
         }
         inputs.reset();
         return false;
@@ -341,6 +343,12 @@ final class GraphSourceRanking<K> implements AutoCloseable {
 
         boolean hasNext() { return single != null || many != null; }
 
+        // A source visit pays one unit for selection and one for the
+        // first input. On resumption both units are available for inputs.
+        boolean pause(PlanningBudget budget, boolean resumed) {
+            return hasNext() && (resumed ? budget.yieldRequested() : !budget.continueTurn());
+        }
+
         void next() {
             if (single != null) {
                 key = single.key();
@@ -388,6 +396,7 @@ final class GraphSourceRanking<K> implements AutoCloseable {
         Score step(GraphSourceRanking<K> ranking) {
             if (!active() || !ranking.done || ranking.labels == null)
                 throw new IllegalStateException("Inactive score or unavailable ranking");
+            boolean resumed = inputs.key != null;
             while (inputs.hasNext()) {
                 ranking.budget.check();
                 inputs.next();
@@ -401,7 +410,8 @@ final class GraphSourceRanking<K> implements AutoCloseable {
                 depth += d;
                 score += batches ? runs * (double) inputs.amount * ranking.cost(k, label) :
                         byCost ? inputs.amount * ranking.cost(k, label) : d;
-                if (inputs.hasNext() && !ranking.budget.continueTurn()) return null;
+                if (inputs.pause(ranking.budget, resumed)) return null;
+                resumed = false;
             }
             if (!batches && byCost) score /= ranking.local ? recipe.outputs().getOrDefault(key, 1L) : output;
             var result = new Score(batches ? gain > 0 : ranking.local || gain > 0,

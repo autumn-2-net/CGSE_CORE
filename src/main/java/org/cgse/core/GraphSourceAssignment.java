@@ -141,13 +141,15 @@ final class GraphSourceAssignment<K> implements AutoCloseable {
     }
 
     private boolean expand() {
+        boolean resumed = inputs.key != null;
         while (inputs.hasNext()) {
             budget.check();
             inputs.next();
             // Saturation only ranks sources. The model and physical replay use exact amounts.
             long estimate = runs > Long.MAX_VALUE / inputs.amount ? Long.MAX_VALUE : runs * inputs.amount;
             if (!require(inputs.key, estimate)) return done = true;
-            if (inputs.hasNext() && !budget.continueTurn()) return false;
+            if (inputs.pause(budget, resumed)) return false;
+            resumed = false;
         }
         inputs.reset();
         return false;
