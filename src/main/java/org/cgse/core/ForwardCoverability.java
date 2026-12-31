@@ -41,8 +41,8 @@ final class ForwardCoverability<K> implements AutoCloseable {
     private final List<GraphRecipe<K>> recipes;
     private List<BackwardCoverability.Action<K>> actions;
     private final List<BigInteger> initial, goal;
-    private final Deque<Frame> stack = new ArrayDeque<>();
-    private final Set<List<BigInteger>> visited = new LinkedHashSet<>(), active = new HashSet<>();
+    private Deque<Frame> stack = new ArrayDeque<>();
+    private Set<List<BigInteger>> visited = new LinkedHashSet<>(), active = new HashSet<>();
     private final PlanningBudget budget;
     private final boolean reduce;
     private PartialOrder<K> order;
@@ -51,14 +51,14 @@ final class ForwardCoverability<K> implements AutoCloseable {
     private int inspecting;
     private BitSet[] requiredCoordinates;
     private int indexedAction, indexedCoordinate;
-    private final Map<K, Integer> positions = new HashMap<>();
+    private Map<K, Integer> positions = new HashMap<>();
     private final BitSet changing = new BitSet();
     private Iterator<Map.Entry<K, BigInteger>> entries;
     private boolean effects;
     private final BitSet increasing = new BitSet(), decreasing = new BitSet();
     private int dominanceCoordinate = -1;
-    private final Map<List<BigInteger>, BigInteger> covered = new HashMap<>();
-    private final List<BigInteger> initialGroup = new ArrayList<>();
+    private Map<List<BigInteger>, BigInteger> covered = new HashMap<>();
+    private List<BigInteger> initialGroup = new ArrayList<>();
     private int initialCoordinate;
     private boolean indexed;
     private long dominated;
@@ -361,6 +361,21 @@ final class ForwardCoverability<K> implements AutoCloseable {
         return witness;
     }
 
+    /** Only the root and its slots come from the traversal. The caller
+     * still owns the action programs. Every slot has a paid parent edge. */
+    record DetachedWord(PlanStep program, long bytes) {}
+
+    DetachedWord takeWitness() {
+        if (result != BackwardCoverability.Result.WITNESS || !(witness instanceof PlanStep.Sequence path))
+            throw new IllegalStateException("No forward witness to transfer");
+        long bytes = 192L + 16L * path.children().size();
+        if (bytes > memory) throw new IllegalStateException("Unfunded forward path");
+        var word = new DetachedWord(path, bytes);
+        memory -= bytes;
+        witness = null;
+        return word;
+    }
+
     @Override
     public void close() {
         if (checking != null) checking.close();
@@ -371,13 +386,13 @@ final class ForwardCoverability<K> implements AutoCloseable {
         checking = null;
         actions = null;
         requiredCoordinates = null;
-        positions.clear();
+        positions = null;
         entries = null;
-        covered.clear();
-        initialGroup.clear();
-        stack.clear();
-        visited.clear();
-        active.clear();
+        covered = null;
+        initialGroup = null;
+        stack = null;
+        visited = null;
+        active = null;
         budget.release(memory);
         memory = 0;
     }

@@ -12,6 +12,8 @@ public final class ForwardContinuationTest {
     public static void main(String[] args) {
         long coldWork = replay(false);
         check(replay(true) == coldWork, "turns restarted already completed traversal or checking");
+        check(word(false, false) == word(true, false), "word transfer repeated work");
+        word(true, true);
         limits();
         checker();
         sparseCertificates();
@@ -61,6 +63,43 @@ public final class ForwardContinuationTest {
         }
         check(budget.reservedBytes() == 0, "retained frontier/checker leaked budget memory");
         return spent;
+    }
+
+    private static long word(boolean sliced, boolean cancel) {
+        var budget = budget();
+        var grow = recipe("grow", Map.of("A", 1L), Map.of("A", 2L));
+        try (var model = RecipeCountModel.forShell(List.of(grow), Map.of("A", BigInteger.valueOf(33)),
+                Map.of("A", 1L), Set.of(), budget)) {
+            long fixed = budget.reservedBytes();
+            try (var search = CountReachability.create(model)) {
+                long initial = budget.reservedBytes();
+                boolean detached = false;
+                while (!(sliced ? CountFrontierChecks.visit(budget, 1, search::step) : search.step())) {
+                    check(search.result() == null && search.witness() == null && search.counts() == null,
+                            "partly counted word escaped");
+                    if (budget.reservedBytes() < initial) {
+                        detached = true;
+                        check(budget.reservedBytes() > fixed, "lost ownership of the retained path");
+                        if (cancel) {
+                            budget.cancel();
+                            try { search.step(); throw new AssertionError("word accounting ignored cancellation"); }
+                            catch (CancellationException expected) { return 0; }
+                        }
+                    }
+                }
+                check(detached && !cancel, "missed traversal handoff");
+                check(search.result() == BackwardCoverability.Result.WITNESS &&
+                        search.counts()[0].equals(BigInteger.valueOf(32)), "lost count vector");
+                var actual = SequenceSummary.of(search.witness(), Map.of("grow", grow));
+                check(actual.required("A").equals(BigInteger.ONE) && actual.delta("A").equals(BigInteger.valueOf(32)),
+                        "wrong detached word");
+                check(budget.reservedBytes() > fixed && budget.reservedBytes() < initial, "wrong retained footprint");
+            }
+            check(budget.reservedBytes() == fixed, "incorrect word release");
+        } finally {
+            check(budget.reservedBytes() == 0, "detached word leaked");
+        }
+        return budget.searchTicks();
     }
 
     private static void limits() {

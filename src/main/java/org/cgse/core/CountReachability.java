@@ -7,13 +7,18 @@ import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Map;
 
 /** Request-local execution search over all original sources, without count-branch assumptions. */
 final class CountReachability<K> implements AutoCloseable {
     private final RecipeCountModel<K> model;
-    private final ForwardCoverability<K> search;
+    private ForwardCoverability<K> search;
+    private BackwardCoverability.Result outcome;
+    private ForwardCoverability.DetachedWord word;
     private long memory;
     private PlanCountComputation counting;
+    private Map<String, BigInteger> values;
+    private int column;
     private BigInteger[] counts;
     private boolean complete;
 
@@ -160,32 +165,54 @@ final class CountReachability<K> implements AutoCloseable {
 
     boolean step() {
         if (complete) return true;
-        if (!search.step()) return false;
-        if (search.result() != BackwardCoverability.Result.WITNESS) return complete = true;
-        if (counting == null) counting = new PlanCountComputation(search.witness());
-        // Count a retained program cooperatively and charge repeated call edges,
-        // not just the number of distinct recipes in the finished count vector.
-        if (!counting.step(model.budget)) return false;
-        var values = counting.result();
-        counts = new BigInteger[model.recipes.size()];
-        for (int i = 0; i < counts.length; i++) {
-            model.budget.check();
-            counts[i] = values.getOrDefault(model.recipes.get(i).id(), BigInteger.ZERO);
+        model.budget.checkpoint();
+        if (search != null) {
+            if (!search.step()) return false;
+            outcome = search.result();
+            if (outcome != BackwardCoverability.Result.WITNESS) return complete = true;
+            // Replay still owes every original constraint. It can reuse
+            // the space of the retired frontier and explored markings.
+            word = search.takeWitness();
+            memory += word.bytes();
+            search.close();
+            search = null;
+            counting = new PlanCountComputation(word.program());
+            if (model.budget.yieldRequested()) return false;
         }
-        counting = null;
+        if (counting != null) {
+            if (!counting.step(model.budget)) return false;
+            values = counting.result();
+            counts = new BigInteger[model.recipes.size()];
+            counting = null;
+            if (model.budget.yieldRequested()) return false;
+        }
+        while (column < counts.length) {
+            model.budget.check();
+            counts[column] = values.getOrDefault(model.recipes.get(column).id(), BigInteger.ZERO);
+            column++;
+            if (model.budget.yieldRequested()) return false;
+        }
+        values = null;
+        // Each recipe owns at most one shared unit Batch and one count.
+        long retained = word.bytes() + 128L + 128L * counts.length;
+        model.budget.release(memory - retained);
+        memory = retained;
         return complete = true;
     }
 
-    BackwardCoverability.Result result() { return complete ? search.result() : null; }
+    BackwardCoverability.Result result() { return complete ? outcome : null; }
 
-    PlanStep witness() { return search.witness(); }
+    PlanStep witness() { return complete && word != null ? word.program() : null; }
 
-    BigInteger[] counts() { return counts; }
+    BigInteger[] counts() { return complete ? counts : null; }
 
     @Override
     public void close() {
-        search.close();
+        if (search != null) search.close();
+        search = null;
+        word = null;
         counting = null;
+        values = null;
         counts = null;
         model.budget.release(memory);
         memory = 0;

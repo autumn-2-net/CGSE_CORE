@@ -30,10 +30,14 @@ public final class CountPurchaseScopeTest {
         run(compiler, "ore", 16 << 20, true);
         run(compiler, "ore", 16 << 20, false);
         run(new GraphCompiler<>(RECIPES), "ore", 160 << 10, false);
+        // The integer lane also has a physical word at this cap. Its
+        // forward frontier must yield the space needed to replay it.
+        run(new GraphCompiler<>(RECIPES), "ore", 160 << 10, false,
+                "count_proposal_demand", "count_proposal_cycle");
     }
 
-    private static void run(GraphCompiler<String> compiler, String key, int cap, boolean cancel) {
-        var budget = new PlanningBudget(0, 50_000, cap, () -> false, System::nanoTime);
+    private static void run(GraphCompiler<String> compiler, String key, int cap, boolean cancel, String... disabled) {
+        var budget = new PlanningBudget(0, 50_000, cap, () -> false, System::nanoTime).disableAlgorithms(Set.of(disabled));
         var journal = new CountProof.Journal(1L << 20);
         budget.proofJournal(journal);
         var credit = Map.of(key, BigInteger.ONE);
@@ -58,6 +62,7 @@ public final class CountPurchaseScopeTest {
             }
             if (plan == null || !job.atCap() || !plan.missingExact().equals(credit))
                 throw new AssertionError("Lost exact paid witness");
+            PlanVerifier.verify(plan.fundedForVerification());
             var byId = new HashMap<String, GraphRecipe<String>>();
             RECIPES.forEach(r -> byId.put(r.id(), r));
             var replay = HistoricalFixtures.summary(plan.steps(), byId);
