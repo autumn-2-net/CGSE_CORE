@@ -24,6 +24,32 @@ enum CountBranchRole {
 
     CountBranchRole(String id) { this.id = id; }
 
+    /** Root alternatives operate on this precise reduced domain. */
+    CountCursor.Binding open(CountReduction reduction, PlanningBudget budget) {
+        var rows = reduction.rows();
+        var low = reduction.lower();
+        var high = reduction.upper();
+        if (this == LEARNING_RATE)
+            return CountCursor.Binding.reduced(
+                    new CountDomainSearch(rows, low, high, budget, CountCdcl.Branching.LEARNING_RATE), reduction);
+        if (!lcg()) throw new IllegalStateException("Not an auxiliary domain " + this);
+        int anchor = this == INTEGER_RELAXATION ? CountIntegerLpLearning.support(rows, low, high, budget) : -1;
+        if (this == INTEGER_RELAXATION && anchor < 0) return null;
+        var solver = new CountLcg(rows, low, high, budget);
+        try {
+            solver.minimizeIntegerConflicts();
+            if (this == INTEGER_RELAXATION) {
+                solver.integerRelaxation(anchor);
+                if (solver.learnedRelaxationEnabled())
+                    budget.note("count_integer_lp_auxiliary", "bounded_integer_support; retained_root_witness; shared_request_budget");
+            }
+            return CountCursor.Binding.reduced(solver, reduction);
+        } catch (RuntimeException | Error stop) {
+            solver.close();
+            throw stop;
+        }
+    }
+
     boolean primary() { return this == PRIMARY; }
     boolean proofOnly() { return this == CERTIFICATE; }
     boolean lcg() { return this == LCG || this == INTEGER_RELAXATION; }

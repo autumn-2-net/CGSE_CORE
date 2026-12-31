@@ -15,6 +15,12 @@ interface CountCursor extends AutoCloseable {
     default String candidateOrigin() { return null; }
     @Override void close();
 
+    @FunctionalInterface
+    interface Factory {
+        CountCursor open(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower,
+                         BigInteger[] upper, PlanningBudget budget);
+    }
+
     /** A contradiction for the supplied domain only. Its owner controls lifting. */
     interface Proving extends CountCursor {
         boolean infeasible();
@@ -31,7 +37,8 @@ interface CountCursor extends AutoCloseable {
      * acknowledges it and never execute the finished cursor again.
      */
     final class Binding implements AutoCloseable {
-        private final CountCursor cursor;
+        private CountCursor cursor;
+        private Factory factory;
         private final CountReduction inverse;
         private boolean finished, closed, contradiction;
         private BigInteger[] point;
@@ -46,6 +53,14 @@ interface CountCursor extends AutoCloseable {
             return new Binding(cursor, java.util.Objects.requireNonNull(inverse));
         }
 
+        private Binding(CountReduction inverse, Factory factory) {
+            this.inverse = java.util.Objects.requireNonNull(inverse);
+            this.factory = java.util.Objects.requireNonNull(factory);
+        }
+
+        /** Domain copies and solver arenas belong to the first paid visit. */
+        static Binding deferred(CountReduction inverse, Factory factory) { return new Binding(inverse, factory); }
+
         CountCursor cursor() { return cursor; }
         boolean original() { return inverse == null; }
         BigInteger[] counts() { return point; }
@@ -54,6 +69,11 @@ interface CountCursor extends AutoCloseable {
         TaskState advance(PlanningBudget budget) {
             if (closed) throw new IllegalStateException("Retired count cursor");
             if (finished) return TaskState.FINISHED;
+            if (factory != null) {
+                cursor = factory.open(inverse.rows(), inverse.lower(), inverse.upper(), budget);
+                factory = null;
+                if (budget.yieldRequested()) return TaskState.YIELDED;
+            }
             if (!cursor.step()) return budget.yieldRequested() ? TaskState.YIELDED : TaskState.RUNNABLE;
             var vector = cursor.counts();
             if (vector != null) {
@@ -69,6 +89,12 @@ interface CountCursor extends AutoCloseable {
             return TaskState.FINISHED;
         }
 
+        /** A live full-domain trail is eligible for the same priority in any host. */
+        void report(AnytimeQueue.Turn turn) {
+            if (inverse != null && cursor instanceof CountDomainSearch domain && domain.progress() > 0)
+                turn.focus(inverse.variables());
+        }
+
         Learning reducedConflicts() {
             return inverse != null && cursor instanceof Learning source ? source : null;
         }
@@ -76,7 +102,8 @@ interface CountCursor extends AutoCloseable {
         @Override public void close() {
             if (!closed) {
                 closed = true;
-                cursor.close();
+                factory = null;
+                if (cursor != null) cursor.close();
             }
         }
     }

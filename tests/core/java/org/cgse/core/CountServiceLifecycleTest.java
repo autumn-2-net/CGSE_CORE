@@ -16,6 +16,7 @@ public final class CountServiceLifecycleTest {
 
     public static void main(String[] args) {
         terminalReceipt();
+        delayedActivation();
         views(null);
         views(CountViewCursor.Engine.LCG);
         views(CountViewCursor.Engine.PB);
@@ -45,6 +46,30 @@ public final class CountServiceLifecycleTest {
                 throw new AssertionError("Lost or fabricated improvement in " + only);
         }
         if (budget.reservedBytes() != 0) throw new AssertionError("Restricted solver retained its private box");
+    }
+
+    private static void delayedActivation() {
+        var budget = budget();
+        try (var reduction = new CountReduction(ONE_OF_TWO, new BigInteger[]{ZERO, ZERO},
+                new BigInteger[]{ONE, ONE}, budget)) {
+            CountFrontierChecks.finish(budget, 1, reduction::step);
+            int[] opened = new int[1];
+            CountCursor.Factory factory = (rows, lower, upper, owner) -> {
+                if (owner != budget || ++opened[0] != 1) throw new AssertionError("Repeated construction");
+                return new CountDomainSearch(rows, lower, upper, owner);
+            };
+            try (var inactive = CountCursor.Binding.deferred(reduction, factory)) {
+                if (inactive.cursor() != null) throw new AssertionError("Unpaid work");
+            }
+            if (opened[0] != 0) throw new AssertionError("Closing an idle strategy started its search");
+            try (var active = CountCursor.Binding.deferred(reduction, factory)) {
+                CountFrontierChecks.finish(budget, 1, () -> active.advance(budget) == TaskState.FINISHED);
+                var point = active.counts();
+                if (point == null || !point[0].add(point[1]).equals(ONE) || active.infeasible())
+                    throw new AssertionError("Failed to lift a delayed candidate into the original box");
+            }
+        }
+        if (budget.reservedBytes() != 0) throw new AssertionError("Retained a deferred search");
     }
 
     private static void terminalReceipt() {

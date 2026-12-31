@@ -4,6 +4,7 @@
 package org.cgse.core;
 
 import java.math.BigInteger;
+import java.util.Arrays;
 
 /**
  * The independent count cursors for one branch domain. The branch retains
@@ -19,8 +20,9 @@ final class CountBranchPortfolio {
     private final AnytimeQueue queue;
     private final AnytimeQueue.Ticket[] tickets = new AnytimeQueue.Ticket[KINDS.length];
     private final CountCursor.Binding[] tasks = new CountCursor.Binding[KINDS.length];
+    private int openCursors;
     private CountCongruence capacityProof;
-    private boolean matchingTried, compiled, jumpStarted;
+    private boolean compiled, jumpStarted;
     boolean equationPending;
 
     CountBranchPortfolio(IntegerCountBranch<?> branch) {
@@ -30,9 +32,7 @@ final class CountBranchPortfolio {
         for (var kind : KINDS) {
             // Primary-only operations run inside the primary ticket.
             // Additional separators are registered only for fractional LPs.
-            if (kind == CountAlgorithm.DOMAINS || kind == CountAlgorithm.NETWORK ||
-                    kind == CountAlgorithm.DIAGRAM || kind == CountAlgorithm.EXACT ||
-                    CountSeparation.SERVICES.contains(kind)) continue;
+            if (kind == CountAlgorithm.EXACT || CountSeparation.SERVICES.contains(kind)) continue;
             var ticket = kind == CountAlgorithm.PRIMARY ? queue.add(kind) : queue.add(kind, kind.id);
             tickets[kind.ordinal()] = ticket;
             ticket.ready(false);
@@ -61,6 +61,7 @@ final class CountBranchPortfolio {
             throw new IllegalStateException("Duplicate count cursor " + kind);
         }
         tasks[kind.ordinal()] = task;
+        openCursors++;
         ready(kind, true);
     }
 
@@ -68,8 +69,13 @@ final class CountBranchPortfolio {
         register(kind, CountCursor.Binding.reduced(cursor, branch.reduction));
     }
 
+    private void offer(CountAlgorithm kind, CountCursor.Factory factory) {
+        if (kind.enabled(budget)) register(kind, CountCursor.Binding.deferred(branch.reduction, factory));
+    }
+
     private void detach(CountAlgorithm kind) {
         tasks[kind.ordinal()] = null;
+        openCursors--;
         ready(kind, false);
     }
 
@@ -83,26 +89,22 @@ final class CountBranchPortfolio {
     }
 
     void startBoolean() {
-        var r = branch.reduction;
-        if (!hasOriginalBoolean() && CountAlgorithm.BOOLEAN.enabled(budget))
-            reduced(CountAlgorithm.BOOLEAN, new CountBoolean(r.rows(), r.lower(), r.upper(), budget));
-        if (CountAlgorithm.PARTITION.enabled(budget))
-            reduced(CountAlgorithm.PARTITION, new CountPartition(r.rows(), r.lower(), r.upper(), budget));
-    }
-
-    void startMatching() {
-        if (matchingTried) return;
-        matchingTried = true;
-        var r = branch.reduction;
-        if (CountAlgorithm.JOIN.enabled(budget) && CountMeetInMiddle.supports(r.rows(), r.lower(), r.upper(), budget))
-            reduced(CountAlgorithm.JOIN, new CountMeetInMiddle(r.rows(), r.lower(), r.upper(), budget));
+        if (!hasOriginalBoolean()) offer(CountAlgorithm.BOOLEAN, CountBoolean::new);
+        offer(CountAlgorithm.PARTITION, CountPartition::new);
+        if (branch.current.isEmpty()) {
+            if (branch.viewSearch == null || !branch.viewSearch.retained())
+                offer(CountAlgorithm.DOMAINS, CountDomainSearch::new);
+            offer(CountAlgorithm.DIAGRAM, CountDecisionDiagram::new);
+        }
     }
 
     void startCompiled() {
         if (compiled) return;
         compiled = true;
-        startMatching();
         var r = branch.reduction;
+        if (CountAlgorithm.JOIN.enabled(budget) && CountMeetInMiddle.supports(r.rows(), r.lower(), r.upper(), budget))
+            reduced(CountAlgorithm.JOIN, new CountMeetInMiddle(r.rows(), r.lower(), r.upper(), budget));
+
         // All three structural cursors read the same immutable box.
         var low = r.lower();
         var high = r.upper();
@@ -121,10 +123,16 @@ final class CountBranchPortfolio {
         }
     }
 
-    void startDecomposition() {
+    void startStructural() {
         var r = branch.reduction;
+        offer(CountAlgorithm.SCALE, CountScale::new);
+        offer(CountAlgorithm.GROUPS, CountGroups::new);
+        offer(CountAlgorithm.NETWORK, (rows, low, high, budget) -> new CountNetwork(rows, low, high, budget)
+                .minimize(Arrays.stream(r.objective(branch.model.objective(true)))
+                        .map(BigInteger::negate).toArray(BigInteger[]::new)));
         if (CountAlgorithm.COMPONENTS.enabled(budget))
-            reduced(CountAlgorithm.COMPONENTS, new CountComponents(r.rows(), r.lower(), r.upper(), budget));
+            register(CountAlgorithm.COMPONENTS, CountCursor.Binding.deferred(r, CountComponents::new));
+        else startConditioning(null);
         if (!CountAlgorithm.SEPARATOR.enabled(budget)) return;
         var separator = new CountSeparator(r.rows(), r.lower(), r.upper(), budget);
         // Own the cursor even if preparing the recipient view is interrupted.
@@ -149,10 +157,13 @@ final class CountBranchPortfolio {
         reduced(CountAlgorithm.JUMP, new CountJump(r.rows(), r.lower(), r.upper(), budget, null));
     }
 
-    void startScale() {
-        var r = branch.reduction;
-        if (CountAlgorithm.SCALE.enabled(budget))
-            reduced(CountAlgorithm.SCALE, new CountScale(r.rows(), r.lower(), r.upper(), budget));
+    // The partial vector is optional guidance for conditioning only.
+    // A restricted-box miss never excludes a point in the parent domain.
+    private void startConditioning(CountComponents source) {
+        if (!CountAlgorithm.CONDITIONING.enabled(budget)) return;
+        var partial = source == null ? null : source.partial();
+        register(CountAlgorithm.CONDITIONING, CountCursor.Binding.deferred(branch.reduction,
+                (rows, lower, upper, budget) -> new CountConditioning(rows, lower, upper, partial, budget)));
     }
 
     void startRepair(ExactRational[] point, ExactRational[] alternative) {
@@ -185,19 +196,16 @@ final class CountBranchPortfolio {
     }
 
     boolean active() {
-        if (capacityProof != null) return true;
-        for (var task : tasks) if (task != null) return true;
-        return false;
+        return capacityProof != null || openCursors != 0;
     }
 
     AnytimeQueue.Ticket select(boolean recovering) {
         boolean views = branch.viewSearch != null && branch.viewSearch.resumable();
-        // Let the direct equation project before creating restricted
-        // duplicates, while a separate search can use the same domain.
-        boolean projecting = equationPending && cursor(CountAlgorithm.EQUATION) instanceof CountDiophantine equation &&
-                !equation.enumerating() && (views || cursor(CountAlgorithm.LP) != null ||
-                cursor(CountAlgorithm.CARDINALITY) != null || cursor(CountAlgorithm.BINS) != null ||
-                cursor(CountAlgorithm.STRUCTURE_REPAIR) != null || cursor(CountAlgorithm.JOIN) != null);
+        // Expanding faces during symbolic projection duplicates the same
+        // reduced domain. Defer expansion only while another independent
+        // search is live, and release it before enumeration starts.
+        boolean projecting = equationPending && (views || openCursors > 1) &&
+                cursor(CountAlgorithm.EQUATION) instanceof CountDiophantine equation && !equation.enumerating();
         ready(CountAlgorithm.PRIMARY, !branch.companionsOnly && branch.separation == null && !projecting);
         ready(CountAlgorithm.VIEWS, views);
         ready(CountAlgorithm.RECOVERY, recovering);
@@ -217,10 +225,12 @@ final class CountBranchPortfolio {
             return impossible ? Outcome.CONTRADICTION : Outcome.CONTINUE;
         }
         var task = tasks[kind.ordinal()];
+        if (equationPending && task.cursor() instanceof CountDiophantine equation && equation.initialProjection())
+            turn.focus(branch.reduction.variables());
+        var state = task.advance(budget);
         var solver = task.cursor();
-        if (equationPending && solver instanceof CountDiophantine equation && equation.initialProjection())
-            turn.focus(branch.reduction.lower().length);
-        if (task.advance(budget) != TaskState.FINISHED) {
+        if (state != TaskState.FINISHED) {
+            task.report(turn);
             if (solver instanceof CountLpSearch lp) lp.publishCuts(branch.modelViews, branch.reduction);
             return Outcome.CONTINUE;
         }
@@ -230,8 +240,7 @@ final class CountBranchPortfolio {
             var source = task.reducedConflicts();
             if (source != null && !branch.importReducedConflicts(source, source::learnedConflicts))
                 return Outcome.CONTINUE;
-            if (solver instanceof CountComponents parts && (branch.network != null || branch.networkProposal()))
-                branch.componentPartial = parts.partial();
+            if (solver instanceof CountComponents parts) startConditioning(parts);
         }
         task.close();
         detach(kind);

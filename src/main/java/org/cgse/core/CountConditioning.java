@@ -7,7 +7,7 @@ import java.math.BigInteger;
 import java.util.*;
 
 /** A row subset relaxes the model only until we guess the first variable fixing. */
-final class CountConditioning implements AutoCloseable {
+final class CountConditioning implements CountCursor.Proving {
 
     private final List<ExactLinearProgram.Constraint> original;
     private final BigInteger[] lower, upper;
@@ -55,7 +55,7 @@ final class CountConditioning implements AutoCloseable {
         }
     }
 
-    boolean step() {
+    @Override public boolean step() {
         if (complete) return true;
         budget.checkpoint();
         if (solving != null) {
@@ -175,9 +175,9 @@ final class CountConditioning implements AutoCloseable {
         if (CountQuickSolve.unitCapacity(reduced, lower, upper)) index.connect(reduced.terms().keySet());
     }
 
-    boolean infeasible() { return infeasible; }
+    @Override public boolean infeasible() { return infeasible; }
 
-    BigInteger[] counts() {
+    @Override public BigInteger[] counts() {
         return counts;
     }
 

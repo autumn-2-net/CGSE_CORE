@@ -7,7 +7,7 @@ import java.math.BigInteger;
 import java.util.*;
 
 /** Equivalent bounded simplices with identical external columns share an integer transport domain. */
-final class CountGroups implements AutoCloseable {
+final class CountGroups implements CountCursor.Learning {
 
     private record Group(int[] variables, BigInteger capacity, boolean exact) {}
 
@@ -34,7 +34,7 @@ final class CountGroups implements AutoCloseable {
         learned = new CountMapping.Archive(budget);
     }
 
-    boolean step() {
+    @Override public boolean step() {
         if (complete) return true;
         budget.check();
         if (!prepared) {
@@ -212,15 +212,15 @@ final class CountGroups implements AutoCloseable {
         return true;
     }
 
-    BigInteger[] counts() {
+    @Override public BigInteger[] counts() {
         return counts;
     }
 
-    boolean infeasible() {
+    @Override public boolean infeasible() {
         return infeasible;
     }
 
-    List<CountConflict> learnedConflicts() {
+    @Override public List<CountConflict> learnedConflicts() {
         return learned.snapshot();
     }
 

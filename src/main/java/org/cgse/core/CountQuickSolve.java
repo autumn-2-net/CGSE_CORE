@@ -16,9 +16,7 @@ final class CountQuickSolve implements AutoCloseable {
     private CountBounds bounds;
     private BigInteger[] initialLower, initialUpper;
     private CountReduction reduction;
-    private CountNetwork network;
     private CountMeetInMiddle matching;
-    private CountDecisionDiagram diagram;
     private ExactLinearProgram linear;
     private CountRepairPortfolio repair;
     private CountCongruence congruence;
@@ -27,7 +25,7 @@ final class CountQuickSolve implements AutoCloseable {
     private final List<CountCursor.Binding> active = new ArrayList<>();
     private boolean originalBoolean;
     private BigInteger[] counts;
-    private enum Phase { BOUNDS, REDUCE, CONGRUENCE, FACTORS, NETWORK, LINEAR, DOMAINS, DIAGRAM }
+    private enum Phase { BOUNDS, REDUCE, CONGRUENCE, FACTORS, LINEAR }
     private Phase phase = Phase.BOUNDS;
     private boolean complete, infeasible;
     private boolean trial;
@@ -231,6 +229,10 @@ final class CountQuickSolve implements AutoCloseable {
         register(algorithm, CountCursor.Binding.reduced(cursor, reduction));
     }
 
+    private void offer(CountAlgorithm kind, CountCursor.Factory factory) {
+        if (kind.quick(budget)) register(kind, CountCursor.Binding.deferred(reduction, factory));
+    }
+
     boolean step() { return advance() == TaskState.FINISHED; }
 
     TaskState advance() {
@@ -255,7 +257,10 @@ final class CountQuickSolve implements AutoCloseable {
             else {
                 var task = (CountCursor.Binding) ticket.key();
                 var state = task.advance(budget);
-                if (state != TaskState.FINISHED) return state;
+                if (state != TaskState.FINISHED) {
+                    if (!trial) task.report(turn);
+                    return state;
+                }
                 var source = task.reducedConflicts();
                 // A saturated trial only proposes points. Neither the
                 // contradiction nor its clauses belong to the parent box.
@@ -322,30 +327,16 @@ final class CountQuickSolve implements AutoCloseable {
         }
         if (phase == Phase.FACTORS) {
             registerFactored();
-            phase = Phase.NETWORK;
-        }
-        if (phase == Phase.NETWORK) {
-            if (CountAlgorithm.NETWORK.quick(budget)) {
-                try (var leaf = budget.algorithm(CountAlgorithm.NETWORK.quickId)) {
-                    if (network == null)
-                        network = new CountNetwork(reduction.rows(), reduction.lower(), reduction.upper(), budget);
-                    if (!network.step()) return;
-                    var value = network.counts();
-                    boolean impossible = network.infeasible();
-                    network.close();
-                    network = null;
-                    if (value != null || impossible) {
-                        finish(value, impossible);
-                        return;
-                    }
-                }
-            }
+            offer(CountAlgorithm.NETWORK, CountNetwork::new);
             if (CountAlgorithm.JOIN.quick(budget) && reduction.rows().stream()
                     .flatMap(row -> row.terms().values().stream()).anyMatch(v -> v.abs().compareTo(BigInteger.ONE) > 0)) {
                 matching = new CountMeetInMiddle(reduction.rows(), reduction.lower(), reduction.upper(), budget);
                 reduced(CountAlgorithm.JOIN, matching);
             }
-            phase = CountAlgorithm.EXACT.quick(budget) ? Phase.LINEAR : Phase.DOMAINS;
+            offer(CountAlgorithm.DOMAINS, CountDomainSearch::new);
+            offer(CountAlgorithm.DIAGRAM, CountDecisionDiagram::new);
+            if (CountAlgorithm.EXACT.quick(budget)) phase = Phase.LINEAR;
+            else ordinary.finish();
             return;
         }
         if (phase == Phase.LINEAR) {
@@ -360,7 +351,7 @@ final class CountQuickSolve implements AutoCloseable {
                 var point = linear.point();
                 linear.close();
                 linear = null;
-                phase = Phase.DOMAINS;
+                ordinary.finish();
                 if (status == ExactLinearProgram.Result.INFEASIBLE) finish(null, true);
                 if (status != ExactLinearProgram.Result.OPTIMAL) return;
                 var integral = ExactLinearProgram.integralPoint(point);
@@ -372,26 +363,6 @@ final class CountQuickSolve implements AutoCloseable {
                     repair = new CountRepairPortfolio(reduction.rows(), reduction.lower(), reduction.upper(), point, null, budget);
                     reduced(CountAlgorithm.ROUNDING, repair);
                 }
-            }
-        }
-        if (phase == Phase.DOMAINS) {
-            if (CountAlgorithm.DOMAINS.quick(budget))
-                reduced(CountAlgorithm.DOMAINS, new CountDomainSearch(reduction.rows(), reduction.lower(), reduction.upper(), budget));
-            if (CountAlgorithm.DIAGRAM.quick(budget)) {
-                diagram = new CountDecisionDiagram(reduction.rows(), reduction.lower(), reduction.upper(), budget);
-                phase = Phase.DIAGRAM;
-            } else ordinary.finish();
-            return;
-        }
-        if (phase == Phase.DIAGRAM) {
-            try (var leaf = budget.algorithm(CountAlgorithm.DIAGRAM.quickId)) {
-                if (!diagram.step()) return;
-                var value = diagram.counts();
-                boolean impossible = diagram.infeasible();
-                diagram.close();
-                diagram = null;
-                ordinary.finish();
-                if (value != null || impossible) finish(value, impossible);
             }
             return;
         }
@@ -416,19 +387,12 @@ final class CountQuickSolve implements AutoCloseable {
     }
 
     private void registerFactored() {
-        var rows = reduction.rows();
-        var low = reduction.lower();
-        var high = reduction.upper();
-        if (factor && CountAlgorithm.COMPONENTS.quick(budget))
-            reduced(CountAlgorithm.COMPONENTS, new CountComponents(rows, low, high, budget));
-        if (CountBoolean.admits(low, high, budget)) {
-            if (!originalBoolean && CountAlgorithm.BOOLEAN.quick(budget))
-                reduced(CountAlgorithm.BOOLEAN, new CountBoolean(rows, low, high, budget));
-            if (CountAlgorithm.PARTITION.quick(budget))
-                reduced(CountAlgorithm.PARTITION, new CountPartition(rows, low, high, budget));
+        if (factor) offer(CountAlgorithm.COMPONENTS, CountComponents::new);
+        if (CountBoolean.admits(reduction.lower(), reduction.upper(), budget)) {
+            if (!originalBoolean) offer(CountAlgorithm.BOOLEAN, CountBoolean::new);
+            offer(CountAlgorithm.PARTITION, CountPartition::new);
         }
-        if (CountAlgorithm.SEPARATOR.quick(budget))
-            reduced(CountAlgorithm.SEPARATOR, new CountSeparator(rows, low, high, budget));
+        offer(CountAlgorithm.SEPARATOR, CountSeparator::new);
     }
 
     private CountMapping pullback() {
@@ -469,8 +433,6 @@ final class CountQuickSolve implements AutoCloseable {
         repair = null;
         if (bounds != null) bounds.close();
         if (reduction != null) reduction.close();
-        if (network != null) network.close();
-        if (diagram != null) diagram.close();
         if (linear != null) linear.close();
         if (congruence != null) congruence.close();
         learned.close();

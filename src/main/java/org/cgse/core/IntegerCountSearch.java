@@ -838,7 +838,7 @@ final class IntegerCountSearch<K> implements AutoCloseable {
     }
 
     private boolean duplicateAuxiliary(IntegerCountBranch<K> branch) {
-        if (!branch.role.lcg() || branch.auxiliaryLcg == null || !branch.auxiliaryLive || branch.auxiliaryCompared ||
+        if (!branch.role.lcg() || !branch.auxiliaryLive || branch.auxiliaryCompared ||
                 branch.state != IntegerCountBranch.State.OPEN && branch.state != IntegerCountBranch.State.UNRESOLVED)
             return false;
         branch.auxiliaryCompared = true;
