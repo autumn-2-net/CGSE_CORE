@@ -19,12 +19,32 @@ public final class CountServiceLifecycleTest {
         views(null);
         views(CountViewCursor.Engine.LCG);
         views(CountViewCursor.Engine.PB);
+        directedRepair(null);
+        directedRepair("count_neighborhood_incumbent");
+        directedRepair("count_neighborhood_binary");
         quickTrial(true);
         quickTrial(false);
     }
 
     private static PlanningBudget budget() {
         return new PlanningBudget(0, 100_000, 16L << 20, () -> false, System::nanoTime);
+    }
+
+    // Both closures know the strict objective. A faster feasible rounding
+    // cannot terminate improvement with the old or a more expensive point.
+    private static void directedRepair(String only) {
+        var off = new HashSet<>(List.of("count_neighborhood_binary", "count_neighborhood_relaxed",
+                "count_neighborhood_incumbent", "count_neighborhood_pump"));
+        if (only != null) off.remove(only);
+        var half = new ExactRational(ONE, TWO);
+        var budget = budget().disableAlgorithms(off);
+        try (var search = new CountNeighborhood(ONE_OF_TWO, new BigInteger[]{ZERO, ZERO}, new BigInteger[]{ONE, ONE},
+                new ExactRational[]{half, half}, budget).incumbent(new BigInteger[]{ONE, ZERO}, new BigInteger[]{TWO, ONE})) {
+            CountFrontierChecks.finish(budget, 1, search::step);
+            if (only == null ? search.counts() != null : !Arrays.equals(search.counts(), new BigInteger[]{ZERO, ONE}))
+                throw new AssertionError("Lost or fabricated improvement in " + only);
+        }
+        if (budget.reservedBytes() != 0) throw new AssertionError("Restricted solver retained its private box");
     }
 
     private static void terminalReceipt() {

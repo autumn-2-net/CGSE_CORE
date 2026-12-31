@@ -22,7 +22,10 @@ final class CountLpSearch implements CountCursor.Proving {
     private CountModelViews.View sharingView;
     private CountFactCursor publishedCuts = new CountFactCursor();
     private CountLpProximity proximity;
-    private boolean priced;
+    private boolean priced, offeredRepairs;
+    private String producer;
+
+    @Override public String candidateOrigin() { return producer; }
     private CountLpCoreSearch core;
 
     private CountLpSearch(PlanningBudget budget, CountCanonicalModel canonical, CountLcg search,
@@ -48,7 +51,7 @@ final class CountLpSearch implements CountCursor.Proving {
         }
         this.memory = memory;
         queue = new AnytimeQueue(budget);
-        queue.add(CountLcg.class);
+        queue.add(CountLcg.class, "count_lp_lcg");
     }
 
     static CountLpSearch create(CountReduction reduction, int originalVariables, PlanningBudget budget) {
@@ -132,12 +135,13 @@ final class CountLpSearch implements CountCursor.Proving {
                 accept(search.counts());
                 return complete = true;
             }
-            if (near == null && search.relaxationPoint() != null) {
+            if (!offeredRepairs && search.relaxationPoint() != null) {
                 // Each optional neighborhood pays its own conversion and
                 // enumeration costs. Only the unrestricted arm imports rows.
-                near = queue.add(CountLpProximity.class);
-                wide = queue.add(CountLpCoreSearch.class);
-                turn.progress();
+                offeredRepairs = true;
+                near = queue.optional(CountLpProximity.class, "count_lp_proximity");
+                wide = queue.optional(CountLpCoreSearch.class, "count_lp_core");
+                if (near != null || wide != null) turn.progress();
             }
             return false;
         }
@@ -219,6 +223,7 @@ final class CountLpSearch implements CountCursor.Proving {
             if (j >= 0 && point[j].signum() != 0) result[i] = result[i].add(coordinates.factors().get(i));
         }
         counts = result;
+        producer = budget.currentAlgorithmName();
     }
 
     @Override public BigInteger[] counts() {

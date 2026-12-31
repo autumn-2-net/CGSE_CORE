@@ -511,6 +511,7 @@ final class CountLcg implements CountCursor.Learning {
                      CountProof.Source source) {
         this.rows = rows;
         originalRows = rows.size();
+        skipDifferences = !budget.algorithmEnabled("count_lcg_difference");
         this.budget = budget;
         this.flowBranching = purpose == Purpose.FLOW_PROPOSAL;
         var journal = purpose == Purpose.PROPOSAL || flowBranching ? null : budget.proofJournal();
@@ -598,8 +599,8 @@ final class CountLcg implements CountCursor.Learning {
         if (differences != null) {
             if (differences.ready()) {
                 peers = new AnytimeQueue(budget);
-                differenceTicket = peers.add(differences);
-                treeTicket = peers.add(this);
+                differenceTicket = peers.add(differences, "count_lcg_difference");
+                treeTicket = peers.add(this, "count_lcg_tree");
             } else {
                 differences.close();
                 differences = null;
@@ -856,15 +857,15 @@ final class CountLcg implements CountCursor.Learning {
         if (old.level != level || old.linear == null || old.linear.rowId != reason.rowId) return;
         repeatDecision = decisions;
         repeatConflict = conflicts;
-        if (!budget.tryReserveSpare(768)) return;
+        if (!budget.algorithmEnabled("count_lcg_cycle") || !budget.tryReserveSpare(768)) return;
         cycling = new CountCycleElimination(budget);
         cycleFirst = previous;
         cycleNext = cycleStart = trail.size() - 1;
         if (peers == null) {
             peers = new AnytimeQueue(budget);
-            treeTicket = peers.add(this);
+            treeTicket = peers.add(this, "count_lcg_tree");
         }
-        cycleTicket = peers.add(cycling);
+        cycleTicket = peers.add(cycling, "count_lcg_cycle");
     }
 
     private void advanceCycle() {

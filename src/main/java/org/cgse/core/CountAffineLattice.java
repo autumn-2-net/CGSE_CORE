@@ -361,8 +361,8 @@ final class CountAffineLattice implements AutoCloseable {
     private void beginKernel() {
         phase = Phase.REPAIR;
         recovery = new AnytimeQueue(budget);
-        if (enumerating) recovery.add(CountLatticeEnumeration.class);
-        recovery.add(CountKernelSearch.class);
+        if (enumerating) recovery.optional(CountLatticeEnumeration.class, "count_affine_enumerate");
+        recovery.optional(CountKernelSearch.class, "count_affine_kernel");
     }
 
     // These two candidate generators share the immutable reduced basis.

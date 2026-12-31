@@ -249,13 +249,17 @@ final class CountVectorPartition implements CountContinuation {
         }
         binLower = lo; binUpper = hi;
         choices = new AnytimeQueue(budget);
-        if (CountMeetInMiddle.supports(projected, lo, hi, budget)) choices.add(Strategy.MATCH);
+        if (budget.algorithmEnabled("count_vector_match") && CountMeetInMiddle.supports(projected, lo, hi, budget))
+            choices.add(Strategy.MATCH, "count_vector_match");
         int active = 0;
         for (var end : hi) if (end.signum() > 0) active++;
         repairsDeferred = active >= 2;
         if (CountVectorNeighborhood.savesBasisSpace(active, (long) projected.size() * order.length)) offerRepairs();
+        if (choices.optional(Strategy.AFFINE, "count_vector_affine") == null) {
+            offerRepairs();
+            return;
+        }
         affine = new CountAffineLattice(projected, lo, hi, budget).enumerateBox();
-        choices.add(Strategy.AFFINE);
         // A half-box target can exhaust a shared capacity too early.
         // Prefer an interior split only when every live bin could take
         // a positive share of every group. Bounds remain unchanged.
@@ -273,8 +277,8 @@ final class CountVectorPartition implements CountContinuation {
 
     private void offerRepairs() {
         if (!repairsDeferred) return;
-        choices.add(Strategy.CENTERED);
-        choices.add(Strategy.RELAXED);
+        choices.optional(Strategy.CENTERED, "count_vector_centered");
+        choices.optional(Strategy.RELAXED, "count_vector_relaxed");
         repairsDeferred = false;
     }
 
@@ -285,7 +289,7 @@ final class CountVectorPartition implements CountContinuation {
                 affine = alternatives;
                 alternatives = null;
                 choices = new AnytimeQueue(budget);
-                choices.add(Strategy.AFFINE);
+                choices.add(Strategy.AFFINE, "count_vector_affine");
                 return;
             }
             completedProgress += alternatives.progress();

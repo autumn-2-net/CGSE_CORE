@@ -1564,8 +1564,10 @@ final class IntegerCountBranch<K> implements AutoCloseable {
     }
 
     private void beginScheduling() {
-        if (budget.tracingAlgorithms()) proposalSource =
-                candidateOrigin == null ? budget.currentAlgorithmName() : candidateOrigin.algorithm();
+        if (budget.tracingAlgorithms()) {
+            proposalSource = candidateOrigin == null ? budget.sourceOf(counts) : candidateOrigin.algorithm();
+            if (proposalSource == null) proposalSource = budget.currentAlgorithmName();
+        }
         PlanStep reused = scheduleContinuations.witness(counts);
         if (reused != null) {
             beginAssembly(reused);

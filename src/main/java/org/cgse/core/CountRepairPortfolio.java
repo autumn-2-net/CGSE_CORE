@@ -33,6 +33,9 @@ final class CountRepairPortfolio implements CountCursor, PlanningBudget.Reclaima
     private BigInteger[] counts;
     private long memory;
     private boolean complete;
+    private String producer;
+
+    @Override public String candidateOrigin() { return producer; }
 
     CountRepairPortfolio(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower, BigInteger[] upper,
                          ExactRational[] primary, ExactRational[] alternative, PlanningBudget budget) {
@@ -42,13 +45,13 @@ final class CountRepairPortfolio implements CountCursor, PlanningBudget.Reclaima
         this.budget = budget;
         this.primary = primary;
         long bytes = 256L + 64L * lower.length;
+        queue = new AnytimeQueue(budget);
+        queue.optional(CountDiving.class, "count_diving");
+        if (queue.optional(CountLatticeStructure.class, "count_lattice_repair") == null) return;
         if (alternative != null && !Arrays.equals(primary, alternative) && budget.tryReserveSpare(bytes)) {
             memory = bytes;
             this.alternative = alternative;
         }
-        queue = new AnytimeQueue(budget);
-        queue.add(CountDiving.class);
-        queue.add(CountLatticeStructure.class);
     }
 
     @Override public boolean step() {
@@ -68,6 +71,7 @@ final class CountRepairPortfolio implements CountCursor, PlanningBudget.Reclaima
             }
             ticket.finish();
             complete = counts != null;
+            if (complete) producer = budget.currentAlgorithmName();
             return complete;
         }
     }
@@ -122,7 +126,7 @@ final class CountRepairPortfolio implements CountCursor, PlanningBudget.Reclaima
     private void add(ExactRational[] point, CountLatticeStructure.Face face) {
         View view = new View(point, face);
         views.add(view);
-        variants.add(view);
+        variants.add(view, "count_lattice_face");
     }
 
     @Override public void trim(long request, PlanningBudget.Pressure level) {

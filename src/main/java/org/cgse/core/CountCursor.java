@@ -58,6 +58,7 @@ interface CountCursor extends AutoCloseable {
             var vector = cursor.counts();
             if (vector != null) {
                 point = original() ? vector : inverse.expand(vector);
+                if (budget.tracingAlgorithms()) budget.attribute(point, cursor.candidateOrigin());
                 budget.algorithmEvent(AlgorithmEvent.CANDIDATE);
             } else if (cursor instanceof Proving proof && proof.infeasible()) {
                 // Local evidence. The owner alone may export this conclusion.

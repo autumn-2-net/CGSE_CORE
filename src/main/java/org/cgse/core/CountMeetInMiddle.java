@@ -624,19 +624,20 @@ final class CountMeetInMiddle implements CountContinuation.WithProof {
         if (trials == 0 && !residue && addressable && tableBytes <= budget.availableBytes() &&
                 (leftStates >>> 1) <= estimate && startScalar()) return true;
         if (sparse && estimate < (residue ? shape.work() : tableCost)) {
-            closest = CountSubsetClosest.create(weights, compactGoalHigh[0], budget);
+            if (budget.algorithmEnabled("count_subset_closest"))
+                closest = CountSubsetClosest.create(weights, compactGoalHigh[0], budget);
             if (closest != null) {
                 alternatives = new AnytimeQueue(budget);
-                alternatives.add(closest);
+                alternatives.add(closest, "count_subset_closest");
             }
             long started = budget.threadTicks();
             boolean lattice;
-            try { lattice = CountSubsetLattice.eligible(weights, budget); }
+            try { lattice = budget.algorithmEnabled("count_subset_lattice") && CountSubsetLattice.eligible(weights, budget); }
             finally { work += charges.add(budget, started); }
             if (lattice) {
                 subsetLattice = new CountSubsetLattice(weights, compactGoalHigh[0], budget);
                 if (alternatives == null) alternatives = new AnytimeQueue(budget);
-                alternatives.add(subsetLattice);
+                alternatives.add(subsetLattice, "count_subset_lattice");
             }
         }
         if (residue || !startScalar()) {
@@ -644,7 +645,7 @@ final class CountMeetInMiddle implements CountContinuation.WithProof {
             if (shape != null) residueJoin = new CountResidueJoin(weights, compactGoalHigh[0], budget, shape);
         }
         if (scalar == null && residueJoin == null) return alternatives != null;
-        if (alternatives != null) alternatives.add(this);
+        if (alternatives != null) alternatives.add(this, "count_subset_exact");
         return true;
     }
 

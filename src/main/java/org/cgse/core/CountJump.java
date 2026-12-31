@@ -35,6 +35,9 @@ final class CountJump implements CountCursor {
     private AnytimeQueue services;
     private boolean scoutAttempted;
     private CountJump scout;
+    private boolean scoutSolved;
+
+    @Override public String candidateOrigin() { return scoutSolved ? "count_jump_exchange" : null; }
 
     CountJump(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower, BigInteger[] upper,
               PlanningBudget budget, BigInteger[] initial) {
@@ -105,6 +108,7 @@ final class CountJump implements CountCursor {
         finally { point.work += scout.point.work - before; }
         if (!done) return false;
         counts = scout.counts();
+        scoutSolved = counts != null;
         transferMoves += scout.transferMoves;
         compoundTransfers += scout.compoundTransfers;
         pairs += scout.pairs;
@@ -203,6 +207,7 @@ final class CountJump implements CountCursor {
     private boolean beginScout() {
         if (point.probe || scoutAttempted || (point.wideDomains ? !point.transferable : point.inlinePairs)) return false;
         scoutAttempted = true;
+        if (!point.budget.algorithmEnabled("count_jump_exchange")) return false;
         long bytes = 2048L + 192L * point.values.length + 112L * point.rows.size();
         if (!point.budget.tryReserveSpare(bytes)) return false;
         try {
@@ -210,8 +215,8 @@ final class CountJump implements CountCursor {
             point.budget.operation(PlanningBudget.Operation.SCAN, point.rows.size());
             services = new AnytimeQueue(point.budget);
             scout = new CountJump(new CountJumpActivity(point, bytes));
-            services.add(scout);
-            services.add(this);
+            services.add(scout, "count_jump_exchange");
+            services.add(this, "count_jump_walk");
         } finally {
             if (scout == null) point.budget.release(bytes);
         }
