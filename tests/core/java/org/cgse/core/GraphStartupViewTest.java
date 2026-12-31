@@ -78,6 +78,7 @@ public final class GraphStartupViewTest {
             check(budget.reservedBytes() == 0, "Primary planner leaked");
         }
         crowdedSourcesAndForcedSeeds();
+        projectedScope();
         lifecycle();
         System.out.println("Startup views: " + checked + " restored witnesses, stock changes, primary planning and lifecycle passed");
     }
@@ -129,6 +130,59 @@ public final class GraphStartupViewTest {
             } finally { work.close(); }
             check(budget.reservedBytes() == 0, "Primary crowded source search leaked");
         }
+    }
+
+    private static void projectedScope() {
+        var slots = List.of(new GraphRecipe.Slot<>("control", 2, 0, true, true),
+                new GraphRecipe.Slot<>("tool", 1), new GraphRecipe.Slot<>("loss", 1));
+        var outputs = new LinkedHashMap<>(Map.of("control", 2L, "tool", 4L, "loss", 1L, "goal", 1L));
+        for (int i = 0; i < 8192; i++) outputs.put("extra" + i, 1L);
+        var source = new GraphRecipe<>("r", "registered", slots, outputs);
+        var b = budget(64L << 20);
+        for (String key : List.of("tool", "loss", "goal", "extra4096")) {
+            var row = new GraphRecipe.ReducedOutputs<>(source, key);
+            GraphRecipe<String> reduced;
+            int visits = 0;
+            do {
+                visits++;
+                reduced = row.step(b);
+            } while (reduced == null);
+            var expectedOutputs = new LinkedHashMap<>(outputs);
+            expectedOutputs.remove(key);
+            var expected = new GraphRecipe<>("r", "registered", slots, expectedOutputs);
+            check(visits > 1 && expected.equals(reduced) && reduced.inputs() == source.inputs() &&
+                    reduced.executionOutputs().equals(expected.executionOutputs()) &&
+                    reduced.configurationInputs().equals(expected.configurationInputs()) &&
+                    reduced.reusableInputs().equals(expected.reusableInputs()) &&
+                    reduced.hasInputReturns() == expected.hasInputReturns() &&
+                    reduced.productiveReturn() == expected.productiveReturn(), "Invalid logical/physical projection");
+        }
+        try {
+            new GraphRecipe.ReducedOutputs<>(source, "control");
+            throw new AssertionError("Projected virtual return");
+        } catch (IllegalArgumentException expected) {}
+
+        // The chosen source used to supply its own input. Ignore that credit
+        // for the trial. The preferred input supplier disappears and the
+        // first non-excluded physical source has to take its place.
+        var one = recipe("self", Map.of("A", 2L), Map.of("goal", 1L, "A", 1L));
+        var skip = recipe("skip", Map.of("ore", 2L), Map.of("A", 2L));
+        var other = recipe("other", Map.of("ore", 1L), Map.of("A", 1L));
+        var compiler = new GraphCompiler<>(List.of(one, skip, other));
+        var full = compiler.compile("goal", Map.of(), Set.of(), b);
+        var reduction = new GraphRecipe.ReducedOutputs<>(one, "A");
+        GraphRecipe<String> row;
+        while ((row = reduction.step(b)) == null) {}
+        var trial = new GraphCompilation.Credit<>(full.selected(), "goal", null, one, row);
+        try (var cursor = GraphCompilation.forCredit(compiler, trial, Set.of(), Set.of("skip"), b)) {
+            while (!cursor.step()) {}
+            check(cursor.result().selected().get("A") == other && cursor.result().recipes().get("self") == row,
+                    "Source priority or exclusion lost in a reduced view");
+        }
+        check(compiler.cached("goal", Map.of(), Set.of("skip")) == null &&
+                compiler.compile("goal", Map.of(), Set.of(), b) == full &&
+                full.selected().get("A") == one, "A projection escaped into the full graph");
+        check(b.reservedBytes() == 0, "Projected scope leaked");
     }
 
     private static void lifecycle() {

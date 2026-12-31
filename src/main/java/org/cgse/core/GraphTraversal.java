@@ -32,6 +32,8 @@ final class GraphTraversal<K> implements AutoCloseable {
     private final Map<K, Integer> choices;
     private final Set<String> excluded;
     private final Set<String> active;
+    private final GraphCompilation.Credit<K> credit;
+    private GraphRecipe<K> first, preferred;
     private final java.util.function.Predicate<K> stockLeaf;
     private final PlanningBudget budget;
     private final Map<K, GraphRecipe<K>> selected = new LinkedHashMap<>();
@@ -87,15 +89,18 @@ final class GraphTraversal<K> implements AutoCloseable {
     private static final int[] EMPTY = new int[0];
 
     GraphTraversal(GraphCompiler<K> compiler, GraphCompiler.CacheKey<K> key, Set<String> active,
-                   java.util.function.Predicate<K> stockLeaf, PlanningBudget budget) {
+                   GraphCompilation.Credit<K> credit, java.util.function.Predicate<K> stockLeaf, PlanningBudget budget) {
         this.compiler = compiler;
         choices = key.choices();
         excluded = key.excluded();
         this.active = active;
         this.stockLeaf = stockLeaf;
         this.budget = budget;
-        budget.cacheScan();
-        catalogIndex = compiler.catalogIndex();
+        this.credit = credit;
+        if (credit == null) {
+            budget.cacheScan();
+            catalogIndex = compiler.catalogIndex();
+        }
         pending.addLast(key.target());
         seen.add(key.target());
         if (!key.additional().isEmpty()) discoveredInputs = key.additional().iterator();
@@ -211,34 +216,30 @@ final class GraphTraversal<K> implements AutoCloseable {
         if (candidates != null) {
             if (!candidates.hasNext()) {
                 candidates = null;
+                if (first != null) select(first);
                 return;
             }
             GraphRecipe<K> recipe = candidates.next();
             if (active != null && !active.contains(recipe.id())) return;
             if (excluded.contains(recipe.id()) || candidateIndex-- > 0) return;
-            selected.put(currentKey, recipe);
-            if (recipes.putIfAbsent(recipe.id(), recipe) == null) {
-                reserve(384);
-                nodes.add(recipe);
-                topologyHash = 31 * topologyHash + System.identityHashCode(recipe);
-                if (!recipe.inputs().isEmpty()) discoveredInputs = recipe.inputs().keySet().iterator();
-                if (catalogIndex != null) {
-                    var packed = catalogIndex.ports(recipe);
-                    if (packed == null) catalogIndex = null;
-                    else {
-                        selectedIncidences += packed.inputs().length + packed.physicalOutputs().length;
-                        selectedOutputs += packed.physicalOutputs().length;
-                    }
+            if (credit != null) {
+                recipe = credit.producer(currentKey, recipe);
+                if (recipe == null) return;
+                if (preferred != null && !recipe.id().equals(preferred.id())) {
+                    // The preferred producer may have been cut. Remember the
+                    // first allowed source without opening a second iterator.
+                    if (first == null) first = recipe;
+                    return;
                 }
             }
-            candidates = null;
+            select(recipe);
             return;
         }
         if (pending.isEmpty()) {
             // A caller can reuse an ordered recipe partition, never the
             // previous stock leaves or selections. Discovery has already
             // accumulated the order and its cache fingerprint.
-            if (!nodes.isEmpty() && nodes.size() < GraphCompiler.TOPOLOGY_WEIGHT) {
+            if (credit == null && !nodes.isEmpty() && nodes.size() < GraphCompiler.TOPOLOGY_WEIGHT) {
                 topology = new GraphTopology<>(nodes, topologyHash);
                 budget.cacheScan();
                 var donor = compiler.topologyDonor(topology);
@@ -253,6 +254,7 @@ final class GraphTraversal<K> implements AutoCloseable {
         }
         currentKey = pending.removeFirst();
         if (stockLeaf.test(currentKey)) return;
+        if (credit != null) preferred = credit.preferred(currentKey);
         var sources = compiler.producers(currentKey);
         candidateIndex = choices.getOrDefault(currentKey, 0);
         if (excluded.isEmpty()) {
@@ -261,6 +263,25 @@ final class GraphTraversal<K> implements AutoCloseable {
             candidates = sources.listIterator(Math.min(sources.size(), Math.max(0, candidateIndex)));
             candidateIndex = 0;
         } else candidates = sources.iterator();
+    }
+
+    private void select(GraphRecipe<K> recipe) {
+        first = null;
+        candidates = null;
+        selected.put(currentKey, recipe);
+        if (recipes.putIfAbsent(recipe.id(), recipe) != null) return;
+        reserve(384);
+        nodes.add(recipe);
+        topologyHash = 31 * topologyHash + System.identityHashCode(recipe);
+        if (!recipe.inputs().isEmpty()) discoveredInputs = recipe.inputs().keySet().iterator();
+        if (catalogIndex != null) {
+            var packed = catalogIndex.ports(recipe);
+            if (packed == null) catalogIndex = null;
+            else {
+                selectedIncidences += packed.inputs().length + packed.physicalOutputs().length;
+                selectedOutputs += packed.physicalOutputs().length;
+            }
+        }
     }
 
     private void rebindTopology() {
@@ -616,7 +637,7 @@ final class GraphTraversal<K> implements AutoCloseable {
                 return;
             }
             if (finishRoot < 0) {
-                if (catalogIndex == null) indexing = GraphCatalogIndex.Builder.start(compiler, budget);
+                if (credit == null && catalogIndex == null) indexing = GraphCatalogIndex.Builder.start(compiler, budget);
                 phase = Phase.PUBLISH;
                 return;
             }

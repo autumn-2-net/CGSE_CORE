@@ -26,6 +26,7 @@ public final class GraphCompilation<K> implements PlanningScheduler.Cursor<Graph
     private List<K> cut;
     private final Predicate<K> stockLeaf;
     private final Set<String> active;
+    private final Credit<K> credit;
     private boolean lookedUp;
     private volatile boolean closed;
     private volatile GraphTraversal<K> building;
@@ -34,7 +35,7 @@ public final class GraphCompilation<K> implements PlanningScheduler.Cursor<Graph
     /** The planner has already frozen external. Snapshot public selections before any callbacks. */
     GraphCompilation(GraphCompiler<K> compiler, K target, Set<K> additional, Map<K, Integer> choices,
                      Set<String> excluded, Set<K> external, boolean forceCraft, PlanningBudget budget) {
-        this(compiler, target, additional, choices, excluded, external, forceCraft, null, null, budget);
+        this(compiler, target, additional, choices, excluded, external, forceCraft, null, null, null, budget);
     }
 
     /** The stock-view owner freezes its predicate until discovery finishes.
@@ -42,7 +43,7 @@ public final class GraphCompilation<K> implements PlanningScheduler.Cursor<Graph
     GraphCompilation(GraphCompiler<K> compiler, K target, Set<K> additional, Map<K, Integer> choices,
                      Set<String> excluded, Predicate<K> stockLeaf, PlanningBudget budget) {
         this(compiler, target, additional, choices, excluded, Set.of(), false,
-                Objects.requireNonNull(stockLeaf), null, budget);
+                Objects.requireNonNull(stockLeaf), null, null, budget);
     }
 
     /** A fixed word may have bindings outside its active support. Never
@@ -50,12 +51,36 @@ public final class GraphCompilation<K> implements PlanningScheduler.Cursor<Graph
     static <K> GraphCompilation<K> forWitness(GraphCompiler<K> compiler, K target, Set<String> active,
                                                PlanningBudget budget) {
         return new GraphCompilation<>(compiler, target, Set.of(), Map.of(), Set.of(),
-                Set.of(), false, k -> false, active, budget);
+                Set.of(), false, k -> false, active, null, budget);
+    }
+
+    /**
+     * Project one supply row for a positive witness. Only the active order
+     * knows the preferred bindings. Neither this view nor its SCC partition
+     * can stand for a traversal of the original catalog.
+     */
+    record Credit<K>(Map<K, GraphRecipe<K>> selected, K target, GraphRecipe<K> alternative,
+                     GraphRecipe<K> original, GraphRecipe<K> reduced) {
+        GraphRecipe<K> producer(K key, GraphRecipe<K> source) {
+            if (source != original) return source;
+            return reduced.executionOutputs().containsKey(key) ? reduced : null;
+        }
+
+        GraphRecipe<K> preferred(K key) {
+            return producer(key, alternative != null && target.equals(key) ? alternative : selected.get(key));
+        }
+    }
+
+    static <K> GraphCompilation<K> forCredit(GraphCompiler<K> compiler, Credit<K> credit, Set<K> additional,
+                                              Set<String> excluded, PlanningBudget budget) {
+        return new GraphCompilation<>(compiler, credit.target(), additional, Map.of(), excluded,
+                Set.of(), false, k -> false, null, credit, budget);
     }
 
     private GraphCompilation(GraphCompiler<K> compiler, K target, Set<K> additional, Map<K, Integer> choices,
                             Set<String> excluded, Set<K> external, boolean forceCraft,
-                            Predicate<K> stockLeaf, Set<String> active, PlanningBudget budget) {
+                            Predicate<K> stockLeaf, Set<String> active, Credit<K> credit, PlanningBudget budget) {
+        this.credit = credit;
         this.stockLeaf = stockLeaf;
         this.active = active;
         this.compiler = compiler;
@@ -187,7 +212,8 @@ public final class GraphCompilation<K> implements PlanningScheduler.Cursor<Graph
         }
         var traversal = building;
         if (traversal == null) {
-            traversal = new GraphTraversal<>(compiler, key, active, stockLeaf == null ? this::leaf : stockLeaf, budget);
+            traversal = new GraphTraversal<>(compiler, key, active, credit,
+                    stockLeaf == null ? this::leaf : stockLeaf, budget);
             synchronized (this) {
                 if (closed) throw new IllegalStateException("Graph compilation retired");
                 building = traversal;

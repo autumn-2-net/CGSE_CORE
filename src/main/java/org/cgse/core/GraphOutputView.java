@@ -12,8 +12,7 @@ import java.util.*;
  * proof is shared: accepted programs are rebuilt with all original outputs.
  */
 final class GraphOutputView<K> implements AutoCloseable {
-    private record Omission<K>(String recipe, K output) {}
-    private record Source(String id, GraphSourceRanking.Score score, int order) {}
+    private record Source<K>(GraphRecipe<K> recipe, GraphSourceRanking.Score score, int order) {}
 
     private final GraphCompiler<K> compiler;
     private final Map<K, GraphRecipe<K>> selected;
@@ -25,15 +24,18 @@ final class GraphOutputView<K> implements AutoCloseable {
     private final boolean preserve, force;
     private final CatalystPolicy policy;
     private final PlanningBudget budget;
-    private final List<Omission<K>> omissions = new ArrayList<>();
-    private final Map<String, GraphRecipe<K>> originals = new LinkedHashMap<>();
-    private long memory, graphMemory;
+    private final GraphFeedbackCredits<K> credits;
+    private boolean collected;
+    private GraphRecipe.ReducedOutputs<K> reducing;
+    private GraphRecipe<K> original;
+    private long alternativesMemory, graphMemory;
+    private final PriorityQueue<Source<K>> alternatives;
+    private final GraphSourceRanking.Scoring<K> scoring = new GraphSourceRanking.Scoring<>();
     private GraphSourceRanking<K> ranking;
-    private final PriorityQueue<Source> alternatives;
+    private GraphRecipe<K> targetSource, scoringSource;
     private Iterator<GraphRecipe<K>> sources;
-    private String targetSource;
-    private int sourceOrder, omissionIndex;
-    private int next;
+    private boolean ordered;
+    private int sourceOrder, omissionIndex, next;
     private GraphCompilation<K> compiling;
     private GraphCompiler.Compiled<K> checkedGraph;
     private GraphViewBounds<K> checking;
@@ -42,17 +44,7 @@ final class GraphOutputView<K> implements AutoCloseable {
     private GraphPlan<K> result;
     private boolean complete;
 
-    static <K> boolean eligible(GraphCompiler.Compiled<K> graph, PlanningBudget budget) {
-        for (var region : graph.regions()) {
-            budget.check();
-            if (!region.cyclic()) continue;
-            for (var recipe : region.recipes()) {
-                budget.check();
-                if (recipe.executionOutputs().size() > 1) return true;
-            }
-        }
-        return false;
-    }
+    boolean attempted() { return next != 0; }
 
     GraphOutputView(GraphCompiler<K> compiler, GraphCompiler.Compiled<K> graph, K target, long amount,
                     Map<K, Long> stock, Map<K, Long> seeds, Set<K> external, Set<String> excluded,
@@ -75,55 +67,43 @@ final class GraphOutputView<K> implements AutoCloseable {
             int score = a.score().compareTo(b.score());
             return score != 0 ? score : Integer.compare(a.order(), b.order());
         });
-        try {
-            if (!eligible(graph, budget)) { complete = true; return; }
-            long bytes = 4096L + 192L * compiler.catalog().size();
-            for (var recipe : compiler.catalog()) {
-                budget.check();
-                // Recipe objects are borrowed. Account the copied indexes,
-                // replacement slots/maps, and temporary dependency sets.
-                bytes += 128L * (recipe.slots().size() + recipe.outputs().size());
-            }
-            if (!budget.tryReserve(bytes)) {
-                complete = true;
-                return;
-            }
-            memory = bytes;
-            // Target feedback first. Omitting a coproduct never removes its
-            // real producer from the canonical compiler or changes its order.
-            for (int pass = 0; pass < 2; pass++) for (var region : graph.regions()) {
-                budget.check();
-                if (!region.cyclic()) continue;
-                Set<K> consumed = new HashSet<>();
-                for (var recipe : region.recipes()) {
-                    for (K input : recipe.inputs().keySet()) {
-                        budget.check();
-                        consumed.add(input);
-                    }
-                }
-                for (var recipe : region.recipes()) {
-                    budget.check();
-                    if (recipe.executionOutputs().size() < 2 || recipe.outputs().containsKey(target) != (pass == 0)) continue;
-                    for (K output : recipe.outputs().keySet()) {
-                        budget.check();
-                        if (!output.equals(target) && !recipe.reusableInputs().containsKey(output) &&
-                                consumed.contains(output))
-                            omissions.add(new Omission<>(recipe.id(), output));
-                    }
-                }
-            }
-            complete = omissions.isEmpty();
-            if (complete) close();
-            else {
-                for (var recipe : compiler.catalog()) {
-                    budget.check();
-                    originals.put(recipe.id(), recipe);
-                }
-            }
-        } catch (RuntimeException | Error failure) {
-            close();
-            throw failure;
+        credits = new GraphFeedbackCredits<>(graph, target, budget);
+    }
+
+    // Only after the selected binding has failed all trials. With at most
+    // one challenger there is no ranking problem and no need to score
+    // every supplier in the network.
+    private boolean orderSources() {
+        if (ordered) return true;
+        if (sources == null) {
+            var producers = compiler.producers(target);
+            if (producers.size() < 2) return ordered = true;
+            sources = producers.iterator();
+            if (producers.size() > 2 || !selected.containsKey(target))
+                ranking = GraphSourceRanking.create(compiler, stock, external, target, force, budget);
         }
+        if (ranking != null && !ranking.step()) return false;
+        if (scoringSource == null) {
+            if (!sources.hasNext()) {
+                if (ranking != null) ranking.close();
+                ranking = null;
+                sources = null;
+                return ordered = true;
+            }
+            budget.check();
+            var producer = sources.next();
+            if (excluded.contains(producer.id()) || producer == selected.get(target)) return false;
+            scoringSource = producer;
+            if (ranking != null) scoring.start(target, producer, false, amount, false);
+            if (budget.yieldRequested()) return false;
+        }
+        var score = ranking == null ? new GraphSourceRanking.Score(true, 0, 0) : scoring.step(ranking);
+        if (score == null) return false;
+        budget.reserve(96);
+        alternativesMemory += 96;
+        alternatives.add(new Source<>(scoringSource, score, sourceOrder++));
+        scoringSource = null;
+        return false;
     }
 
     boolean step() {
@@ -131,6 +111,12 @@ final class GraphOutputView<K> implements AutoCloseable {
         String failureBefore = budget.failureDetail();
         try {
             budget.checkpoint();
+            if (!collected) {
+                if (!credits.step()) return false;
+                collected = true;
+                if (credits.size() == 0) return complete = true;
+                return false;
+            }
             if (restoring != null) {
                 if (!restoring.step()) return false;
                 result = restoring.plan;
@@ -151,7 +137,8 @@ final class GraphOutputView<K> implements AutoCloseable {
                     // Discard the projected inventory/seed summaries. Rebuild
                     // and verify every prefix against the original recipes,
                     // including the omitted outputs and physical amount limits.
-                    restoring = new AllocationSearch.Candidate<>(plan.steps(), originals, target, amount, stock,
+                    var bindings = PlanningInventory.replace(plan.recipes(), original.id(), original);
+                    restoring = new AllocationSearch.Candidate<>(plan.steps(), bindings, target, amount, stock,
                             seeds, external, preserve, force, false, budget, started, compiler.mode())
                             .startupCatalog(compiler.mode() == GraphMode.FULL ? compiler.verificationCatalog() : compiler.catalog(), excluded);
                     return false;
@@ -176,76 +163,36 @@ final class GraphOutputView<K> implements AutoCloseable {
                 var graph = compiling.result();
                 long bytes = graph.estimatedBytes();
                 budget.reserve(bytes);
-                graphMemory = bytes;
+                graphMemory += bytes;
                 compiling.close();
                 compiling = null;
                 checkedGraph = graph;
                 return false;
             }
-            budget.release(graphMemory);
-            graphMemory = 0;
-            if (omissionIndex == omissions.size()) {
-                // The selected source failed all initial trials. Rank each
-                // alternative once, then reuse the same omission list lazily.
-                if (sources == null) {
-                    var producers = compiler.producers(target);
-                    if (producers.size() < 2) return complete = true;
-                    sources = producers.iterator();
-                    ranking = GraphSourceRanking.create(compiler, stock, external, target, force, budget);
-                }
-                if (ranking != null && !ranking.step()) return false;
-                if (sources.hasNext()) {
-                    budget.check();
-                    var producer = sources.next();
-                    if (excluded.contains(producer.id()) || producer.equals(selected.get(target))) return false;
-                    var score = ranking == null ? new GraphSourceRanking.Score(true, 0, 0)
-                            : ranking.score(target, producer, false, amount, false);
-                    alternatives.add(new Source(producer.id(), score, sourceOrder++));
+            if (reducing == null) {
+                budget.release(graphMemory);
+                graphMemory = 0;
+                original = null;
+                if (omissionIndex == credits.size()) {
+                    if (!orderSources()) return false;
+                    if (alternatives.isEmpty()) return complete = true;
+                    targetSource = alternatives.remove().recipe();
+                    omissionIndex = 0;
                     return false;
                 }
-                if (ranking != null) { ranking.close(); ranking = null; }
-                if (alternatives.isEmpty()) return complete = true;
-                targetSource = alternatives.remove().id();
-                omissionIndex = 0;
+                var credit = credits.get(omissionIndex++);
+                original = credit.recipe();
+                reducing = new GraphRecipe.ReducedOutputs<>(original, credit.material());
+                long bytes = reducing.bytes();
+                budget.reserve(bytes);
+                graphMemory = bytes;
+                next++;
             }
-            var omission = omissions.get(omissionIndex++);
-            next++;
-            var source = originals.get(omission.recipe());
-            budget.charge(source.outputs().size() + (long) source.slots().size());
-            Map<K, Long> outputs = new LinkedHashMap<>(source.outputs());
-            outputs.remove(omission.output());
-            var replacement = new GraphRecipe<>(source.id(), source.binding(), source.slots(), outputs);
-            var recipes = new ArrayList<GraphRecipe<K>>();
-            Map<K, List<GraphRecipe<K>>> order = new LinkedHashMap<>();
-            for (var recipe : compiler.catalog()) {
-                budget.check();
-                recipes.add(recipe == source ? replacement : recipe);
-                for (K key : recipe.executionOutputs().keySet()) {
-                    budget.check();
-                    if (order.containsKey(key)) continue;
-                    var producers = new ArrayList<GraphRecipe<K>>();
-                    for (var producer : compiler.producers(key)) {
-                        budget.check();
-                        if (producer != source) producers.add(producer);
-                        else if (replacement.executionOutputs().containsKey(key)) producers.add(replacement);
-                    }
-                    order.put(key, List.copyOf(producers));
-                }
-            }
-            Map<K, Integer> choices = new LinkedHashMap<>();
-            for (var entry : order.entrySet()) {
-                GraphRecipe<K> preferred = selected.get(entry.getKey());
-                String wanted = entry.getKey().equals(target) && targetSource != null ?
-                        targetSource : preferred == null ? null : preferred.id();
-                int index = 0;
-                for (var producer : entry.getValue()) {
-                    budget.check();
-                    if (excluded.contains(producer.id())) continue;
-                    if (producer.id().equals(wanted)) { if (index > 0) choices.put(entry.getKey(), index); break; }
-                    index++;
-                }
-            }
-            compiling = new GraphCompiler<>(recipes, order, compiler.mode(), compiler.verificationCatalog()).begin(target, seeds.keySet(), choices, excluded, budget);
+            var reduced = reducing.step(budget);
+            if (reduced == null) return false;
+            reducing = null;
+            var projection = new GraphCompilation.Credit<>(selected, target, targetSource, original, reduced);
+            compiling = GraphCompilation.forCredit(compiler, projection, seeds.keySet(), excluded, budget);
             budget.note("output_view", "restricted_credit; trial=" + next + "; no_negative_transfer");
             return false;
         } catch (PlanningBudget.Exhausted failure) {
@@ -262,6 +209,9 @@ final class GraphOutputView<K> implements AutoCloseable {
         if (ranking != null) ranking.close();
         ranking = null;
         alternatives.clear();
+        scoring.reset();
+        scoringSource = targetSource = original = null;
+        reducing = null;
         sources = null;
         if (compiling != null) compiling.close();
         if (checking != null) checking.close();
@@ -272,10 +222,9 @@ final class GraphOutputView<K> implements AutoCloseable {
         checkedGraph = null;
         solving = null;
         restoring = null;
-        budget.release(memory + graphMemory);
-        memory = graphMemory = 0;
-        originals.clear();
-        omissions.clear();
+        credits.close();
+        budget.release(alternativesMemory + graphMemory);
+        alternativesMemory = graphMemory = 0;
         complete = true;
     }
 }

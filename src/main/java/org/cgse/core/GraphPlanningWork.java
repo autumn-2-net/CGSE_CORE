@@ -2209,11 +2209,16 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
     private boolean stepOutputView() {
         if (!outputView.step()) return false;
         var proposal = offered(outputView.result());
+        outputViewTried |= outputView.attempted();
         outputView.close();
         outputView = null;
         if (proposal != null) {
             beginVerifiedProposal(proposal, PlanningBudget.CandidateOrigin.SOURCE_GRAPH);
-        } else afterSolve();
+        } else if (captureExcludesStock() || Boolean.TRUE.equals(quantityBlocked)) {
+            beginMissingPreview();
+        } else {
+            startupAfterSources(true);
+        }
         return true;
     }
 
@@ -2810,29 +2815,31 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
                 beginMissingPreview();
                 return;
             }
-            if (graphMode == GraphMode.FULL && !outputViewTried && budget.algorithmEnabled(SourceStep.OUTPUT_VIEW.id)) {
+            boolean cyclic = graphMode == GraphMode.FULL && graph.regions().stream().anyMatch(GraphCompiler.Region::cyclic);
+            if (cyclic && !outputViewTried && budget.algorithmEnabled(SourceStep.OUTPUT_VIEW.id)) {
                 // A chosen parallel-seed contract already has a bootstrap
                 // path and an extra-copy cap. Preserve that path instead of
                 // replacing its missing seed loan by an unrelated bulk plan.
                 if (candidate.seeds().entrySet().stream().allMatch(e ->
-                        external.contains(e.getKey()) || e.getValue() <= stock.getOrDefault(e.getKey(), 0L)) &&
-                        GraphOutputView.eligible(graph, budget)) {
-                    // An acyclic or unfunded source choice has not tried a
-                    // coproduct startup view. Keep it available for later SCCs.
-                    outputViewTried = true;
+                        external.contains(e.getKey()) || e.getValue() <= stock.getOrDefault(e.getKey(), 0L))) {
                     outputView = new GraphOutputView<>(compiler, graph, target, amount, stock, requiredSeeds, external,
                             Set.of(), preserve, forceCraft, catalystPolicy, budget, started);
                     sourceStep = SourceStep.OUTPUT_VIEW;
                     return;
                 }
             }
-            requestStockView();
-            // Ordinary DAG propagation already accounts for every selected
-            // input. Recursively crafting its missing leaves cannot improve
-            // that source selection; compile the alternatives instead.
-            if (graphMode == GraphMode.FULL && graph.regions().stream().anyMatch(GraphCompiler.Region::cyclic)) startBootstrap();
+            startupAfterSources(cyclic);
+            return;
         }
         if (!candidate.feasible() && candidate.missingExact().isEmpty()) requestStockView();
+        sourceStep = SourceStep.STARTUP;
+    }
+
+    private void startupAfterSources(boolean cyclic) {
+        requestStockView();
+        // Ordinary DAG propagation already accounts for every selected
+        // input. Recursing into missing leaves cannot improve that choice.
+        if (cyclic) startBootstrap();
         sourceStep = SourceStep.STARTUP;
     }
 

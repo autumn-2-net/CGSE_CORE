@@ -70,6 +70,68 @@ public final class GraphRecipe<K> {
         }
     }
 
+    /**
+     * Compile one row with less credited output. The registered recipe
+     * keeps its physical identity. This row belongs to the projection only.
+     * Input aggregates and virtual return tokens do not depend on the cut.
+     */
+    static final class ReducedOutputs<K> {
+        final GraphRecipe<K> source;
+        private final K omit;
+        private final java.util.Iterator<Map.Entry<K, Long>> entries;
+        private final Map<K, Long> logical = new LinkedHashMap<>();
+        private final Map<K, Long> physical;
+        private boolean returns, grows;
+
+        ReducedOutputs(GraphRecipe<K> source, K omit) {
+            if (source.executionOutputs.size() < 2 || !source.executionOutputs.containsKey(omit) ||
+                    source.reusableInputs.containsKey(omit))
+                throw new IllegalArgumentException("A projection needs a removable physical coproduct");
+            this.source = source;
+            this.omit = omit;
+            entries = source.outputs.entrySet().iterator();
+            physical = source.executionOutputs == source.outputs ? logical : new LinkedHashMap<>();
+        }
+
+        long bytes() {
+            return 256L + 72L * (source.outputs.size() + (physical == logical ? 0L : source.executionOutputs.size()));
+        }
+
+        GraphRecipe<K> step(PlanningBudget budget) {
+            do {
+                budget.compilationScan();
+                var entry = entries.next();
+                K key = entry.getKey();
+                if (omit.equals(key)) continue;
+                logical.put(key, entry.getValue());
+                if (physical != logical) {
+                    var sent = source.executionOutputs.get(key);
+                    if (sent != null) physical.put(key, sent);
+                }
+                var debit = source.inputs.get(key);
+                if (debit != null) {
+                    returns = true;
+                    grows |= debit < entry.getValue();
+                }
+            } while (entries.hasNext() && budget.continueTurn());
+            return entries.hasNext() ? null : new GraphRecipe<>(this);
+        }
+    }
+
+    private GraphRecipe(ReducedOutputs<K> row) {
+        var source = row.source;
+        id = source.id;
+        binding = source.binding;
+        slots = source.slots;
+        inputs = source.inputs;
+        configurationInputs = source.configurationInputs;
+        reusableInputs = source.reusableInputs;
+        outputs = Collections.unmodifiableMap(row.logical);
+        executionOutputs = row.physical == row.logical ? outputs : Collections.unmodifiableMap(row.physical);
+        inputReturns = row.returns;
+        productiveReturn = row.grows;
+    }
+
     public String id() {
         return id;
     }

@@ -193,6 +193,15 @@ public final class PlanningInventory {
         }
     }
 
+    /** Substitute one existing row without rebuilding a frozen binding table
+     * or changing its encounter order. Never add an unused binding to a word. */
+    static <K, V> Map<K, V> replace(Map<K, V> base, K key, V value) {
+        if (!base.containsKey(key)) return base;
+        var result = new Overlay<>(base);
+        result.write(key, Objects.requireNonNull(value));
+        return Collections.unmodifiableMap(result);
+    }
+
     private static final class Overlay<K, V> extends AbstractMap<K, V> {
         private final Map<K, V> base;
         // A null replacement shadows a previously positive entry.
