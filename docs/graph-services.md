@@ -119,6 +119,11 @@ restart. Only replayed candidates are handed to `PlanChannel`. A preview
 and a proof about the original stock can coexist. Stopping the task never
 converts local exhaustion into a global proof.
 
+Every opcode in a submitted word must resolve inside the current recipe
+domain, including the body of a zero repeat. `WordBindings` retains those
+bindings for replay without charging their executions or seed loans. If
+the same template later executes, the live visit activates it.
+
 For a symbolic capture, a live support trial can deliver a checked bill
 before another allocation produces a different one. Both enter the same
 archive after stock and startup verification. The capture keeps the
@@ -133,6 +138,11 @@ conflicting proofs or a fatal error, including when an asynchronous
 callback wraps a previous resource stop. `join()` preserves the original
 exception. `ProgressiveSubmissionTest` checks this at a suspension point
 with a verified reduced-quantity delivery.
+
+When a host clock or cancellation callback wraps a terminal signal in
+`IllegalArgumentException` or `ArithmeticException`, `PlanningBudget`
+propagates that signal before any candidate can be rejected or retried.
+Asynchronous `CompletionException` values retain their original identity.
 
 On a replan, `ReplanProposal` can hold the saved suffix's bindings before
 the main search cursor exists. If the first attempt stops here, the
@@ -156,6 +166,10 @@ work even if the executor wraps them in a rejection.
 - `GraphDeliveryReviewTest`, `FixedProgramAssemblyTest` and
   `GraphBootstrapInventoryTest` cover interruption, sparse funding,
   beyond-long amounts, startup loans and forced production.
+- `ZeroRepeatBindingTest` checks inactive and shared templates in the
+  current domain. `PlanningCallbackSignalTest` interrupts each callback
+  in a fixed or captured solve, reuse, replan and final review.
+  `CapturedRecipeDomainTest` checks cleanup of unfinished construction.
 - `CapturedSupportArchiveTest` and `PublicationBoundaryTest` check early
   alternatives, recovered binding coverage and proof scope across
   deadlines, resource cuts, cancellation and delayed updates.

@@ -259,7 +259,7 @@ public final class PlanningBudget {
         workspace = new WorkspaceLedger(maxBytes);
         this.cancelled = cancelled;
         this.clock = clock;
-        this.submitted = clock.getAsLong();
+        this.submitted = readClock();
     }
 
     /**
@@ -283,7 +283,7 @@ public final class PlanningBudget {
     }
 
     public void start() {
-        if (started.get() == Long.MIN_VALUE) started.compareAndSet(Long.MIN_VALUE, clock.getAsLong());
+        if (started.get() == Long.MIN_VALUE) started.compareAndSet(Long.MIN_VALUE, readClock());
     }
 
     public void phase(Phase next) {
@@ -762,9 +762,29 @@ public final class PlanningBudget {
         if (attemptStopped || owner != null && owner.retiring) throw new AttemptStopped(this);
     }
 
+    // A callback wrapper can look like a malformed word or an amount
+    // overflow. Propagate terminal causes before an algorithm can reject
+    // its candidate and retry. Leave async failures intact for join()
+    // and keep supplier identity for shared attempts.
+    private static boolean pollCancellation(BooleanSupplier callback) {
+        try { return callback.getAsBoolean(); }
+        catch (IllegalArgumentException | ArithmeticException failure) {
+            PlanRetention.checkSignal(failure);
+            throw failure;
+        }
+    }
+
+    private long readClock() {
+        try { return clock.getAsLong(); }
+        catch (IllegalArgumentException | ArithmeticException failure) {
+            PlanRetention.checkSignal(failure);
+            throw failure;
+        }
+    }
+
     private void checkDeadline() {
         start();
-        if (timeoutNanos != 0 && clock.getAsLong() - started.get() >= timeoutNanos)
+        if (timeoutNanos != 0 && readClock() - started.get() >= timeoutNanos)
             throw exhausted(Limit.TIMEOUT, "active_wall_ms=" + runningWallNanos() / 1_000_000L + "/" + timeoutNanos / 1_000_000L);
     }
 
@@ -784,7 +804,7 @@ public final class PlanningBudget {
             implements BooleanSupplier {
         public boolean getAsBoolean() {
             return parent.retiring || live && parent.cancelRequested.get() ||
-                    extra != parent.cancelled && extra.getAsBoolean() || parent.cancelled.getAsBoolean();
+                    extra != parent.cancelled && pollCancellation(extra) || pollCancellation(parent.cancelled);
         }
     }
 
@@ -975,8 +995,8 @@ public final class PlanningBudget {
     private boolean cancelledByCaller(PlanningBudget owner) {
         return Thread.currentThread().isInterrupted() || cancelRequested.get() ||
                 owner != null && (owner.cancelRequested.get() ||
-                        !observes(owner) && owner.cancelled.getAsBoolean()) ||
-                cancelled.getAsBoolean();
+                        !observes(owner) && pollCancellation(owner.cancelled)) ||
+                pollCancellation(cancelled);
     }
 
     private boolean observes(PlanningBudget owner) {
@@ -985,7 +1005,7 @@ public final class PlanningBudget {
     }
 
     boolean requestCancelled(BooleanSupplier extra) {
-        return requestCancelled() || extra != cancelled && extra.getAsBoolean();
+        return requestCancelled() || extra != cancelled && pollCancellation(extra);
     }
 
     // A borrowed ledger is independent again after its partitions drain.
@@ -1050,15 +1070,15 @@ public final class PlanningBudget {
     public long peakBytes() { return workspace.peak(); }
 
     public long waitingNanos() {
-        return (started.get() == Long.MIN_VALUE ? clock.getAsLong() : started.get()) - submitted;
+        return (started.get() == Long.MIN_VALUE ? readClock() : started.get()) - submitted;
     }
 
     public long elapsedNanos() {
-        return clock.getAsLong() - submitted;
+        return readClock() - submitted;
     }
 
     public long runningWallNanos() {
-        return started.get() == Long.MIN_VALUE ? 0 : clock.getAsLong() - started.get();
+        return started.get() == Long.MIN_VALUE ? 0 : readClock() - started.get();
     }
 
     private Phase workerPhase() {
