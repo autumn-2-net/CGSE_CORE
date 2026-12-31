@@ -67,8 +67,7 @@ public final class GraphCompilation<K> implements PlanningScheduler.Cursor<Graph
     private int[][] forward, reverse;
     private List<GraphRecipe<K>> members;
     private int componentSize;
-    private CompletableFuture<?> parallelEdges;
-    private PlanningScheduler.Slice edgeOwner;
+    private PlanningWave parallelEdges;
     private int mergeEnd, mergeEdge;
     private int[][] extraLanes;
     private long edgeBound, laneBytes;
@@ -162,14 +161,15 @@ public final class GraphCompilation<K> implements PlanningScheduler.Cursor<Graph
             partitions.add(() -> collectEdges(start, end, links));
             next = end;
         }
-        edgeOwner = slice;
-        parallelEdges = slice.fork(partitions);
+        parallelEdges = new PlanningWave(slice, PlanningBudget.Phase.BUILD, partitions);
         mergeEnd = next;
     }
 
+    PlanningWave pendingWave() { return parallelEdges; }
+
     @Override
     public CompletableFuture<?> waitingFor() {
-        return PlanRetention.observe(parallelEdges);
+        return PlanningWave.observe(parallelEdges);
     }
 
     @Override
@@ -206,7 +206,6 @@ public final class GraphCompilation<K> implements PlanningScheduler.Cursor<Graph
             synchronized (this) {
                 parallelEdges.join();
                 parallelEdges = null;
-                edgeOwner = null;
             }
         }
         // A reusable index is optional and may be declined. Finish
@@ -723,12 +722,11 @@ public final class GraphCompilation<K> implements PlanningScheduler.Cursor<Graph
     public synchronized void close() {
         if (closed) return;
         closed = true;
-        if (parallelEdges != null) edgeOwner.releaseAfter(parallelEdges, this::release);
-        else release();
+        PlanningWave.releaseAfter(parallelEdges, this::release);
     }
 
     private synchronized void release() {
-        edgeOwner = null;
+        parallelEdges = null;
         if (indexing != null) indexing.close();
         indexing = null;
         rebinding = null;

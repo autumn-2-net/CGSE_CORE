@@ -41,7 +41,8 @@ final class ProgramPortfolio<K> implements AutoCloseable {
     private ProgramIndex<K> index;
     private AnytimeQueue.Ticket indexing;
     private long size;
-    private CompletableFuture<?> wave;
+    private PlanningWave wave;
+    private volatile boolean retired;
     private long retained;
 
     ProgramPortfolio(PlanningBudget budget, GraphCompiler<K> compiler, PlanChannel<K> outcomes,
@@ -73,7 +74,8 @@ final class ProgramPortfolio<K> implements AutoCloseable {
         return !(plan.steps() instanceof PlanStep.Batch);
     }
 
-    CompletableFuture<?> waitingFor() { return PlanRetention.observe(wave); }
+    PlanningWave pendingWave() { return wave; }
+    CompletableFuture<?> waitingFor() { return PlanningWave.observe(wave); }
 
     /** A proof of an objective on an old word must not move to a new one. */
     private static boolean certified(GraphPlan<?> plan) {
@@ -130,6 +132,7 @@ final class ProgramPortfolio<K> implements AutoCloseable {
 
     /** Only call on a coordinator turn, after joining a previous wave. */
     void observe(GraphPlan<K> plan) {
+        if (retired) throw new IllegalStateException("Closed program portfolio");
         if (plan == null || plan == parent || plan == best) return;
         if (PlanRetention.sameWitness(best, plan) || superseded(plan)) {
             remember(plan);
@@ -197,6 +200,7 @@ final class ProgramPortfolio<K> implements AutoCloseable {
     /** Select one owner. Search borrows the same worker and fork
      * accounting as the order trials. Idle observation costs no turn. */
     boolean primary(PlanningScheduler.Slice slice, boolean searching) {
+        if (retired) throw new IllegalStateException("Closed program portfolio");
         if (wave != null) {
             if (!wave.isDone()) return false;
             var pending = wave;
@@ -225,7 +229,10 @@ final class ProgramPortfolio<K> implements AutoCloseable {
                 jobs.add(trials.get((Move) ticket.key())::visit);
             }
             if (jobs.size() > 1) {
-                wave = slice.fork(PlanningBudget.Phase.SOLVE, jobs);
+                synchronized (this) {
+                    if (retired) throw new IllegalStateException("Closed program portfolio");
+                    wave = new PlanningWave(slice, PlanningBudget.Phase.SOLVE, jobs);
+                }
                 return false;
             }
         }
@@ -266,6 +273,7 @@ final class ProgramPortfolio<K> implements AutoCloseable {
         }
 
         boolean visit() {
+            if (retired) return false;
             try (var turn = ticket.begin()) {
                 do {
                     if (advance()) {
@@ -273,7 +281,7 @@ final class ProgramPortfolio<K> implements AutoCloseable {
                         close();
                         return true;
                     }
-                } while (budget.continueTurn());
+                } while (!retired && budget.continueTurn());
                 return false;
             } catch (PlanningBudget.Exhausted stop) {
                 if (stop.limit() != PlanningBudget.Limit.MEMORY_LIMIT) throw stop;
@@ -356,6 +364,7 @@ final class ProgramPortfolio<K> implements AutoCloseable {
     private synchronized boolean accept(Trial trial) {
         // Another worker may have published while replay was in progress.
         // Keep the paid replay. Resume just the ordering comparison.
+        if (retired) return true;
         if (best != trial.compared) return false;
         var plan = trial.proposal;
         var status = plan.feasible() ? GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL :
@@ -372,6 +381,19 @@ final class ProgramPortfolio<K> implements AutoCloseable {
     }
 
     @Override public void close() {
+        PlanningWave pending;
+        synchronized (this) {
+            if (retired) return;
+            retired = true;
+            pending = wave;
+        }
+        // A graph owner can abandon a branch before the whole job closes.
+        // Workers still own their ticket, transform, fold and verifier.
+        PlanningWave.releaseAfter(pending, this::release);
+    }
+
+    private void release() {
+        wave = null;
         retireTrials();
         queue.finish();
         budget.release(retained);

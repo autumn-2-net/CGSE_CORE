@@ -35,8 +35,7 @@ final class IntegerCountSearch<K> implements AutoCloseable {
     private CountScheduleContinuations<K> scheduleContinuations;
     private long compilationWork;
     private final AtomicBoolean stopped = new AtomicBoolean(), released = new AtomicBoolean();
-    private volatile CompletableFuture<?> running;
-    private PlanningScheduler.Slice waveOwner;
+    private volatile PlanningWave running;
     private List<IntegerCountBranch<K>> dispatched = List.of();
     private Incumbent<K> best;
     // One obligation for each admitted ordinary domain, including those
@@ -295,7 +294,7 @@ final class IntegerCountSearch<K> implements AutoCloseable {
             recordSignal(failure);
             PlanRetention.checkSignal(failure);
             budget.checkCancellation();
-            if (PlanRetention.inFlight(running)) throw failure;
+            if (PlanningWave.inFlight(running)) throw failure;
             collectCompleted();
             if (!settled()) throw failure;
             terminalLimit = PlanRetention.exhaustion(failure);
@@ -416,8 +415,10 @@ final class IntegerCountSearch<K> implements AutoCloseable {
         rounds++;
         if (guidance == null) guidance = new Guidance();
         if (slice != null && wave.size() > 1) {
-            waveOwner = slice;
-            running = new TreeTurn(slice, wave, guidance).start();
+            synchronized (this) {
+                if (stopped.get()) throw new IllegalStateException("Closed count search");
+                running = new TreeTurn(slice, wave, guidance).start();
+            }
             return false;
         }
         for (var branch : wave) guidance.visit(branch);
@@ -471,12 +472,12 @@ final class IntegerCountSearch<K> implements AutoCloseable {
             this.guidance = guidance;
         }
 
-        CompletableFuture<?> start() {
+        PlanningWave start() {
             var tasks = new ArrayList<Supplier<Boolean>>(live.size());
             for (var branch : live) tasks.add(() -> service(branch));
             // The tracked barrier itself owns the mutable visit list. An
             // untracked projection can still be pending when dispose runs.
-            return slice.forkStealing(PlanningBudget.Phase.SOLVE, tasks);
+            return new PlanningWave(slice, PlanningBudget.Phase.SOLVE, tasks);
         }
 
         private Boolean service(IntegerCountBranch<K> branch) {
@@ -517,12 +518,14 @@ final class IntegerCountSearch<K> implements AutoCloseable {
         }
     }
 
+    PlanningWave pendingWave() { return running; }
+
     CompletableFuture<?> waitingFor() {
-        return PlanRetention.observe(running);
+        return PlanningWave.observe(running);
     }
 
     boolean awaitingWorkers() {
-        return PlanRetention.inFlight(running);
+        return PlanningWave.inFlight(running);
     }
 
     void considerExecutionScout() { executionScoutRequested = true; }
@@ -530,7 +533,6 @@ final class IntegerCountSearch<K> implements AutoCloseable {
     private void harvest(boolean continueSearch) {
         var future = running;
         running = null;
-        waveOwner = null;
         long before = budget.turnTicks();
         try {
             // The drain has stopped every child. Recover independently
@@ -1198,10 +1200,12 @@ final class IntegerCountSearch<K> implements AutoCloseable {
 
     @Override
     public void close() {
-        if (!stopped.compareAndSet(false, true)) return;
-        CompletableFuture<?> future = running;
-        if (future != null && waveOwner != null) waveOwner.releaseAfter(future, this::release);
-        else release();
+        PlanningWave pending;
+        synchronized (this) {
+            if (!stopped.compareAndSet(false, true)) return;
+            pending = running;
+        }
+        PlanningWave.releaseAfter(pending, this::release);
     }
 
     private void release() {
@@ -1216,7 +1220,6 @@ final class IntegerCountSearch<K> implements AutoCloseable {
             catch (RuntimeException failure) { recordSignal(failure); }
         }
         running = null;
-        waveOwner = null;
         closeShell();
         closeReachability();
         frontier.close();

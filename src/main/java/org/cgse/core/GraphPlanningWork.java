@@ -325,7 +325,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
 
     @Override
     public TaskTransition resume(PlanningScheduler.Slice slice) {
-        return resume(slice, slice == null);
+        return resume(slice, true);
     }
 
     /** Synchronous callers drive the exact same retained state machine. */
@@ -334,10 +334,11 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
     // A catalog lends exactly one permit. Keep the slice for forks, but
     // never debit it twice for the same transition.
     boolean stepAdmitted(PlanningScheduler.Slice slice) {
-        return resume(slice, true).finished();
+        return resume(slice, false).finished();
     }
 
-    private TaskTransition resume(PlanningScheduler.Slice slice, boolean admitted) {
+    private TaskTransition resume(PlanningScheduler.Slice slice, boolean exposeWake) {
+        boolean admitted = !exposeWake || slice == null;
         if (settled()) return TaskTransition.FINISHED;
         if (!registeredSearch.get()) throw new IllegalStateException("Closed graph planning work");
         try {
@@ -349,6 +350,9 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
                     try (var shared = proofs == null ? null : budget.retained(proofs)) {
                         if (step(slice, costs)) return TaskTransition.FINISHED;
                     }
+                    // A borrowing caller only consumes the done bit. It will
+                    // expose the wave itself if its outer task needs to park.
+                    if (!exposeWake) return TaskTransition.YIELDED;
                     var pending = waitingFor();
                     if (pending != null) return TaskTransition.waiting(pending);
                     if (admitted || !slice.nextUncharged()) return TaskTransition.YIELDED;
@@ -358,7 +362,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
         } catch (PlanningBudget.Exhausted limit) {
             // An owner's own step may stop in a portfolio arm before drive()
             // is entered. Slice admission and child joins belong to the caller.
-            if (!admitted || PlanRetention.inFlight(waitingFor())) throw limit;
+            if (!admitted || PlanningWave.inFlight(pendingWave())) throw limit;
             limited(limit);
             return TaskTransition.FINISHED;
         } catch (RuntimeException failure) {
@@ -372,7 +376,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
     GraphPlan<K> afterFailure(RuntimeException failure) {
         PlanRetention.checkSignal(failure);
         budget.checkCancellation();
-        if (PlanRetention.inFlight(waitingFor())) throw failure;
+        if (PlanningWave.inFlight(pendingWave())) throw failure;
         var stop = PlanRetention.exhaustion(failure);
         if (stop != null) return limited(stop);
         var answer = published == null ? interrupted(GraphPlan.Result.UNKNOWN, failure) : published;
@@ -401,7 +405,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
                 dropReplay();
             }
             if (published != null && published == result) return true;
-            if (completeDomain() && waitingFor() == null) {
+            if (completeDomain() && pendingWave() == null) {
                 var paid = searchDone && PlanRetention.usable(result) ? result : latest().plan();
                 if (paid != null && paid.amount() == amount && (programs != null || ProgramPortfolio.applicable(paid))) {
                     if (programs == null) programs = new ProgramPortfolio<>(budget, compiler, outcomes, stock, external,
@@ -434,7 +438,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
 
     private boolean drive(PlanningScheduler.Slice slice, PlanningCostTrace.Scope costs) {
         startedWork = true;
-        if (reuseVerification != null && domainPrepared && result == null && waitingFor() == null) {
+        if (reuseVerification != null && domainPrepared && result == null && pendingWave() == null) {
             if (replayRace == null && !reuseVerification.expanded()) {
                 try (var scope = budget.algorithm(PlanReuseVerification.ID)) { return stepReuseVerification(); }
             }
@@ -498,7 +502,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
         if (disjoint != null && !disjoint.drain()) return false;
         // A child may publish an exact proof before its final owner visit.
         // Drain that handoff before testing whether stock search is blocked.
-        if (countSearch != null && (countSearch.waitingFor() != null || countSearch.confirmedInfeasible())) {
+        if (countSearch != null && (countSearch.pendingWave() != null || countSearch.confirmedInfeasible())) {
             if (dispatch == null) dispatch = new SearchDispatch();
             // Only the mandatory handoff bypasses SearchDispatch.next().
             // Regular count turns already own a running integer ticket.
@@ -1459,7 +1463,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
         if (!countSearch.step(slice)) {
             if (!paymentOffered && missingPreview && graphMode == GraphMode.FULL &&
                     budget.algorithmEnabled(Service.EXCHANGE.id) &&
-                    countSearch.waitingFor() == null && exchangeable(positiveRefillVerified)) {
+                    countSearch.pendingWave() == null && exchangeable(positiveRefillVerified)) {
                 paymentExchange = countSearch.exchange(positiveRefillVerified);
                 paymentOffered = paymentExchange != null;
             }
@@ -3012,29 +3016,21 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
         return true;
     }
 
+    // The graph coordinator must still collect an already completed wave.
+    // Only the outermost waiting owner needs an independent notification.
+    private PlanningWave pendingWave() {
+        var pending = programs == null ? null : programs.pendingWave();
+        if (pending == null && disjoint != null) pending = disjoint.pendingWave();
+        if (pending == null && countSearch != null) pending = countSearch.pendingWave();
+        if (pending != null || compiling == null) return pending;
+        var edges = compiling.pendingWave();
+        // A parked source owns its own settled receipt until it runs again.
+        return edges != null && (sourceStep == SourceStep.COMPILE || !edges.isDone()) ? edges : null;
+    }
+
     @Override
     public CompletableFuture<?> waitingFor() {
-        if (programs != null) {
-            var waiting = programs.waitingFor();
-            if (waiting != null) return waiting;
-        }
-        if (disjoint != null) {
-            var waiting = disjoint.waitingFor();
-            if (waiting != null) return waiting;
-        }
-        // A retained frontier can still own a settled join until its next
-        // turn. It must not interrupt each step of another frontier. Keep
-        // live joins visible across handoffs, and let the issuing task
-        // observe even a wave that finished before the first poll.
-        if (countSearch != null) {
-            var waiting = countSearch.waitingFor();
-            if (waiting != null) return waiting;
-        }
-        if (compiling != null) {
-            var waiting = compiling.waitingFor();
-            if (waiting != null && (sourceStep == SourceStep.COMPILE || !waiting.isDone())) return waiting;
-        }
-        return null;
+        return PlanningWave.observe(pendingWave());
     }
 
     @Override

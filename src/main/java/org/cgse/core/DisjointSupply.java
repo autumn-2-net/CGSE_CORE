@@ -54,8 +54,7 @@ final class DisjointSupply<K> implements AutoCloseable {
     // A retiring lane can be off-queue. Only a normal, fully drained
     // terminal return can commit its exhaustion.
     boolean exhaustedStock() { return exhaustedStock; }
-    private CompletableFuture<?> wave;
-    private PlanningScheduler.Slice owner;
+    private PlanningWave wave;
     private final AtomicReference<int[]> witness = new AtomicReference<>();
 
     static <K> DisjointSupply<K> begin(List<GraphRecipe<K>> sources, K target, long amount,
@@ -303,7 +302,6 @@ final class DisjointSupply<K> implements AutoCloseable {
         if (!wave.isDone()) return false;
         wave.join();
         wave = null;
-        owner = null;
         for (int i = lanes.size() - 1; i >= 0; i--)
             if (lanes.get(i).depth < 0) idle.add(lanes.remove(i));
         return true;
@@ -348,8 +346,7 @@ final class DisjointSupply<K> implements AutoCloseable {
             }
             // Shrinking a wave must neither serialize it nor starve its suffix.
             if (ready < lanes.size()) Collections.rotate(lanes, -ready);
-            owner = slice;
-            wave = slice.fork(PlanningBudget.Phase.SOLVE, tasks);
+            wave = new PlanningWave(slice, PlanningBudget.Phase.SOLVE, tasks);
         } else {
             var lane = lanes.remove(0);
             if (!lane.run(slice, canShare)) lanes.add(lane);
@@ -358,8 +355,10 @@ final class DisjointSupply<K> implements AutoCloseable {
         return wave == null && (witness.get() != null || lanes.isEmpty());
     }
 
+    PlanningWave pendingWave() { return wave; }
+
     CompletableFuture<?> waitingFor() {
-        return PlanRetention.observe(wave);
+        return PlanningWave.observe(wave);
     }
 
     List<GraphRecipe<K>> selection() {
@@ -376,7 +375,9 @@ final class DisjointSupply<K> implements AutoCloseable {
     @Override public void close() {
         long bytes = memory;
         memory = 0;
-        if (bytes != 0 && wave != null) owner.releaseAfter(wave, () -> budget.release(bytes));
-        else budget.release(bytes);
+        if (bytes != 0) PlanningWave.releaseAfter(wave, () -> {
+            wave = null;
+            budget.release(bytes);
+        });
     }
 }

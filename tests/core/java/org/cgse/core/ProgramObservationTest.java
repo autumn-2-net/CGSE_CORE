@@ -17,6 +17,11 @@ public final class ProgramObservationTest {
     }
 
     public static void main(String[] args) throws Exception {
+        run(false);
+        run(true);
+    }
+
+    private static void run(boolean retire) throws Exception {
         var budget = new PlanningBudget(0, 1_000_000, 8L << 20, () -> false, System::nanoTime);
         var rules = List.of(convert("a", "b"), convert("b", "a"), convert("ore", "goal"));
         var recipes = Map.of("a", rules.get(0), "b", rules.get(1), "ore", rules.get(2));
@@ -40,14 +45,28 @@ public final class ProgramObservationTest {
         var release = new CompletableFuture<Void>();
         var order = new PlanningScheduler.Work<GraphPlan<String>>() {
             boolean observed;
+            CompletableFuture<?> receipt;
 
             public boolean advance(PlanningScheduler.Slice slice) {
+                if (receipt != null) {
+                    if (!receipt.isDone()) return false;
+                    receipt.join();
+                    return true;
+                }
                 while (slice.nextUncharged()) {
                     if (trials.primary(slice, false)) return true;
                     var waiting = trials.waitingFor();
                     if (waiting == null) continue;
                     if (!observed) {
                         observed = waiting.cancel(false);
+                        if (retire) {
+                            // Both workers are occupied. A retired owner cannot
+                            // release leases that queued suppliers still hold.
+                            receipt = trials.waitingFor();
+                            if (receipt.isDone()) throw new AssertionError("Cancelled the private drain");
+                            trials.close();
+                            trials.close();
+                        }
                         release.complete(null);
                     }
                     return false;
@@ -55,7 +74,7 @@ public final class ProgramObservationTest {
                 return false;
             }
 
-            public CompletableFuture<?> waitingFor() { return trials.waitingFor(); }
+            public CompletableFuture<?> waitingFor() { return receipt == null ? trials.waitingFor() : receipt; }
             public GraphPlan<String> result() { return channel.settle(trials.retained(original)); }
             public void close() { trials.close(); }
         };
@@ -72,10 +91,15 @@ public final class ProgramObservationTest {
             try {
                 entered.get(10, TimeUnit.SECONDS);
                 var plan = scheduler.submit(order, budget).get(10, TimeUnit.SECONDS);
-                if (!order.observed || !plan.feasible() || !plan.initialExact().keySet().equals(Set.of("ore")))
+                if (!order.observed) throw new AssertionError("Did not observe a parallel visit");
+                if (retire) {
+                    if (plan.feasible() || !plan.missing().equals(Map.of("a", 1L)))
+                        throw new AssertionError("A retired candidate was published");
+                } else if (!plan.feasible() || !plan.initialExact().keySet().equals(Set.of("ore"))) {
                     throw new AssertionError("Observer lost the funded improvement");
-                PlanVerifier.verify(plan);
-                PlanVerifier.verifyRuntimeInventory(plan);
+                }
+                PlanVerifier.verify(plan.fundedForVerification());
+                PlanVerifier.verifyRuntimeInventory(plan.fundedForVerification());
                 if (budget.reservedBytes() != 0) throw new AssertionError("Trial workspace leaked");
             } finally {
                 release.complete(null);
