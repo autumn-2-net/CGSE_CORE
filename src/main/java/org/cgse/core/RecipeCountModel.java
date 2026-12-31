@@ -456,9 +456,11 @@ final class RecipeCountModel<K> extends CountScheduleInput<K> {
         // GraphRecipe validates 0 <= reusable <= configuration <= input <= MAX.
         // Thus consumed and output are nonnegative longs; their difference and
         // its negation fit a long even when either side equals Long.MAX_VALUE.
-        long consumed = recipe.inputs().getOrDefault(key, 0L) - recipe.configurationInputs().getOrDefault(key, 0L) +
-                recipe.reusableInputs().getOrDefault(key, 0L);
-        return recipe.outputs().getOrDefault(key, 0L) - consumed;
+        return recipe.outputs().getOrDefault(key, 0L) - consumed(recipe, key, recipe.inputs().getOrDefault(key, 0L));
+    }
+
+    static <K> long consumed(GraphRecipe<K> recipe, K key, long input) {
+        return input - recipe.configurationInputs().getOrDefault(key, 0L) + recipe.reusableInputs().getOrDefault(key, 0L);
     }
 
     BigInteger[] objective(boolean minimize) {

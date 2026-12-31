@@ -26,6 +26,7 @@ final class QuantityPotential<K> implements AutoCloseable {
     private CountNumericRelaxation.Result candidate;
     private Map<K, BigInteger> proposed, certificate = Map.of();
     private int phase, index, rounds, precision;
+    private ResourceRows<K> original;
     private long memory, terms, limbs;
 
     static <K> boolean applicable(RecipeCountModel<K> model, K target) {
@@ -195,7 +196,7 @@ final class QuantityPotential<K> implements AutoCloseable {
             if (precision == 3) { phase = 4; return false; }
             proposed = weights(new double[]{1e-8, 1e-10, 1e-12}[precision++]);
             if (proposed != null && deficit(proposed)) {
-                index = 0;
+                original = new ResourceRows<>(recipes, proposed, budget);
                 phase = 5;
             }
             return false;
@@ -238,26 +239,10 @@ final class QuantityPotential<K> implements AutoCloseable {
             return false;
         }
         if (phase == 5) {
-            // A projected optimum is only a proposal. Include every allowed
-            // original producer, even one absent from this count closure.
-            for (int end = Math.min(recipes.size(), index + 32); index < end; index++) {
-                var recipe = recipes.get(index);
-                BigInteger delta = BigInteger.ZERO;
-                for (var output : recipe.outputs().entrySet()) {
-                    budget.check();
-                    BigInteger weight = proposed.get(output.getKey());
-                    if (weight != null) delta = delta.add(product(weight, output.getValue()));
-                }
-                for (var input : recipe.inputs().entrySet()) {
-                    budget.check();
-                    BigInteger weight = proposed.get(input.getKey());
-                    if (weight != null) delta = delta.subtract(product(weight, input.getValue() -
-                            recipe.configurationInputs().getOrDefault(input.getKey(), 0L) +
-                            recipe.reusableInputs().getOrDefault(input.getKey(), 0L)));
-                }
-                if (delta.signum() > 0) { phase = 3; return false; }
-            }
-            if (index < recipes.size()) return false;
+            if (!original.step()) return false;
+            boolean valid = original.valid();
+            original = null;
+            if (!valid) { phase = 3; return false; }
             certificate = Map.copyOf(proposed);
             return finish();
         }
@@ -336,11 +321,6 @@ final class QuantityPotential<K> implements AutoCloseable {
         return weight.multiply(amount);
     }
 
-    private BigInteger product(BigInteger weight, long amount) {
-        budget.charge((weight.bitLength() + 63L) / 64);
-        return weight.multiply(BigInteger.valueOf(amount));
-    }
-
     private boolean finish() {
         budget.note("quantity_potential", "certified=" + !certificate.isEmpty() + "; materials=" + certificate.size() +
                 "; selected=" + selected.cardinality() + "; rounds=" + rounds + "; resumes=" + numerical.resumed());
@@ -360,6 +340,7 @@ final class QuantityPotential<K> implements AutoCloseable {
         objective = costs = null;
         forced = columns = inverse = priorColumns = null;
         candidate = null;
+        original = null;
         proposed = null;
         budget.release(memory);
         memory = 0;

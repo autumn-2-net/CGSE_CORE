@@ -24,6 +24,8 @@ final class QuantityAnalysis<K> {
     private boolean linearAttempted;
     private RecipeCountModel<K> model;
     private ExactLinearProgram linear;
+    private Map<K, BigInteger> ray;
+    private ResourceRows<K> original;
     private ContinuousCoverability<K> continuous;
     private ConservationAnalysis<K> conservation;
     private CountBounds bounds;
@@ -177,11 +179,19 @@ final class QuantityAnalysis<K> {
             return beginLinear();
         }
         if (phase == 2) {
-            if (!linear.step()) return false;
-            if (linear.result() == ExactLinearProgram.Result.INFEASIBLE) {
-                var weights = model.certificate(linear.certificate());
-                if (deficit(weights) && valid(weights)) return certified(weights);
+            if (original == null) {
+                if (!linear.step()) return false;
+                if (linear.result() == ExactLinearProgram.Result.INFEASIBLE) {
+                    ray = model.certificate(linear.certificate());
+                    if (deficit(ray)) original = new ResourceRows<>(recipes, ray, budget);
+                }
             }
+            if (original != null) {
+                if (!original.step()) return false;
+                if (original.valid()) return certified(ray);
+                original = null;
+            }
+            ray = null;
             var point = linear.result() == ExactLinearProgram.Result.OPTIMAL ? linear.point() : null;
             linear.close();
             linear = null;
@@ -251,20 +261,6 @@ final class QuantityAnalysis<K> {
         return available.compareTo(required) < 0;
     }
 
-    private boolean valid(Map<K, BigInteger> weights) {
-        // Check every allowed effective recipe, including sources outside the
-        // projected model. The certificate is independent of the simplex basis.
-        for (GraphRecipe<K> recipe : recipes) {
-            BigInteger delta = BigInteger.ZERO;
-            for (var weight : weights.entrySet()) {
-                budget.check();
-                delta = delta.add(weight.getValue().multiply(RecipeCountModel.delta(recipe, weight.getKey())));
-            }
-            if (delta.signum() > 0) return false;
-        }
-        return true;
-    }
-
     private BigInteger goal(K key) {
         BigInteger value = BigInteger.valueOf(goals.getOrDefault(key, 0L));
         return key.equals(target) ? value.add(BigInteger.valueOf(amount)) : value;
@@ -273,6 +269,8 @@ final class QuantityAnalysis<K> {
     private boolean finish(boolean value) {
         blocked = value;
         phase = 4;
+        original = null;
+        ray = null;
         if (linear != null) linear.close();
         if (continuous != null) continuous.close();
         if (conservation != null) conservation.close();

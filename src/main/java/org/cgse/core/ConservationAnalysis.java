@@ -37,7 +37,8 @@ final class ConservationAnalysis<K> implements AutoCloseable {
     private BigInteger[] vector;
     private int ray;
     private BigInteger copies, deficit;
-    private int index, coordinate, entry, balanceAt, recipeAt;
+    private int index, coordinate, entry, balanceAt;
+    private ResourceRows<K> original;
     private long growth, scratch;
     private boolean blocked, coproduct;
     private BigInteger largestOutput = BigInteger.ZERO;
@@ -360,7 +361,7 @@ final class ConservationAnalysis<K> implements AutoCloseable {
             index++;
             if (!fitVector()) return skip();
             phase = Phase.VALIDATE;
-            coordinate = entry = balanceAt = recipeAt = 0;
+            coordinate = entry = balanceAt = 0;
             deficit = BigInteger.ZERO;
         }
         // Once a coordinate is nonnegative, no nonnegative repair can
@@ -400,26 +401,11 @@ final class ConservationAnalysis<K> implements AutoCloseable {
             if (budget.yieldRequested()) return false;
         }
         if (deficit.signum() <= 0) return skip();
-        // Check every allowed original recipe, independently of the reduced
-        // matrix and of the compiler's cached basis. A reusable input's
-        // virtual return cannot increase the physical resource balance.
-        while (recipeAt < recipes.size()) {
-            GraphRecipe<K> recipe = recipes.get(recipeAt++);
-            BigInteger delta = BigInteger.ZERO;
-            for (var output : recipe.outputs().entrySet()) {
-                budget.check();
-                delta = delta.add(vector[ids.get(output.getKey())].multiply(BigInteger.valueOf(output.getValue())));
-            }
-            for (var input : recipe.inputs().entrySet()) {
-                budget.check();
-                K key = input.getKey();
-                long consumed = input.getValue() - recipe.configurationInputs().getOrDefault(key, 0L)
-                        + recipe.reusableInputs().getOrDefault(key, 0L);
-                delta = delta.subtract(vector[ids.get(key)].multiply(BigInteger.valueOf(consumed)));
-            }
-            if (delta.signum() > 0) return skip();
-            if (budget.yieldRequested()) return false;
-        }
+        if (original == null) original = new ResourceRows<>(recipes, ids, vector, budget);
+        if (!original.step()) return false;
+        boolean valid = original.valid();
+        original = null;
+        if (!valid) return skip();
         PlanRetention.optional(budget, "conservation_cache", () -> {
             if (!budget.tryCacheScan(keys.size())) return;
             Map<K, BigInteger> weights = new LinkedHashMap<>();
@@ -504,6 +490,7 @@ final class ConservationAnalysis<K> implements AutoCloseable {
         positive = remap = null;
         cached = null;
         basis = null;
+        original = null;
         vector = null;
         budget.release(memory);
         memory = 0;
