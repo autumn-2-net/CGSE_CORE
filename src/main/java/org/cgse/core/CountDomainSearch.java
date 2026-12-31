@@ -8,10 +8,14 @@ import java.util.*;
 
 /**
  * Small finite integer domains encoded by ordered bound literals x >= lower+k,
- * as in CP/SAT order encodings. Either the full encoding fits the Boolean
- * backend or the unchanged integer model goes to lazy bound propagation.
+ * as in CP/SAT order encodings. The primary service can also solve the
+ * unchanged box with lazy bounds when the literal representation cannot fit.
+ * A learning-rate companion is meaningful only on the Boolean encoding.
  */
 final class CountDomainSearch implements CountContinuation.WithProof, CountCursor.Learning {
+    private static final String LAZY = "count_domain_lazy";
+    private static final String SYMMETRY = "count_domain_symmetry";
+    private final CountCdcl.Branching branching;
     private final PlanningBudget.Charges charges = new PlanningBudget.Charges();
 
     private final List<ExactLinearProgram.Constraint> original;
@@ -23,7 +27,6 @@ final class CountDomainSearch implements CountContinuation.WithProof, CountCurso
     private CountCdcl search;
     private CountLcg lazy;
     private CountSymmetry symmetry;
-    private boolean symmetryAttempted;
     private BigInteger[] counts;
     private long memory, work;
     private boolean complete, infeasible;
@@ -39,6 +42,7 @@ final class CountDomainSearch implements CountContinuation.WithProof, CountCurso
         this.lower = lower;
         this.upper = upper;
         this.budget = budget;
+        this.branching = branching;
         learned = new CountMapping.Archive(budget);
         // The source map exists even if most columns are fixed. The order
         // encoding itself is priced using its nonzero widths, below.
@@ -92,7 +96,7 @@ final class CountDomainSearch implements CountContinuation.WithProof, CountCurso
             }
             memory += bytes;
             owner = new int[variables];
-            encoding = new Encoding(branching, encodedRows);
+            encoding = new Encoding(encodedRows);
         } catch (RuntimeException | Error failure) {
             close();
             throw failure;
@@ -100,16 +104,31 @@ final class CountDomainSearch implements CountContinuation.WithProof, CountCurso
     }
 
     private void compact() {
-        start = width = null;
+        releaseEncoding();
+        // All ordering policies become the same lazy solver without literals.
+        // Keep the original domain owner. The independent LCG roots retain
+        // their own minimization and integer relaxation settings.
+        if (branching != CountCdcl.Branching.ACTIVITY || !budget.algorithmEnabled(LAZY)) {
+            complete = true;
+            return;
+        }
+        try (var leaf = budget.algorithm(LAZY)) {
+            lazy = new CountLcg(original, lower, upper, budget);
+        }
+    }
+
+    private void releaseEncoding() {
+        if (search != null) search.close();
+        search = null;
+        encoding = null;
+        start = width = owner = null;
         budget.release(memory);
         memory = 0;
-        lazy = new CountLcg(original, lower, upper, budget);
     }
 
     // A single variable can expand into thousands of bound literals.
     // Retain both the implication cursor and the partially translated row.
     private final class Encoding {
-        final CountCdcl.Branching branching;
         final List<ExactLinearProgram.Constraint> rows;
         int column, row, offset;
         BigInteger bound;
@@ -117,8 +136,7 @@ final class CountDomainSearch implements CountContinuation.WithProof, CountCurso
         Iterator<Map.Entry<Integer, BigInteger>> terms;
         Map.Entry<Integer, BigInteger> term;
 
-        Encoding(CountCdcl.Branching branching, int rowCount) {
-            this.branching = branching;
+        Encoding(int rowCount) {
             rows = new ArrayList<>(rowCount);
         }
 
@@ -166,7 +184,6 @@ final class CountDomainSearch implements CountContinuation.WithProof, CountCurso
             Arrays.fill(low, BigInteger.ZERO);
             Arrays.fill(high, BigInteger.ONE);
             search = new CountCdcl(rows, low, high, budget, branching);
-            symmetryAttempted = branching != CountCdcl.Branching.ACTIVITY;
             encoding = null;
         }
     }
@@ -180,7 +197,7 @@ final class CountDomainSearch implements CountContinuation.WithProof, CountCurso
 
     private boolean advance() {
         if (encoding != null) { encoding.advance(); return false; }
-        if (symmetry != null) {
+        if (symmetry != null) try (var leaf = budget.algorithm(SYMMETRY)) {
             if (!symmetry.step()) return false;
             counts = symmetry.counts();
             infeasible = symmetry.infeasible();
@@ -191,7 +208,7 @@ final class CountDomainSearch implements CountContinuation.WithProof, CountCurso
             // They must never enter the original execution-conflict pool.
             return true;
         }
-        if (lazy != null) {
+        if (lazy != null) try (var leaf = budget.algorithm(LAZY)) {
             if (!lazy.step()) return false;
             counts = lazy.counts();
             infeasible = lazy.infeasible();
@@ -227,11 +244,14 @@ final class CountDomainSearch implements CountContinuation.WithProof, CountCurso
         // a checked point is available, yield it before optional mapping.
         if (counts == null && !infeasible &&
                 !learned.literals(search, search::learnedConflicts, this::decode)) return false;
-        if (counts == null && !infeasible && !symmetryAttempted && owner.length == lower.length) {
-            symmetryAttempted = true;
-            search.close();
-            search = null;
-            symmetry = new CountSymmetry(original, lower, upper, budget);
+        if (counts == null && !infeasible && branching == CountCdcl.Branching.ACTIVITY &&
+                owner.length == lower.length && budget.algorithmEnabled(SYMMETRY)) {
+            // Mapped conflicts are now owned by the archive. Free the order
+            // matrix before admitting a replacement on original coordinates.
+            releaseEncoding();
+            try (var leaf = budget.algorithm(SYMMETRY)) {
+                symmetry = new CountSymmetry(original, lower, upper, budget);
+            }
             return false;
         }
         complete = true;
@@ -276,16 +296,11 @@ final class CountDomainSearch implements CountContinuation.WithProof, CountCurso
     @Override
     public void close() {
         complete = true;
-        encoding = null;
-        start = width = owner = null;
+        releaseEncoding();
         if (symmetry != null) symmetry.close();
-        symmetry = null;
-        if (search != null) search.close();
         if (lazy != null) lazy.close();
+        symmetry = null;
         lazy = null;
-        search = null;
         learned.close();
-        budget.release(memory);
-        memory = 0;
     }
 }

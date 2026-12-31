@@ -23,6 +23,7 @@ public final class CountProducerTransferTest {
         check(CountViewCursor.Engine.PB.id, CountProducerTransferTest::view);
         check("count_diving", CountProducerTransferTest::repair);
         check("equivalent", CountProducerTransferTest::lift);
+        check(CountAlgorithm.DOMAINS.id, CountProducerTransferTest::compact);
     }
 
     private static BigInteger[] view(PlanningBudget budget) {
@@ -39,6 +40,24 @@ public final class CountProducerTransferTest {
                 new BigInteger[]{ONE, ONE}, new ExactRational[]{half, half}, null, budget)) {
             CountFrontierChecks.finish(budget, 1, repair::step);
             return repair.counts();
+        }
+    }
+
+    // The lazy representation has a synchronous cost bucket. A returned
+    // vector still belongs to its domain ticket, including on a later turn.
+    private static BigInteger[] compact(PlanningBudget budget) {
+        var queue = new AnytimeQueue(budget);
+        queue.add(REQUIRED, CountAlgorithm.DOMAINS.id);
+        var rows = List.of(new ExactLinearProgram.Constraint(Map.of(0, ONE, 1, ONE), TWO));
+        try (var binding = CountCursor.Binding.original(new CountDomainSearch(rows,
+                new BigInteger[]{ONE, ONE}, new BigInteger[]{null, null}, budget))) {
+            for (;;) {
+                try (var turn = queue.select().begin()) {
+                    if (binding.advance(budget) == TaskState.FINISHED) return binding.counts();
+                }
+            }
+        } finally {
+            queue.finish();
         }
     }
 

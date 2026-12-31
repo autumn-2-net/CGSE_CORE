@@ -24,7 +24,7 @@ public final class CountDomainEncodingTest {
                 if (rows.size() == 3969) break pairs;
             }
         } else {
-            // 2021 * 4 * 8 + 64 * 7 * 2 entries, just above the PB term limit.
+            // 2021 * 4 * 8 translated terms plus 64 * 7 * 2 implication terms.
             sets: for (int i = 0; i < n; i++) for (int j = i + 1; j < n; j++)
                 for (int k = j + 1; k < n; k++) for (int l = k + 1; l < n; l++) {
                     rows.add(new ExactLinearProgram.Constraint(Map.of(i, ONE, j, ONE, k, ONE, l, ONE), valueOf(4)));
@@ -118,7 +118,61 @@ public final class CountDomainEncodingTest {
                 throw new AssertionError("Invalid automorphism");
     }
 
+    private static void domainAlternatives(CountCdcl.Branching branch, boolean wide, boolean lazy) {
+        var b = new PlanningBudget(0, 20_000, 1L << 20, () -> false, System::nanoTime);
+        if (!lazy) b.disableAlgorithms(Set.of("count_domain_lazy"));
+        b.enableAlgorithmMetrics();
+        var endpoint = wide ? ONE.shiftLeft(60) : ONE;
+        var rows = List.of(new ExactLinearProgram.Constraint(Map.of(0, ONE.negate()), endpoint.negate()));
+        try (var search = new CountDomainSearch(rows, new BigInteger[]{ZERO}, new BigInteger[]{endpoint}, b, branch)) {
+            CountFrontierChecks.finish(b, 1, search::step);
+            boolean usedLazy = wide && lazy && branch == CountCdcl.Branching.ACTIVITY;
+            boolean supported = !wide || usedLazy;
+            if (search.infeasible() || (supported ? !Arrays.equals(search.counts(), new BigInteger[]{endpoint}) :
+                    search.counts() != null) || b.algorithmMetrics().algorithms().containsKey("count_domain_lazy") != usedLazy)
+                throw new AssertionError("Unrequested lazy solver or lost point " + branch);
+        }
+        if (b.reservedBytes() != 0) throw new AssertionError("Retained compact domain");
+    }
+
+    private static void releaseBeforeSymmetry(boolean enabled) {
+        var b = new PlanningBudget(0, 20_000, 1L << 20, () -> false, System::nanoTime);
+        if (!enabled) b.disableAlgorithms(Set.of("count_domain_symmetry"));
+        b.enableAlgorithmMetrics();
+        var rows = List.of(new ExactLinearProgram.Constraint(Map.of(0, ONE, 1, ONE, 2, ONE, 3, ONE), ONE),
+                new ExactLinearProgram.Constraint(Map.of(0, ONE.negate(), 1, ONE.negate(),
+                        2, ONE.negate(), 3, ONE.negate()), ONE.negate()));
+        var low = new BigInteger[]{ZERO, ZERO, ZERO, ZERO};
+        var high = new BigInteger[]{ONE, ONE, ONE, ONE};
+        try (var search = new CountDomainSearch(rows, low, high, b)) {
+            // A peer takes just enough to prevent the PB allocation. Return
+            // its lease when the optional symmetry service gains the CPU.
+            long peer = b.availableBytes() - CountCdcl.workspace(low.length, rows.size(), 8) + 1;
+            b.reserve(peer);
+            try {
+                while (!search.step()) {
+                    if (peer > 0 && b.algorithmMetrics().algorithms().containsKey("count_domain_symmetry")) {
+                        b.release(peer);
+                        peer = 0;
+                    }
+                }
+                var point = search.counts();
+                if (search.infeasible() || (point != null) != enabled ||
+                        b.algorithmMetrics().algorithms().containsKey("count_domain_symmetry") != enabled ||
+                        point != null && !ONE.equals(Arrays.stream(point).reduce(ZERO, BigInteger::add)))
+                    throw new AssertionError("Lost symmetry witness or widened its scope");
+            } finally {
+                b.release(peer);
+            }
+        }
+        if (b.reservedBytes() != 0) throw new AssertionError("Retained literal matrix");
+    }
+
     public static void main(String[] args) {
+        for (var branch : CountCdcl.Branching.values()) for (boolean wide : List.of(true, false))
+            for (boolean lazy : List.of(true, false)) domainAlternatives(branch, wide, lazy);
+        releaseBeforeSymmetry(false);
+        releaseBeforeSymmetry(true);
         symmetricBox(false);
         symmetricBox(true);
         for (boolean rows : List.of(true, false)) for (boolean impossible : List.of(true, false)) solve(rows, impossible);

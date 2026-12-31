@@ -70,6 +70,7 @@ search. A budget stop or unsupported representation leaves the box open.
 | `IntegerCountSearch` — `suffix`, `reachability` | Optional continuations on the current production model. Only independently applicable evidence can close a domain. |
 | `IntegerCountBranch` — `bounds`, `compile`, `row_balance`, `congruence`, `capacity_congruence`, `zero_half`, `probing`, `obbt`, `branch_probe` | Shared bound propagation and reversible reduction precede row combinations, modular checks, binary cuts, domain probing and LP bound tightening. Each auxiliary retains its own scan or trial. Only valid deductions on the current guards transfer. Split scores only order decisions. |
 | `CountBranchPortfolio` and `CountQuickSolve` — `boolean`, `cdcl`, `diagram`, `mitm` | Unit, order-encoded or finite boxes. Private Boolean trail, lazy bounds, diagram layers or sparse half sums. Box results. Learned conflicts travel through `CountMapping.Archive`. A saturated quick trial exports points only. |
+| `CountDomainSearch` ? `domain_lazy`, `domain_symmetry` | The domain ticket can use lazy integer bounds when the literal array cannot fit. If the Boolean search leaves the domain unresolved, the activity cursor can try independently checked lex leaders after mapping its conflicts and freeing the first matrix. These disjoint continuations keep the original ticket and have separate cost and ablation IDs. Leaders and their learned clauses remain private. |
 | `CountStructureSearch` — `cardinality`, `bin_packing`, `cover_search`, `residual_fit` | A shared width scan admits one-word cardinality masks, binary bins, unit-width covers or wider residual fitting. Cardinality, bins and covers can close their box. Floating residuals seed a checked proposal only. The latter two are mutually exclusive branch services. |
 | `CountBranchPortfolio` — `scale`, `groups`, `network`, `components`, `conditioning`, `separator`, `partition` | Scaling and partition guesses are proposals. Group maps, exact flow relaxations, independent components and finite separator enumeration may prove a box. Unsolved components can pass a partial assignment to conditioning. Guessed fixings suppress its proof. Quick subproblems also offer network, components, separator and partition. |
 | `CountDiophantine`, `CountJump`, `CountQuickSolve.SourceFaces`, `CountPacking` — `diophantine`, `jump`, `source_face`, `packing` | Bounded equations, jump moves, trial source faces or packing proposals. Each owns its point and traversal. Direct symbolic projection can defer repeated face expansion while independent searches remain ready. Enumeration releases that dependency. |
@@ -77,6 +78,18 @@ search. A budget stop or unsupported representation leaves the box open.
 | `CountSeparation` — `cover_cuts`, `clique_cuts`, `rounding_cuts`, `gomory` | Independent cursors on one exact fractional optimum. Original structural rows supply rank-one rounding. The shared owner consumes applicable inequalities and reoptimizes. A separation round may find no cut and still leave the box open. |
 | `CountRepairPortfolio` and `CountNeighborhood` — `rounding_repair`, `diving`, `lattice_repair`, `lattice_face`, `neighborhood`, `failure_repair`, `neighborhood_binary`, `neighborhood_relaxed`, `neighborhood_incumbent`, `neighborhood_pump` | Private face, rounding, lattice or pump state from a fractional point, failed allocation or incumbent. Proposal only. With an incumbent every method receives the same strict objective row. A non-improvement cannot terminate the improving search. |
 | `CountRecovery`, `CountExecution`, `CountSchedule`, `CountWitnessReplay` — `recovery`, `place_omit`, `place_conservation`, `place_siphon`, `place_trap`, `schedule`, `assemble`, `verify` | Original recipe columns, physical quantities and startup conditions. Place-set separators own their subsets. Only rechecked resource constraints transfer. The order and verification cursors keep separate progress and must return a physically valid plan. |
+
+The learning-rate companion requires ordered literals. A width or memory
+refusal ends this companion without evidence. It used to silently start
+the same plain lazy bounds search as the activity owner. On 36 direct
+pairs (unbounded, 17-bit shifts and 40-bit shifts, both row orders), the
+two paths returned identical points, proof flags, visits and charges.
+The primary cursor retained all 18 points and 18 contradictions with
+12,920 work. The companion spent 64 work declining those representations
+instead of another 12,920. This measures duplicate invocations on a shared
+box. A complete order may have offered only one owner, so those savings
+are not a full-order speed estimate. See `CountDomainEncodingTest` for
+finite learning, explicit ablations and a memory race at PB admission.
 
 ## View and nested services
 
