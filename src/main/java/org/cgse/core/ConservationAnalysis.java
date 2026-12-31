@@ -30,9 +30,10 @@ final class ConservationAnalysis<K> implements AutoCloseable {
     private Iterator<K> inputs, outputs;
     private int filled;
     private int[] positive, remap;
+    private ConservationCache<K>.Probe probe;
     private ConservationKernel<K> cached;
     private ConservationKernel.Capture<K> capture;
-    private enum Phase { INDEX, SUPPLY, MATCH, MATRIX, REDUCE, RETAIN, SIGNS, SUPPORT, COPY, VALIDATE, DONE }
+    private enum Phase { INDEX, SUPPLY, LOOKUP, MATCH, MATRIX, REDUCE, RETAIN, SIGNS, SUPPORT, COPY, VALIDATE, DONE }
     private Phase phase = Phase.INDEX;
     private ConservationElimination elimination;
     private BigInteger[] vector;
@@ -145,8 +146,10 @@ final class ConservationAnalysis<K> implements AutoCloseable {
             boundedInputsOnly = supply.boundedInputsOnly();
             supply.close();
             supply = null;
-            return borrowBasis();
+            phase = Phase.LOOKUP;
+            probe = compiler.conservation.lookup(target, excluded, budget);
         }
+        if (phase == Phase.LOOKUP) return borrowBasis();
         if (phase == Phase.MATCH) return matchBasis();
         if (phase == Phase.MATRIX) {
             if (matrix == null) {
@@ -162,10 +165,8 @@ final class ConservationAnalysis<K> implements AutoCloseable {
             if (!elimination.step()) return false;
             basis = elimination.basis();
             if (basis == null) return finish(false);
-            budget.prepareCache("conservation_basis", () -> {
-                budget.cacheScan();
-                capture = compiler.retainBasis(target, excluded, keys, basis);
-            });
+            if (probe != null) budget.prepareCache("conservation_basis", () -> capture = probe.retain(keys, basis));
+            probe = null;
             if (capture == null) beginValidation();
             else {
                 phase = Phase.RETAIN;
@@ -210,24 +211,24 @@ final class ConservationAnalysis<K> implements AutoCloseable {
 
     private boolean borrowBasis() {
         try {
-            budget.cacheScan();
-            cached = compiler.conservationBasis(target, excluded);
-            if (cached == null) {
+            if (!probe.step()) return false;
+            cached = probe.basis();
+            if (cached == null || cached.columns() != keys.size()) return beginElimination();
+            if (probe.overlap()) {
                 // A mixed basis can rely on the target's position. Trying just
                 // its positive rows first would spend real work before a miss.
-                budget.cacheScan();
-                cached = compiler.conservationDonor(excluded);
-                if (cached == null || !cached.portable()) return beginElimination();
-                if (cached.columns() != keys.size()) return beginElimination();
+                if (!cached.portable()) return beginElimination();
                 long bytes = 16L + 4L * keys.size();
                 if (!tryWorkspace(bytes)) return beginElimination();
                 matchBytes = bytes;
                 remap = new int[keys.size()];
-            } else if (cached.columns() != keys.size()) return beginElimination();
+            }
             index = 0;
             phase = Phase.MATCH;
             return false;
         } catch (RuntimeException failure) {
+            probe.close();
+            probe = null;
             budget.failedLookup("conservation_basis", failure);
             return beginElimination();
         }
@@ -442,6 +443,7 @@ final class ConservationAnalysis<K> implements AutoCloseable {
         ports = null;
         ids = null;
         keys = null;
+        if (probe != null) { probe.close(); probe = null; }
         if (capture != null) capture.close();
         capture = null;
         if (elimination != null) elimination.close();

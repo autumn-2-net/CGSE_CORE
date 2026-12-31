@@ -180,13 +180,12 @@ public final class ConservationKernelTest {
             rows.add(v);
         }
         var compiler = new GraphCompiler<String>(List.of());
-        compiler.conservationBasis("K0", Set.of());
-        compiler.conservationBasis("K0", Set.of());
+        ConservationCacheChecks.read(compiler, "K0");
         for (boolean abort : List.of(true, false)) {
             var b = new PlanningBudget(0, 1, 1, 8192, 1, () -> false, System::nanoTime);
             b.check();
             b.compilationCheck();
-            try (var copy = compiler.retainBasis("K0", Set.of(), keys, rows)) {
+            try (var copy = ConservationCacheChecks.copy(compiler, "K0", keys, rows, b)) {
                 check(copy != null, "Leaked an interrupted lease");
                 while (true) {
                     long before = b.serviceTicks();
@@ -198,7 +197,7 @@ public final class ConservationKernelTest {
             }
             check(compiler.cacheMetrics().caches().get("conservation_preparation").entries() == 0,
                     "Compiler retained a private writer");
-            check((compiler.conservationBasis("K0", Set.of()) != null) != abort, "Partial or missing sparse kernel");
+            check((ConservationCacheChecks.read(compiler, "K0") != null) != abort, "Partial or missing sparse kernel");
             check(b.searchWork() == 1 && b.compilationWork() == 1 && b.cachePreparationWork() > 0,
                     "Copy used a solver account");
         }
@@ -216,22 +215,20 @@ public final class ConservationKernelTest {
         }
         var compiler = new GraphCompiler<String>(List.of());
         for (int i = 0; i < 4; i++) {
-            compiler.conservationBasis(keys.get(i), Set.of());
-            compiler.conservationBasis(keys.get(i), Set.of());
-            try (var copy = compiler.retainBasis(keys.get(i), Set.of(), keys, rows)) {
-                var b = budget();
+            ConservationCacheChecks.read(compiler, keys.get(i));
+            var b = budget();
+            try (var copy = ConservationCacheChecks.copy(compiler, keys.get(i), keys, rows, b)) {
                 while (!copy.step(b)) {}
             }
         }
-        var first = compiler.conservationBasis("K0", Set.of());
+        var first = ConservationCacheChecks.read(compiler, "K0");
         check(first != null, "No retained kernel");
         var before = compiler.cacheMetrics().caches().get("conservation_basis");
         var small = Collections.singletonList(new BigInteger[]{BigInteger.ONE, BigInteger.ONE});
-        compiler.conservationBasis("K4", Set.of());
-        compiler.conservationBasis("K4", Set.of());
+        ConservationCacheChecks.read(compiler, "K4");
         for (long prep : new long[]{0, 1, 1000}) {
             var b = new PlanningBudget(0, 1, 1, prep, 1, () -> false, System::nanoTime);
-            try (var copy = compiler.retainBasis("K4", Set.of(), List.of("K4", "K5"), small)) {
+            try (var copy = ConservationCacheChecks.copy(compiler, "K4", List.of("K4", "K5"), small, b)) {
                 while (copy != null && !copy.step(b)) {}
             }
             var active = compiler.cacheMetrics().caches().get("conservation_basis");
@@ -239,8 +236,8 @@ public final class ConservationKernelTest {
                     "Speculative copy evicted a resident " + active);
             check(b.nodes() == 0 && b.reservedBytes() == 0, "Charged retention to search");
         }
-        check(compiler.conservationBasis("K4", Set.of()) != null &&
-                compiler.conservationBasis("K0", Set.of()) == first, "Tiny kernel or original was lost");
+        check(ConservationCacheChecks.read(compiler, "K4") != null &&
+                ConservationCacheChecks.read(compiler, "K0") == first, "Tiny kernel or original was lost");
     }
 
     private static void ownershipAndCaps() {
@@ -262,11 +259,14 @@ public final class ConservationKernelTest {
         }
         var compiler = new GraphCompiler<String>(List.of());
         for (int i = 0; i < 32; i++) {
-            compiler.conservationBasis("K" + i, Set.of()); compiler.conservationBasis("K" + i, Set.of());
-            try (var copy = compiler.retainBasis("K" + i, Set.of(), manyKeys, vectors)) {
+            ConservationCacheChecks.read(compiler, "K" + i);
+            var writer = budget();
+            try (var copy = ConservationCacheChecks.copy(compiler, "K" + i, manyKeys, vectors, writer)) {
                 check(copy != null, "Unexpected admission refusal");
-                while (!copy.step(b)) {}
+                while (!copy.step(writer)) {}
             }
+            check(ConservationCacheChecks.read(compiler, "K" + i) != null && writer.reservedBytes() == 0,
+                    "No complete kernel or leaked writer");
             var stats = compiler.cacheMetrics().caches().get("conservation_basis");
             check(stats.entries() <= 8 && stats.estimatedBytes() <= (1L << 20), "Unbounded structural residency");
         }
@@ -285,9 +285,9 @@ public final class ConservationKernelTest {
             try { run(compiler, "K0", 1, Map.of(), Set.of(), Map.of(), Set.of(), b); }
             catch (PlanningBudget.Exhausted expected) { check(b.reservedBytes() == 0, "Exhausted request leaked"); }
         }
-        check(compiler.conservationBasis("K0", Set.of()) == null, "Partial elimination was retained as complete");
+        check(ConservationCacheChecks.read(compiler, "K0") == null, "Partial elimination was retained as complete");
         check(run(compiler, "K0", 1, Map.of(), Set.of(), Map.of(), Set.of(), budget()).blocked, "Fresh complete analysis lost proof");
-        check(compiler.conservationBasis("K0", Set.of()) != null, "Complete retry did not replace missing cache");
+        check(ConservationCacheChecks.read(compiler, "K0") != null, "Complete retry did not replace missing cache");
         var lowMemory = new PlanningBudget(0, 4_000_000, 128L << 10, () -> false, System::nanoTime);
         var result = run(compiler, "K0", 1, Map.of(), Set.of(), Map.of(), Set.of(), lowMemory);
         check(result.blocked && result.peak <= (128L << 10), "Warm basis needed the old dense workspace");

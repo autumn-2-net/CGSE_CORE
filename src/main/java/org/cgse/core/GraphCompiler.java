@@ -3,7 +3,6 @@
 
 package org.cgse.core;
 
-import java.math.BigInteger;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -39,8 +38,7 @@ public final class GraphCompiler<K> {
     private boolean catalogIndexRequested, catalogIndexReusable, preparingIndex;
     private long indexMinimumTicks;
     final QuantityReceipts<K> quantityReceipts = new QuantityReceipts<>(this);
-    private final Map<ConservationKey<K>, ConservationEntry<K>> conservationBases = new LinkedHashMap<>(16, 0.75f, true);
-    private long preparingConservation;
+    final ConservationCache<K> conservation = new ConservationCache<>();
     final CountSessions countSessions = new CountSessions();
     final CountRowTemplates rowTemplates = new CountRowTemplates();
     final CountRecoveryTemplates<K> recoveryTemplates = new CountRecoveryTemplates<>();
@@ -130,16 +128,7 @@ public final class GraphCompiler<K> {
         values.put("demand_preparation", entry("demand_preparation", preparingDemand ? 1 : 0,
                 0, preparingDemand ? GraphDemandProgram.MAX_BYTES : 0));
         quantityReceipts.metrics(values);
-        long conservationWeight = 0, conservationBytes = 0;
-        for (var item : conservationBases.entrySet()) {
-            var kernel = item.getValue().kernel;
-            conservationWeight += 1L + item.getKey().excluded.size() + (kernel == null ? 0 : kernel.weight);
-            conservationBytes += conservationBytes(item.getKey(), item.getValue());
-        }
-        values.put("conservation_basis", entry("conservation_basis", conservationBases.size(), conservationWeight, conservationBytes));
-        values.put("conservation_overlap", entry("conservation_overlap", 0, 0, 0));
-        values.put("conservation_preparation", entry("conservation_preparation", preparingConservation > 0 ? 1 : 0,
-                0, preparingConservation));
+        conservation.metrics(values);
         // Catalog recipes and user keys are shared immutable inputs. Count the
         // index containers here, not arbitrary host objects reachable from them.
         long catalogWeight = catalog.size() + producers.size() + producers.values().stream().mapToLong(List::size).sum();
@@ -490,69 +479,6 @@ public final class GraphCompiler<K> {
 
     synchronized void countOverlap(boolean reused) {
         lookup("count_overlap", reused ? Boolean.TRUE : null);
-    }
-
-    private record ConservationKey<K>(K target, Set<String> excluded) {}
-
-    private static final class ConservationEntry<K> {
-        boolean repeated;
-        ConservationKernel<K> kernel;
-    }
-
-    synchronized ConservationKernel<K> conservationBasis(K target, Set<String> excluded) {
-        if (excluded.size() > 192) return null;
-        var key = new ConservationKey<>(target, excluded);
-        var entry = conservationBases.get(key);
-        if (entry == null) {
-            entry = new ConservationEntry<>();
-            conservationBases.put(new ConservationKey<>(target, Set.copyOf(excluded)), entry);
-            trimConservationBases();
-        } else entry.repeated = true;
-        return lookup("conservation_basis", entry.kernel);
-    }
-
-    synchronized ConservationKernel<K> conservationDonor(Set<String> excluded) {
-        ConservationKey<K> donor = null;
-        for (var item : conservationBases.entrySet()) if (item.getKey().excluded.equals(excluded) && item.getValue().kernel != null)
-            donor = item.getKey();
-        return lookup("conservation_overlap", donor == null ? null : conservationBases.get(donor).kernel);
-    }
-
-    synchronized ConservationKernel.Capture<K> retainBasis(K target, Set<String> excluded, List<K> keys,
-                                                               List<BigInteger[]> basis) {
-        var entry = conservationBases.get(new ConservationKey<>(target, excluded));
-        if (entry == null || !entry.repeated || entry.kernel != null || preparingConservation != 0) return null;
-        long workspace = ConservationKernel.workspace(keys.size(), basis.size());
-        if (workspace > (1L << 20) - conservationBytes()) return null;
-        var copy = new ConservationKernel.Capture<>(keys, basis, kernel -> finishBasis(entry, kernel));
-        preparingConservation = workspace;
-        return copy;
-    }
-
-    private synchronized void finishBasis(ConservationEntry<K> entry, ConservationKernel<K> kernel) {
-        // An evicted entry may no longer be reachable. Never rehash an
-        // expired key or install a stale row in a replacement entry.
-        preparingConservation = 0;
-        entry.kernel = kernel;
-        trimConservationBases();
-    }
-
-    private static long conservationBytes(ConservationKey<?> key, ConservationEntry<?> entry) {
-        return 96L + 32L * key.excluded.size() + (entry.kernel == null ? 0 : entry.kernel.bytes);
-    }
-
-    private long conservationBytes() {
-        long bytes = preparingConservation;
-        for (var entry : conservationBases.entrySet()) bytes += conservationBytes(entry.getKey(), entry.getValue());
-        return bytes;
-    }
-
-    private void trimConservationBases() {
-        long bytes = conservationBytes();
-        while (conservationBases.size() > 8 || bytes > (1L << 20)) {
-            var first = evictOldest(conservationBases, "conservation_basis");
-            bytes -= conservationBytes(first.getKey(), first.getValue());
-        }
     }
 
     public Compiled<K> compile(K target, Map<K, Integer> choices, Set<String> excluded, PlanningBudget budget) {

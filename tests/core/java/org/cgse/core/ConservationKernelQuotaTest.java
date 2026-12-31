@@ -20,10 +20,10 @@ public final class ConservationKernelQuotaTest {
             for (long cache : new long[]{0, 4_000_000}) {
                 var compiler = start(rows, withDonor);
                 // A repeated lookup asks the compiler to retain a complete basis.
-                check(compiler.conservationBasis("C", Set.of()) == null, "Unexpected target basis");
+                check(ConservationCacheChecks.read(compiler, "C") == null, "Unexpected target basis");
                 var sliced = solve(compiler, "C", units, cache, true);
                 check(sliced.equals(full), "One-unit turns changed exact work: " + full + " / " + sliced);
-                check((compiler.conservationBasis("C", Set.of()) != null) == (cache != 0), "Preparation scope lost");
+                check((ConservationCacheChecks.read(compiler, "C") != null) == (cache != 0), "Preparation scope lost");
                 if (withDonor) check(compiler.cacheMetrics().caches().get("conservation_overlap").hits() > 0, "No donor");
                 var shortRun = start(rows, withDonor);
                 try {
@@ -42,7 +42,7 @@ public final class ConservationKernelQuotaTest {
         if (donor) {
             for (int i = 0; i < 2; i++)
                 check(!solve(compiler, "B", 4_000_000, 4_000_000, false).blocked, "B is already in stock");
-            check(compiler.conservationBasis("B", Set.of()) != null, "Donor was not captured");
+            check(ConservationCacheChecks.read(compiler, "B") != null, "Donor was not captured");
         }
         return compiler;
     }

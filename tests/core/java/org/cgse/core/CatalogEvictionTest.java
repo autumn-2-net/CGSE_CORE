@@ -55,7 +55,7 @@ public final class CatalogEvictionTest {
                 if (!arg.contains("Control")) retired.watched = compiler;
             }
             if (mode.equals("basis")) {
-                compiler.conservationBasis(key, Set.of());
+                ConservationCacheChecks.read(compiler, key);
             } else if (mode.equals("catalog")) {
                 for (int pass = 0; pass < (i == 0 ? 2 : 1); pass++) {
                     try (var model = RecipeCountModel.forBounds(compiler, T, 1, Map.of(R, 1L), Map.of(),

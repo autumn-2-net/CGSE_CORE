@@ -63,7 +63,7 @@ public final class CachePreparationBudgetTest {
     }
 
     private static void save(GraphCompiler<String> compiler, PlanningBudget budget) {
-        try (var copy = compiler.retainBasis("A", Set.of(), KEYS, BASIS)) {
+        try (var copy = ConservationCacheChecks.copy(compiler, "A", KEYS, BASIS, budget)) {
             if (copy != null) while (!copy.step(budget)) {}
         }
     }
@@ -73,17 +73,17 @@ public final class CachePreparationBudgetTest {
         var b = new PlanningBudget(0, 1, 1, () -> false, System::nanoTime);
         b.reserve(1); b.check();
         save(compiler, b);
-        check(compiler.conservationBasis("A", Set.of()) != null, "Full solver accounts blocked independent retention");
+        check(ConservationCacheChecks.read(compiler, "A") != null, "Full solver accounts blocked independent retention");
         check(b.searchWork() == 1 && b.remainingWork() == 0 && b.compilationWork() == 0 && b.cachePreparationWork() > 0,
                 "Capture borrowed solver work");
         check(b.reservedBytes() == 1 && b.peakBytes() == 1, "Capture borrowed solver memory"); b.release(1);
         compiler = prepared(); b = budget();
         check(b.tryCacheScan((int) PlanningBudget.CACHE_PREPARATION_WORK * 4), "Cannot consume retention quota");
         save(compiler, b);
-        check(compiler.conservationBasis("A", Set.of()) == null, "Exhausted retention published incomplete data");
+        check(ConservationCacheChecks.read(compiler, "A") == null, "Exhausted retention published incomplete data");
         b.check(); check(b.searchWork() == 1 && b.failureDetail().isEmpty(), "Retention exhaustion aborted solver");
         save(compiler, budget());
-        check(compiler.conservationBasis("A", Set.of()) != null, "Retention exhaustion poisoned later requests");
+        check(ConservationCacheChecks.read(compiler, "A") != null, "Retention exhaustion poisoned later requests");
     }
 
     private static void concurrent() throws Exception {
@@ -104,6 +104,7 @@ public final class CachePreparationBudgetTest {
         var compiler = prepared(); var entered = new CountDownLatch(1); var release = new CountDownLatch(1);
         var pool = Executors.newSingleThreadExecutor();
         var b = new PlanningBudget(0, 1, 1, () -> {
+            if (compiler.cacheMetrics().caches().get("conservation_preparation").entries() == 0) return false;
             entered.countDown();
             try { if (!release.await(10, TimeUnit.SECONDS)) throw new AssertionError("Preparation did not resume"); }
             catch (InterruptedException e) { throw new AssertionError(e); }
@@ -133,15 +134,15 @@ public final class CachePreparationBudgetTest {
             catch (CancellationException expected) { check(!timeout, "Wrong interruption"); }
             catch (PlanningBudget.Exhausted expected) { check(timeout && expected.limit() == PlanningBudget.Limit.TIMEOUT, "Wrong timeout"); }
             check(interruptedCompiler.cacheMetrics().caches().get("conservation_preparation").entries() == 0 &&
-                    interruptedCompiler.conservationBasis("A", Set.of()) == null && interrupted.searchWork() == 0, "Interrupted preparation leaked or published");
+                    ConservationCacheChecks.read(interruptedCompiler, "A") == null && interrupted.searchWork() == 0, "Interrupted preparation leaked or published");
             save(interruptedCompiler, budget());
-            check(interruptedCompiler.conservationBasis("A", Set.of()) != null, "Interruption poisoned future preparation");
+            check(ConservationCacheChecks.read(interruptedCompiler, "A") != null, "Interruption poisoned future preparation");
         }
     }
 
     private static GraphCompiler<String> prepared() {
         var compiler = new GraphCompiler<String>(List.of());
-        compiler.conservationBasis("A", Set.of()); compiler.conservationBasis("A", Set.of()); return compiler;
+        ConservationCacheChecks.read(compiler, "A"); return compiler;
     }
     private static PlanningBudget budget() { return new PlanningBudget(0, 1_000_000, 1L << 20, () -> false, System::nanoTime); }
     private static void check(boolean value, String message) { if (!value) throw new AssertionError(message); }
