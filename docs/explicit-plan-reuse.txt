@@ -31,6 +31,18 @@ its own receipt for the execution and still observes time and cancellation.
 Disabling graph.replay disables transfer and proposal replay. Structural
 compiler hits alone do not establish that the current order is executable.
 
+RequestPlanningWork.retryCandidate() can offer a verified FULL supply
+preview of the entire order to the next request. Pass the returned handle
+to reuseCandidate(handle). Input checks then run in slices against that
+request's frozen stock. The synchronous retryCandidate(freshStock) overload
+declines more than 1024 initial keys. The no-argument form has no such
+width check. Neither form transfers a preview's verification to fresh stock.
+
+For a non-transferable proposal, including a handle from another catalog,
+the reader checks recorded inputs and a necessary minimum for replay before
+starting paid work. A failed lookup remains cache service. Passing the
+minimum provides no guarantee that the remaining budget covers verification.
+
 GraphPlanningWork.reuseCandidate(GraphPlan<K>) and the corresponding lower-level
 RequestPlanningWork overload accept an explicit program proposal. They
 validate every current request obligation independently of prior policies. Prefer

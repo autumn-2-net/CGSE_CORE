@@ -197,6 +197,18 @@ unprofiled path. It reports -1 for the unavailable verification timestamp.
 The CLI uses a worker pool only when `--workers` is positive. Each order has
 a fresh catalog and budget, even when the JVM is warm.
 
+The pricing regression runs the same orders, then drives the resource-price
+projection to completion for each order with a separate, equally capped
+account. This covers failures that a winning strategy could preempt.
+`pricing_excludes` reports whether exact verification excluded the original
+stock. The driver rejects an exclusion of a replayed SAT plan. The late
+judge also rejects it for a known SAT reference even if planning returned
+UNKNOWN. The extra pass is outside the reported planning measurements.
+
+```powershell
+python tests/benchmarks/packed_orders.py --cp $classes --check-pricing --judge --work 1000000 --ids tests/benchmarks/panels/v2-pricing.txt
+```
+
 ## Judge references
 
 Keep a separate judge volume. Neither a case reader nor a production
