@@ -40,8 +40,8 @@ final class ConservationElimination implements AutoCloseable {
     private Row building, pivot, reducing;
     private int column;
     private Iterator<Map.Entry<Integer, BigInteger>> terms;
-    private BigInteger multiplier, factor, gcd;
-    private enum Phase { PIVOT, PICK, SCALE, MERGE, GCD, NORMALIZE, LINK, FREE, BACK, EMIT }
+    private BigInteger multiplier, factor, gcd, common;
+    private enum Phase { PIVOT, PICK, MERGE, GCD, NORMALIZE, LINK, FREE, BACK, EMIT }
     private Phase phase = Phase.PIVOT;
 
     private int free, current;
@@ -135,7 +135,7 @@ final class ConservationElimination implements AutoCloseable {
                     phase = Phase.PICK;
                 }
                 case PICK -> pick();
-                case SCALE, GCD, NORMALIZE -> transform();
+                case GCD, NORMALIZE -> transform();
                 case MERGE -> merge();
                 case LINK -> link();
                 case FREE -> startVector();
@@ -176,19 +176,11 @@ final class ConservationElimination implements AutoCloseable {
         // Make the pivot positive algebraically. A -1 pivot would otherwise
         // negate every non-incident coefficient on every reduction.
         var positive = divisor.abs();
-        var common = positive.equals(BigInteger.ONE) ? BigInteger.ONE : positive.gcd(lead);
-        multiplier = quotient(positive, common);
-        factor = quotient(divisor.signum() < 0 ? lead.negate() : lead, common);
-        if (multiplier.equals(BigInteger.ONE)) {
-            beginMerge();
-        } else {
-            terms = reducing.values.entrySet().iterator();
-            phase = Phase.SCALE;
-        }
-    }
-
-    private static BigInteger quotient(BigInteger value, BigInteger divisor) {
-        return divisor.equals(BigInteger.ONE) ? value : value.divide(divisor);
+        var common = CheckedAmounts.gcd(positive, lead);
+        multiplier = CheckedAmounts.quotient(positive, common);
+        factor = CheckedAmounts.quotient(divisor.signum() < 0 ? lead.negate() : lead, common);
+        gcd = BigInteger.ZERO;
+        beginMerge();
     }
 
     private static int unit(BigInteger x) {
@@ -205,60 +197,103 @@ final class ConservationElimination implements AutoCloseable {
         insert(reducing);
         reducing = null;
         terms = null;
-        factor = multiplier = gcd = null;
+        factor = multiplier = gcd = common = null;
         phase = Phase.PICK;
     }
 
+    private void include(BigInteger value) {
+        if (gcd.equals(BigInteger.ONE)) return;
+        if (gcd.signum() == 0) gcd = value.abs();
+        else {
+            budget.operation(INTEGER, Math.max(gcd.bitLength(), value.bitLength()));
+            gcd = CheckedAmounts.gcd(gcd, value);
+        }
+    }
+
+    // Let U be the new coefficients in the pivot support, V the
+    // untouched coefficients, m the pending scale. For a = gcd(U, m)
+    // the primitive divisor is a * gcd(U/a, V). Fold only V into the
+    // residual gcd, avoiding both large temporary products and a pass.
+    private void content() {
+        if (reducing.values.isEmpty()) {
+            reinsert();
+            return;
+        }
+        budget.operation(INTEGER, Math.max(multiplier.bitLength(), gcd.bitLength()));
+        // A stored unit is either in U or in unscaled V. In both cases
+        // the residual gcd is one, though the factor a may exceed one.
+        common = multiplier.equals(BigInteger.ONE) ? BigInteger.ONE : CheckedAmounts.gcd(gcd, multiplier);
+        gcd = reducing.units != 0 ? BigInteger.ONE : CheckedAmounts.quotient(gcd, common);
+        multiplier = CheckedAmounts.quotient(multiplier, common);
+        terms = reducing.values.entrySet().iterator();
+        phase = Phase.GCD;
+    }
+
     private void transform() {
-        if (!terms.hasNext() || phase == Phase.GCD && gcd.equals(BigInteger.ONE)) {
-            if (phase == Phase.SCALE) {
-                beginMerge();
-            } else if (phase == Phase.GCD && gcd.compareTo(BigInteger.ONE) > 0) {
-                terms = reducing.values.entrySet().iterator();
-                phase = Phase.NORMALIZE;
-            } else {
-                reinsert();
+        if (phase == Phase.GCD) {
+            if (!gcd.equals(BigInteger.ONE) && terms.hasNext()) {
+                budget.operation(SCAN, 0);
+                var term = terms.next();
+                if (!pivot.values.containsKey(term.getKey())) include(term.getValue());
+                return;
             }
+            if (common.equals(BigInteger.ONE) && multiplier.equals(BigInteger.ONE) && gcd.equals(BigInteger.ONE)) {
+                reinsert();
+                return;
+            }
+            budget.operation(INTEGER, Math.max(common.bitLength(), gcd.bitLength()));
+            common = CheckedAmounts.product(common, gcd);
+            terms = reducing.values.entrySet().iterator();
+            phase = Phase.NORMALIZE;
+        }
+        if (!terms.hasNext()) {
+            reinsert();
             return;
         }
         var term = terms.next();
         var old = term.getValue();
-        budget.operation(INTEGER, Math.max(old.bitLength(), (phase == Phase.SCALE ? multiplier : gcd).bitLength()));
-        if (phase == Phase.GCD) gcd = gcd.signum() == 0 ? old.abs() : gcd.gcd(old);
-        else {
-            var next = phase == Phase.SCALE ? old.multiply(multiplier) : old.divide(gcd);
-            if (resize(extra(next) - extra(old))) {
-                reducing.units += unit(next) - unit(old);
-                term.setValue(next);
-            }
+        budget.operation(SCAN, 0);
+        boolean changed = pivot.values.containsKey(term.getKey());
+        var divisor = changed ? common : gcd;
+        var next = old;
+        if (!divisor.equals(BigInteger.ONE)) {
+            budget.operation(INTEGER, Math.max(old.bitLength(), divisor.bitLength()));
+            next = CheckedAmounts.quotient(old, divisor);
+        }
+        if (!changed && !multiplier.equals(BigInteger.ONE)) {
+            budget.operation(INTEGER, Math.max(next.bitLength(), multiplier.bitLength()));
+            next = CheckedAmounts.product(next, multiplier);
+        }
+        if (next != old && resize(extra(next) - extra(old))) {
+            reducing.units += unit(next) - unit(old);
+            term.setValue(next);
         }
     }
 
     private void merge() {
         if (!terms.hasNext()) {
-            // Any +/-1, including an untouched tail coefficient, certifies
-            // primitive content. Avoid scanning that sparse row again.
-            if (reducing.units > 0 || reducing.values.isEmpty()) {
-                reinsert();
-                return;
-            }
-            terms = reducing.values.entrySet().iterator();
-            gcd = BigInteger.ZERO;
-            phase = Phase.GCD;
+            content();
             return;
         }
         var term = terms.next();
         int key = term.getKey();
         var old = reducing.values.getOrDefault(key, BigInteger.ZERO);
         budget.operation(INTEGER, Math.max(old.bitLength(), Math.max(factor.bitLength(), term.getValue().bitLength())));
-        var next = factor.equals(BigInteger.ONE) ? old.subtract(term.getValue()) :
-                factor.equals(NEGATIVE_ONE) ? old.add(term.getValue()) : old.subtract(term.getValue().multiply(factor));
+        var scaled = old;
+        if (old.signum() != 0 && !multiplier.equals(BigInteger.ONE)) {
+            budget.operation(INTEGER, Math.max(old.bitLength(), multiplier.bitLength()));
+            scaled = CheckedAmounts.product(old, multiplier);
+        }
+        var next = factor.equals(BigInteger.ONE) ? scaled.subtract(term.getValue()) :
+                factor.equals(NEGATIVE_ONE) ? scaled.add(term.getValue()) :
+                        scaled.subtract(CheckedAmounts.product(term.getValue(), factor));
         reducing.units += unit(next) - unit(old);
         if (next.signum() == 0) {
             reducing.values.remove(key);
             resize(-CELL - extra(old));
         } else if (resize((old.signum() == 0 ? CELL : 0) + extra(next) - extra(old))) {
             reducing.values.put(key, next);
+            include(next);
         }
     }
 
@@ -311,7 +346,7 @@ final class ConservationElimination implements AutoCloseable {
         if (cell == null) return BigInteger.ZERO;
         if (scale == cell.scale) return cell.value;
         budget.operation(INTEGER, Math.max(scale.bitLength(), cell.value.bitLength()));
-        return cell.value.multiply(scale.divide(cell.scale));
+        return CheckedAmounts.product(cell.value, CheckedAmounts.quotient(scale, cell.scale));
     }
 
     private void back() {
@@ -319,7 +354,7 @@ final class ConservationElimination implements AutoCloseable {
             var old = support.get(edge.pivot);
             var before = scaled(old);
             budget.operation(INTEGER, Math.max(before.bitLength(), Math.max(value.bitLength(), edge.weight.bitLength())));
-            var next = before.add(edge.weight.multiply(value));
+            var next = before.add(CheckedAmounts.product(edge.weight, value));
             if (next.signum() == 0) {
                 support.remove(edge.pivot);
                 resize(-ACCUMULATOR - extra(old.value));
@@ -344,15 +379,15 @@ final class ConservationElimination implements AutoCloseable {
         var divisor = diagonal[current];
         budget.operation(INTEGER, Math.max(sum.bitLength(), divisor.bitLength()));
         var positive = divisor.abs();
-        var common = positive.equals(BigInteger.ONE) ? BigInteger.ONE : positive.gcd(sum);
-        var multiple = quotient(positive, common);
+        var common = CheckedAmounts.gcd(positive, sum);
+        var multiple = CheckedAmounts.quotient(positive, common);
         if (!multiple.equals(BigInteger.ONE)) {
             budget.operation(INTEGER, Math.max(scale.bitLength(), multiple.bitLength()));
-            scale = scale.multiply(multiple);
+            scale = CheckedAmounts.product(scale, multiple);
             if (!resize(COEFFICIENT_BYTES + extra(scale))) return;
             scaleBytes += COEFFICIENT_BYTES + extra(scale);
         }
-        value = quotient(sum, common);
+        value = CheckedAmounts.quotient(sum, common);
         if (divisor.signum() > 0) value = value.negate();
         if (!resize(extra(value) - extra(next.getValue().value))) return;
         support.put(current, new Scaled(value, scale));

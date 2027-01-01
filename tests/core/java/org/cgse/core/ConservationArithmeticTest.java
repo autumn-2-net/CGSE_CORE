@@ -74,6 +74,7 @@ public final class ConservationArithmeticTest {
             check(budget.reservedBytes() == 0, "Nullspace workspace leaked");
         }
         check(wide > 20 && nonzero > 2000, "Insufficient exact/precision coverage");
+        scaledTails();
         wideReserve();
         supplyChanges();
         implicitZeros();
@@ -236,6 +237,36 @@ public final class ConservationArithmeticTest {
                 check(pass.basis() == null && b.peakBytes() <= limit, "Uncharged fill-in or partial basis");
             }
             check(b.reservedBytes() == 0, "Declined elimination leaked");
+        }
+    }
+
+    /** Pivot-only cancellation, a unit in the untouched tail, a shared
+     * non-unit divisor, a wide coefficient and a negative word boundary. */
+    private static void scaledTails() {
+        var random = new Random(9201);
+        for (int i = 0; i < 96; i++) {
+            BigInteger d = BigInteger.valueOf(6L * (1 + i));
+            if (i % 5 == 0) d = d.shiftLeft(130);
+            if (i == 1) d = BigInteger.valueOf(Long.MIN_VALUE);
+            BigInteger a = BigInteger.valueOf(2L * (i + 1));
+            var row = vector(random, 9, i);
+            row[0] = a;
+            row[1] = a.add(BigInteger.valueOf(i % 3));
+            row[2] = switch (i % 3) {
+                case 0 -> BigInteger.ONE;
+                case 1 -> BigInteger.valueOf(Long.MIN_VALUE);
+                default -> d;
+            };
+            var pivot = new BigInteger[9];
+            Arrays.fill(pivot, BigInteger.ZERO);
+            pivot[0] = pivot[1] = d;
+            var rows = new BigInteger[][]{pivot, row, vector(random, 9, i + 1)};
+            var budget = budget();
+            try (var pass = solve(rows, 9, budget)) {
+                CountFrontierChecks.finish(budget, 17, pass::step);
+                checkBasis(rows, 9, pass.basis());
+            }
+            check(budget.reservedBytes() == 0, "Tail normalization workspace leaked");
         }
     }
 
