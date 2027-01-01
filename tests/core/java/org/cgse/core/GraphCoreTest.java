@@ -426,10 +426,11 @@ public final class GraphCoreTest {
         eq(1L, p.patternTimes().get("r1"), "Native fallback finds ratio outside fast-path 1..4");
         eq(7L, p.patternTimes().get("r2"), "Native fallback exact recovery ratio");
         interpret(p, 20);
-        var unknown = raw(List.of(recipe("x", Map.of("X", 1L), Map.of("A", 1L)),
+        var shortage = raw(List.of(recipe("x", Map.of("X", 1L), Map.of("A", 1L)),
                 recipe("y", Map.of("Y", 1L), Map.of("A", 1L))), "A", 10, Map.of("X", 1L, "Y", 1L), true, true);
-        eq(PlanningStatus.refill(false), unknown.status(), "Combined integer supply upper bound proves 2 < 10");
-        check(!unknown.missing().isEmpty(), "Quantity proof yields a verified funded preview");
+        eq(PlanningStatus.refill(false).proven(), shortage.status(), "Combined integer supply upper bound proves 2 < 10");
+        eq(8L, shortage.missing().values().stream().mapToLong(Long::longValue).sum(),
+                "The verified preview covers the eight missing units");
     }
 
     private static void stockedWaterByproduct() {

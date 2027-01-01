@@ -318,7 +318,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
 
     @Override
     public TaskTransition resume(PlanningScheduler.Slice slice) {
-        return resume(slice, true);
+        return resume(slice, false, true);
     }
 
     /** Synchronous callers drive the exact same retained state machine. */
@@ -327,11 +327,21 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
     // A catalog lends exactly one permit. Keep the slice for forks, but
     // never debit it twice for the same transition.
     boolean stepAdmitted(PlanningScheduler.Slice slice) {
-        return resume(slice, false).finished();
+        return resume(slice, true, false).finished();
     }
 
-    private TaskTransition resume(PlanningScheduler.Slice slice, boolean exposeWake) {
-        boolean admitted = !exposeWake || slice == null;
+    /**
+     * The catalog has no competing cursor and paid the first permit.
+     * Nested strategies still owe their owner a handoff after one step.
+     * Stop on a wave, a refused operation, or the end of this scheduler visit.
+     */
+    boolean continueAdmitted(PlanningScheduler.Slice slice) {
+        var worker = budget.measuredWorker();
+        return resume(slice, true, worker.turn == null && worker.request == null).finished();
+    }
+
+    private TaskTransition resume(PlanningScheduler.Slice slice, boolean borrowed, boolean batch) {
+        boolean admitted = borrowed || slice == null;
         if (settled()) return TaskTransition.FINISHED;
         if (!registeredSearch.get()) throw new IllegalStateException("Closed graph planning work");
         try {
@@ -345,10 +355,10 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
                     }
                     // A borrowing caller only consumes the done bit. It will
                     // expose the wave itself if its outer task needs to park.
-                    if (!exposeWake) return TaskTransition.YIELDED;
+                    if (!batch || slice == null || borrowed && budget.workRejected()) return TaskTransition.YIELDED;
                     var pending = waitingFor();
                     if (pending != null) return TaskTransition.waiting(pending);
-                    if (admitted || !slice.nextUncharged()) return TaskTransition.YIELDED;
+                    if (!slice.nextUncharged()) return TaskTransition.YIELDED;
                     if (costs != null) costs.select(origin, PlanningCostTrace.Stage.OTHER);
                 }
             }

@@ -2246,7 +2246,8 @@ public final class CapturedCatalog<K> {
         // same handoff to both concrete and symbolic support trials,
         // before releasing the child or starting a paid proof pass.
         private boolean stepSolver(PlanningScheduler.Slice slice) {
-            boolean done = solving.stepAdmitted(slice);
+            boolean exclusive = cursor == Cursor.SOLVE && replay == null && slice != null;
+            boolean done = exclusive ? solving.continueAdmitted(slice) : solving.stepAdmitted(slice);
             if (!budget.workRejected() || PlanRetention.inFlight(solving.waitingFor())) return done;
             requestStop = PlanningStatus.Stop.SEARCH_LIMIT;
             interrupted(new PlanningBudget.Exhausted(requestStop), null);
