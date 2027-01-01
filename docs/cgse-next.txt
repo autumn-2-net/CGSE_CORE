@@ -1,6 +1,9 @@
 CGSE 0.5 – NEXT planning and JIT-Graph execution
 ================================================
 
+This page describes the 0.5 host. For the 0.6 status API and host migration
+see planning-status.md. Do not install the 0.6 engine with a 0.5 host.
+
 Every GRAPH request uses the NEXT planner. Fixed bindings and symbolic
 families enter the same planning service. The available algorithms depend
 on the request, the model and the remaining resources. GTLCore and the

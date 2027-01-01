@@ -12,7 +12,7 @@
 
 ## 主线接口
 
-这是未发布的破坏性 API 变更。一次读取以一份不可变的 `PlanningSnapshot` 为准。同步返回的 `GraphPlan.status()`、进度源 `updates().latest().status()`、异步 `submission.poll().status()` 以及各次尝试的记录均使用 `PlanningStatus`。示例见 [运行时说明](solver-runtime-review.md)。
+CGSE 0.6.0 启用新的 API 兼容线，接口基准见 `api/0.6.txt`。一次读取以一份不可变的 `PlanningSnapshot` 为准。同步返回的 `GraphPlan.status()`、进度源 `updates().latest().status()`、异步 `submission.poll().status()` 以及各次尝试的记录均使用 `PlanningStatus`。示例见 [运行时说明](solver-runtime-review.md)。
 
 | 维度 | 读取方式 | 语义 |
 | --- | --- | --- |
@@ -65,7 +65,7 @@ python tests/benchmarks/packed_orders.py --workers 4 --cp "<classes>" --work 400
 
 另用独立探针将单线程时间片改为 128 work 和 2 s，在归还时记录比额度多消耗的工作量，每超出 64 work 采一次栈。小面板记录的最大超额从 42,326 降至 857 work。六题 `v2-pricing.txt` 每题 420,000 work，最大超额从 53,579 降至 347，两版均为六题未决。剩余采样涉及 CountCdcl、CountScheduleTopology 和 CountDualTableau。未验证硬实时延迟上限。
 
-本次为定向回归。259 个 Java 测试通过，最终的逆映射调整后另复跑 24 个相关测试。Python 判题、归档与基准测试共 27 个通过。运行 `assemble testClasses` 与边界检查通过。旧 0.5 ABI 检查按预期失败，既有契约基准未改动。完整回归、宿主编译和游戏内联调仍待安排。发布前须确定新的 API 兼容线并完成文首迁移。
+本次为定向回归。259 个 Java 测试通过，最终的逆映射调整后另复跑 24 个相关测试。Python 判题、归档与基准测试共 27 个通过。运行 `assemble testClasses` 与边界检查通过。旧 0.5 ABI 检查按预期失败，既有契约基准未改动。完整回归、宿主编译和游戏内联调仍待安排。0.6 兼容线已确定，宿主接入前仍须完成文首迁移。
 
 ## 单产物配方的整数批次与目录调度
 

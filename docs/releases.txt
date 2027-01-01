@@ -1,16 +1,22 @@
 CGSE releases
 
+CGSE 0.6.0 starts a new Java compatibility line. PlanningStatus replaces
+the old outcome and stop interfaces. Keep api/0.5.txt for historical checks.
+The current baseline is api/0.6.txt. Host integrations must migrate and
+recompile before use. See planning-status.md for the GTLCore checklist.
+
 The first independent release is 0.1.0. gradle/cgse.properties records the
 default version and the supported Java API / snapshot compatibility line.
-0.1.x releases must preserve public binary signatures and persisted snapshots.
+Patches on one line must preserve public binary signatures and persisted snapshots.
 Incompatible changes require a new compatibility line and an integration update.
-The release gate compares public/protected binary signatures with api/0.1.txt,
+The release gate compares public/protected binary signatures with the baseline
+for that line,
 including abstract-method obligations. This catches linkage breaks; it does not
 replace semantic regression and old-order replay checks. Keep the baseline when
 adding compatible methods; deliberately changing it requires a compatibility review.
 
 Build: ./gradlew assemble
-Override the version: ./gradlew -PcgseVersion=0.1.1 assemble
+Override the version: ./gradlew -PcgseVersion=0.6.1 assemble
 Install only cgse-VERSION-forge-1.20.1.jar in mods. The cgse-core jar is a Java
 library for integrations; do not put it directly in mods.
 The Forge mod includes AE network diagnostics directly: after calculating an
@@ -19,9 +25,9 @@ standalone ae-dump mod when installing this bundle. Configuration remains in
 config/aedump-common.toml. The portable cgse-core library contains no diagnostics
 or Minecraft classes.
 
-GTLCore builds with independent-engine support (including the current upstream
-1.2.3.2-fix6 build) compile their own copied engine project, without needing this
-checkout. Older builds with the engine in the root jar need a GTL update first.
+GTLCore builds with independent-engine support compile their own copied
+engine project without this checkout. Older builds with the engine in the
+root jar need a GTL update first.
 Forge negotiates the single org.cgse:cgse-engine nested library.
 Each container requires [its-bundled-version,next-incompatible-line), so even
 older Forge JarJar selectors cannot choose a lower compatible version simply
