@@ -47,18 +47,17 @@ public final class NumericContinuationTest {
         var budget = new PlanningBudget(0, 4_000_000, 64L << 20, () -> false, System::nanoTime);
         BigInteger[] counts = null;
         int pauses = 0;
-        long sliceStart = budget.nodes(), granted = first;
+        long granted = first;
         try (var lattice = affine ? new CountAffineLattice(m.rows, m.low, m.high, budget) : null;
              var equation = affine ? null : new CountDiophantine(m.rows, m.low, m.high, budget)) {
             while (true) {
+                long before = budget.serviceTicks();
                 boolean paused = !CountFrontierChecks.visit(budget, granted, affine ? lattice::step : equation::step);
                 counts = affine ? lattice.counts() : equation.counts();
                 if (!paused) break;
                 check(counts == null, "Paused incomplete witness escaped");
                 long work = budget.nodes(), bytes = budget.reservedBytes();
-                check(work - sliceStart >= granted, "Premature numeric pause: actual=" + (work - sliceStart) +
-                        " granted=" + granted + " affine=" + affine);
-                sliceStart = work;
+                checkGrant(budget, before, granted, affine);
                 granted = quantum;
                 for (int i = 0; i < 3; i++)
                     check((affine ? lattice.counts() : equation.counts()) == null, "Paused witness escaped");
@@ -157,18 +156,24 @@ public final class NumericContinuationTest {
                  var lattice = affine ? new CountAffineLattice(rows, low, high, budget) : null) {
                 int batch = 0;
                 for (;;) {
-                    long before = budget.nodes();
+                    long before = budget.serviceTicks();
                     boolean done = CountFrontierChecks.visit(budget, granted, affine ? lattice::step : kernel::step);
                     check((affine ? lattice.counts() : kernel.counts()) == null, "Contradictory nested case produced a witness");
                     if (done) break;
                     check(++batch < 100000, "Stalled numeric continuation");
-                    check(budget.nodes() - before >= granted, "Premature nested pause: actual=" + (budget.nodes() - before) +
-                            " granted=" + granted + " affine=" + affine + " batch=" + batch);
+                    checkGrant(budget, before, granted, affine);
                     granted = 37;
                 }
             }
             check(budget.reservedBytes() == 0, "Nested continuation workspace leaked");
         }
+    }
+
+    private static void checkGrant(PlanningBudget budget, long before, long granted, boolean affine) {
+        // Cache reads consume the visit, but never the order's search ledger.
+        long served = budget.serviceTicks() - before;
+        check(served >= granted * PlanningBudget.WORK_SCALE, "Premature pause: ticks=" + served +
+                " granted=" + granted + " affine=" + affine);
     }
 
     private static void limits() {
