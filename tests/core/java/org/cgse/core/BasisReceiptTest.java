@@ -34,30 +34,53 @@ public final class BasisReceiptTest {
         }
     }
 
-    private static void run(String mode) {
-        int n = 64;
+    private static void run(String mode, boolean hint) {
+        int n = hint ? 24 : 64;
         var clock = new Clock(mode);
         var budget = new PlanningBudget(1, 4_000_000, 64L << 20, () -> false, clock);
         var rows = new ArrayList<ExactLinearProgram.Constraint>();
         var weights = new BigInteger[n];
-        Arrays.fill(weights, BigInteger.ONE);
-        for (int i = 0; i < n; i++) rows.add(new ExactLinearProgram.Constraint(Map.of(i, BigInteger.ONE), BigInteger.ONE));
-        try (var lp = new ExactLinearProgram(n, rows, weights, budget, null, true)) {
+        Arrays.fill(weights, hint ? BigInteger.ONE.negate() : BigInteger.ONE);
+        for (int i = 0; i < n; i++) {
+            // The fractional case minimizes sum x subject to 2 xi - x(i-1) >= 1.
+            // Its exact result may retain a numerical hint but never an exact basis.
+            if (hint) rows.add(new ExactLinearProgram.Constraint(i == 0 ? Map.of(i, BigInteger.TWO.negate()) :
+                    Map.of(i, BigInteger.TWO.negate(), i - 1, BigInteger.ONE), BigInteger.ONE.negate()));
+            else rows.add(new ExactLinearProgram.Constraint(Map.of(i, BigInteger.ONE), BigInteger.ONE));
+        }
+        try (var lp = hint ? ExactLinearProgram.probe(rows, weights, budget, null) :
+                new ExactLinearProgram(n, rows, weights, budget, null, true)) {
+            if (lp == null) throw new AssertionError("missing relaxation");
             clock.active = lp;
             try {
                 while (!lp.step()) {}
             } catch (RuntimeException | Fatal e) {
                 if (mode.equals("cancel") && PlanRetention.cause(e) instanceof CancellationException ||
                         mode.equals("fatal") && PlanRetention.cause(e) instanceof Fatal) return;
-                throw new AssertionError("lost optimum, result=" + lp.result() + " mode=" + mode, e);
+                throw new AssertionError("lost optimum, result=" + lp.result() + " mode=" + mode + " hint=" + hint, e);
             }
             if (!clock.reached || mode.equals("cancel") || mode.equals("fatal")) throw new AssertionError("missed basis");
-            if (lp.result() != ExactLinearProgram.Result.OPTIMAL ||
-                    !Arrays.stream(lp.point()).allMatch(x -> x.compareTo(ExactRational.ONE) == 0))
-                throw new AssertionError("wrong answer");
-            try (var basis = lp.takeBasis()) {
-                if ((basis != null) != (mode.equals("plain") || mode.equals("poll")))
-                    throw new AssertionError("wrong basis state");
+            var point = lp.point();
+            if (lp.result() != ExactLinearProgram.Result.OPTIMAL || point.length != n)
+                throw new AssertionError("wrong status or dimension");
+            for (int i = 0; i < n; i++) {
+                var denominator = BigInteger.ONE.shiftLeft(i + 1);
+                var expected = hint ? new ExactRational(denominator.subtract(BigInteger.ONE), denominator) : ExactRational.ONE;
+                if (point[i].compareTo(expected) != 0) throw new AssertionError("wrong answer");
+            }
+            try (var basis = lp.takeBasis(); var history = lp.takeHint()) {
+                boolean saved = mode.equals("plain") || mode.equals("poll");
+                if ((basis != null) != (saved && !hint) || (history != null) != (saved && hint))
+                    throw new AssertionError("wrong retained state");
+            }
+            if (mode.equals("time")) {
+                if (!lp.step()) throw new AssertionError("lost completed answer");
+                try {
+                    budget.checkpoint();
+                    throw new AssertionError("ignored deadline on further work");
+                } catch (PlanningBudget.Exhausted expected) {
+                    if (expected.limit() != PlanningBudget.Limit.TIMEOUT) throw expected;
+                }
             }
             if (mode.equals("poll")) {
                 budget.charge(budget.remainingWork());
@@ -73,6 +96,9 @@ public final class BasisReceiptTest {
         }
     }
     public static void main(String[] args) {
-        for (var mode : args.length == 0 ? "plain time fault cancel fatal poll".split(" ") : args) run(mode);
+        for (var mode : args.length == 0 ? "plain time fault cancel fatal poll".split(" ") : args) {
+            run(mode, false);
+            run(mode, true);
+        }
     }
 }
