@@ -42,7 +42,11 @@ final class CountDecisionDiagram implements CountContinuation.WithProof {
     private final PlanningBudget budget;
     private long stepStart;
     private int[] order, widths;
-    private BigInteger[][] minimum, maximum, coefficients;
+    private record Incidence(int row, BigInteger coefficient, Incidence next) {}
+    private long nonzeros;
+    private Incidence[] columns;
+    private BigInteger[] minimum, maximum, coefficients;
+    private int[] stamp;
     private List<Node> frontier = new ArrayList<>();
     private final Map<List<BigInteger>, Node> next = new LinkedHashMap<>();
     private final List<List<List<BigInteger>>> proofLayers = new ArrayList<>();
@@ -57,8 +61,7 @@ final class CountDecisionDiagram implements CountContinuation.WithProof {
         this.upper = upper;
         this.budget = budget;
         int n = lower.length;
-        // Projection uses storage linear in the input. Only allocate dense
-        // suffix tables for live rows and coordinates after box propagation.
+        // Project before reserving the live row/column incidences.
         long scratch = 4096L + 32L * n + 16L * rows.size();
         if (n + (long) rows.size() > Integer.MAX_VALUE || !budget.tryReserve(scratch)) {
             complete = true;
@@ -83,7 +86,14 @@ final class CountDecisionDiagram implements CountContinuation.WithProof {
             // Projection uses the maximizing corner of the whole box.
             BigInteger value = point != null ? point[id] : a.signum() > 0 ? upper[id] : lower[id];
             if (value == null) throw new Stop();
-            if (degrees != null) degrees[id]++;
+            if (degrees != null && widths[id] != 0 && a.signum() != 0) {
+                degrees[id]++;
+                int r = residual.size();
+                columns[id] = new Incidence(r, a, columns[id]);
+                var extent = a.multiply(BigInteger.valueOf(widths[id]));
+                if (a.signum() < 0) minimum[r] = minimum[r].add(extent);
+                else maximum[r] = maximum[r].add(extent);
+            }
             sum = sum.add(a.multiply(value));
         }
         terms = null;
@@ -103,7 +113,9 @@ final class CountDecisionDiagram implements CountContinuation.WithProof {
             while (terms.hasNext()) {
                 if (!charge()) return false;
                 int id = terms.next().getKey();
-                if (support.get(id) || lower[id].equals(upper[id])) continue;
+                if (lower[id].equals(upper[id])) continue;
+                nonzeros++;
+                if (support.get(id)) continue;
                 if (upper[id] == null) return complete = true;
                 BigInteger width = upper[id].subtract(lower[id]);
                 if (width.signum() < 0 || width.bitLength() > 31) return complete = true;
@@ -124,8 +136,9 @@ final class CountDecisionDiagram implements CountContinuation.WithProof {
             if (upper[i] != null && upper[i].compareTo(lower[i]) < 0) return complete = true;
         }
         if (rows.size() == source.size()) rows = source;
-        if ((long) active * rows.size() > Integer.MAX_VALUE) return complete = true;
-        reserve(2048L + 256L * (active + 1L) * rows.size());
+        long fixed = 2048L + 256L * rows.size() + 8L * lower.length;
+        if (nonzeros > (Long.MAX_VALUE - fixed) / 32) throw new Stop();
+        reserve(fixed + 32L * nonzeros);
         // The legacy Diagram codec and its independent replay verifier use
         // these ranges. Outside them solving remains valid, but an archive
         // must explicitly report an incomplete proof instead of invalid data.
@@ -138,15 +151,21 @@ final class CountDecisionDiagram implements CountContinuation.WithProof {
     private boolean prepared;
 
     private boolean prepare() {
-        int n = active, m = rows.size();
+        int m = rows.size();
         if (order == null) {
             if (degrees == null) {
                 if (!charge()) return false;
                 degrees = new int[lower.length];
                 residual = new ArrayList<>(m);
+                columns = new Incidence[lower.length];
+                minimum = new BigInteger[m];
+                maximum = new BigInteger[m];
+                coefficients = new BigInteger[m];
+                stamp = new int[m];
             }
             // Compute the ordering and the residuals in the same walk.
             while (residual.size() < m) {
+                if (terms == null) minimum[residual.size()] = maximum[residual.size()] = BigInteger.ZERO;
                 var row = rows.get(residual.size());
                 if (!readRow(row, lower)) return false;
                 residual.add(row.upper().subtract(sum));
@@ -156,20 +175,6 @@ final class CountDecisionDiagram implements CountContinuation.WithProof {
             ids.sort(Comparator.<Integer>comparingInt(i -> -degrees[i]).thenComparingInt(i -> i));
             order = ids.stream().mapToInt(Integer::intValue).toArray();
             degrees = null;
-            minimum = new BigInteger[n + 1][m];
-            maximum = new BigInteger[n + 1][m];
-            coefficients = new BigInteger[n][m];
-            Arrays.fill(minimum[n], BigInteger.ZERO);
-            Arrays.fill(maximum[n], BigInteger.ZERO);
-        }
-        while (cursor < n * m) {
-            if (!charge()) return false;
-            int at = n - 1 - cursor / m, r = cursor++ % m;
-            BigInteger a = rows.get(r).terms().getOrDefault(order[at], BigInteger.ZERO);
-            coefficients[at][r] = a;
-            BigInteger extent = a.multiply(BigInteger.valueOf(widths[order[at]]));
-            minimum[at][r] = minimum[at + 1][r].add(extent.min(BigInteger.ZERO));
-            maximum[at][r] = maximum[at + 1][r].add(extent.max(BigInteger.ZERO));
         }
         var root = List.copyOf(residual);
         frontier.add(new Node(root, null, 0));
@@ -188,6 +193,21 @@ final class CountDecisionDiagram implements CountContinuation.WithProof {
             if (projecting) return project();
             if (!prepared) return prepare();
             if (layer == order.length) return verify();
+            // Remove this column from the remaining box exactly once.
+            // The list head is the restart cursor, even on a one-op slice.
+            int id = order[layer];
+            while (columns[id] != null) {
+                if (!charge()) return false;
+                var item = columns[id];
+                var a = item.coefficient();
+                int r = item.row();
+                var extent = a.multiply(BigInteger.valueOf(widths[id]));
+                if (a.signum() < 0) minimum[r] = minimum[r].subtract(extent);
+                else maximum[r] = maximum[r].subtract(extent);
+                coefficients[r] = a;
+                stamp[r] = layer + 1;
+                columns[id] = item.next();
+            }
             // Opening a group of transitions costs one unit only once,
             // even when the caller resumes with one unit at a time.
             if (edgesLeft == 0) {
@@ -208,12 +228,14 @@ final class CountDecisionDiagram implements CountContinuation.WithProof {
                 while (residual.size() < rows.size()) {
                     if (!charge()) return false;
                     int r = residual.size();
-                    BigInteger b = previous.residual.get(r).subtract(coefficients[layer][r].multiply(BigInteger.valueOf(value)));
-                    if (b.compareTo(minimum[layer + 1][r]) < 0) {
+                    BigInteger b = previous.residual.get(r);
+                    if (value != 0 && stamp[r] == layer + 1)
+                        b = b.subtract(coefficients[r].multiply(BigInteger.valueOf(value)));
+                    if (b.compareTo(minimum[r]) < 0) {
                         residual = null;
                         break;
                     }
-                    residual.add(b.min(maximum[layer + 1][r]));
+                    residual.add(b.min(maximum[r]));
                 }
                 if (residual != null && !insert(previous)) return false;
                 residual = null;
@@ -257,8 +279,8 @@ final class CountDecisionDiagram implements CountContinuation.WithProof {
             while (boundRow < rows.size() && value <= upperValue) {
                 if (!charge()) return false;
                 int r = boundRow++;
-                var a = coefficients[layer][r];
-                var room = node.residual.get(r).subtract(minimum[layer + 1][r]);
+                var a = stamp[r] == layer + 1 ? coefficients[r] : BigInteger.ZERO;
+                var room = node.residual.get(r).subtract(minimum[r]);
                 if (a.signum() >= 0 && room.signum() < 0) upperValue = -1;
                 else if (a.signum() > 0) {
                     var high = room.divide(a);
@@ -406,6 +428,8 @@ final class CountDecisionDiagram implements CountContinuation.WithProof {
         residual = null;
         witness = null;
         minimum = maximum = coefficients = null;
+        columns = null;
+        stamp = null;
         frontier.clear();
         next.clear();
         proofLayers.clear();

@@ -153,7 +153,26 @@ public final class CountDiagramSliceTest {
         }
     }
 
+    private static void wideSparseConflict() {
+        int n = 2048;
+        BigInteger[] lo = new BigInteger[n], hi = new BigInteger[n];
+        Arrays.fill(lo, ZERO);
+        Arrays.fill(hi, ONE);
+        var rows = new ArrayList<Constraint>();
+        // The first variable must be both zero and one. Other columns
+        // occur independently and must not force a rectangular table.
+        rows.add(new Constraint(Map.of(0, ONE), ZERO));
+        for (int i = 0; i < n; i++) rows.add(new Constraint(Map.of(i, ONE.negate()), ONE.negate()));
+        var b = new PlanningBudget(0, 1_000_000, 2L << 20, () -> false, System::nanoTime);
+        try (var diagram = new CountDecisionDiagram(rows, lo, hi, b)) {
+            while (!CountFrontierChecks.visit(b, 7, diagram::step)) {}
+            check(diagram.infeasible() && diagram.counts() == null, "Lost sparse contradiction");
+        }
+        check(b.reservedBytes() == 0, "Incidence table leaked");
+    }
+
     public static void main(String[] args) throws Exception {
+        wideSparseConflict();
         var worker = Executors.newSingleThreadExecutor();
         try {
             for (boolean conflict : new boolean[]{false, true}) {

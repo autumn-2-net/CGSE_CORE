@@ -267,23 +267,19 @@ public final class CountProof {
                 width[id] = span.intValueExact();
             }
             if (n > 128) return Verdict.INVALID;
-            BigInteger[][] suffixMin = new BigInteger[n + 1][m];
-            Arrays.fill(suffixMin[n], BigInteger.ZERO);
-            BigInteger[] maximum = new BigInteger[m];
+            BigInteger[] minimum = new BigInteger[m], maximum = new BigInteger[m];
+            Arrays.fill(minimum, BigInteger.ZERO);
             Arrays.fill(maximum, BigInteger.ZERO);
-            for (int k = n - 1; k >= 0; k--) for (int r = 0; r < m; r++) {
-                tick(work);
-                int id = proof.order.get(k);
-                BigInteger extent = proof.axioms.get(r).terms.getOrDefault(id, BigInteger.ZERO).multiply(BigInteger.valueOf(width[id]));
-                suffixMin[k][r] = suffixMin[k + 1][r].add(extent.min(BigInteger.ZERO));
-                if (extent.signum() > 0) maximum[r] = maximum[r].add(extent);
-            }
             for (int r = 0; r < m; r++) {
                 Row row = proof.axioms.get(r);
                 BigInteger residual = row.upper;
                 for (var term : row.terms.entrySet()) {
                     tick(work);
-                    residual = residual.subtract(term.getValue().multiply(proof.lower.get(term.getKey())));
+                    int id = term.getKey();
+                    residual = residual.subtract(term.getValue().multiply(proof.lower.get(id)));
+                    var extent = term.getValue().multiply(BigInteger.valueOf(width[id]));
+                    if (extent.signum() < 0) minimum[r] = minimum[r].add(extent);
+                    else maximum[r] = maximum[r].add(extent);
                 }
                 if (!residual.equals(proof.layers.get(0).get(0).get(r))) return Verdict.INVALID;
             }
@@ -293,7 +289,10 @@ public final class CountProof {
                 for (int r = 0; r < m; r++) {
                     tick(work);
                     BigInteger a = proof.axioms.get(r).terms.get(id);
-                    if (a != null && a.signum() > 0) maximum[r] = maximum[r].subtract(a.multiply(BigInteger.valueOf(width[id])));
+                    if (a == null) continue;
+                    var extent = a.multiply(BigInteger.valueOf(width[id]));
+                    if (a.signum() < 0) minimum[r] = minimum[r].subtract(extent);
+                    else maximum[r] = maximum[r].subtract(extent);
                 }
                 for (var state : proof.layers.get(k)) for (int value = 0; value <= width[id]; value++) {
                     List<BigInteger> successor = new ArrayList<>();
@@ -302,7 +301,7 @@ public final class CountProof {
                         tick(work);
                         BigInteger coefficient = proof.axioms.get(r).terms.getOrDefault(id, BigInteger.ZERO);
                         BigInteger capacity = state.get(r).subtract(coefficient.multiply(BigInteger.valueOf(value)));
-                        if (capacity.compareTo(suffixMin[k + 1][r]) < 0) {
+                        if (capacity.compareTo(minimum[r]) < 0) {
                             blocked = true;
                             break;
                         }
