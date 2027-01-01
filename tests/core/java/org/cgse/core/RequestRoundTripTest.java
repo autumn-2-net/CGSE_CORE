@@ -35,9 +35,17 @@ public final class RequestRoundTripTest {
                 while(!r.advance(null)) {}
                 first=r.result();
             }
-            if(!first.status().executable() || first.amount()!=available || !first.initial().equals(Map.of("raw",available)) ||
-                    reduced && (first.status().plan() != PlanningStatus.Plan.FUNDED || r.reuseCandidate()!=null))
-                throw new AssertionError("bad accepted quantity "+first.status()+" "+first.amount());
+            boolean restricted = mode.contains("Acyclic") || mode.startsWith("fallback");
+            // Producing three is executable, but cannot certify delivery of seven.
+            // A negative conclusion about a restricted domain stays local.
+            var expected = new PlanningStatus(PlanningStatus.Run.FINISHED, PlanningStatus.Stop.COMPLETED,
+                    reduced ? PlanningStatus.Plan.PARTIAL : PlanningStatus.Plan.FUNDED,
+                    !reduced ? PlanningStatus.Proof.FEASIBLE :
+                            restricted ? PlanningStatus.Proof.OPEN : PlanningStatus.Proof.INFEASIBLE,
+                    restricted ? PlanningStatus.Model.RESTRICTED : PlanningStatus.Model.COMPLETE);
+            if (!first.status().equals(expected) || !first.status().executable() || first.amount() != available ||
+                    !first.initial().equals(Map.of("raw", available)) || reduced && r.reuseCandidate() != null)
+                throw new AssertionError(mode + " bad accepted quantity " + first.status() + " " + first.amount());
             PlanVerifier.verify(first);
             var proof=first.seedOptimality();
             var reports=r.attempts();
