@@ -2,6 +2,8 @@
 
 These measurements compare CGSE 0.5.6 at `a3444572` with `d33cea6d` on main.
 The API, version and GTLCore installation are unchanged.
+See [the subsequent rotating-panel comparison](parallel-rotation.md)
+for partial parallel admission, payment cursors and worker-side replay.
 
 ## Cooperation and ownership
 
