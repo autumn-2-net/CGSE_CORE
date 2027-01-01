@@ -15,6 +15,7 @@ public final class CountLcgFiniteTest {
         boundaries();
         openEndpoints();
         trajectories();
+        sparseAlternatives();
         require(resumptions > 0, "No live turn handoff");
         System.out.println("Finite LCG: " + boundaries + " exact row boundaries, " + models +
                 " independently enumerated trajectories, " + resumptions + " resumptions");
@@ -97,6 +98,36 @@ public final class CountLcgFiniteTest {
             HistoricalCountAssertions.verify(rows, low, high, search.counts());
         }
         require(budget.reservedBytes() == 0, "row reservation");
+    }
+
+    /** Independent pairs, with a satisfied prefix spanning many words.
+     * An increase can invalidate the prefix. An unrelated offered point
+     * must always be checked independently of the active search trail. */
+    private static void sparseAlternatives() {
+        for (int n : new int[]{63, 64, 65, 256}) {
+            var low = new BigInteger[2 * n];
+            var high = new BigInteger[2 * n];
+            Arrays.fill(low, BigInteger.ZERO);
+            Arrays.fill(high, BigInteger.ONE);
+            var rows = new ArrayList<ExactLinearProgram.Constraint>();
+            for (var sign : List.of(BigInteger.ONE, BigInteger.ONE.negate())) {
+                for (int i = 0; i < n; i++)
+                    rows.add(new ExactLinearProgram.Constraint(Map.of(i, sign, i + n, sign), sign));
+            }
+            var budget = new PlanningBudget(0, 60_000, 64L << 20, () -> false, System::nanoTime);
+            try (var search = new CountLcg(rows, low, high, budget)) {
+                boolean offered = false;
+                while (!search.step()) {
+                    if (!offered && budget.searchWork() > n * 4L) {
+                        require(!search.offerCandidate(high), "accepted two alternatives");
+                        offered = true;
+                    }
+                }
+                require(offered && search.counts() != null, "no pair assignment or proposal check");
+                HistoricalCountAssertions.verify(rows, low, high, search.counts());
+            }
+            require(budget.reservedBytes() == 0, "pair reservation");
+        }
     }
 
     private static void trajectories() {

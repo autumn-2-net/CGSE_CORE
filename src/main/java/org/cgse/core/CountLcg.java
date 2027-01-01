@@ -235,6 +235,12 @@ final class CountLcg implements CountCursor.Learning {
     private final double[] activity;
     private RowActivity[] rowActivity;
     private final CountColumns incident;
+    // Satisfied original inequalities at the all-lower point. Raising a
+    // lower endpoint can only spoil rows with a positive incidence. Undo
+    // clears the certificate before restoring any endpoints. Never used
+    // for a proposed point, learned row or imported conjunction.
+    private final long[] satisfied;
+    private int usedWords;
     private final List<List<Integer>> boundTrail = new ArrayList<>();
     private final Deque<Integer> queue = new ArrayDeque<>();
     private final BitSet queued = new BitSet();
@@ -252,6 +258,10 @@ final class CountLcg implements CountCursor.Learning {
     private BigInteger[] counts;
     private PointCheck checking;
     private Selection selection;
+    // Between conflicts domains only shrink and the activity vector is
+    // constant. The previous winner bounds the best remaining score.
+    private int fixedPrefix;
+    private double activityCeiling = Double.POSITIVE_INFINITY;
     private int level, decisions, conflicts, jumps, restarts, nextRestart = 64;
     private long work, workTicks, memory, rootProgress, learnedProgress, relaxedReasons, lazyReasons, explainedReasons;
     private double increment = 1;
@@ -499,7 +509,11 @@ final class CountLcg implements CountCursor.Learning {
     }
 
     static long workspaceBytes(int variables, int rows, long terms) {
-        return 2112 + 552L * variables + 112L * terms + 256L * rows;
+        return 2112 + 552L * variables + 112L * terms + 256L * rows + 16L + 8L * words(rows);
+    }
+
+    private static int words(int rows) {
+        return (rows + Long.SIZE - 1) >>> 6;
     }
 
     // One indexing scan, then a first root pass (queue visits, activity
@@ -571,6 +585,7 @@ final class CountLcg implements CountCursor.Learning {
             rowActivity = new RowActivity[admitted ? rows.size() : 0];
             watches = new Watch[low.length];
             incident = new CountColumns(low.length);
+            satisfied = new long[words(rowActivity.length)];
             if (!admitted) {
                 proofSource = null;
                 complete = true;
@@ -886,6 +901,7 @@ final class CountLcg implements CountCursor.Learning {
             this.preferred = preferred;
             best = preferred == null ? -1 : preferred.variable();
             rankActivity = best < 0;
+            next = fixedPrefix;
         }
 
         boolean step() {
@@ -893,8 +909,16 @@ final class CountLcg implements CountCursor.Learning {
                 if (budget.yieldRequested()) return false;
                 int i = next++;
                 if (rankActivity) charge();
-                if (low[i].equals(high[i])) continue;
-                if (rankActivity && (best < 0 || activity[i] > activity[best])) best = i;
+                if (low[i].equals(high[i])) {
+                    if (i == fixedPrefix) fixedPrefix++;
+                    continue;
+                }
+                if (rankActivity && (best < 0 || activity[i] > activity[best])) {
+                    best = i;
+                    // Ties favor the first live column. LP scoring still
+                    // needs all fractional columns, including lower ranks.
+                    if (relaxationPoint == null && activity[i] >= activityCeiling) return true;
+                }
                 if (relaxationPoint != null) {
                     charge();
                     double fraction = fraction(i);
@@ -905,7 +929,10 @@ final class CountLcg implements CountCursor.Learning {
                     }
                 }
             }
-            if (candidate < 0) return true;
+            if (candidate < 0) {
+                if (rankActivity && best >= 0) activityCeiling = activity[best];
+                return true;
+            }
             if (reconsidered == 0) best = candidate;
             if (reliability == null) return true;
             while (reconsidered < low.length) {
@@ -1429,6 +1456,7 @@ final class CountLcg implements CountCursor.Learning {
         for (var occurrence : incident.side(boundKey(variable, minimum))) {
             int rowId = occurrence.row();
             charge();
+            if (minimum && (rowId >>> 6) < usedWords) satisfied[rowId >>> 6] &= ~(1L << rowId);
             if (rowPool != null && !rowPool.active(rowId)) continue;
             RowActivity cached = rowActivity[rowId];
             if (cached != null && cached.valid) {
@@ -2165,6 +2193,7 @@ final class CountLcg implements CountCursor.Learning {
     private Resume resume;
 
     private void backtrack(int to, Resume next) {
+        activityCeiling = Double.POSITIVE_INFINITY;
         undoTo = to;
         resume = next;
         if (cycling != null && trail.get(cycleStart).level > to) dropCycle();
@@ -2174,9 +2203,15 @@ final class CountLcg implements CountCursor.Learning {
 
     private void resumeUndo() {
         int to = undoTo;
+        while (usedWords > 0) {
+            charge();
+            satisfied[--usedWords] = 0;
+            if (budget.yieldRequested()) return;
+        }
         while (!trail.isEmpty() && trail.get(trail.size() - 1).level > to) {
             charge();
             Change change = trail.remove(trail.size() - 1);
+            fixedPrefix = Math.min(fixedPrefix, change.literal.variable);
             if (rowPool != null && change.linear != null) rowPool.unpin(change.linear.rowId);
             if (savedValues != null && low[change.literal.variable].equals(high[change.literal.variable])) savedValues[change.literal.variable] = low[change.literal.variable];
             var indices = boundTrail.get(boundKey(change.literal.variable, change.literal.minimum));
@@ -2285,6 +2320,19 @@ final class CountLcg implements CountCursor.Learning {
                 if (sliced && budget.yieldRequested()) return false;
                 if (examined < equations) {
                     if (index == equations) index = 0;
+                    if (terms == null && value == low && index < originalRows) {
+                        int word = index >>> 6;
+                        long known = satisfied[word] >>> index;
+                        if ((known & 1L) != 0) {
+                            // Bound each skip by one word and the remaining
+                            // circular scan (flow may start at a deficit).
+                            charge();
+                            int skip = Math.min(Long.numberOfTrailingZeros(~known), equations - examined);
+                            index += skip;
+                            examined += skip;
+                            continue;
+                        }
+                    }
                     var row = rows.get(index);
                     if (terms == null) {
                         terms = row.terms().entrySet().iterator();
@@ -2300,6 +2348,11 @@ final class CountLcg implements CountCursor.Learning {
                     rejected = sum == null && row.upper().bitLength() <= 63 ? small > row.upper().longValue() :
                             (sum == null ? BigInteger.valueOf(small) : sum).compareTo(row.upper()) > 0;
                     if (rejected && focus) deficitRow = index;
+                    if (!rejected && value == low && index < originalRows) {
+                        int word = index >>> 6;
+                        satisfied[word] |= 1L << index;
+                        usedWords = Math.max(usedWords, word + 1);
+                    }
                     terms = null;
                     index++;
                     examined++;
