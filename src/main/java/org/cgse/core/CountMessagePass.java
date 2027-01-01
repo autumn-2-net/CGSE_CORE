@@ -23,14 +23,15 @@ final class CountMessagePass {
     private double[] adjoint, nextAdjoint;
     private int term, value;
 
-    CountMessagePass(int[] widths, int[] spans, int maxValues, PlanningBudget budget) {
+    CountMessagePass(int[] widths, int[] spans, int[] sizes, int maxValues, PlanningBudget budget) {
         this.budget = budget;
         this.widths = widths;
         int arity = spans.length - 1;
-        incoming = new double[arity][maxValues];
+        incoming = new double[arity][];
+        for (int i = 0; i < arity; i++) incoming[i] = new double[sizes[i]];
         prefix = new double[arity + 1][];
         for (int i = 0; i <= arity; ++i) prefix[i] = new double[spans[i]];
-        adjoint = new double[spans[0]];
+        adjoint = new double[Arrays.stream(spans).max().orElseThrow()];
         nextAdjoint = new double[adjoint.length];
         message = new double[maxValues];
     }
@@ -61,7 +62,7 @@ final class CountMessagePass {
                 term--; value = 0; stage = Stage.SOURCE; return -1;
             }
             int i = f.ids[term]; double maximum = -1e100;
-            budget.charge(4L * (widths[i] + 1)); Arrays.fill(incoming[term], 0);
+            budget.charge(4L * (widths[i] + 1)); Arrays.fill(incoming[term], 0, widths[i] + 1, 0);
             for (int v = 0; v <= widths[i]; v++) if ((masks[i] & (1 << v)) != 0)
                 maximum = Math.max(maximum, (1 + correction) * logs[i][v] - f.logMessages[term][v]);
             for (int v = 0; v <= widths[i]; v++) if ((masks[i] & (1 << v)) != 0)
@@ -90,8 +91,9 @@ final class CountMessagePass {
             return -1;
         }
         if (stage == Stage.SOURCE) {
-            budget.charge(message.length);
-            Arrays.fill(message, 0);
+            int size = widths[f.ids[term]] + 1;
+            budget.charge(size);
+            Arrays.fill(message, 0, size, 0);
             // At either singleton boundary a term value determines both
             // endpoints. An interval has more than one terminal sum and
             // still needs the ordinary reverse pass on its last term.
@@ -107,7 +109,7 @@ final class CountMessagePass {
                         nextAdjoint[f.rhs - d] = incoming[term][v];
                     }
                 }
-                value = message.length; stage = Stage.REVERSE; return -1;
+                value = size; stage = Stage.REVERSE; return -1;
             }
             f.paths.clear(term, nextAdjoint, budget);
             value = 0; stage = Stage.REVERSE; return -1;

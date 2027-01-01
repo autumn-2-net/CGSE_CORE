@@ -12,10 +12,10 @@ import java.util.Arrays;
  */
 final class CountMessagePaths {
     static final int CACHED_SUM = (1 << Short.SIZE) - 1;
-    private final int stride;
+    private int[] offsets;
     private final int[] ids, coefficients, widths, domain;
     private final long[][] live;
-    private final int[] first, end;
+    private final int[] first, end, spans;
     private final int minimum, target, words;
     private boolean valid;
     private int used;
@@ -30,20 +30,33 @@ final class CountMessagePaths {
         this.coefficients = coefficients;
         this.widths = widths;
         int terms = ids.length;
-        int largest = 0;
-        for (int id : ids) largest = Math.max(largest, widths[id]);
-        stride = largest + 1;
         this.minimum = minimum;
         this.target = target;
         words = (target >>> 6) + 1;
         domain = new int[terms];
-        live = new long[terms + 1][words];
-        live[0][0] = 1;
+        // A prefix cannot reach sums above the sum of its own maxima.
+        // Keep the exact endpoint for the terminal interval, also for an
+        // inconsistent row. The owner reserves these layers before filter().
+        spans = new int[terms + 1];
+        spans[0] = 1;
+        for (int k = 1; k < terms; k++)
+            spans[k] = Math.min(target + 1, spans[k - 1] + Math.abs(coefficients[k - 1]) * widths[ids[k - 1]]);
+        spans[terms] = target + 1;
+        live = new long[terms + 1][];
         first = new int[terms + 1];
         end = new int[terms + 1];
         end[0] = 1;
         first[terms] = minimum;
         end[terms] = target + 1;
+    }
+
+    int span(int k) { return spans[k]; }
+    private int words(int k) { return (spans[k] + 63) >>> 6; }
+
+    long storageWords() {
+        long total = 0;
+        for (int k = 0; k < spans.length; k++) total += words(k);
+        return total;
     }
 
     int shift(int k, int v) {
@@ -56,12 +69,19 @@ final class CountMessagePaths {
     // them lazily on the first numerical pass, in ascending sum order.
     void cache(PlanningBudget budget) {
         if (!valid || edges == 0 || sources != null || target > CACHED_SUM ||
-                edges > Integer.MAX_VALUE - 8 || ids.length > (Integer.MAX_VALUE - 8) / stride) return;
-        int slots = ids.length * stride;
-        long bytes = 96L + 8L * slots + 2L * edges;
+                edges > Integer.MAX_VALUE - 8) return;
+        // One packed slot per supported value. Every slot has at least
+        // one edge, so the checked edge count also bounds the offsets.
+        budget.charge(ids.length);
+        int slots = 0;
+        for (int mask : domain) slots += Integer.bitCount(mask);
+        long bytes = 120L + 4L * ids.length + 8L * slots + 2L * edges;
         if (!budget.tryReserveSpare(bytes)) return;
         retained = bytes;
-        budget.charge(2L * slots);
+        budget.charge(2L * slots + ids.length);
+        offsets = new int[ids.length];
+        for (int i = 1; i < ids.length; i++)
+            offsets[i] = offsets[i - 1] + Integer.bitCount(domain[i - 1]);
         sources = new short[(int) edges];
         start = new int[slots];
         finish = new int[slots];
@@ -70,7 +90,7 @@ final class CountMessagePaths {
     void release(PlanningBudget budget) {
         if (retained == 0) return;
         sources = null;
-        start = finish = null;
+        offsets = start = finish = null;
         used = 0;
         budget.release(retained);
         retained = 0;
@@ -78,11 +98,11 @@ final class CountMessagePaths {
 
     // Read 64 consecutive bits beginning at an arbitrary offset. The source
     // word must exist. A missing upper word contributes zeros.
-    private long read(long[] bits, int offset) {
+    private static long read(long[] bits, int offset, int limit) {
         int word = offset >>> 6, tail = offset & 63;
         long result = bits[word] >>> tail;
         // Trial scratch may also hold words from a previous, wider row.
-        if (tail != 0 && word + 1 < words) result |= bits[word + 1] << (64 - tail);
+        if (tail != 0 && word + 1 < limit) result |= bits[word + 1] << (64 - tail);
         return result;
     }
 
@@ -94,6 +114,10 @@ final class CountMessagePaths {
             int k = 0;
             while (k < n && masks[ids[k]] == domain[k]) k++;
             if (k == n) return 0;
+        }
+        if (live[0] == null) {
+            for (int k = 0; k <= n; k++) live[k] = new long[words(k)];
+            live[0][0] = 1;
         }
         release(budget);
         valid = false;
@@ -126,8 +150,7 @@ final class CountMessagePaths {
             if (hi <= span - lo) return singleWord(ids, coefficients, masks, layers, budget, lo, hi, 1);
             return singleWord(ids, coefficients, masks, layers, budget, span - hi, span - lo, -1);
         }
-        budget.charge(2L * words);
-        Arrays.fill(layers[0], 0, words, 0L);
+        budget.charge(1L + words);
         layers[0][0] = 1;
         Arrays.fill(layers[ids.length], 0, words, 0L);
         return project(masks, scratch, layers, budget);
@@ -187,15 +210,16 @@ final class CountMessagePaths {
         for (int k = 0; k < n - 1; k++) {
             int i = ids[k];
             long[] prev = layers[k], next = layers[k + 1];
-            budget.charge((1L + Integer.bitCount(masks[i])) * words);
-            Arrays.fill(next, 0, words, 0L);
+            int inputs = words(k), outputs = words(k + 1);
+            budget.charge(outputs + (long) Integer.bitCount(masks[i]) * inputs);
+            Arrays.fill(next, 0, outputs, 0L);
             for (int values = masks[i]; values != 0; values &= values - 1) {
                 int d = shift(k, Integer.numberOfTrailingZeros(values));
                 int whole = d >>> 6, tail = d & 63;
-                for (int w = whole; w < words; w++) {
-                    long bits = prev[w - whole] << tail;
-                    if (tail != 0 && w > whole) bits |= prev[w - whole - 1] >>> (64 - tail);
-                    next[w] |= bits;
+                for (int w = 0; w < inputs && w + whole < outputs; w++) {
+                    next[w + whole] |= prev[w] << tail;
+                    if (tail != 0 && w + whole + 1 < outputs)
+                        next[w + whole + 1] |= prev[w] >>> (64 - tail);
                 }
             }
         }
@@ -212,14 +236,15 @@ final class CountMessagePaths {
         for (int k = n - 1; k >= 0; k--) {
             int i = ids[k], supported = 0;
             long[] prev = layers[k], next = layers[k + 1];
-            budget.charge((3L + (index ? 2 : 1) * Integer.bitCount(masks[i])) * words);
-            Arrays.fill(scratch, 0, words, 0L);
+            int inputs = words(k), outputs = words(k + 1);
+            budget.charge((3L + (index ? 2 : 1) * Integer.bitCount(masks[i])) * inputs);
+            Arrays.fill(scratch, 0, inputs, 0L);
             for (int values = masks[i]; values != 0; values &= values - 1) {
                 int v = Integer.numberOfTrailingZeros(values);
                 int d = shift(k, v);
                 long viable = 0;
-                for (int w = 0; w < words - (d >>> 6); w++) {
-                    long bits = prev[w] & read(next, (w << 6) + d);
+                for (int w = 0; w < inputs && w < outputs - (d >>> 6); w++) {
+                    long bits = prev[w] & read(next, (w << 6) + d, outputs);
                     scratch[w] |= bits;
                     if (index) edges += Long.bitCount(bits);
                     viable |= bits;
@@ -230,12 +255,12 @@ final class CountMessagePaths {
             if (supported != masks[i]) changed = 1;
             masks[i] = supported;
             if (layers != live) {
-                if (k > 0) System.arraycopy(scratch, 0, prev, 0, words);
+                if (k > 0) System.arraycopy(scratch, 0, prev, 0, inputs);
                 continue;
             }
             domain[k] = supported;
-            int lo = words, hi = -1;
-            for (int w = 0; w < words; w++) if ((prev[w] = scratch[w]) != 0) {
+            int lo = inputs, hi = -1;
+            for (int w = 0; w < inputs; w++) if ((prev[w] = scratch[w]) != 0) {
                 lo = Math.min(lo, w);
                 hi = w;
             }
@@ -274,18 +299,19 @@ final class CountMessagePaths {
 
     private int cached(int k, int v, int d, double probability, double[] prefix, double[] next,
                        double[] adjoint, double[] message) {
-        int slot = k * stride + v;
+        int slot = offsets[k] + Integer.bitCount(domain[k] & ((1 << v) - 1));
         int cost = 2;
         if (finish[slot] == 0) {
             long[] from = live[k], to = live[k + 1];
             start[slot] = used;
-            for (int w = 0; w < words - (d >>> 6); w++) {
+            int scanned = Math.min(from.length, to.length - (d >>> 6));
+            for (int w = 0; w < scanned; w++) {
                 int base = w << 6;
-                for (long bits = from[w] & read(to, base + d); bits != 0; bits &= bits - 1)
+                for (long bits = from[w] & read(to, base + d, to.length); bits != 0; bits &= bits - 1)
                     sources[used++] = (short) (base + Long.numberOfTrailingZeros(bits));
             }
             finish[slot] = used;
-            cost += words + used - start[slot];
+            cost += scanned + used - start[slot];
         }
         int a = start[slot], b = finish[slot];
         if (adjoint == null) {
@@ -314,7 +340,7 @@ final class CountMessagePaths {
         double sum = 0;
         for (int w = start; w <= last; w++) {
             int base = w << 6;
-            long bits = from[w] & read(to, base + d);
+            long bits = from[w] & read(to, base + d, to.length);
             count += Long.bitCount(bits);
             if (adjoint == null) {
                 for (; bits != 0; bits &= bits - 1) {

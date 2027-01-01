@@ -150,7 +150,10 @@ public final class CountMessageWindowTest {
         }
         int[] spans = new int[n + 1];
         Arrays.fill(spans, maxTarget + 1);
-        var pass = new CountMessagePass(widths, spans, maxValues, local);
+        int[] sizes = new int[n];
+        for (var factor : factors) for (int i = 0; i < factor.ids.length; i++)
+            sizes[i] = Math.max(sizes[i], widths[factor.ids[i]] + 1);
+        var pass = new CountMessagePass(widths, spans, sizes, maxValues, local);
         var damping = logarithmic ? CountMessagePass.Damping.LOGARITHMIC : CountMessagePass.Damping.PROBABILITY;
         var scratch = new long[1 + (maxTarget >>> 6)];
         try {

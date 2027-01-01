@@ -198,23 +198,31 @@ final class CountMessageSearch implements CountContinuation {
         // target may belong to a short row. Do not multiply those maxima.
         int words = (maxTarget >>> 6) + 1;
         // Include the pass cursor, one outgoing vector and the pending row spans.
-        if (!reserve(320L + 8L * maxValues + (80L + 8L * maxValues) * arity + 16L * (maxTarget + 1) + 8L * words)) return false;
-        int[] spans = new int[arity + 1];
+        if (!reserve(320L + 8L * maxValues + 80L * arity + 16L * (maxTarget + 1) + 8L * words)) return false;
+        int[] spans = new int[arity + 1], sizes = new int[arity];
         for (var f : factors) {
             budget.charge(f.ids.length);
-            for (int i = 0; i <= f.ids.length; i++) spans[i] = Math.max(spans[i], f.rhs + 1);
+            spans[0] = 1;
+            for (int i = 0; i < f.ids.length; i++) {
+                sizes[i] = Math.max(sizes[i], widths[f.ids[i]] + 1);
+                spans[i + 1] = Math.max(spans[i + 1], f.paths.span(i + 1));
+            }
         }
-        long cells = 0;
-        for (int span : spans) cells += span;
+        long cells = 0, layerWords = 0;
+        for (int size : sizes) cells += size;
+        for (int span : spans) {
+            cells += span;
+            layerWords += (span + 63L) >>> 6;
+        }
         if (cells > Long.MAX_VALUE / 8 || !reserve(8L * cells)) return false;
         scratch = new long[words];
-        pass = new CountMessagePass(widths, spans, maxValues, budget);
+        pass = new CountMessagePass(widths, spans, sizes, maxValues, budget);
         stack = new ArrayList<>();
         long roundingBytes = 512L + 64L * n + 16L * factors.length + 4L * incident +
-                (arity + 1L) * (32L + 8L * words);
+                32L * spans.length + 8L * layerWords;
         if (reserve(roundingBytes)) {
             feedback = coupled == 0 ? 0 : (double) coupled / moreTerms;
-            rounding = new CountMessageRounding(factors, n, arity, words, budget);
+            rounding = new CountMessageRounding(factors, n, spans, budget);
             // Pure equalities can immediately reuse each outgoing update.
             // Mixed rows retain a simultaneous prior during the staged warmup.
             sequential = equalitiesOnly;
@@ -376,11 +384,12 @@ final class CountMessageSearch implements CountContinuation {
             end = Math.min(end, range);
             ids = Arrays.copyOf(ids, size);
             coefficients = Arrays.copyOf(coefficients, size);
-            words = (end >>> 6) + 1L;
         }
-        long bytes = 576L + 160L * ids.length + 16L * values + 8L * (ids.length + 1) * words;
-        if (!reserve(bytes)) return false;
-        fs.add(new Factor(start, end, range, ids, coefficients, widths, budget));
+        if (!reserve(600L + 164L * ids.length + 16L * values)) return false;
+        var factor = new Factor(start, end, range, ids, coefficients, widths, budget);
+        budget.charge(ids.length);
+        if (!reserve(8L * factor.paths.storageWords())) return false;
+        fs.add(factor);
         return true;
     }
 

@@ -20,10 +20,11 @@ final class CountMessageRounding {
     private int head, count;
 
     CountMessageRounding(CountMessageSearch.Factor[] factors, int variables,
-                         int maxTerms, int maxWords, PlanningBudget budget) {
+                         int[] spans, PlanningBudget budget) {
         this.factors = factors;
         this.budget = budget;
-        layers = new long[maxTerms + 1][maxWords];
+        layers = new long[spans.length][];
+        for (int k = 0; k < spans.length; k++) layers[k] = new long[(spans[k] + 63) >>> 6];
         incident = new int[variables][];
         trial = new int[variables];
         scored = new int[variables];
