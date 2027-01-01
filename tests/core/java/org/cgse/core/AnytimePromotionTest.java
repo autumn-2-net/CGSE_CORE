@@ -27,8 +27,8 @@ public final class AnytimePromotionTest {
     // Measure the last prefix before promotion independently of how the
     // support trial, binding recovery and startup check split their steps.
     private static long run(Cut cut, boolean preserve, long edge) {
-        var catalog = new CapturedCatalog<>(turnover(false));
-        var stock = Map.of("A", 1L, "D", 1L, "T", 2L);
+        var catalog = new CapturedCatalog<>(linkedTurnover());
+        var stock = linkedStock();
         var b = budget(4_000_000);
         var w = catalog.begin("T", 2, stock, preserve, true, b).conditionalPreviews(true);
         var tracker = new Tracker(w.updates(), b, 2);
@@ -100,6 +100,20 @@ public final class AnytimePromotionTest {
         return prior;
     }
 
+    private static void direct(boolean preserve) {
+        var stock = Map.of("A", 1L, "D", 1L, "T", 2L);
+        var b = budget(4_000_000);
+        try (var w = new CapturedCatalog<>(turnover(false)).begin("T", 2, stock, preserve, true, b)
+                .conditionalPreviews(true)) {
+            while (!w.step()) {}
+            var result = w.result().plan();
+            require(result.status().executable() && !w.originalProofComplete(), "lost direct stock solution");
+            require(result.patternTimes().equals(Map.of("P#0", 1L)), "wrong direct execution");
+            require(!preserve || result.seeds().getOrDefault("T", 0L) >= 1, "lost direct target seed");
+            replay(result, stock, "T", 2);
+        } finally { clean(b); }
+    }
+
     private static void downstream(boolean preserve) {
         var stock = Map.of("A", 1L, "D", 1L, "T", 2L);
         var b = budget(4_000_000);
@@ -114,6 +128,7 @@ public final class AnytimePromotionTest {
 
     public static void main(String[] args) {
         for (boolean preserve : List.of(false, true)) {
+            direct(preserve);
             downstream(preserve);
             var edge = run(Cut.COMPLETE, preserve, -1);
             require(edge > 0, "no promotion");

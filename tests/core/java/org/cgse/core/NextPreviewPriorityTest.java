@@ -156,8 +156,8 @@ public final class NextPreviewPriorityTest {
     private static void handoff(PlanningStatus.Stop limit, boolean cancel) {
         var cancelled = new AtomicBoolean();
         var b = new PlanningBudget(0, WORK, WORK, 8192, MEMORY, cancelled::get, System::nanoTime);
-        var stock = limit == null ? Map.of("A", 1L) : Map.of("A", 1L, "D", 1L, "T", 2L);
-        var entries = limit == null ? configured(false) : AnytimeCaptureChecks.turnover(false);
+        var stock = limit == null ? Map.of("A", 1L) : AnytimeCaptureChecks.linkedStock();
+        var entries = limit == null ? configured(false) : AnytimeCaptureChecks.linkedTurnover();
         try (var w = new CapturedCatalog<>(entries).begin("T", limit == null ? 1 : 2, stock, false, true, b)
                 .graphMode(GraphMode.FULL).conditionalPreviews(true)) {
             while (w.latest().plan() == null) {

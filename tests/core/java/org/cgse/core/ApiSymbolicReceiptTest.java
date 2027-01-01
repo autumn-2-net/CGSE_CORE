@@ -50,9 +50,9 @@ public final class ApiSymbolicReceiptTest {
         var reusable=new Input<>(1,List.of(new Candidate<>(new Amount<>("D",1),null,true,false)));
         boolean direct=mode.endsWith("Direct");
         long amount=saved ? 2L : 1L;
-        var catalog=new CapturedCatalog<>(saved ? AnytimeCaptureChecks.turnover(false) : direct ? List.of(row("P",slot("A","B"),reusable),row("Q",slot("Z","Y"))) :
+        var catalog=new CapturedCatalog<>(saved ? AnytimeCaptureChecks.linkedTurnover() : direct ? List.of(row("P",slot("A","B"),reusable),row("Q",slot("Z","Y"))) :
                 List.of(row("P",slot("A","B"))));
-        Map<String,Long> stock=saved ? Map.of("A",1L,"D",1L,"T",2L) : direct ? Map.of("A",1L,"D",1L) : bill ? Map.of() : Map.of("B",1L);
+        Map<String,Long> stock=saved ? AnytimeCaptureChecks.linkedStock() : direct ? Map.of("A",1L,"D",1L) : bill ? Map.of() : Map.of("B",1L);
         try {
             var answer=catalog.plan("T",amount,stock,false,true,budget);
             if (!clock.fired) throw new AssertionError("did not pass requested boundary");
@@ -62,7 +62,7 @@ public final class ApiSymbolicReceiptTest {
                     !plan.initialExact().equals(PlanVerifier.initialExact(plan.steps(),plan.recipes(),"T",amount,plan.seeds())))
                 throw new AssertionError("scope or physical replay mismatch "+plan.status());
             if (plan.status().executable()) {
-                if (bill || direct && !plan.initial().equals(stock) || saved && !plan.patternTimes().equals(Map.of("P#0", 1L)) ||
+                if (bill || direct && !plan.initial().equals(stock) || saved && !plan.patternTimes().equals(Map.of("P#0", 1L, "feed#0", 1L)) ||
                         !direct && !saved && !plan.initialExact().equals(Map.of("B",BigInteger.ONE))) throw new AssertionError("incorrect stock");
                 PlanVerifier.verify(plan);
             } else {

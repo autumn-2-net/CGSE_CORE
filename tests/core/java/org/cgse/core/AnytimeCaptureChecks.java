@@ -48,10 +48,8 @@ final class AnytimeCaptureChecks {
         return new CapturedCatalog.Entry<>(id, id,
                 new CapturedRecipe<>(inputs, List.of(new Amount<>(output, 2)), false, false));
     }
-    // The original A,D -> T is now paid immediately. Here the count
-    // proposal asks for two net units and first finds a bill via Q. One
-    // P produces both required outputs with a positive gain of one and
-    // leaves a T seed in stock. Its gain per output is indispensable.
+    // P makes two T while consuming one circulating T. The direct case
+    // can publish a funded result immediately, before Q offers a bill.
     static List<CapturedCatalog.Entry<String>> turnover(boolean tail) {
         var d = new Input<>(1, List.of(new Candidate<>(new Amount<>("D", 1), null, true, false)));
         var rows = new ArrayList<CapturedCatalog.Entry<String>>();
@@ -59,6 +57,19 @@ final class AnytimeCaptureChecks {
         rows.add(entry("Q", List.of(substitution("Z", "Y")), "T"));
         if (tail) rows.add(entry("R", List.of(substitution("T")), "out"));
         return rows;
+    }
+
+    // Leave the two-unit request, the catalyst and the alternative bill
+    // unchanged. Recovering A via the feeder lets Q post its verified
+    // conditional receipt before the stock path completes.
+    static List<CapturedCatalog.Entry<String>> linkedTurnover() {
+        var rows = new ArrayList<>(turnover(false));
+        rows.add(row("feed", "A", slot("raw")));
+        return rows;
+    }
+
+    static Map<String, Long> linkedStock() {
+        return Map.of("raw", 1L, "D", 1L, "T", 2L);
     }
 
     static void replay(GraphPlan<String> p, Map<String, Long> stock) {
