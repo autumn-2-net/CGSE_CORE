@@ -509,6 +509,20 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
      * search states and borrow the current worker for one resumable step.
      * No elapsed service from another cursor can expire a parked search. */
     private boolean dispatch(PlanningScheduler.Slice slice, PlanningCostTrace.Scope costs) {
+        if (preparation != null) {
+            if (!preparation.isDone()) return false;
+            var finished = preparation;
+            preparation = null;
+            finished.join();
+            if (countReturned) {
+                countReturned = false;
+                if (quantities.completed() && quantities.blocked()) blockInventory();
+                return completeCountTurn();
+            }
+            needsMultipleSources = quantities.needsMultipleSources();
+            if (quantities.completed()) return stepQuantityBounds();
+            activation = quantities.takeProposal();
+        }
         // Finished partitions must transfer their service and failures
         // before another candidate can replace the owner's control flow.
         if (disjoint != null && !disjoint.drain()) return false;
@@ -593,6 +607,9 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
         }
     }
 
+    private PlanningWave preparation;
+    private boolean countReturned;
+
     private final class SearchDispatch implements PlanningBudget.Reclaimable {
         // The proposal rows and their demand workspace are speculative. Only
         // retire a parked, empty proposal on a failed mandatory reservation,
@@ -638,6 +655,50 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
             if (ticket != null) ticket.finish();
         }
 
+        private boolean startCountsForQuantity() {
+            return !countAttempted && (quantities.readyForHeavyAnalysis() ||
+                    sourceStep.balancing() && quantities.eliminating() &&
+                            (balance == null || balance.preferCounts() || balance.delayedOrder())) &&
+                    (catalystPolicy.maxExtraCopies() == 0 || candidate == null || candidate.seeds().isEmpty());
+        }
+
+        // The owner handles all state transitions between services. Workers
+        // advance only private cursors over the same immutable order. Never
+        // park a sibling for reclamation or share a proof export journal.
+        private boolean prepare(PlanningScheduler.Slice slice, boolean paying) {
+            if (slice == null || slice.parallelism() == 1 || balance == null || !sourceStep.balancing() ||
+                    !quantityDeferred || activation != null || !balance.canPrepare() || startCountsForQuantity() ||
+                    budget.proofJournal() != null || captureExcludesStock()) return false;
+            if (countSearch != null && (!countSearch.singleLane() || paymentExchange != null || stockView != null))
+                return false;
+            if (paying && (positiveRefillVerified != null || !supplySearch.canPrepare())) return false;
+            int peers = 2 + (paying ? 1 : 0) + (countSearch != null ? 1 : 0);
+            preparation = queue.parallel(slice, peers, this::advance);
+            return preparation != null;
+        }
+
+        private void advance(AnytimeQueue.Ticket ticket) {
+            switch ((Service) ticket.key()) {
+                case SOURCE -> {
+                    try (var stage = budget.algorithm(sourceStep.id)) {
+                        balance.prepare();
+                    }
+                }
+                case FUNDING -> supplySearch.prepare();
+                case COUNTS -> {
+                    do {
+                        countReturned = countSearch.step();
+                    } while (!countReturned && countSearch.singleLane() && budget.continueTurn());
+                }
+                case QUANTITY -> {
+                    do {
+                        if (quantities.step()) break;
+                    } while (!quantities.readyToShare() && budget.continueTurn());
+                }
+                default -> throw new IllegalStateException("Unexpected preparation peer");
+            }
+        }
+
         boolean next(PlanningScheduler.Slice slice, PlanningCostTrace.Scope costs, boolean waitingStock, boolean paying,
                      boolean pricing, boolean refining) {
             // No path through a final negative handoff may strand a live
@@ -662,6 +723,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
             // returns. Give that dependency the initial count preference
             // only while it is the sole remaining gate on the first bill.
             boolean firstPrice = missingPreview && paying && balance == null && sourceStep == SourceStep.BALANCE_ENTRY && latest().plan() == null;
+            if (!refining && !terminal && prepare(slice, paying)) return false;
             var chosen = queue.select();
             if (chosen == null) return stepSource(slice, costs);
             var service = (Service) chosen.key();
@@ -686,10 +748,10 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
                         stepStockView();
                     }
                     case QUANTITY -> {
-                        if (!countAttempted && (quantities.readyForHeavyAnalysis() ||
-                                sourceStep.balancing() && quantities.eliminating()) &&
-                                (catalystPolicy.maxExtraCopies() == 0 || candidate == null || candidate.seeds().isEmpty()))
-                            startCountSearch();
+                        // Elimination competes with an already productive balance
+                        // search. Open a second count model on a stalled balance
+                        // or when propagation actually reaches exact analysis.
+                        if (startCountsForQuantity()) startCountSearch();
                         return stepQuantityBounds();
                     }
                     case FUNDING -> {
@@ -1529,6 +1591,10 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
             }
             return false;
         }
+        return completeCountTurn();
+    }
+
+    private boolean completeCountTurn() {
         // The exchange uses this search's immutable model. Its frontier
         // cannot outlive the count owner or delay a terminal handoff.
         closeExchange();
@@ -2229,6 +2295,9 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
         if (saved.status().conditionalPreview() != next.status().conditionalPreview() && completeDomain() && originalProofComplete()) {
             if (saved.status().conditionalPreview()) saved = provenBill(saved);
             else next = provenBill(next);
+        } else if (!completeDomain()) {
+            saved = saved.withStatus(saved.status().conditional());
+            next = next.withStatus(next.status().conditional());
         }
         return RefillPublication.interrupted(saved, next, budget);
     }
@@ -3116,6 +3185,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
     // The graph coordinator must still collect an already completed wave.
     // Only the outermost waiting owner needs an independent notification.
     private PlanningWave pendingWave() {
+        if (preparation != null) return preparation;
         var pending = programs == null ? null : programs.pendingWave();
         if (pending == null && disjoint != null) pending = disjoint.pendingWave();
         if (pending == null && countSearch != null) pending = countSearch.pendingWave();
@@ -3159,9 +3229,14 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
                     PlanningStatus.unresolved(outcomes.latest().status().model());
             return emptyResult(status);
         }
-        if (plan.status().conditionalPreview() && originalProofComplete()) {
-            budget.failureDetail("PROVEN_INFEASIBLE: captured inventory cannot fulfill order; verified refill retained");
-            return provenBill(plan);
+        if (PlanRetention.preview(plan) && originalProofComplete()) {
+            if (plan.status().conditionalPreview()) {
+                budget.failureDetail("PROVEN_INFEASIBLE: captured inventory cannot fulfill order; verified refill retained");
+                plan = provenBill(plan);
+            }
+            if (plan.alternatives().isEmpty()) return plan;
+            var view = ReceiptOptions.proven(plan.alternatives());
+            return metadata(plan, plan.alternativesCompared() ? plan.comparedAlternatives(view) : plan.withAlternatives(view));
         }
         if (graphMode != GraphMode.ACYCLIC) {
             if (!PlanRetention.preview(plan)) return plan;
@@ -3209,6 +3284,8 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
     }
 
     private GraphPlan<K> interrupted(PlanningStatus reason, RuntimeException fault) {
+        if (quantityDeferred && quantities != null && quantities.completed() && quantities.blocked())
+            blockInventory();
         if (fault != null) stoppedBy = PlanningStatus.Stop.FAILED;
         else if (reason.stop() != PlanningStatus.Stop.COMPLETED) stoppedBy = reason.stop();
         // No second merge or verification on a stopped account. The edited
@@ -3245,7 +3322,10 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
             var saved = approvedPrefix(refillChoice);
             // These receipts belong to one request, unlike comparisons
             // between catalyst policies or unapproved trial proposals.
-            retained = productionVerified = PlanRetention.preview(retained) ? combineBills(saved, retained) : saved;
+            if (!PlanRetention.preview(retained)) retained = saved;
+            else if (PlanRetention.sameWitness(retained, latest().plan())) retained = combineBills(retained, saved);
+            else retained = combineBills(saved, retained);
+            productionVerified = retained;
         }
         var answer = publishDomainResult(retained);
         if (fault != null && !PlanRetention.conclusive(answer) && latest().plan() == null) throw fault;
@@ -3368,6 +3448,10 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
 
     @Override
     public void close() {
+        if (PlanningWave.inFlight(preparation)) {
+            PlanningWave.releaseAfter(preparation, this::close);
+            return;
+        }
         outcomes.retire();
         if (dispatch != null) dispatch.queue.finish();
         receiptOwner = null;

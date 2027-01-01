@@ -137,7 +137,28 @@ final class BalanceTrial<K> implements AutoCloseable {
         return false;
     }
 
+    // The owner transfers finished proposals. Independent visits may also
+    // advance a private order cursor until its first observable handoff.
+    private boolean exhausted;
+
+    boolean canPrepare() {
+        return !exhausted && assembly == null && flow.offeredPacket() == null && !paymentPending();
+    }
+
+    void prepare() {
+        try {
+            do {
+                exhausted = step();
+            } while (canPrepare() && budget.continueTurn());
+        } catch (PlanningBudget.Exhausted limit) {
+            // As in stepBalance(), this optional trial can fail locally.
+            if (limit.limit() != PlanningStatus.Stop.MEMORY_LIMIT) throw limit;
+            exhausted = true;
+        }
+    }
+
     boolean step() {
+        if (exhausted) return true;
         var packet = flow.offeredPacket();
         if (packet != null) {
             String before = budget.failureDetail();

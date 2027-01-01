@@ -264,6 +264,10 @@ final class IntegerCountSearch<K> implements AutoCloseable {
         return step(null);
     }
 
+    // A branched tree owns its own parallel frontier. Until then its
+    // single continuation may run alongside independent graph cursors.
+    boolean singleLane() { return running == null && frontier.size() <= 1; }
+
     boolean admitted() { return tree != null && model != null; }
 
     enum Handoff { PENDING, DECLINED, SHARED, TRANSFERRED }

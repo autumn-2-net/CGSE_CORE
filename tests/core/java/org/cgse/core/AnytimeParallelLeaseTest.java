@@ -6,6 +6,7 @@ package org.cgse.core;
 import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
 /** A lease does not pay for service. A donated visit still competes with the owner's peers. */
@@ -13,6 +14,8 @@ public final class AnytimeParallelLeaseTest {
     private static final int SCALE = PlanningBudget.WORK_SCALE;
 
     public static void main(String[] args) throws Exception {
+        overlap(2);
+        overlap(4);
         var serial = wake(false);
         var parallel = wake(true);
         if (!serial.contains("w") || !serial.contains("n") || !serial.equals(parallel))
@@ -34,6 +37,50 @@ public final class AnytimeParallelLeaseTest {
                 donated(workers, wrapped, true, 3L * SCALE, 1);
                 donated(workers, wrapped, true, 3L * SCALE, 3);
             }
+        }
+    }
+
+    // The last cursor waits for its turn. All earlier ones must have
+    // simultaneous leases and debit one account, even on a short visit.
+    private static void overlap(int width) throws Exception {
+        var budget = new PlanningBudget(0, 7 * width, () -> false);
+        var queue = new AnytimeQueue(budget);
+        for (int i = 0; i <= width; i++) queue.add(i);
+        var entered = new CountDownLatch(width);
+        try (var scheduler = new PlanningScheduler(width, 1, 32, Long.MAX_VALUE)) {
+            var job = scheduler.submit(new PlanningScheduler.Work<Integer>() {
+                PlanningWave pending;
+
+                public boolean advance(PlanningScheduler.Slice slice) {
+                    if (pending != null) return true;
+                    if (queue.parallel(slice, width, ignored -> { throw new AssertionError(); }) != null)
+                        throw new AssertionError("Leased a dependent cursor");
+                    pending = queue.parallel(slice, width + 1, ticket -> {
+                        entered.countDown();
+                        try {
+                            if (!entered.await(5, TimeUnit.SECONDS)) throw new AssertionError("No overlap");
+                        } catch (InterruptedException stop) {
+                            throw new AssertionError(stop);
+                        }
+                        do {
+                            budget.charge(1);
+                        } while (budget.continueTurn());
+                    });
+                    if (pending == null) throw new AssertionError("Parallel visit refused");
+                    return false;
+                }
+
+                public CompletableFuture<?> waitingFor() { return PlanningWave.observe(pending); }
+
+                public Integer result() {
+                    pending.join();
+                    var ticket = queue.select();
+                    ticket.release();
+                    return (int) ticket.key();
+                }
+            }, budget);
+            if (job.get(10, TimeUnit.SECONDS) != width || budget.searchWork() != 7 * width)
+                throw new AssertionError("Parallel fairness or accounting: " + budget.searchWork());
         }
     }
 

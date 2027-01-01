@@ -32,10 +32,11 @@ final class ReceiptOptions<K> extends AbstractList<GraphPlan<K>> implements Rand
     private final int uniformKeys;
     private final long amountBits, supportBits;
     private enum Exposure {
-        ORIGINAL, CONDITIONAL, RESTRICTED;
+        ORIGINAL, CONDITIONAL, RESTRICTED, PROVEN;
         Exposure compose(Exposure other) {
             if (this == RESTRICTED || other == RESTRICTED) return RESTRICTED;
-            return this == CONDITIONAL ? this : other;
+            if (this == CONDITIONAL || other == CONDITIONAL) return CONDITIONAL;
+            return this == PROVEN ? this : other;
         }
     }
     private final Exposure exposure;
@@ -143,6 +144,12 @@ final class ReceiptOptions<K> extends AbstractList<GraphPlan<K>> implements Rand
 
     static <K> ReceiptOptions<K> conditional(List<GraphPlan<K>> source) {
         return copy(source).expose(Exposure.CONDITIONAL);
+    }
+
+    // A full-domain owner may annotate its own completed alternatives
+    // with the same stock proof. A scoped projection stays scoped.
+    static <K> ReceiptOptions<K> proven(List<GraphPlan<K>> source) {
+        return copy(source).expose(Exposure.PROVEN);
     }
 
     private ReceiptOptions<K> expose(Exposure outer) {
@@ -292,6 +299,8 @@ final class ReceiptOptions<K> extends AbstractList<GraphPlan<K>> implements Rand
             case CONDITIONAL -> PlanRetention.preview(plan) && !plan.status().conditionalPreview()
                     ? plan.withStatus(plan.status().conditional())
                     : plan;
+            case PROVEN -> plan.status().conditionalPreview() && plan.status().model() == PlanningStatus.Model.COMPLETE
+                    ? plan.withStatus(plan.status().proven()) : plan;
             case ORIGINAL -> plan;
         };
     }

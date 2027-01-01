@@ -319,7 +319,38 @@ public final class GraphSupplyAdmissionTest {
         }
     }
 
-    public static void main(String[] args) {
+    private static void parallel() throws Exception {
+        for (int width : new int[]{2, 4}) {
+            try (var scheduler = new PlanningScheduler(width, 4, 128, 2_000_000L)) {
+                for (boolean cycle : new boolean[]{false, true}) {
+                    for (boolean reverse : new boolean[]{false, true}) {
+                        for (long raw : new long[]{418, 419}) {
+                            var order = order(cycle, reverse, raw);
+                            // The reversed cyclic order needs ~140k to certify its best bill.
+                            // Keep the tight budget on the simple order as a separate gate.
+                            long base = reverse || cycle ? 200_000 : 5_000;
+                            var limit = PlanningBudget.parallelWorkLimit(base, width, true);
+                            var b = new PlanningBudget(0, limit, () -> false);
+                            var graph = new GraphPlanningWork<>(new GraphCompiler<>(order.rules), "goal",
+                                    order.amount, order.stock, Set.of(), Map.of(), order.recycle, true,
+                                    b, GraphMode.FULL).catalysts(CatalystPolicy.MINIMAL);
+                            var answer = scheduler.submit(graph, b).get(10, java.util.concurrent.TimeUnit.SECONDS);
+                            verify(order, answer);
+                            if (answer.status().executable() != (raw == 419) ||
+                                    graph.latest().status().originalInfeasible() != (raw == 418) ||
+                                    !answer.missing().equals(raw == 418 ? Map.of("R", 1L) : Map.of()))
+                                throw new AssertionError("Wrong parallel outcome " + answer.status() + " " + answer.missing());
+                            if (b.reservedBytes() != 0 || b.searchWork() > limit || b.compilationWork() > limit)
+                                throw new AssertionError("Leaked or overran parallel budget");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    public static void main(String[] args) throws Exception {
+        parallel();
         support();
         retirement();
         paymentAdmission();

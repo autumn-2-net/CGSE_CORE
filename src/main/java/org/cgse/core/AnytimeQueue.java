@@ -6,6 +6,8 @@ package org.cgse.core;
 import java.util.ArrayList;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
+import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 /**
  * Ready continuations share service, never pieces of the request allowance.
@@ -116,6 +118,33 @@ final class AnytimeQueue {
         int n = 0;
         for (Ticket t : tasks) if (t.ready) n++;
         return n;
+    }
+
+    /**
+     * The owner has checked that all ready cursors are independent until
+     * their next handoff. Lease by service order, at most once per cursor.
+     * A simultaneous visit need not yield after one operation to another
+     * running peer. Each worker keeps its slice and any parent grant.
+     */
+    PlanningWave parallel(PlanningScheduler.Slice slice, int independent, Consumer<Ticket> advance) {
+        if (variants || slice.budget() != budget || readyPeers() != independent) return null;
+        int width = Math.min(independent, slice.availableWidth());
+        if (width < 2) return null;
+        long grant = slice.concurrentGrant(width);
+        if (grant == 0) return null;
+        var work = new ArrayList<Supplier<Boolean>>(width);
+        for (int i = 0; i < width; i++) {
+            var ticket = select();
+            ticket.quantum = grant;
+            ticket.hasPeer = true;
+            work.add(() -> {
+                try (var turn = ticket.begin()) {
+                    advance.accept(ticket);
+                    return true;
+                }
+            });
+        }
+        return new PlanningWave(slice, PlanningBudget.Phase.SOLVE, work);
     }
 
     synchronized Ticket select() {
@@ -307,6 +336,9 @@ final class AnytimeQueue {
         }
 
         void ready(boolean value) {
+            // Readiness is volatile. Reasserting the same state cannot change
+            // admission or wake a peer. Tracing also tracks active intervals.
+            if (value == ready && probe == null) return;
             synchronized (AnytimeQueue.this) {
                 if (value && !ready && service < admission) {
                     service = admission;

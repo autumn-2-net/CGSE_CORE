@@ -234,6 +234,8 @@ final class QuantityAnalysis<K> {
         return true;
     }
 
+    boolean completed() { return stage == Stage.DONE; }
+
     boolean needsMultipleSources() { return needsMultipleSources; }
 
     boolean blocked() {

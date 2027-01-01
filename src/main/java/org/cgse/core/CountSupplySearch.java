@@ -144,6 +144,21 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
         return phase == Phase.DONE;
     }
 
+    // Stop before replay or publication. No sibling changes the owner
+    // state inspected by preferStock() during a preparation wave.
+    boolean canPrepare() {
+        return !blocked && funded == null && checked == null && switch (phase) {
+            case LOAD, SEEDS, BOUNDS, PROPOSE -> true;
+            default -> false;
+        };
+    }
+
+    void prepare() {
+        do {
+            if (step()) return;
+        } while (canPrepare() && budget.continueTurn());
+    }
+
     boolean step() {
         if (funded == null) {
             try (var service = budget.algorithm("count_supply_pricing")) {

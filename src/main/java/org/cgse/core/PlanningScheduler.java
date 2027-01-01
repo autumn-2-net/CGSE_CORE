@@ -288,6 +288,13 @@ public final class PlanningScheduler implements AutoCloseable {
             return workers;
         }
 
+        // The owner releases its own slot on WAITING. With other orders
+        // already queued, keep running inline instead of joining their tail.
+        int availableWidth() {
+            if (workers == 1 || !executor.getQueue().isEmpty()) return 1;
+            return Math.max(1, workers - active.get() + 1);
+        }
+
         int searchWidth() { return searchWidth(workers); }
 
         int searchWidth(long ready) {
@@ -306,6 +313,15 @@ public final class PlanningScheduler implements AutoCloseable {
             if (donationTicks() < PlanningBudget.WORK_SCALE) return 1;
             long capacity = Math.min(remaining, account.forkRoom() / PlanningBudget.WORK_SCALE);
             return (int) Math.max(1, Math.min(Math.min(workers, ready), capacity));
+        }
+
+        // Divide only a competing parent's service allowance. The work
+        // ledgers remain request-wide and are charged by actual operations.
+        long concurrentGrant(int lanes) {
+            long grant = Math.min(donationTicks(), account.forkRoom() / lanes);
+            if (grant < PlanningBudget.WORK_SCALE) return 0;
+            long room = Math.min(account.remainingWork(), account.remainingCompilationWork()) / lanes;
+            return room >= PlanningBudget.combinedUnits(grant, 0) ? grant : room * PlanningBudget.WORK_SCALE;
         }
 
         private long donationTicks() {
