@@ -82,6 +82,10 @@ class PackedOrdersTest(unittest.TestCase):
             packed_orders.check_results(io.StringIO('id\tdecision\n' + rows), ['A'], Judge())
 
         check('A\tUNKNOWN\n')
+        header = 'id\tdecision\tpricing_excludes\n'
+        packed_orders.check_results(io.StringIO(header + 'A\tUNKNOWN\tfalse\n'), ['A'], Judge())
+        with self.assertRaisesRegex(ValueError, 'pricing contradicts'):
+            packed_orders.check_results(io.StringIO(header + 'A\tUNKNOWN\ttrue\n'), ['A'], Judge())
         for bad in ('', 'A\tUNSAT\n', 'A\tinvalid\n', 'B\tSAT\n', 'A\tSAT\nA\tSAT\n'):
             self.assertRaises(ValueError, check, bad)
 

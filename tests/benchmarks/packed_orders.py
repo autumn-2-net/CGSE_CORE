@@ -94,12 +94,17 @@ def check_results(results, ids, judge):
     columns = results.readline().rstrip('\r\n').split('\t')
     if columns[:2] != ['id', 'decision']:
         raise ValueError('Invalid result header')
+    pricing = columns.index('pricing_excludes') if 'pricing_excludes' in columns else None
     for key, line in zip(ids, results, strict=True):
         row = line.rstrip('\r\n').split('\t')
         if len(row) != len(columns) or row[0] != key or row[1] not in LABELS:
             raise ValueError('Incomplete or reordered result for ' + key)
+        if pricing is not None and row[pricing] not in ('true', 'false'):
+            raise ValueError('Invalid pricing result for ' + key)
         if judge is not None:
             truth = judge.truth(key)
+            if truth == 'SAT' and pricing is not None and row[pricing] == 'true':
+                raise ValueError(f'{key}: pricing contradicts a known feasible order')
             decision = row[1]
             if 'UNKNOWN' not in (decision, truth) and decision != truth:
                 raise ValueError(f'{key}: {decision} contradicts {truth}')
@@ -141,6 +146,8 @@ def main():
     parser.add_argument('--mib', type=int, default=256)
     parser.add_argument('--workers', type=int, default=0, help='0 steps synchronously, positive uses the scheduler')
     parser.add_argument('--judge', action='store_true', help='After Java exits, reject contradictory decisions')
+    parser.add_argument('--check-pricing', action='store_true',
+                        help='Independently run quantity pricing to completion and check for contradictions')
     metrics = parser.add_mutually_exclusive_group()
     metrics.add_argument('--no-metrics', action='store_true', help='Disable optional statistics')
     metrics.add_argument('--profile', type=Path, help='Write per-order service and revision tables to a NEW directory')
@@ -157,7 +164,10 @@ def main():
     if not args.cp:
         parser.error('Provide --cp containing the Java test driver and planner')
     command = [args.java, '-ea', f'-XX:ActiveProcessorCount={max(1, args.workers)}',
-               '-cp', args.cp, 'org.cgse.core.PackedOrders', str(args.work), str(args.mib << 20), str(args.workers)]
+               '-cp', args.cp, 'org.cgse.core.PackedOrders']
+    if args.check_pricing:
+        command.append('--check-pricing')
+    command.extend([str(args.work), str(args.mib << 20), str(args.workers)])
     if args.no_metrics or args.profile or args.disable:
         command.extend(['false' if args.no_metrics else 'true', str(args.profile or ''), *args.disable])
     run(command, args.base, args.ids, args.batch_size, args.judge, sys.stdout)

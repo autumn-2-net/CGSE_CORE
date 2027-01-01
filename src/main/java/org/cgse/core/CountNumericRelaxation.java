@@ -152,9 +152,8 @@ final class CountNumericRelaxation {
                         // An interrupted warm tableau is not a reusable basis.
                         clearActive();
                     } else {
-                        growing = oldToNew != null && solver.coldPhase == 3 &&
-                                (solver.warmPhase == 0 || solver.warmPhase == 6) && variables > solver.variables &&
-                                oldToNew.length == solver.variables && rows.size() == solver.rowCount &&
+                        growing = oldToNew != null && canLift(variables, rows.size()) &&
+                                oldToNew.length == solver.variables &&
                                 matches(Candidate.GROW, matrix, objective, rows, costs, oldToNew, false, frozen);
                         if (!growing) invalidated++;
                         // A monotone projection never returns to the old size.
@@ -241,6 +240,11 @@ final class CountNumericRelaxation {
         }
 
         boolean pending() { return reading != null || coldPending || warmPending; }
+        boolean canLift(int variables, int rows) {
+            return solver != null && solver.coldPhase == 3 &&
+                    (solver.warmPhase == 0 || solver.warmPhase == 6) &&
+                    variables > solver.variables && rows == solver.rowCount;
+        }
         boolean borrowing() { return reading != null || workspaceOnly; }
         long resumed() { return resumed; }
         long warmResumed() { return warmResumed; }

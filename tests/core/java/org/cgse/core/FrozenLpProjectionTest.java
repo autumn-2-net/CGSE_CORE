@@ -74,6 +74,20 @@ public final class FrozenLpProjectionTest {
         }
     }
 
+    // All lifted IDs are sorted, distinct, in range, and have the expected
+    // price. Only the row coefficients distinguish them from the old basis.
+    private static void wrongColumns(ExecutorService worker) throws Exception {
+        var expanded = box(true, false);
+        for (int i = 0; i < N; i++) {
+            expanded.map()[i]++;
+            expanded.costs()[expanded.map()[i]] = ONE;
+        }
+        var inputs = List.of(box(false, false), expanded);
+        var whole = run(inputs, null);
+        if (!whole.equals(run(inputs, worker)) || whole.reused() != 0 || whole.rebuilt() != 2)
+            throw new AssertionError("wrong-column lift " + whole);
+    }
+
     private static void cancellation() {
         var stop = new AtomicBoolean();
         var b = new PlanningBudget(0, 100_000, 4L << 20, stop::get, System::nanoTime);
@@ -125,6 +139,7 @@ public final class FrozenLpProjectionTest {
     public static void main(String[] args) throws Exception {
         var worker = Executors.newSingleThreadExecutor();
         try {
+            wrongColumns(worker);
             var first = box(false, false);
             var mismatch = box(false, true);
             var alternating = List.of(first, mismatch, box(false, false));

@@ -78,8 +78,28 @@ public final class PackedOrders {
         }
     }
 
+    // A winning search can terminate before the pricing task reaches its
+    // last projection. Exercise that task in isolation with its own ledger.
+    private static boolean pricingExcludes(String target, long amount, Map<String, Long> stock, Set<String> external,
+                                           List<GraphRecipe<String>> recipes, long limit, long bytes) {
+        var budget = new PlanningBudget(0, limit, bytes, () -> false, System::nanoTime);
+        try (var model = RecipeCountModel.forBounds(new GraphCompiler<>(recipes), target, amount, stock,
+                Map.of(), external, Set.of(), budget)) {
+            if (model == null || !QuantityPotential.applicable(model, target))
+                throw new AssertionError("No pricing projection for " + target);
+            try (var prices = new QuantityPotential<>(model, target, recipes, budget)) {
+                while (!prices.step()) {}
+                return !prices.certificate().isEmpty();
+            }
+        } finally {
+            if (budget.reservedBytes() != 0) throw new AssertionError("Pricing retained " + budget.reservedBytes());
+            budget.closeMemory();
+        }
+    }
+
     private static void solve(DataInputStream in, long limit, long bytes, PlanningScheduler scheduler,
-                              int ordinal, boolean metrics, Profile profile, Set<String> disabled) throws Exception {
+                              int ordinal, boolean metrics, Profile profile, Set<String> disabled,
+                              boolean checkPricing) throws Exception {
         String name = string(in), target = string(in);
         long amount = in.readLong();
         var exact = new LinkedHashMap<String, BigInteger>();
@@ -149,12 +169,20 @@ public final class PackedOrders {
             if (plan.feasible() && !GraphFixtureRegression.unresolved(evidence)) decision = "SAT";
             if (!plan.missingExact().isEmpty()) bill = new TreeMap<>(plan.missingExact()).toString();
         }
-        System.out.printf("%s\t%s\t%s\t%d\t%d\t%d\t%d\t%d\t%d\t%s%n", name, decision, status,
+        String pricing = "";
+        if (checkPricing) {
+            boolean excluded = pricingExcludes(target, amount, stock, external, List.copyOf(primitives.values()), limit, bytes);
+            if (excluded && decision.equals("SAT")) throw new AssertionError("Pricing rejected a replayed plan " + name);
+            pricing = "\t" + excluded;
+        }
+        System.out.printf("%s\t%s\t%s\t%d\t%d\t%d\t%d\t%d\t%d\t%s%s%n", name, decision, status,
                 budget.searchWork(), budget.compilationWork(), budget.peakBytes(),
-                metrics ? budget.nextMetrics().firstVerifiedElapsedNanos() : -1L, elapsed, total, bill);
+                metrics ? budget.nextMetrics().firstVerifiedElapsedNanos() : -1L, elapsed, total, bill, pricing);
     }
 
     public static void main(String[] args) throws Exception {
+        boolean checkPricing = args[0].equals("--check-pricing");
+        if (checkPricing) args = Arrays.copyOfRange(args, 1, args.length);
         long work = Long.parseLong(args[0]);
         long memory = Long.parseLong(args[1]);
         int workers = Integer.parseInt(args[2]);
@@ -166,12 +194,13 @@ public final class PackedOrders {
              var changes = Profile.table(dir, "changes.tsv");
              var input = new DataInputStream(new BufferedInputStream(System.in));
              var scheduler = workers > 0 ? new PlanningScheduler(workers, 16, 4096, 2_000_000L) : null) {
-            System.out.println("id\tdecision\tstatus\tsearch\tcompile\tpeak_bytes\tfirst_verified_ns\telapsed_ns\trows\tbill");
+            System.out.println("id\tdecision\tstatus\tsearch\tcompile\tpeak_bytes\tfirst_verified_ns\telapsed_ns\trows\tbill" +
+                    (checkPricing ? "\tpricing_excludes" : ""));
             Profile profile = dir == null ? null : new Profile(orders, services, changes);
             if (profile != null) profile.headers();
             int n = input.readInt();
             if (n <= 0) throw new IOException("Missing orders");
-            for (int i = 0; i < n; i++) solve(input, work, memory, scheduler, i + 1, metrics, profile, disabled);
+            for (int i = 0; i < n; i++) solve(input, work, memory, scheduler, i + 1, metrics, profile, disabled, checkPricing);
             if (input.read() != -1) throw new IOException("Trailing input");
         }
     }

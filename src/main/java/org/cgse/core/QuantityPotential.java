@@ -22,7 +22,7 @@ final class QuantityPotential<K> implements AutoCloseable {
     private BigInteger[] objective, costs;
     private List<ExactLinearProgram.Constraint> rows;
     private List<Integer> rowIds;
-    private int[] columns, inverse, priorColumns;
+    private int[] columns, inverse;
     private CountNumericRelaxation.Result candidate;
     private Map<K, BigInteger> proposed, certificate = Map.of();
     private int phase, index, rounds, precision;
@@ -147,12 +147,18 @@ final class QuantityPotential<K> implements AutoCloseable {
         }
         if (phase == 1) {
             if (rows == null) {
-                columns = selected.stream().toArray();
                 inverse = new int[objective.length];
                 budget.operations(PlanningBudget.Operation.SCAN, 0, inverse.length);
                 Arrays.fill(inverse, -1);
-                costs = new BigInteger[columns.length];
-                for (int i = 0; i < columns.length; i++) { budget.check(); inverse[columns[i]] = i; costs[i] = objective[columns[i]]; }
+                // Keep the last completed support in original material coordinates
+                // until the dense session has consumed its one possible lift.
+                costs = new BigInteger[selected.cardinality()];
+                int next = 0;
+                for (int row = selected.nextSetBit(0); row >= 0; row = selected.nextSetBit(row + 1)) {
+                    budget.check();
+                    inverse[row] = next;
+                    costs[next++] = objective[row];
+                }
                 rows = new ArrayList<>();
                 rowIds = new ArrayList<>();
                 rounds++;
@@ -173,25 +179,16 @@ final class QuantityPotential<K> implements AutoCloseable {
             }
             if (index < full.size()) return false;
             rows = List.copyOf(rows);
-            if (priorColumns != null) {
-                // Selected columns only grow. The numeric session verifies
-                // every retained term and bound before using this mapping.
-                for (int i = 0; i < priorColumns.length; i++) {
-                    budget.check();
-                    priorColumns[i] = inverse[priorColumns[i]];
-                }
-            }
             phase = 2;
         }
         if (phase == 2) {
             if (projection == null && !numerical.pending() &&
-                    CountNumericRelaxation.preferSparse(columns.length, rows.size(), terms, budget)) {
+                    CountNumericRelaxation.preferSparse(costs.length, rows.size(), terms, budget)) {
                 numerical.close();
                 projection = new CountNumericRelaxation.Projection(budget, false);
             }
             if (projection == null) {
-                candidate = numerical.pending() ? numerical.resume() : numerical.begin(rows, costs, budget, priorColumns);
-                priorColumns = null;
+                candidate = numerical.pending() ? numerical.resume() : numerical.begin(rows, costs, budget, basisLift());
                 if (candidate == null) return numerical.pending() ? false : finish();
             } else {
                 candidate = projection.solve(rows, costs, terms);
@@ -199,6 +196,7 @@ final class QuantityPotential<K> implements AutoCloseable {
                 projection.close();
                 projection = null;
             }
+            columns = selected.stream().toArray();
             precision = 0;
             phase = candidate.phaseOneInfeasible() ? 4 : 3;
             return false;
@@ -240,7 +238,6 @@ final class QuantityPotential<K> implements AutoCloseable {
             // by doubling it, rather than limiting rounds or the final shape.
             for (int i : improving.subList(0, Math.min(columns.length, improving.size()))) selected.set(i);
             if (candidate.phaseOneInfeasible()) numerical.close();
-            else priorColumns = columns;
             candidate = null;
             rows = null;
             rowIds = null;
@@ -258,6 +255,24 @@ final class QuantityPotential<K> implements AutoCloseable {
             return finish();
         }
         return phase == 6;
+    }
+
+    private int[] basisLift() {
+        // Sparse projections (including a dense retry inside one) own no
+        // reusable session basis. A suspended match owns its map until resume.
+        if (!numerical.canLift(costs.length, rows.size())) {
+            // A growing support never returns to a narrower or shorter projection.
+            numerical.close();
+            return null;
+        }
+        int[] lift = new int[columns.length];
+        for (int i = 0; i < columns.length; i++) {
+            // Look up retained material identities only. The new rows, costs
+            // and any actual tableau extension are separately charged work.
+            budget.cacheScan();
+            lift[i] = inverse[columns[i]];
+        }
+        return lift;
     }
 
     private Map<K, BigInteger> weights(double tolerance) {
@@ -332,7 +347,7 @@ final class QuantityPotential<K> implements AutoCloseable {
         rows = null;
         rowIds = null;
         objective = costs = null;
-        forced = columns = inverse = priorColumns = null;
+        forced = columns = inverse = null;
         candidate = null;
         if (original != null) original.close();
         original = null;
