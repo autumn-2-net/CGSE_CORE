@@ -4,13 +4,38 @@ import argparse
 import subprocess
 import tempfile
 
+# java.lang.reflect.Modifier bits in the ApiSurface inventory.
+FINAL, INTERFACE, ABSTRACT = 0x10, 0x200, 0x400
+
+
+def retained_type(entry, types):
+    """A final class can keep its interfaces through public subinterfaces."""
+    old = entry.split()
+    if len(old) != 5 or old[0] != 'T' or not int(old[2]) & FINAL:
+        return False
+    new = types.get(old[1], ())
+    if len(new) != 5 or old[:4] != new[:4]:
+        return False
+    pending = new[4].split(',')
+    interfaces = set()
+    while pending:
+        name = pending.pop()
+        if name in interfaces:
+            continue
+        interfaces.add(name)
+        parent = types.get(name, ())
+        if len(parent) == 5 and int(parent[2]) & INTERFACE:
+            pending.extend(parent[4].split(','))
+    return interfaces.issuperset(old[4].split(','))
+
 
 def compare(baseline, current):
-    missing = baseline - current
+    types = {parts[1]: parts for parts in map(str.split, current) if parts and parts[0] == 'T'}
+    missing = {entry for entry in baseline - current if not retained_type(entry, types)}
     old_types = {line.split()[1] for line in baseline if line.startswith('T ')}
     # New abstract obligations would break an already compiled host implementation.
     abstract = {line for line in current - baseline if line.startswith('M ')
-                and line.split()[1] in old_types and int(line.rsplit(' ', 1)[1]) & 1024}
+                and line.split()[1] in old_types and int(line.rsplit(' ', 1)[1]) & ABSTRACT}
     return sorted(missing | abstract)
 
 

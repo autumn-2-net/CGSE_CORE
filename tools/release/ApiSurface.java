@@ -27,13 +27,22 @@ class ApiSurface {
                 for (var field : type.getDeclaredFields()) if (visible(field.getModifiers()))
                     lines.add("F " + name + " " + field.getName() + ":" + field.getType().getName() + " " + (field.getModifiers() & FLAGS));
                 for (var method : type.getDeclaredMethods()) if (visible(method.getModifiers()))
-                    lines.add("M " + name + " " + method.getName() + signature(method.getParameterTypes())
-                            + ":" + method.getReturnType().getName() + " " + (method.getModifiers() & FLAGS));
+                    lines.add(methodEntry(name, method));
+                // An existing invokevirtual on a final class can resolve to a
+                // public interface default. Keep its exact JVM descriptor.
+                if (Modifier.isFinal(type.getModifiers()))
+                    for (var method : type.getMethods()) if (method.isDefault())
+                        lines.add(methodEntry(name, method));
                 for (var ctor : type.getDeclaredConstructors()) if (visible(ctor.getModifiers()))
                     lines.add("C " + name + " " + signature(ctor.getParameterTypes()) + " " + (ctor.getModifiers() & FLAGS));
             }
         }
         Files.write(Path.of(args[1]), lines.stream().map(String::stripTrailing).toList(), StandardCharsets.UTF_8);
+    }
+
+    private static String methodEntry(String owner, Method method) {
+        return "M " + owner + " " + method.getName() + signature(method.getParameterTypes())
+                + ":" + method.getReturnType().getName() + " " + (method.getModifiers() & FLAGS);
     }
 
     private static boolean visible(int flags) {
