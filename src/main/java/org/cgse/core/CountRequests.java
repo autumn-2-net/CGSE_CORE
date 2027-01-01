@@ -47,18 +47,20 @@ final class CountRequests {
 
     static Provider<BigInteger[]> quick(List<Constraint> rows, BigInteger[] low, BigInteger[] high,
                                         PlanningBudget budget) {
-        return quick(rows, low, high, budget, true, CountQuickSolve::counts);
+        return quick(budget, () -> new CountQuickSolve(rows, low, high, budget).proposalOnly(),
+                CountQuickSolve::counts);
     }
 
     static Handle<Boolean> excludesCounterexample(List<Constraint> rows, BigInteger[] low, BigInteger[] high,
                                                   PlanningBudget budget) {
-        return budget.requests.request(quick(rows, low, high, budget, false, CountQuickSolve::infeasible));
+        return budget.requests.request(quick(budget, () -> new CountQuickSolve(rows, low, high, budget, false, false),
+                CountQuickSolve::infeasible));
     }
 
-    private static <T> Provider<T> quick(List<Constraint> rows, BigInteger[] low, BigInteger[] high,
-                                         PlanningBudget budget, boolean factor, Function<CountQuickSolve, T> read) {
+    private static <T> Provider<T> quick(PlanningBudget budget, java.util.function.Supplier<CountQuickSolve> create,
+                                         Function<CountQuickSolve, T> read) {
         return new Provider<>(budget, QUICK, () -> new Task<T>() {
-            private final CountQuickSolve solver = new CountQuickSolve(rows, low, high, budget, false, factor);
+            private final CountQuickSolve solver = create.get();
 
             @Override public boolean step() { return solver.step(); }
             @Override public T result() { return read.apply(solver); }

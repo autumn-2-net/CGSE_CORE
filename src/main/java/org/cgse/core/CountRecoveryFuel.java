@@ -308,7 +308,7 @@ final class CountRecoveryFuel<K> implements AutoCloseable {
                     orders.optional("joint burn rounding", ROUNDING);
                 } else {
                     try (var service = budget.algorithm(FIXED)) {
-                        fixed = new CountQuickSolve(rows, lower, upper, budget, false, false);
+                        fixed = new CountQuickSolve(rows, lower, upper, budget, false, false).proposalOnly();
                     }
                 }
                 building = null;

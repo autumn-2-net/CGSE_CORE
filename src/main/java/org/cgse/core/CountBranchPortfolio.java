@@ -288,7 +288,7 @@ final class CountBranchPortfolio {
         var state = task.advance(budget);
         var solver = task.cursor();
         if (state != TaskState.FINISHED) {
-            task.report(turn);
+            task.report(turn, true);
             if (solver instanceof CountLpSearch lp) lp.publishCuts(branch.modelViews, branch.reduction);
             return Outcome.CONTINUE;
         }

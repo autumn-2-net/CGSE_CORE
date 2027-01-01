@@ -170,7 +170,7 @@ final class CountRelaxationNeighborhood implements CountContinuation {
             projected.add(terms.build(rhs));
             if (budget.yieldRequested()) return false;
         }
-        repair = new CountQuickSolve(projected, repairLower, repairUpper, budget, false, true);
+        repair = new CountQuickSolve(projected, repairLower, repairUpper, budget, false, true).proposalOnly();
         visits++;
         return true;
     }

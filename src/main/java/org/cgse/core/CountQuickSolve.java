@@ -29,6 +29,14 @@ final class CountQuickSolve implements AutoCloseable {
     private Phase phase = Phase.BOUNDS;
     private boolean complete, infeasible;
     private boolean trial;
+
+    // A point from a restricted box can be lifted and replayed, but even
+    // an exhaustive local proof cannot close its caller. Do not let local
+    // trail conflicts claim full-domain priority or escape the restriction.
+    CountQuickSolve proposalOnly() {
+        trial = true;
+        return this;
+    }
     private long memory;
     private final CountMapping.Archive learned;
 
@@ -100,8 +108,7 @@ final class CountQuickSolve implements AutoCloseable {
             var candidate = new ArrayList<>(rows);
             candidate.addAll(extra);
             extra.clear();
-            solving = new CountQuickSolve(candidate, lower, upper, budget);
-            solving.trial = true;
+            solving = new CountQuickSolve(candidate, lower, upper, budget).proposalOnly();
             return false;
         }
 
@@ -259,11 +266,11 @@ final class CountQuickSolve implements AutoCloseable {
                 var task = (CountCursor.Binding) ticket.key();
                 var state = task.advance(budget);
                 if (state != TaskState.FINISHED) {
-                    if (!trial) task.report(turn);
+                    task.report(turn, false);
                     return state;
                 }
                 var source = task.reducedConflicts();
-                // A saturated trial only proposes points. Neither the
+                // A restricted trial only proposes points. Neither the
                 // contradiction nor its clauses belong to the parent box.
                 if (!trial && task.counts() == null && !task.infeasible() && source != null &&
                         !learned.collect(source, source::learnedConflicts, this::pullback))

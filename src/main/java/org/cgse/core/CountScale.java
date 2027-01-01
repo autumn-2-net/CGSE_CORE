@@ -135,7 +135,7 @@ final class CountScale implements CountCursor {
             if (upper[i] != null) hi[i] = IntegerBounds.floor(upper[i], scale);
             if (hi[i] != null && lo[i].compareTo(hi[i]) > 0) return false;
         }
-        search = new CountQuickSolve(reduced, lo, hi, budget, false, factor);
+        search = new CountQuickSolve(reduced, lo, hi, budget, false, factor).proposalOnly();
         budget.note("count_scale", "candidate_factor=" + scale + "; variables=" + lo.length);
         return true;
     }

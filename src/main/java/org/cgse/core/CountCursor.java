@@ -101,10 +101,17 @@ interface CountCursor extends AutoCloseable {
             return TaskState.FINISHED;
         }
 
-        /** A live full-domain trail is eligible for the same priority in any host. */
-        void report(AnytimeQueue.Turn turn) {
-            if (inverse != null && cursor instanceof CountDomainSearch domain && domain.progress() > 0)
-                turn.focus(inverse.variables());
+        private long progress;
+
+        // Only the owner of the original branch knows that a local proof
+        // closes it. A projected repair (including its own components) may
+        // break service ties on new information, never reprice its ancestors.
+        void report(AnytimeQueue.Turn turn, boolean coversBranch) {
+            if (inverse == null || !(cursor instanceof CountDomainSearch domain)) return;
+            long current = domain.progress();
+            if (coversBranch && current > 0) turn.focus(inverse.variables());
+            else if (current > progress) turn.progress();
+            progress = current;
         }
 
         Learning reducedConflicts() {

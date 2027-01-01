@@ -88,6 +88,7 @@ final class CountConditioning implements CountCursor.Proving {
             budget.note("count_conditioning", "stage=" + stages + "; variables=" + selected.length +
                     "/" + live.cardinality() + "; rows=" + local.size());
             solving = new CountQuickSolve(local, low, high, budget, true);
+            if (guessed) solving.proposalOnly();
             clearProjection();
             return false;
         }
