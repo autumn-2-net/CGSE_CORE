@@ -28,7 +28,6 @@ final class ConservationAnalysis<K> implements AutoCloseable {
     private List<K> keys;
     private BigInteger[][] matrix;
     private Iterator<K> inputs, outputs;
-    private int filled;
     private int[] positive, remap;
     private ConservationCache<K>.Probe probe;
     private ConservationKernel<K> cached;
@@ -195,16 +194,13 @@ final class ConservationAnalysis<K> implements AutoCloseable {
             budget.charge(1);
             if (!tryWorkspace(ConservationElimination.rowBytes(keys.size(), ports(recipe)))) return finish(false);
             matrix[index] = new BigInteger[keys.size()];
-            filled = 0;
             outputs = recipe.outputs().keySet().iterator();
             inputs = recipe.inputs().keySet().iterator();
             if (budget.yieldRequested()) return false;
         }
         var row = matrix[index];
-        if (filled < row.length) {
-            filled = ConservationElimination.initialize(row, filled, budget);
-            if (filled != row.length || budget.yieldRequested()) return false;
-        }
+        // The JVM already supplies the implicit zeros. Materialize
+        // only recipe ports; elimination also accepts explicit zeros.
         while (outputs.hasNext() || inputs.hasNext()) {
             budget.charge(1);
             var key = outputs.hasNext() ? outputs.next() : inputs.next();

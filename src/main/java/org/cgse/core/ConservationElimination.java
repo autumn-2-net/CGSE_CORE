@@ -62,8 +62,13 @@ final class ConservationElimination implements AutoCloseable {
         return true;
     }
 
+    private static BigInteger coefficient(BigInteger[] row, int column) {
+        var value = row[column];
+        return value == null ? BigInteger.ZERO : value;
+    }
+
     private boolean put(BigInteger[] values, int index, BigInteger value) {
-        var previous = values[index];
+        var previous = coefficient(values, index);
         growth += extra(value) - extra(previous);
         if (previous.signum() == 0) growth += COEFFICIENT_BYTES;
         if (value.signum() == 0) {
@@ -105,7 +110,7 @@ final class ConservationElimination implements AutoCloseable {
                 return;
             }
             budget.operation(SCAN, 0);
-            if (matrix[row][column].signum() == 0) { row++; return; }
+            if (coefficient(matrix[row], column).signum() == 0) { row++; return; }
             BigInteger[] swap = matrix[rank];
             matrix[rank] = matrix[row];
             matrix[row] = swap;
@@ -122,19 +127,26 @@ final class ConservationElimination implements AutoCloseable {
         BigInteger[] values = matrix[row], pivot = matrix[rank];
         if (factor == null) {
             budget.operation(SCAN, 0);
-            if (values[column].signum() == 0) { row++; return; }
+            if (coefficient(values, column).signum() == 0) { row++; return; }
             factor = values[column];
             gcd = BigInteger.ZERO;
             j = column;
         }
         while (j < columns) {
-            BigInteger value = values[j];
-            int bits = Math.max(value.bitLength(), pivot[j].bitLength());
+            if (values[j] == null && (dividing || pivot[j] == null)) {
+                int from = j, end = from + budget.scanBatch(columns - from);
+                do j++; while (j < end && values[j] == null && (dividing || pivot[j] == null));
+                budget.operations(SCAN, 0, j - from);
+                if (budget.yieldRequested()) return;
+                continue;
+            }
+            BigInteger value = coefficient(values, j), above = coefficient(pivot, j);
+            int bits = Math.max(value.bitLength(), above.bitLength());
             budget.operation(INTEGER, Math.max(bits, dividing ? gcd.bitLength()
                     : Math.max(factor.bitLength(), pivot[column].bitLength())));
             if (dividing) value = value.divide(gcd);
             else {
-                value = value.multiply(pivot[column]).subtract(pivot[j].multiply(factor));
+                value = value.multiply(pivot[column]).subtract(above.multiply(factor));
                 if (!gcd.equals(BigInteger.ONE)) gcd = gcd.gcd(value);
             }
             if (!put(values, j++, value) || budget.yieldRequested()) return;
@@ -182,9 +194,16 @@ final class ConservationElimination implements AutoCloseable {
         }
         if (scale == null) {
             while (j < columns) {
-                budget.operation(INTEGER, Math.max(matrix[row][j].bitLength(), vector[j].bitLength()));
-                sum = sum.add(matrix[row][j].multiply(vector[j]));
-                j++;
+                var values = matrix[row];
+                if (values[j] == null || vector[j].signum() == 0) {
+                    int from = j, end = from + budget.scanBatch(columns - from);
+                    do j++; while (j < end && (values[j] == null || vector[j].signum() == 0));
+                    budget.operations(SCAN, 0, j - from);
+                } else {
+                    budget.operation(INTEGER, Math.max(values[j].bitLength(), vector[j].bitLength()));
+                    sum = sum.add(values[j].multiply(vector[j]));
+                    j++;
+                }
                 if (budget.yieldRequested()) return;
             }
             budget.operation(INTEGER, Math.max(divisor.bitLength(), sum.bitLength()));

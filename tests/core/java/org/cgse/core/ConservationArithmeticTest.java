@@ -72,6 +72,7 @@ public final class ConservationArithmeticTest {
         }
         check(wide > 20 && nonzero > 2000, "Insufficient exact/precision coverage");
         supplyChanges();
+        implicitZeros();
         sparseRing();
         fillIn();
         System.out.println("Conservation arithmetic: 8192 exact row/vector comparisons, original nullspace equations, wide coefficients and changed supply passed");
@@ -87,6 +88,32 @@ public final class ConservationArithmeticTest {
             if (random.nextInt(4) == 0) values[j] = BigInteger.ZERO;
         }
         return values;
+    }
+
+    // Same arithmetic and pivot order, including fill-in, GCD reduction
+    // and row swaps. Only absent coefficients have a different encoding.
+    private static void implicitZeros() {
+        var random = new Random(839467);
+        for (int sample = 0; sample < 512; sample++) {
+            int width = 1 + random.nextInt(23), height = random.nextInt(2 * width + 1);
+            var sparse = new BigInteger[height][width];
+            var dense = new BigInteger[height][width];
+            for (int i = 0; i < height; i++) for (int j = 0; j < width; j++) {
+                var value = BigInteger.valueOf(random.nextInt(9) - 4);
+                if (random.nextBoolean()) sparse[i][j] = dense[i][j] = value;
+                else dense[i][j] = BigInteger.ZERO;
+            }
+            var b = budget();
+            try (var pass = new ConservationElimination(sparse, width, b);
+                 var reference = new ConservationElimination(dense, width, b)) {
+                while (!pass.step()) {}
+                while (!reference.step()) {}
+                check(pass.basis() != null && reference.basis() != null &&
+                        Arrays.deepEquals(pass.basis().toArray(), reference.basis().toArray()),
+                        "Implicit zero mismatch " + sample);
+            }
+            check(b.reservedBytes() == 0, "Implicit workspace leaked");
+        }
     }
 
     private static void sparseRing() {
