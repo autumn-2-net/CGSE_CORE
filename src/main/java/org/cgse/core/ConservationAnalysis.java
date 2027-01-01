@@ -419,7 +419,7 @@ final class ConservationAnalysis<K> implements AutoCloseable {
     }
 
     private BigInteger goal(K key) {
-        BigInteger value = BigInteger.valueOf(goals.getOrDefault(key, 0L));
+        BigInteger value = PlanningInventory.exactAmount(goals, key);
         return key.equals(target) ? value.add(amount) : value;
     }
 

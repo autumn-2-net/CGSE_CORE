@@ -14,6 +14,7 @@ import static org.cgse.core.PlanningBudget.Operation.*;
  * After a pivot is fixed only reverse dependencies survive for substitution.
  */
 final class ConservationElimination implements AutoCloseable {
+    private static final BigInteger NEGATIVE_ONE = BigInteger.ONE.negate();
     static final long COEFFICIENT_BYTES = 64;
     // Tree node, boxed key and scalar. A frozen edge needs no boxed key.
     private static final long ROW = 96, CELL = 72 + COEFFICIENT_BYTES, EDGE = 40 + COEFFICIENT_BYTES;
@@ -21,6 +22,7 @@ final class ConservationElimination implements AutoCloseable {
 
     private static final class Row {
         final TreeMap<Integer, BigInteger> values = new TreeMap<>();
+        int units;
         Row next;
     }
     private record Edge(int pivot, BigInteger weight, Edge next) {}
@@ -90,6 +92,7 @@ final class ConservationElimination implements AutoCloseable {
         if (building.values.containsKey(key)) return true;
         if (!resize(CELL + extra(weight))) return false;
         building.values.put(key, weight);
+        building.units += unit(weight);
         return true;
     }
 
@@ -160,10 +163,12 @@ final class ConservationElimination implements AutoCloseable {
         var lead = reducing.values.firstEntry().getValue();
         var divisor = diagonal[column];
         budget.operation(INTEGER, Math.max(lead.bitLength(), divisor.bitLength()));
-        // A one-term equality simply fixes this coordinate to zero.
+        // The leading terms cancel exactly. Neither the product nor its
+        // negation needs to be materialized, even across a slice boundary.
+        reducing.values.remove(column);
+        reducing.units -= unit(lead);
+        resize(-CELL - extra(lead));
         if (pivot.values.size() == 1) {
-            reducing.values.remove(column);
-            resize(-CELL - extra(lead));
             insert(reducing);
             reducing = null;
             return;
@@ -175,8 +180,7 @@ final class ConservationElimination implements AutoCloseable {
         multiplier = quotient(positive, common);
         factor = quotient(divisor.signum() < 0 ? lead.negate() : lead, common);
         if (multiplier.equals(BigInteger.ONE)) {
-            terms = pivot.values.entrySet().iterator();
-            phase = Phase.MERGE;
+            beginMerge();
         } else {
             terms = reducing.values.entrySet().iterator();
             phase = Phase.SCALE;
@@ -187,20 +191,33 @@ final class ConservationElimination implements AutoCloseable {
         return divisor.equals(BigInteger.ONE) ? value : value.divide(divisor);
     }
 
+    private static int unit(BigInteger x) {
+        return x.equals(BigInteger.ONE) || x.equals(NEGATIVE_ONE) ? 1 : 0;
+    }
+
+    private void beginMerge() {
+        terms = pivot.values.entrySet().iterator();
+        terms.next(); // The shared leading column was removed in pick().
+        phase = Phase.MERGE;
+    }
+
+    private void reinsert() {
+        insert(reducing);
+        reducing = null;
+        terms = null;
+        factor = multiplier = gcd = null;
+        phase = Phase.PICK;
+    }
+
     private void transform() {
         if (!terms.hasNext() || phase == Phase.GCD && gcd.equals(BigInteger.ONE)) {
             if (phase == Phase.SCALE) {
-                terms = pivot.values.entrySet().iterator();
-                phase = Phase.MERGE;
+                beginMerge();
             } else if (phase == Phase.GCD && gcd.compareTo(BigInteger.ONE) > 0) {
                 terms = reducing.values.entrySet().iterator();
                 phase = Phase.NORMALIZE;
             } else {
-                insert(reducing);
-                reducing = null;
-                terms = null;
-                factor = multiplier = gcd = null;
-                phase = Phase.PICK;
+                reinsert();
             }
             return;
         }
@@ -210,12 +227,21 @@ final class ConservationElimination implements AutoCloseable {
         if (phase == Phase.GCD) gcd = gcd.signum() == 0 ? old.abs() : gcd.gcd(old);
         else {
             var next = phase == Phase.SCALE ? old.multiply(multiplier) : old.divide(gcd);
-            if (resize(extra(next) - extra(old))) term.setValue(next);
+            if (resize(extra(next) - extra(old))) {
+                reducing.units += unit(next) - unit(old);
+                term.setValue(next);
+            }
         }
     }
 
     private void merge() {
         if (!terms.hasNext()) {
+            // Any +/-1, including an untouched tail coefficient, certifies
+            // primitive content. Avoid scanning that sparse row again.
+            if (reducing.units > 0 || reducing.values.isEmpty()) {
+                reinsert();
+                return;
+            }
             terms = reducing.values.entrySet().iterator();
             gcd = BigInteger.ZERO;
             phase = Phase.GCD;
@@ -225,7 +251,9 @@ final class ConservationElimination implements AutoCloseable {
         int key = term.getKey();
         var old = reducing.values.getOrDefault(key, BigInteger.ZERO);
         budget.operation(INTEGER, Math.max(old.bitLength(), Math.max(factor.bitLength(), term.getValue().bitLength())));
-        var next = old.subtract(term.getValue().multiply(factor));
+        var next = factor.equals(BigInteger.ONE) ? old.subtract(term.getValue()) :
+                factor.equals(NEGATIVE_ONE) ? old.add(term.getValue()) : old.subtract(term.getValue().multiply(factor));
+        reducing.units += unit(next) - unit(old);
         if (next.signum() == 0) {
             reducing.values.remove(key);
             resize(-CELL - extra(old));

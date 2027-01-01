@@ -74,6 +74,7 @@ public final class ConservationArithmeticTest {
             check(budget.reservedBytes() == 0, "Nullspace workspace leaked");
         }
         check(wide > 20 && nonzero > 2000, "Insufficient exact/precision coverage");
+        wideReserve();
         supplyChanges();
         implicitZeros();
         sparseRing();
@@ -235,6 +236,28 @@ public final class ConservationArithmeticTest {
                 check(pass.basis() == null && b.peakBytes() <= limit, "Uncharged fill-in or partial basis");
             }
             check(b.reservedBytes() == 0, "Declined elimination leaked");
+        }
+    }
+
+    private static void wideReserve() {
+        var recipes = List.of(
+                new GraphRecipe<>("ab", "ab", List.of(new GraphRecipe.Slot<>("A", 1)), Map.of("B", 1L)),
+                new GraphRecipe<>("ba", "ba", List.of(new GraphRecipe.Slot<>("B", 1)), Map.of("A", 1L)));
+        var compiler = new GraphCompiler<>(recipes);
+        var reserve = BigInteger.ONE.shiftLeft(90);
+        var goals = PlanningInventory.exactSnapshot(Map.of("A", reserve));
+        // The long views are identical. The exact surplus alone determines
+        // whether one B can be delivered while retaining the A reserve.
+        for (int surplus : new int[]{0, 1, 0}) {
+            var stock = PlanningInventory.exactSnapshot(Map.of("A", reserve.add(BigInteger.valueOf(surplus))));
+            var budget = budget();
+            try (var pass = new ConservationAnalysis<>(compiler, "B", 1, stock, Set.of(), goals, Set.of(), budget)) {
+                while (!pass.step()) {}
+                check(pass.blocked() == (surplus == 0), "Wide reserve lost in conservation");
+            }
+            check(budget.reservedBytes() == 0, "Wide reserve workspace leaked");
+            var order = new CapturedBounds.Order<>("B", 1, stock, Set.of(), goals, false);
+            check(order.demand("A").equals(BigInteger.valueOf(-surplus)), "Wide reserve lost in price bound");
         }
     }
 

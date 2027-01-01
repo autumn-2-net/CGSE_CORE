@@ -35,7 +35,7 @@ final class CapturedBounds<K> {
         // for physical output. No net valuation may charge an emitted key.
 
         BigInteger demand(K key) {
-            BigInteger deficit = BigInteger.valueOf(required.getOrDefault(key, 0L))
+            BigInteger deficit = PlanningInventory.exactAmount(required, key)
                     .subtract(PlanningInventory.exactAmount(stock, key));
             if (!key.equals(target)) return deficit;
             deficit = deficit.add(BigInteger.valueOf(amount));
