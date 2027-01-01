@@ -57,9 +57,10 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
     private boolean blocked, fundedStockTried, alternativePrice, joint;
     private BooleanSupplier opening;
 
-    /** The owner reports its current paid offer at the trial boundary.
+    /** The owner can pay an opening while the first relaxed demand is running.
      * It changes search order only, with no transfer of proof or model. */
     void preferStockWhen(BooleanSupplier opening) { this.opening = opening; }
+
     private final List<K> protectedStock = new ArrayList<>();
     private K scarce, convertedOutput, pairedFloor;
     private boolean triedDirect, mixedSurplus;
@@ -329,7 +330,7 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
         // Retain the terminal trial on a failed stock attempt. If the
         // request already has an opening, move the pending original-stock
         // retry ahead of a second, potentially identical relaxed proposal.
-        if (!blocked && opening != null && canRetry() && opening.getAsBoolean()) return fundedRetry();
+        if (preferStock()) return fundedRetry();
         return proposeDemand();
     }
 
@@ -432,7 +433,7 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
         return false;
     }
 
-    private boolean keepCorner, checkingAlternative, deferredProof;
+    private boolean keepCorner, checkingAlternative, deferredProof, suspendedDemand;
     private long candidateBytes, savedBytes;
 
     private void closeDemand() {
@@ -484,14 +485,20 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
     // Retry the other ordering once if the first could not be replayed.
     // A successful first bill stays published during normal refinement.
     private boolean retryMix() {
-        if (deferred == null && !projectionPending) return finish();
+        if (deferred == null && !projectionPending && !suspendedDemand) return finish();
         if (replay != null) {
             replay.reset(); replay = null;
             budget.release(candidateBytes);
             retained -= candidateBytes;
         }
-        closeDemand();
         candidate = null;
+        if (suspendedDemand) {
+            if (cyclic != null) { cyclic.close(); cyclic = null; }
+            suspendedDemand = false;
+            phase = Phase.PROPOSE;
+            return false;
+        }
+        closeDemand();
         if (projectionPending) {
             projectionPending = false;
             if (cyclic != null) { cyclic.close(); cyclic = null; }
@@ -526,6 +533,7 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
             assembly = cyclic.assembly();
             cyclic.close();
             cyclic = null;
+            if (candidate == null && suspendedDemand) return retryMix();
             if (candidate == null && fundedBeforeProof) {
                 fundedBeforeProof = false;
                 return beginDirect();
@@ -539,6 +547,13 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
                 return proposeDemand();
             }
         } else {
+            // A sibling may have delivered the first bill since startTrial.
+            // Move the existing stock attempt forward once. Never discard
+            // paid work or interpose it during assembly of a physical word.
+            if (checked == null && !checkingAlternative && demand.assembly() == null && preferStock()) {
+                suspendedDemand = true;
+                return fundedRetry();
+            }
             if (!demand.step()) return false;
             candidate = demand.result();
             if (candidate == null) {
@@ -864,6 +879,10 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
     private boolean canRetry() {
         return !fundedStockTried && compiler.mode() == GraphMode.FULL &&
                 !stock.isEmpty() && floors.competingSources();
+    }
+
+    private boolean preferStock() {
+        return opening != null && !originalClosed && !blocked && floors != null && canRetry() && opening.getAsBoolean();
     }
 
     private boolean fundedRetry() {

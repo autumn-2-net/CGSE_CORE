@@ -124,6 +124,40 @@ public final class GraphSupplyAdmissionTest {
         if (plain.first == null || plain.proof) throw new AssertionError("Lost ordinary payment");
     }
 
+    // Publish a sibling's first receipt between pricing turns. A funded
+    // attempt cannot pay this order (R < 419). Its failure must leave the
+    // in-flight relaxed demand available, even if its sibling runs out of space.
+    private static void lateOpening(boolean pressure, boolean cancel) {
+        var order = order(false, false, 418);
+        var b = new PlanningBudget(0, 5000, 5000, 8192, 64L << 20, () -> false, () -> 0L);
+        boolean[] asked = {false}, ready = {false};
+        boolean attempted = false;
+        long occupied = 0;
+        try (var search = new CountSupplySearch<>(new GraphCompiler<>(order.rules), "goal", order.amount,
+                order.stock, Set.of(), false, b, 0)) {
+            search.preferStockWhen(() -> { asked[0] = true; return ready[0]; });
+            while (!search.step()) {
+                if (occupied > 0) { b.release(occupied); occupied = 0; }
+                ready[0] = asked[0];
+                if (!attempted && search.fundedStockTried() && search.result() == null) {
+                    attempted = true;
+                    if (pressure) { occupied = b.availableBytes(); b.reserve(occupied); }
+                    if (cancel) b.cancel();
+                }
+            }
+            if (cancel || !attempted) throw new AssertionError("Missed the late stock turn");
+            var paid = search.result();
+            if (paid == null || !paid.missing().equals(Map.of("R", 265L)))
+                throw new AssertionError("Lost the pending relaxed demand");
+            verify(order, paid);
+        } catch (CancellationException stopped) {
+            if (!cancel || !attempted) throw stopped;
+        } finally {
+            b.release(occupied);
+            if (b.reservedBytes() != 0) throw new AssertionError("Late stock attempt retained memory");
+        }
+    }
+
     private static void cycle() {
         var shortage = order(true, false, 418);
         var run = full(shortage, 5000, Set.of(BALANCE));
@@ -290,6 +324,9 @@ public final class GraphSupplyAdmissionTest {
         retirement();
         paymentAdmission();
         afterProof();
+        lateOpening(false, false);
+        lateOpening(true, false);
+        lateOpening(false, true);
         dag();
         cycle();
         stop(false, false);
