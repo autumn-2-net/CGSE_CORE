@@ -156,6 +156,14 @@ Set-Content -Encoding utf8 build/orders.txt 'M000001 K000220 E000075 M000001'
 python tests/benchmarks/packed_orders.py --cp $classes --work 100000 --workers 2 --judge --ids build/orders.txt --batch-size 2
 ```
 
+The Python driver treats `--work` as a per-worker allowance. One order
+with four workers and `--work 400000` shares 1,600,000 work across all
+of its branches. `--fixed-work` reproduces the old equal-total-work
+comparison. Use `--time-ms` to add an equal per-order deadline. The default
+has no time limit. Memory stays per order. The Java driver prints the
+effective limits on stderr and still accepts raw total limits when invoked
+directly without `--scale-work`.
+
 ### Optional service accounting
 
 Use `--profile` with a fresh directory for each run. Repeated IDs retain

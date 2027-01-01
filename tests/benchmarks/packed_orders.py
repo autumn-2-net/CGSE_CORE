@@ -142,7 +142,9 @@ def main():
     parser.add_argument('--base', type=Path, default=BASE)
     parser.add_argument('--cp', help='Compiled planner and PackedOrders classes')
     parser.add_argument('--java', default='java')
-    parser.add_argument('--work', type=int, default=1_000_000)
+    parser.add_argument('--work', type=int, default=1_000_000, help='Base work allowance per worker')
+    parser.add_argument('--fixed-work', action='store_true', help='Use --work as the total allowance at every width')
+    parser.add_argument('--time-ms', type=int, default=0, help='Optional wall limit per order, zero disables it')
     parser.add_argument('--mib', type=int, default=256)
     parser.add_argument('--workers', type=int, default=0, help='0 steps synchronously, positive uses the scheduler')
     parser.add_argument('--judge', action='store_true', help='After Java exits, reject contradictory decisions')
@@ -153,6 +155,8 @@ def main():
     metrics.add_argument('--profile', type=Path, help='Write per-order service and revision tables to a NEW directory')
     parser.add_argument('--disable', action='append', default=[], metavar='ALGORITHM', help='Disable an optional service (repeatable)')
     args = parser.parse_args()
+    if args.time_ms < 0:
+        parser.error('Time cannot be negative')
     if args.work <= 0 or args.mib <= 0 or args.workers < 0 or args.batch_size <= 0:
         parser.error('Positive work/memory/batch size and a nonnegative worker count are required')
     if args.id_file is not None:
@@ -167,6 +171,10 @@ def main():
                '-cp', args.cp, 'org.cgse.core.PackedOrders']
     if args.check_pricing:
         command.append('--check-pricing')
+    if args.workers > 1 and not args.fixed_work:
+        command.append('--scale-work')
+    if args.time_ms:
+        command.extend(['--time-ms', str(args.time_ms)])
     command.extend([str(args.work), str(args.mib << 20), str(args.workers)])
     if args.no_metrics or args.profile or args.disable:
         command.extend(['false' if args.no_metrics else 'true', str(args.profile or ''), *args.disable])

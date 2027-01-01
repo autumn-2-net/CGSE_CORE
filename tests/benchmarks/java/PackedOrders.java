@@ -107,7 +107,7 @@ public final class PackedOrders {
         }
     }
 
-    private static void solve(DataInputStream in, long limit, long bytes, PlanningScheduler scheduler,
+    private static void solve(DataInputStream in, long limit, long millis, long bytes, PlanningScheduler scheduler,
                               int ordinal, boolean metrics, Profile profile, Set<String> disabled,
                               boolean checkPricing) throws Exception {
         String name = string(in), target = string(in);
@@ -136,7 +136,7 @@ public final class PackedOrders {
             entries.add(new CapturedCatalog.Entry<>(id, id, new CapturedRecipe<>(inputs, items, true, false)));
             primitives.put(id + "#0", new GraphRecipe<>(id + "#0", id, slots, outputs));
         }
-        var budget = new PlanningBudget(0, limit, bytes, () -> false, System::nanoTime);
+        var budget = new PlanningBudget(millis, limit, bytes, () -> false, System::nanoTime);
         if (!disabled.isEmpty()) budget.disableAlgorithms(disabled);
         if (metrics) budget.enableMetrics();
         if (profile != null) budget.enableAlgorithmMetrics();
@@ -193,9 +193,17 @@ public final class PackedOrders {
     public static void main(String[] args) throws Exception {
         boolean checkPricing = args[0].equals("--check-pricing");
         if (checkPricing) args = Arrays.copyOfRange(args, 1, args.length);
-        long work = Long.parseLong(args[0]);
+        boolean scale = args[0].equals("--scale-work");
+        if (scale) args = Arrays.copyOfRange(args, 1, args.length);
+        long millis = 0;
+        if (args[0].equals("--time-ms")) {
+            millis = Long.parseLong(args[1]);
+            args = Arrays.copyOfRange(args, 2, args.length);
+        }
         long memory = Long.parseLong(args[1]);
         int workers = Integer.parseInt(args[2]);
+        long work = PlanningBudget.parallelWorkLimit(Long.parseLong(args[0]), Math.max(1, workers), scale);
+        System.err.printf("workers=%d work=%d time_ms=%d bytes=%d%n", workers, work, millis, memory);
         boolean metrics = args.length < 4 || Boolean.parseBoolean(args[3]);
         Path dir = args.length < 5 || args[4].isEmpty() ? null : Files.createDirectory(Path.of(args[4]));
         var disabled = args.length > 5 ? Set.copyOf(Arrays.asList(args).subList(5, args.length)) : Set.<String>of();
@@ -211,7 +219,10 @@ public final class PackedOrders {
             if (profile != null) profile.headers();
             int n = input.readInt();
             if (n <= 0) throw new IOException("Missing orders");
-            for (int i = 0; i < n; i++) solve(input, work, memory, scheduler, i + 1, metrics, profile, disabled, checkPricing);
+            for (int i = 0; i < n; i++) solve(input, work, millis, memory, scheduler, i + 1, metrics, profile, disabled, checkPricing);
+            if (scheduler != null)
+                System.err.printf("active_ns=%d peak_workers=%d visits=%d%n", scheduler.activeNanos(),
+                        scheduler.peakActive(), scheduler.slices());
             if (input.read() != -1) throw new IOException("Trailing input");
         }
     }
