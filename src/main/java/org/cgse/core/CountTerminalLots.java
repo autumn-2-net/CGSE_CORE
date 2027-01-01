@@ -20,7 +20,8 @@ final class CountTerminalLots<K> {
     private record Debit(int index, BigInteger quantity) {}
     private final List<BalancedFlow.Material<K>> materials;
     private final PlanningBudget budget;
-    private final BigInteger[] need, lot, selected, limit, volume;
+    private final BigInteger[] ordinary, lot, selected, limit, volume;
+    private BigInteger[] need;
     private final int[] product, order;
     private final int[] rank;
     private final boolean[] terminal;
@@ -31,10 +32,15 @@ final class CountTerminalLots<K> {
     private BigInteger bound;
     private BigInteger[] best;
     private BigInteger bill = ZERO, ceiling;
-    private int row, index, last;
+    private int row, index, last, sorted = 1, position = 1;
     private boolean search, back, skipped;
     private long paths = 1;
     private final BigInteger[] stride;
+    private final BigInteger[] suffixUnit, increment, capacity;
+    private final BigInteger[] rawPrice;
+    private boolean exact;
+    private TightOrder tight;
+    private int depth;
     private int raw, build = -1;
     private long window;
     private List<List<Cut>> cuts;
@@ -50,12 +56,20 @@ final class CountTerminalLots<K> {
         loss = physical.loss;
         bound = physical.value();
         lower = rates.bill().max(bound).max(ZERO);
+        // A tight transfer price permits no unpriced purchases, no
+        // positive-value surplus, and no loss on any selected column.
+        exact = rates.transfer();
+        rawPrice = rates.price;
+        suffixUnit = exact ? new BigInteger[columns] : null;
+        increment = exact ? new BigInteger[columns] : null;
+        capacity = exact ? new BigInteger[columns] : null;
         stride = new BigInteger[materials.size()];
         Arrays.fill(stride, ZERO);
         volume = new BigInteger[materials.size()];
         Arrays.fill(volume, ZERO);
         volume[0] = amount;
-        need = volume.clone();
+        ordinary = need = volume.clone();
+        if (exact) tight = new TightOrder(need.length, columns, amount);
         lot = new BigInteger[columns];
         selected = new BigInteger[columns];
         limit = new BigInteger[columns];
@@ -71,13 +85,58 @@ final class CountTerminalLots<K> {
         return n.signum() <= 0 ? ZERO : n.subtract(ONE).divide(k).add(ONE);
     }
 
-    private void reorder(int start) {
-        for (int i = start + 1; i < last; i++) {
-            int j = i;
-            while (j > start && loss[order[j-1]].compareTo(loss[order[j]]) < 0) {
-                budget.check();
-                int x = order[j]; order[j] = order[j-1]; order[j-1] = x;
-                j--;
+    // Stable in-place ordering. The two cursors retain even a partly
+    // inserted column across a worker handoff.
+    private boolean reorder() {
+        while (sorted < last) {
+            budget.check();
+            if (position > 0 && owner(position) == owner(position - 1)
+                    && later(order[position - 1], order[position])) {
+                int x = order[position];
+                order[position] = order[position - 1];
+                order[--position] = x;
+            } else position = ++sorted;
+            if (budget.yieldRequested()) return false;
+        }
+        return true;
+    }
+
+    private boolean later(int a, int b) {
+        if (exact) {
+            var x = capacity[a];
+            var y = capacity[b];
+            if (x == null && y != null) return true;
+            if (x != null && y == null) return false;
+            if (x != null && !x.equals(y)) return x.compareTo(y) > 0;
+            return lot[a].compareTo(lot[b]) < 0;
+        }
+        return loss[a].compareTo(loss[b]) < 0;
+    }
+
+    // On the no-surplus face a common debit of one input per output
+    // fixes the entire upstream demand, regardless of the selected lots.
+    // Only permute whole equations when ALL intermediate debits factor
+    // this way. Raw inputs still compete, and physical order never changes.
+    private static final class TightOrder {
+        final BigInteger[] required;
+        final int[] offers, seen, offsets, positions;
+        int open, prefix, assigned;
+
+        TightOrder(int keys, int columns, BigInteger amount) {
+            required = new BigInteger[keys];
+            required[0] = amount;
+            offers = new int[keys];
+            seen = new int[keys];
+            positions = new int[columns];
+            offsets = new int[columns + 1];
+        }
+
+        void debit(int consumer, int key) {
+            if (seen[consumer]++ == 0) open++;
+            if (seen[consumer] == offers[consumer]) {
+                open--;
+                seen[consumer] = 0;
+                required[key] = required[key].add(required[consumer]);
             }
         }
     }
@@ -87,6 +146,7 @@ final class CountTerminalLots<K> {
         rank[m.index] = row++;
         terminal[m.index] = m.raw;
         budget.charge(m.terms.size());
+        if (tight != null && m.index != 0) tight.required[m.index] = initial[m.index];
         BigInteger min = null;
         int choices = 0;
         int consumer = -1;
@@ -97,10 +157,19 @@ final class CountTerminalLots<K> {
             if (v.signum() < 0) {
                 if (lot[j] == null) return skipped = true;
                 inputs.get(j).add(new Debit(m.index, v.negate()));
+                if (m.raw && exact) {
+                    var units = (rawPrice[m.index].signum() > 0 ? lower : ZERO).subtract(initial[m.index]);
+                    var cap = units.divide(v.negate());
+                    capacity[j] = capacity[j] == null ? cap : capacity[j].min(cap);
+                }
                 // The columns of a downstream product share one demand.
                 // In any minimal cover it consumes at most that many
                 // minimum-sized lots times the largest debit for this key.
                 if (!m.raw) {
+                    if (tight != null) {
+                        if (!lot[j].equals(v.negate())) tight = null;
+                        else tight.debit(product[j], m.index);
+                    }
                     if (product[j] != consumer) {
                         consumer = product[j];
                         needed = ZERO;
@@ -124,10 +193,16 @@ final class CountTerminalLots<K> {
             volume[m.index] = volume[m.index].add(need[m.index]).max(ZERO);
         }
         if (!m.raw && choices == 0) return skipped = true;
+        if (tight != null) {
+            if (tight.open != 0 || !m.raw && tight.required[m.index].signum() < 0) tight = null;
+            else {
+                tight.offers[m.index] = choices;
+                tight.offsets[choices] += choices;
+            }
+        }
         if (min != null) volume[m.index] = ceil(volume[m.index], min);
         if (m.raw) raw++;
-        if (choices > 1) {
-            reorder(last - choices);
+        if (!exact && choices > 1) {
             // Estimate only whether the suffix table saves work. Saturate at
             // the number of columns rather than rejecting a large search.
             for (int i = 1; paths <= lot.length && i < choices; i++) {
@@ -138,15 +213,35 @@ final class CountTerminalLots<K> {
         if (row == materials.size()) {
             if (last != lot.length) return skipped = true;
             search = true;
-            if (paths > lot.length) {
+            if (exact || paths > lot.length) {
                 cuts = lists(lot.length);
                 floors = lists(need.length);
                 build = lot.length;
                 window = raw;
-                ceiling = lower.add(valueOf(window + 1L));
+                ceiling = lower.add(exact ? ONE : valueOf(window + 1L));
             }
         }
         return false;
+    }
+
+    // Stable counting sort by the number of competing columns. Constrain
+    // the scarce stages before branching on high-multiplicity stages.
+    private boolean permute() {
+        while (tight.prefix < last) {
+            budget.check();
+            int i = ++tight.prefix;
+            tight.offsets[i] += tight.offsets[i - 1];
+            if (budget.yieldRequested()) return false;
+        }
+        while (tight.assigned < last) {
+            budget.check();
+            int i = tight.assigned++;
+            tight.positions[tight.offsets[tight.offers[owner(i)] - 1]++] = i;
+            if (budget.yieldRequested()) return false;
+        }
+        need = tight.required;
+        index = tight.positions[0];
+        return true;
     }
 
     private int owner(int pos) { return product[order[pos]]; }
@@ -159,6 +254,7 @@ final class CountTerminalLots<K> {
         bound = bound.add(loss[order[index]].multiply(n)).add(old.min(ZERO).subtract(need[p].min(ZERO)).multiply(prices[p]));
         budget.charge(inputs.get(order[index]).size());
         for (var d : inputs.get(order[index])) {
+            if (tight != null && !terminal[d.index]) continue;
             var before = need[d.index];
             var after = before.add(d.quantity.multiply(n));
             need[d.index] = after;
@@ -186,6 +282,8 @@ final class CountTerminalLots<K> {
     private void coefficients() {
         int i = --build, j = order[i];
         boolean tail = i + 1 < order.length && owner(i) == owner(i + 1);
+        if (exact) suffixUnit[i] = tail ? suffixUnit[i + 1].gcd(
+                ZERO.equals(capacity[order[i + 1]]) ? ZERO : lot[order[i + 1]]) : ZERO;
         stride[owner(i)] = stride[owner(i)].gcd(lot[j]);
         var next = new HashMap<Integer, Rate>();
         budget.charge(1 + inputs.get(j).size() + suffix.size());
@@ -226,12 +324,14 @@ final class CountTerminalLots<K> {
         var remaining = ceiling.subtract(ONE).subtract(bill);
         BigInteger lo = ZERO, hi = limit[index];
         for (var cut : cuts.get(index)) {
-            var space = remaining.subtract(need[cut.key].min(ZERO));
+            var space = (exact && rawPrice[cut.key].signum() == 0 ? ZERO : remaining)
+                    .subtract(need[cut.key].min(ZERO));
             var size = stride[cut.key];
             if (!size.equals(ONE)) space = space.divide(size).multiply(size);
             budget.check();
             for (var f : floors.get(cut.key)) {
-                if (rank[f.owner] <= rank[owner(index)]) break;
+                if (tight == null && rank[f.owner] <= rank[owner(index)]) break;
+                if (f.owner == owner(index)) continue;
                 budget.check();
                 if (need[f.owner].signum() > 0)
                     space = space.subtract(ceil(round(f.owner, need[f.owner]).multiply(f.rate.cost), f.rate.size));
@@ -255,8 +355,21 @@ final class CountTerminalLots<K> {
     // Once an incumbent is present, everything pruned costs at least as
     // much. An exhausted trial without a witness has no external verdict.
     private boolean retreat() {
-        if (--index >= 0) return false;
+        if (depth > 0) {
+            --depth;
+            index = tight == null ? depth : tight.positions[depth];
+            return false;
+        }
         if (best != null || window == 0) return true;
+        if (exact) {
+            exact = false;
+            tight = null;
+            need = ordinary;
+            ceiling = lower.add(valueOf(window + 1L));
+            index = 0;
+            back = false;
+            return false;
+        }
         if (window == raw && raw > 1) {
             window *= raw;
             ceiling = lower.add(valueOf(window + 1L));
@@ -269,8 +382,39 @@ final class CountTerminalLots<K> {
         return false;
     }
 
+    // On the tight face no positively priced output can be discarded.
+    // With output y and suffix gcd g, y*x must equal n modulo g.
+    // Try the first admissible residue and increment by g/gcd(g,y).
+    // These restrictions expire when retreat() opens the wider window.
+    private boolean restrict(BigInteger n, int j) {
+        if (n.signum() < 0) return false;
+        var suffix = suffixUnit[index];
+        var size = lot[j];
+        increment[index] = ONE;
+        if (capacity[j] != null) limit[index] = limit[index].min(capacity[j]);
+        if (suffix.signum() == 0) {
+            var qr = n.divideAndRemainder(size);
+            if (qr[1].signum() != 0 || qr[0].compareTo(selected[j]) < 0 || qr[0].compareTo(limit[index]) > 0)
+                return false;
+            selected[j] = qr[0];
+            return true;
+        }
+        limit[index] = limit[index].min(n.divide(size));
+        if (suffix.equals(ONE)) return selected[j].compareTo(limit[index]) <= 0;
+        budget.check();
+        var common = suffix.gcd(size);
+        var qr = n.subtract(selected[j].multiply(size)).divideAndRemainder(common);
+        if (qr[1].signum() != 0) return false;
+        var step = increment[index] = suffix.divide(common);
+        if (!step.equals(ONE))
+            selected[j] = selected[j].add(CountResiduePresolve.coprimeResidue(size.divide(common), qr[0], step));
+        return selected[j].compareTo(limit[index]) <= 0;
+    }
+
     boolean step() {
         if (!search) return load();
+        if (sorted < last && !reorder()) return false;
+        if (tight != null && need == ordinary && !permute()) return false;
         if (build > 0) { coefficients(); return false; }
         budget.check();
         if (!back) {
@@ -285,16 +429,26 @@ final class CountTerminalLots<K> {
                 }
                 selected[order[index]] = x;
             }
+            if (exact && !restrict(need[owner], order[index])) {
+                back = true;
+                return retreat();
+            }
             change(selected[order[index]]);
         } else if (selected[order[index]].compareTo(limit[index]) >= 0 || ceiling != null && bill.max(bound).compareTo(ceiling) >= 0) {
             change(selected[order[index]].negate());
             return retreat();
         } else {
-            selected[order[index]] = selected[order[index]].add(ONE);
-            change(ONE);
+            var next = exact ? increment[index] : ONE;
+            var count = selected[order[index]].add(next);
+            if (!next.equals(ONE) && count.compareTo(limit[index]) > 0) {
+                change(selected[order[index]].negate());
+                return retreat();
+            }
+            selected[order[index]] = count;
+            change(next);
         }
         if (ceiling != null && bill.max(bound).compareTo(ceiling) >= 0) back = true;
-        else if (index + 1 == lot.length) {
+        else if (depth + 1 == lot.length) {
             budget.charge(selected.length);
             best = selected.clone();
             ceiling = bill;
@@ -303,7 +457,8 @@ final class CountTerminalLots<K> {
             back = true;
         } else {
             back = false;
-            index++;
+            depth++;
+            index = tight == null ? depth : tight.positions[depth];
         }
         return false;
     }

@@ -27,7 +27,8 @@ final class CountTerminalBalance<K> implements AutoCloseable {
     private final List<Integer> payments = new ArrayList<>();
     private int index, row;
     private long memory, entries, lotBytes;
-    private CountTerminalPrices physical, rates;
+    private CountTerminalPrices physical, rates, lotPrices;
+    private long projectionBytes;
     private boolean refined, prepared;
     private BigInteger debt, bill;
     private CountTerminalLots<K> lots;
@@ -58,6 +59,7 @@ final class CountTerminalBalance<K> implements AutoCloseable {
     }
 
     private boolean prepare() {
+        if (lotPrices != null) return project();
         if (physical == null) {
             if (!reserve(2048L + 512L * columns + 512L * materials.size())) return true;
             rates = physical = new CountTerminalPrices(materials.size(), columns, null);
@@ -95,12 +97,49 @@ final class CountTerminalBalance<K> implements AutoCloseable {
         lotBytes = 768L + 320L * columns + 192L * materials.size() + 448L * entries;
         queue = new AnytimeQueue(budget);
         if (budget.algorithmEnabled("count_terminal_lots") && reserve(lotBytes)) {
-            lots = new CountTerminalLots<>(materials, amount, columns, physical, rates, budget);
-            queue.add(lots, "count_terminal_lots");
+            // A different weighting may expose a conserved input even
+            // when ancillary inputs vary. Keep this local to the lot
+            // cursor. It must not spawn a second set of payment searches.
+            if (!rates.tightDomain() && budget.algorithmEnabled("count_terminal_transfer")) {
+                // Prices and losses, residue/capacity tables, stage permutation.
+                long bytes = 512L + 352L * columns + 272L * materials.size();
+                if (budget.tryReserveSpare(bytes)) {
+                    projectionBytes = bytes;
+                    memory += bytes;
+                    index = materials.size();
+                    lotPrices = physical.transfers();
+                    return false;
+                }
+            }
+            addLots(rates);
         }
         if (rates.tightDomain()) model = queue.optional(rows, "count_terminal_model");
         prepared = true;
         return false;
+    }
+
+    private boolean project() {
+        var m = materials.get(--index);
+        budget.charge(m.terms.size());
+        boolean balanced = lotPrices.price(m, physical.demand[m.index]) && lotPrices.balanced();
+        if (balanced && index > 0) return false;
+        // A partial or failed projection cannot rule out any allocation.
+        if (balanced && lotPrices.tightDomain() && lotPrices.value().compareTo(physical.value()) >= 0) {
+            lotBytes += projectionBytes;
+            addLots(lotPrices);
+        } else {
+            budget.release(projectionBytes);
+            memory -= projectionBytes;
+            addLots(rates);
+        }
+        lotPrices = null;
+        prepared = true;
+        return false;
+    }
+
+    private void addLots(CountTerminalPrices prices) {
+        lots = new CountTerminalLots<>(materials, amount, columns, physical, prices, budget);
+        queue.add(lots, "count_terminal_lots");
     }
 
     private void equation(BalancedFlow.Material<K> m) {

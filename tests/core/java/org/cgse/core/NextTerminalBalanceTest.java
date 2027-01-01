@@ -152,6 +152,107 @@ public final class NextTerminalBalanceTest {
         }
     }
 
+    // All routes transfer one unit of w per T, but secondary inputs
+    // compete across stages. The first stage has fewer choices than the
+    // last. It can be allocated first only when there is no surplus.
+    private static void transfer() {
+        var rules = new ArrayList<>(List.of(
+                rule("seven", "A", 7, "wx", 7, 2),
+                rule("eleven", "A", 11, "wy", 11, 3),
+                rule("four", "T", 4, "Ax", 4, 1),
+                rule("six", "T", 6, "Ay", 6, 2),
+                rule("ten", "T", 10, "Ax", 10, 3),
+                rule("fourteen", "T", 14, "Az", 14, 2)));
+        for (int i = 0; i < rules.size(); i++) {
+            Collections.rotate(rules, 1);
+            // 40 = 7 + 3*11 = 2*14 + 2*6. Excess auxiliaries can be retained.
+            var stock = Map.of("w", 39L, "x", 16L, "y", 16L, "z", 4L);
+            solve(rules, 40, stock, 1, true);
+            solve(rules, 40, Map.of("w", 33L, "A", 7L, "x", 16L, "y", 16L, "z", 4L), 0, false);
+            // Odd demand cannot fit the tight face. The wider search
+            // must still find 6*7 = 7*6 and leave one unused T.
+            solve(rules, 41, Map.of("w", 41L, "x", 16L, "y", 16L, "z", 4L), 1, true);
+        }
+    }
+
+    // A constructive bound independent of the planner. Every stage must
+    // carry 1173 units. Feasible mixes are 309+173+691, 547+3*173+107,
+    // and 2*419+269+2*33. Their aggregate x/y/z usage is 26/40/56.
+    private static void competingStages() {
+        var rules = new ArrayList<>(List.of(
+                rule("a1", "A", 198, "wx", 198, 1), rule("a2", "A", 200, "wz", 200, 17),
+                rule("a3", "A", 691, "wz", 691, 12), rule("a4", "A", 309, "wz", 309, 3),
+                rule("a5", "A", 495, "wy", 495, 16), rule("a6", "A", 444, "wy", 444, 5),
+                rule("a7", "A", 173, "wx", 173, 10),
+                rule("b1", "B", 107, "Az", 107, 14), rule("b2", "B", 173, "Ay", 173, 4),
+                rule("b3", "B", 335, "Ay", 335, 5), rule("b4", "B", 554, "Ay", 554, 17),
+                rule("b5", "B", 547, "Az", 547, 1),
+                rule("c1", "T", 56, "Bx", 56, 11), rule("c2", "T", 201, "Bx", 201, 12),
+                rule("c3", "T", 450, "Bz", 450, 4), rule("c4", "T", 269, "Bx", 269, 16),
+                rule("c5", "T", 419, "By", 419, 14), rule("c6", "T", 33, "Bz", 33, 13)));
+        for (int i = 0; i < 3; i++) {
+            Collections.rotate(rules, 1);
+            for (int gap = 0; gap <= 1; gap++)
+                solve(rules, 1173, Map.of("w", 1173L - gap, "x", 31L, "y", 47L, "z", 64L), gap, true);
+        }
+    }
+
+    // Exhaust the useful integer counts on two stages, with and without
+    // a direct source bypassing the intermediate. A bypass invalidates
+    // stage reordering even though the raw-material bound is still tight
+    // on some orders. Keep inventory, column order and worker grant varied.
+    private static void transferOracle() {
+        var rng = new Random(781601);
+        for (int trial = 0; trial < 600; trial++) {
+            int n = 1 + rng.nextInt(15), carried = rng.nextInt(4);
+            int stock = n - rng.nextInt(n + 1), x = rng.nextInt(8), y = rng.nextInt(8);
+            int direct = trial % 2;
+            int best = Integer.MAX_VALUE;
+            for (int i = 0; i <= n / 3 + 1; i++) for (int j = 0; j <= n / 5 + 1; j++) {
+                if (3 * i + 5 * j < n) continue;
+                int need = 3 * i + (1 - direct) * 5 * j - carried;
+                for (int u = 0; u <= Math.max(0, need + 3) / 4; u++) {
+                    // For fixed i,j,u no larger v can improve any deficit.
+                    int v = Math.max(0, need - 4 * u + 5) / 6;
+                    best = Math.min(best, transferBill(i, j, u, v, direct, stock, x, y));
+                }
+            }
+
+            int[][] data = {{0, 0, 3, 5}, {4, 6, -3, -5 * (1 - direct)}, {-4, -6, 0, -5 * direct},
+                    {-1, 0, -2, 0}, {0, -1, 0, -1}};
+            var column = Arrays.asList(0, 1, 2, 3);
+            Collections.shuffle(column, rng);
+            var rows = new ArrayList<BalancedFlow.Material<Integer>>();
+            for (int key = 0; key < data.length; key++) {
+                var m = new BalancedFlow.Material<>(key);
+                m.index = key;
+                m.raw = key >= 2;
+                for (int j = 0; j < 4; j++) if (data[key][j] != 0)
+                    m.term(column.get(j), BigInteger.valueOf(data[key][j]));
+                rows.add(m);
+            }
+            var budget = new PlanningBudget(0, 200_000, 32L << 20, () -> false, System::nanoTime);
+            var held = Map.of(1, (long) carried, 2, (long) stock, 3, (long) x, 4, (long) y);
+            try (var search = new CountTerminalBalance<>(rows, held, BigInteger.valueOf(n), 4, true, budget)) {
+                CountFrontierChecks.finish(budget, trial % 4 < 2 ? 1 : 31, search::step);
+                var point = search.counts();
+                check(point != null, trial);
+                int u = point[column.get(0)].intValueExact(), v = point[column.get(1)].intValueExact();
+                int i = point[column.get(2)].intValueExact(), j = point[column.get(3)].intValueExact();
+                check(u >= 0 && v >= 0 && i >= 0 && j >= 0, trial);
+                check(4 * u + 6 * v + carried >= 3 * i + (1 - direct) * 5 * j && 3 * i + 5 * j >= n, trial);
+                check(transferBill(i, j, u, v, direct, stock, x, y) == best, trial);
+                check(search.priceBound().equals(BigInteger.valueOf(best)), trial);
+            }
+            check(budget.reservedBytes() == 0, trial);
+        }
+    }
+
+    private static int transferBill(int i, int j, int u, int v, int direct, int stock, int x, int y) {
+        return Math.max(0, 4 * u + 6 * v + 5 * j * direct - stock)
+                + Math.max(0, u + 2 * i - x) + Math.max(0, v + j - y);
+    }
+
     private static void cancellation() {
         var cancel = new AtomicBoolean();
         var rules = menu(new long[]{12, 11, 23, 7});
@@ -198,6 +299,9 @@ public final class NextTerminalBalanceTest {
         pairedUnits();
         enumerate();
         shared();
+        transfer();
+        competingStages();
+        transferOracle();
         cancellation();
         System.out.println("Joint raw payments and rounded lot projections passed");
     }

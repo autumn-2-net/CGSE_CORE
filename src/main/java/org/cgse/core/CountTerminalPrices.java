@@ -16,11 +16,19 @@ import static java.math.BigInteger.*;
 final class CountTerminalPrices {
     final BigInteger[] unit, price, loss, demand, room;
     private BigInteger value = ZERO;
+    private final BigInteger[] outputLots;
+    private final boolean transfer;
     private boolean positive = true;
     private boolean lossless = true;
     private BigInteger bill;
 
     CountTerminalPrices(int keys, int columns, BigInteger[] scale) {
+        this(keys, columns, scale, null);
+    }
+
+    private CountTerminalPrices(int keys, int columns, BigInteger[] scale, BigInteger[] outputLots) {
+        transfer = outputLots != null;
+        this.outputLots = scale == null && !transfer ? new BigInteger[columns] : outputLots;
         price = new BigInteger[keys];
         demand = new BigInteger[keys];
         room = new BigInteger[keys];
@@ -34,6 +42,12 @@ final class CountTerminalPrices {
     BigInteger value() { return value; }
     BigInteger bill() { return bill == null ? value : bill; }
     boolean tightDomain() { return positive && value.signum() >= 0; }
+    // Only the lot cursor can use zero-price rows as inequalities.
+    // Keep this weighting out of the equalities of the payment model.
+    boolean transfer() { return transfer; }
+    CountTerminalPrices transfers() {
+        return new CountTerminalPrices(price.length, loss.length, null, outputLots);
+    }
     boolean balanced() { return lossless; }
 
     boolean price(BalancedFlow.Material<?> m, BigInteger due) {
@@ -42,14 +56,23 @@ final class CountTerminalPrices {
         BigInteger size = scale(i);
         // Costs of all inputs have already been accumulated in loss[].
         BigInteger best = m.raw ? ONE : null;
+        if (m.raw && transfer) {
+            for (var e : m.terms.entrySet()) {
+                if (!e.getValue().negate().equals(outputLots[e.getKey()])) {
+                    best = ZERO;
+                    break;
+                }
+            }
+        }
         for (var e : m.terms.entrySet()) {
             if (e.getValue().signum() <= 0) continue;
             if (m.raw) return false;
+            if (unit == null && !transfer) outputLots[e.getKey()] = e.getValue();
             var p = loss[e.getKey()].divide(e.getValue());
             best = best == null ? p : best.min(p);
         }
         if (best == null) return false;
-        positive &= best.signum() > 0;
+        positive &= m.raw || best.signum() > 0;
         price[i] = best;
         demand[i] = due.divide(size);
         value = value.add(demand[i].multiply(best));
