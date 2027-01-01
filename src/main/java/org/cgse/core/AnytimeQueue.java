@@ -7,6 +7,7 @@ import java.util.ArrayList;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.BiConsumer;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 
 /**
@@ -121,20 +122,38 @@ final class AnytimeQueue {
     }
 
     /**
-     * The owner has checked that all ready cursors are independent until
-     * their next handoff. Lease by service order, at most once per cursor.
+     * An independent cursor may share its visit with other independent
+     * cursors. An owner-only cursor still gets its full place in service
+     * order. Snapshot eligibility before any cursor starts mutating.
      * A simultaneous visit need not yield after one operation to another
      * running peer. Each worker keeps its slice and any parent grant.
      */
-    PlanningWave parallel(PlanningScheduler.Slice slice, int independent, PlanningSnapshot.Source<?> channel,
-                          BiConsumer<Ticket, PlanningWave.Exchange> advance) {
-        if (variants || slice.budget() != budget || readyPeers() != independent) return null;
-        int width = Math.min(independent, slice.availableWidth());
+    private synchronized int candidates(long round, Predicate<Ticket> eligible) {
+        Ticket lead = null;
+        int count = 0;
+        for (var t : tasks) {
+            if (!t.ready || t.leased) continue;
+            if (lead == null || t.precedes(lead)) lead = t;
+            if (!t.returning && eligible.test(t)) {
+                t.cohort = round;
+                count++;
+            }
+        }
+        return lead != null && lead.cohort == round ? count : 0;
+    }
+
+    PlanningWave parallel(PlanningScheduler.Slice slice, PlanningSnapshot.Source<?> channel,
+                          Predicate<Ticket> eligible, BiConsumer<Ticket, PlanningWave.Exchange> advance) {
+        if (variants || slice.budget() != budget) return null;
+        int available = slice.availableWidth();
+        if (available < 2) return null;
+        long round = ++cohort;
+        int independent = candidates(round, eligible);
+        int width = Math.min(independent, available);
         if (width < 2) return null;
         long grant = slice.concurrentGrant(width);
         if (grant == 0) return null;
         var exchange = new PlanningWave.Exchange(channel);
-        long round = ++cohort;
         var work = new ArrayList<Supplier<Boolean>>(width);
         for (int i = 0; i < width; i++) {
             var first = select(round);
@@ -190,7 +209,7 @@ final class AnytimeQueue {
             if (!t.ready) continue;
             minimum = Math.min(minimum, t.service);
             if (!variants) lanes += t.lanes;
-            if (t.leased || round != 0 && t.cohort == round) continue;
+            if (t.leased || round != 0 && t.cohort != round) continue;
             if (best == null || t.precedes(best)) {
                 if (best != null) other = best.service;
                 best = t;
@@ -202,7 +221,8 @@ final class AnytimeQueue {
         floor = Math.max(floor, minimum);
         admission = Math.max(admission, floor);
         best.leased = true;
-        best.cohort = round;
+        best.cohort = 0;
+        best.returning = false;
         best.rivals = variants ? 0 : lanes - best.lanes;
         best.hasPeer = Double.isFinite(other);
         best.competitor = other;
@@ -355,7 +375,19 @@ final class AnytimeQueue {
             }
         }
 
+        // Only a staged, owner-only handoff can overtake another visit.
+        // The next lease clears this bit before normal service resumes.
+        private boolean returning;
+
+        void returnToOwner() {
+            synchronized (AnytimeQueue.this) {
+                if (!active) throw new IllegalStateException("No service to return");
+                returning = true;
+            }
+        }
+
         private boolean precedes(Ticket other) {
+            if (returning != other.returning) return returning;
             if (service != other.service) return service < other.service;
             if (progress != other.progress) return progress;
             return order < other.order;

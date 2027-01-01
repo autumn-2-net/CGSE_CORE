@@ -351,6 +351,12 @@ final class GraphSupportNeighborhood<K> implements AutoCloseable {
         releaseSearch();
     }
 
+    // Only joinFullSearch can attach the order journal. A fresh restricted
+    // model does not inherit mutable clauses from a previous support.
+    boolean sharesOrderProofs(OrderProofs<K> proofs) {
+        return search != null && search.sharesOrderProofs(proofs);
+    }
+
     private IntegerCountSearch<K> detachSearch() {
         var previous = search;
         search = null;

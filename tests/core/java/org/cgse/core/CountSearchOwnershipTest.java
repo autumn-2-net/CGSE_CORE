@@ -92,10 +92,12 @@ public final class CountSearchOwnershipTest {
             long global = budget.searchWork(), local = budget.threadSearchTicks();
             proofs.publish(proofs.model, List.of(requiredTransition(proofs.model, 8)));
             long compiled = budget.compilationWork(), access = budget.cacheAccessWork();
+            check(!search.sharesOrderProofs(proofs), "Independent search reported a shared order journal");
             var joined = search.joinFullSearch(full, "G", 1, stock, Map.of(), Set.of(), Set.of(),
                     false, true, budget, STARTED, proofs);
             check(budget.compilationWork() == compiled && budget.cacheAccessWork() > access,
                     "A known closure was compiled a second time during transfer");
+            check(search.sharesOrderProofs(proofs), "Joined cursors can race a shared order journal");
             check(joined == (differentOrder ? IntegerCountSearch.Handoff.SHARED : IntegerCountSearch.Handoff.TRANSFERRED),
                     "Different recipe order lost its independent search: " + joined);
             check(search.admitted() && budget.threadSearchTicks() >= local && budget.searchWork() >= global,

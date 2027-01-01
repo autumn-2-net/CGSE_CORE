@@ -264,6 +264,8 @@ final class IntegerCountSearch<K> implements AutoCloseable {
         return step(null);
     }
 
+    boolean sharesOrderProofs(OrderProofs<K> other) { return proofs != null && proofs == other; }
+
     // A branched tree owns its own parallel frontier. Until then its
     // single continuation may run alongside independent graph cursors.
     boolean singleLane() { return running == null && frontier.size() <= 1; }

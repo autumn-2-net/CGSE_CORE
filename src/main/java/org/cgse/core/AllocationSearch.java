@@ -96,6 +96,7 @@ final class AllocationSearch<K> {
     }
 
     boolean step() {
+        if (stage == Stage.FINISHED) return true;
         String previousFailure = budget.failureDetail();
         try (var visit = service.enter(budget);
              var cache = partialOrder == null ? null : budget.retained(partialOrder)) {
@@ -189,7 +190,6 @@ final class AllocationSearch<K> {
             stage = Stage.INDEX;
             return false;
         }
-        if (stage == Stage.FINISHED) return true;
         if (checking != null) {
             try (var scope = budget.algorithm("graph.allocation.verify")) {
                 if (!checking.step()) return false;

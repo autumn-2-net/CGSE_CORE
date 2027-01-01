@@ -18,6 +18,7 @@ public final class AnytimeParallelLeaseTest {
         transfer(true);
         overlap(2);
         overlap(4);
+        partialHandoff();
         var serial = wake(false);
         var parallel = wake(true);
         if (!serial.contains("w") || !serial.contains("n") || !serial.equals(parallel))
@@ -56,9 +57,9 @@ public final class AnytimeParallelLeaseTest {
 
                 public boolean advance(PlanningScheduler.Slice slice) {
                     if (pending != null) return true;
-                    if (queue.parallel(slice, width, results, (ticket, signal) -> { throw new AssertionError(); }) != null)
+                    if (queue.parallel(slice, results, t -> (int) t.key() != 0, (ticket, signal) -> { throw new AssertionError(); }) != null)
                         throw new AssertionError("Leased a dependent cursor");
-                    pending = queue.parallel(slice, width + 1, results, (ticket, signal) -> {
+                    pending = queue.parallel(slice, results, t -> true, (ticket, signal) -> {
                         entered.countDown();
                         await(entered);
                         do {
@@ -80,6 +81,56 @@ public final class AnytimeParallelLeaseTest {
             }, budget);
             if (job.get(10, TimeUnit.SECONDS) != width || budget.searchWork() != 7 * width)
                 throw new AssertionError("Parallel fairness or accounting: " + budget.searchWork());
+        }
+    }
+
+    // A dependent cursor in the middle cannot suppress its independent
+    // siblings. Once a worker has a result, the owner takes it before
+    // resuming ordinary service, even if that worker has used more work.
+    private static void partialHandoff() throws Exception {
+        var budget = new PlanningBudget(0, 32, () -> false);
+        var queue = new AnytimeQueue(budget);
+        var first = queue.add(0);
+        var dependent = queue.add(1);
+        var publisher = queue.add(2);
+        var entered = new CountDownLatch(2);
+        var results = new PlanChannel<String>(1);
+        try (var scheduler = new PlanningScheduler(2, 1, 32, Long.MAX_VALUE)) {
+            var job = scheduler.submit(new PlanningScheduler.Work<Boolean>() {
+                PlanningWave pending;
+
+                public boolean advance(PlanningScheduler.Slice slice) {
+                    if (pending != null) {
+                        pending.join();
+                        var ticket = queue.select();
+                        if (ticket != publisher) throw new AssertionError("Staged result lost priority");
+                        try (var visit = ticket.begin()) {
+                            budget.charge(1);
+                        }
+                        var next = queue.select();
+                        if (next != dependent) throw new AssertionError("Owner-only cursor starved");
+                        next.release();
+                        return true;
+                    }
+                    pending = queue.parallel(slice, results, t -> t != dependent, (ticket, signal) -> {
+                        entered.countDown();
+                        await(entered);
+                        if (ticket == publisher) {
+                            budget.charge(5);
+                            ticket.returnToOwner();
+                            signal.requestOwner();
+                        } else if (ticket == first) budget.charge(1);
+                        else throw new AssertionError("Leased owner-only cursor");
+                    });
+                    if (pending == null) throw new AssertionError("Independent subset refused");
+                    return false;
+                }
+
+                public CompletableFuture<?> waitingFor() { return PlanningWave.observe(pending); }
+                public Boolean result() { return true; }
+            }, budget);
+            if (!job.get(10, TimeUnit.SECONDS) || budget.searchWork() != 7)
+                throw new AssertionError("Lost shared charge");
         }
     }
 
@@ -107,7 +158,7 @@ public final class AnytimeParallelLeaseTest {
 
                 public boolean advance(PlanningScheduler.Slice slice) {
                     if (pending != null) return true;
-                    pending = queue.parallel(slice, 3, results, (ticket, exchange) -> {
+                    pending = queue.parallel(slice, results, t -> true, (ticket, exchange) -> {
                         int id = (int) ticket.key();
                         if (visits.incrementAndGet(id) != 1) throw new AssertionError("Duplicate cursor");
                         budget.charge(1);

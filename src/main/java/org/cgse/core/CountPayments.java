@@ -147,6 +147,30 @@ final class CountPayments<K> implements AutoCloseable {
         return this;
     }
 
+    PlanningWave prepare(PlanningScheduler.Slice slice, PlanningSnapshot.Source<?> outcomes) {
+        if (!active || done || diagnostics != null || awaiting != null || carry != null ||
+                book.busy() || book.complete() || order != null && !ranked) return null;
+        return queue.parallel(slice, outcomes, ticket -> {
+            var trial = trial(ticket);
+            // Initialising a displaced order consults the live source cursor.
+            return trial.canStage() &&
+                    (trial.kind != Task.ORDER || trial.prior == null || trial.schedule != null);
+        }, (ticket, exchange) -> {
+            var trial = trial(ticket);
+            do {
+                if (trial.compute()) {
+                    trial.staged = true;
+                    ticket.returnToOwner();
+                    exchange.requestOwner();
+                    return;
+                }
+            } while (!exchange.changed() && budget.continueTurn());
+        });
+    }
+
+    @SuppressWarnings("unchecked")
+    private Trial trial(AnytimeQueue.Ticket ticket) { return (Trial) ticket.key(); }
+
     boolean step() {
         if (done) return true;
         budget.checkpoint();
@@ -232,7 +256,7 @@ final class CountPayments<K> implements AutoCloseable {
             var task = queue.select();
             if (task != null) {
                 try (var turn = task.begin()) {
-                    @SuppressWarnings("unchecked") var trial = (Trial) task.key();
+                    var trial = trial(task);
                     var before = book.result();
                     if (trial.advance()) {
                         task.finish();
@@ -455,8 +479,105 @@ final class CountPayments<K> implements AutoCloseable {
             return RefillEffort.assess(stockClosed, exploreAllocations, book.result(), base);
         }
 
+        private boolean staged, completed;
+
+        private boolean canStage() {
+            return switch (kind) {
+                case SOURCES, TRANSFER, PRUNE, FUND, ORDER -> true;
+                default -> false;
+            };
+        }
+
+        // Only this trial writes its cursor. No publication, book mutation,
+        // borrowing or new trials before the wave has drained.
+        private boolean compute() {
+            switch (kind) {
+                case SOURCES -> {
+                    boolean atPriceBound = minimum || unitMinimum && retainsTerminal(base);
+                    if (sources == null) {
+                        sources = new CountSourceMoves<>(compiler, base, stock, external, excluded, force, ignoreTarget,
+                                budget, order != null && order.get(request.target()) != null ? order : null);
+                        if (atPriceBound) sources.exchangePayments();
+                        if (exploreAllocations) sources.exploreAllocations();
+                    }
+                    completed = sources.step();
+                    return completed || sources.offered() != null;
+                }
+                case PRUNE -> {
+                    if (prune == null) {
+                        var catalogue = compiler.mode() == GraphMode.FULL ? compiler.verificationCatalog() : compiler.catalog();
+                        prune = new RefillWordPruning<>(base, stock, external, force, ignoreTarget, budget,
+                                summary())
+                                .startupCatalog(catalogue, excluded).graphMode(compiler.mode());
+                    }
+                    completed = prune.step();
+                    return completed || prune.result() != null && prune.result() != offered;
+                }
+                case FUND -> {
+                    if (refill == null)
+                        refill = CountPrefix.alternative(compiler, base, held, external, excluded, force, false, budget, order);
+                    return refill.step();
+                }
+                case TRANSFER -> {
+                    if (transfers == null) transfers = new CountTransfers<>(compiler, base, order,
+                            held, mandatory, external, excluded, force, exploreAllocations, exchangeOnly, budget);
+                    transfers.prioritize(effort());
+                    completed = transfers.step();
+                    return completed || transfers.proposal() != null;
+                }
+                case ORDER -> {
+                    if (schedule == null) {
+                        schedule = new CountReordering<>(compiler, base, held, external, mandatory, excluded, force, budget);
+                        schedule.summary(summary());
+                        if (prior != null) schedule.include(prior, sources.completedOrder());
+                    }
+                    completed = schedule.step(effort());
+                    return completed || schedule.offered() != null;
+                }
+                default -> throw new IllegalStateException("Dependent payment move");
+            }
+        }
+
+        private boolean deliver() {
+            staged = false;
+            switch (kind) {
+                case SOURCES -> {
+                    boolean atPriceBound = minimum || unitMinimum && retainsTerminal(base);
+                    if (completed) {
+                        if (order == null && (order = sources.completedOrder()) != null) indexOpenings(base);
+                        if (!atPriceBound && sources.coupled() && feedback && force && excluded.isEmpty())
+                            add(Task.BALANCE, sources.result());
+                    }
+                    offer(sources.offered(), completed);
+                    if (awaiting == this) {
+                        book.borrow(sources.completedOrder());
+                        book.borrow(sources.currentPrefix());
+                    }
+                    return completed;
+                }
+                case PRUNE -> { return offer(prune.result(), completed); }
+                case FUND -> { return offer(refill); }
+                case TRANSFER -> {
+                    if (completed) return true;
+                    var assembly = transfers.proposal();
+                    if (assembly != null) {
+                        offer(assembly.plan, false);
+                        book.borrow(assembly);
+                    }
+                    return false;
+                }
+                case ORDER -> {
+                    offer(schedule.offered(), completed);
+                    if (schedule.offered() != null) book.borrow(schedule);
+                    return completed;
+                }
+                default -> throw new IllegalStateException("No staged payment move");
+            }
+        }
+
         boolean advance() {
-            boolean done;
+            if (staged) return deliver();
+            if (canStage()) return compute() && deliver();
             switch (kind) {
                 case PREFIX -> {
                     start();
@@ -470,27 +591,6 @@ final class CountPayments<K> implements AutoCloseable {
                         seedArchive = null;
                         if (archive != null) book.offer(archive, true);
                     }
-                }
-                case SOURCES -> {
-                    boolean atPriceBound = minimum || unitMinimum && retainsTerminal(base);
-                    if (sources == null) {
-                        sources = new CountSourceMoves<>(compiler, base, stock, external, excluded, force, ignoreTarget,
-                                budget, order != null && order.get(request.target()) != null ? order : null);
-                        if (atPriceBound) sources.exchangePayments();
-                        if (exploreAllocations) sources.exploreAllocations();
-                    }
-                    done = sources.step();
-                    if (done) {
-                        if (order == null && (order = sources.completedOrder()) != null) indexOpenings(base);
-                        if (!atPriceBound && sources.coupled() && feedback && force && excluded.isEmpty())
-                            add(Task.BALANCE, sources.result());
-                    }
-                    offer(sources.offered(), done);
-                    if (awaiting == this) {
-                        book.borrow(sources.completedOrder());
-                        book.borrow(sources.currentPrefix());
-                    }
-                    return done;
                 }
                 case BALANCE -> {
                     if (balance == null) {
@@ -513,16 +613,6 @@ final class CountPayments<K> implements AutoCloseable {
                     if (awaiting == null) paymentMoves(base);
                     return true;
                 }
-                case PRUNE -> {
-                    if (prune == null) {
-                        var catalogue = compiler.mode() == GraphMode.FULL ? compiler.verificationCatalog() : compiler.catalog();
-                        prune = new RefillWordPruning<>(base, stock, external, force, ignoreTarget, budget,
-                                summary())
-                                .startupCatalog(catalogue, excluded).graphMode(compiler.mode());
-                    }
-                    done = prune.step();
-                    return offer(prune.result(), done);
-                }
                 case PERIOD -> {
                     if (packet == null) {
                         if (period == null) period = new CountPeriodOrder<>(order, base.steps(), base.recipes(),
@@ -538,34 +628,6 @@ final class CountPayments<K> implements AutoCloseable {
                     offer(packet.plan, true);
                     book.borrow(packet);
                     return true;
-                }
-                case FUND -> {
-                    if (refill == null)
-                        refill = CountPrefix.alternative(compiler, base, held, external, excluded, force, false, budget, order);
-                    return refill.step() && offer(refill);
-                }
-                case TRANSFER -> {
-                    if (transfers == null) transfers = new CountTransfers<>(compiler, base, order,
-                            held, mandatory, external, excluded, force, exploreAllocations, exchangeOnly, budget);
-                    transfers.prioritize(effort());
-                    if (transfers.step()) return true;
-                    var assembly = transfers.proposal();
-                    if (assembly != null) {
-                        offer(assembly.plan, false);
-                        book.borrow(assembly);
-                    }
-                    return false;
-                }
-                case ORDER -> {
-                    if (schedule == null) {
-                        schedule = new CountReordering<>(compiler, base, held, external, mandatory, excluded, force, budget);
-                        schedule.summary(summary());
-                        if (prior != null) schedule.include(prior, sources.completedOrder());
-                    }
-                    done = schedule.step(effort());
-                    offer(schedule.offered(), done);
-                    if (schedule.offered() != null) book.borrow(schedule);
-                    return done;
                 }
                 case OPENINGS -> {
                     if (openings == null) openings = new CountOpenings<>(order, base, external, budget);

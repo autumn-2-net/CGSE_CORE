@@ -102,6 +102,10 @@ final class GraphStockViewPortfolio<K> implements AutoCloseable, PlanningBudget.
         if (neighborhood != null) neighborhood.forward(owner, scope);
     }
 
+    boolean sharesOrderProofs(OrderProofs<K> proofs) {
+        return neighborhood != null && neighborhood.sharesOrderProofs(proofs);
+    }
+
     boolean confirmedInfeasible() { return neighborhood != null && neighborhood.confirmedInfeasible(); }
 
     boolean step() {

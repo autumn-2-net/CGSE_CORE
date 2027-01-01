@@ -142,7 +142,9 @@ final class BalanceTrial<K> implements AutoCloseable {
     private boolean exhausted;
 
     boolean canPrepare() {
-        return !exhausted && assembly == null && flow.offeredPacket() == null && !paymentPending();
+        // A fixed stock word, including packet replay, uses only this
+        // cursor's bindings. Purchases still require the owner's receipt.
+        return !exhausted && !paymentPending();
     }
 
     void prepare(PlanningWave.Exchange exchange) {

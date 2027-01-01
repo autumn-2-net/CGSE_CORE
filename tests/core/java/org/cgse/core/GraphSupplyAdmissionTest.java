@@ -336,6 +336,7 @@ public final class GraphSupplyAdmissionTest {
                                     b, GraphMode.FULL).catalysts(CatalystPolicy.MINIMAL);
                             var answer = scheduler.submit(graph, b).get(10, java.util.concurrent.TimeUnit.SECONDS);
                             verify(order, answer);
+                            answer.alternatives().forEach(option -> verify(order, option));
                             if (answer.status().executable() != (raw == 419) ||
                                     graph.latest().status().originalInfeasible() != (raw == 418) ||
                                     !answer.missing().equals(raw == 418 ? Map.of("R", 1L) : Map.of()))

@@ -60,8 +60,8 @@ final class CountProposals<K> implements AutoCloseable {
     }
 
     boolean step() {
+        if (result != null || amounts == null && cycles == null && tree == null) return true;
         if (compile != null) {
-            if (amounts == null && cycles == null && tree == null) return true;
             if (!compile.step()) return false;
             rows = compile.take();
             compile.close();
@@ -71,7 +71,7 @@ final class CountProposals<K> implements AutoCloseable {
             if (cycles != null) cycles.borrow(rows);
             return false;
         }
-        if (result != null || rows == null) return true;
+        if (rows == null) return true;
         // A sibling can occupy the workspace for the entire visit.
         // Only wake a parked ticket when its actual reservation fits.
         // If all siblings are parked or retired, select() ends this scope.
