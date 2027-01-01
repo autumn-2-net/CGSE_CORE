@@ -475,13 +475,14 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
                 budget.failureDetail(failureBeforeStep);
                 return false;
             }
-            if (limit.limit() == PlanningBudget.Limit.MEMORY_LIMIT && reviewing(Producer.STOCK_VIEW) && stockView != null) {
-                // A failed iterator cannot be resumed. Retire the parked
-                // projection first, then replay the original proposal once.
+            if (limit.limit() == PlanningBudget.Limit.MEMORY_LIMIT && validation != null && stockView != null) {
+                // The parked stock frontier competes for space even when a
+                // different producer delivered the proposal. Retire it once.
+                // Replace a failed iterator, retaining only an exact paid fold.
                 validation.releaseForRetry(false);
                 retireStockFrontier();
                 budget.failureDetail(failureBeforeStep);
-                validation.restartReplay();
+                validation.restartReplay(this::verifyWithAssembly);
                 return false;
             }
             result = limited(limit);
@@ -1232,7 +1233,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
                 if (dispatch != null) dispatch.account(Service.STOCK_VIEW, service);
             }
         }
-        if (checked.reason() == ForceCraftProof.Outcome.MEMORY_LIMIT && owner != null) {
+        if (checked.reason() == ForceCraftProof.Outcome.MEMORY_LIMIT && stockView != null) {
             checked.releaseForRetry(true);
             retireStockFrontier();
             return false;

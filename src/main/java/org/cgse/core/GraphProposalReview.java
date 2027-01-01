@@ -41,6 +41,10 @@ final class GraphProposalReview<K> implements AutoCloseable {
 
     void begin(Function<GraphPlan<K>, PlanVerification<K>> factory) {
         budget.note("candidate", "proposed; origin=" + origin);
+        restartReplay(factory);
+    }
+
+    void restartReplay(Function<GraphPlan<K>, PlanVerification<K>> factory) {
         long work = observation == null ? 0 : budget.threadTicks();
         long nanos = observation == null ? 0 : System.nanoTime();
         try (var costs = budget.trace(PlanningCostTrace.Origin.valueOf(origin.name()), PlanningCostTrace.Stage.VERIFY)) {
@@ -81,10 +85,6 @@ final class GraphProposalReview<K> implements AutoCloseable {
             replay = null;
         }
         feedback = null;
-    }
-
-    void restartReplay() {
-        replay = PlanVerification.delivery(plan, budget, requireManufacture);
     }
 
     PlanVerification<K> takeReceipt() {
