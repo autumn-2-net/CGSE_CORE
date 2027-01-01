@@ -7,6 +7,7 @@ import java.util.ArrayList;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.BiConsumer;
+import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 
@@ -144,7 +145,7 @@ final class AnytimeQueue {
 
     PlanningWave parallel(PlanningScheduler.Slice slice, PlanningSnapshot.Source<?> channel,
                           Predicate<Ticket> eligible, BiConsumer<Ticket, PlanningWave.Exchange> advance) {
-        return parallel(slice, channel, eligible, advance, false);
+        return parallel(slice, channel, eligible, advance, false, null);
     }
 
     // Each independent cursor may request repeated visits. The owner must
@@ -152,24 +153,44 @@ final class AnytimeQueue {
     // boundary. One-turn clients always get exactly their original visit.
     PlanningWave stream(PlanningScheduler.Slice slice, PlanningSnapshot.Source<?> channel,
                         Predicate<Ticket> eligible, BiConsumer<Ticket, PlanningWave.Exchange> advance) {
-        return parallel(slice, channel, eligible, advance, true);
+        return stream(slice, channel, eligible, advance, null);
+    }
+
+    PlanningWave stream(PlanningScheduler.Slice slice, PlanningSnapshot.Source<?> channel,
+                        Predicate<Ticket> eligible, BiConsumer<Ticket, PlanningWave.Exchange> advance,
+                        Function<Ticket, AlgorithmRequests.Handle<?>> request) {
+        return parallel(slice, channel, eligible, advance, true, request);
     }
 
     private PlanningWave parallel(PlanningScheduler.Slice slice, PlanningSnapshot.Source<?> channel,
                                   Predicate<Ticket> eligible, BiConsumer<Ticket, PlanningWave.Exchange> advance,
-                                  boolean resume) {
+                                  boolean resume, Function<Ticket, AlgorithmRequests.Handle<?>> request) {
         if (variants || slice.budget() != budget) return null;
         int available = slice.availableWidth();
         if (available < 2) return null;
         long round = ++cohort;
         int independent = candidates(round, eligible);
         int width = Math.min(independent, available);
-        if (width < 2) return null;
+        if (width == 0 || width < 2 && request == null) return null;
         long grant = slice.concurrentGrant(width);
         if (grant == 0) return null;
         var exchange = new PlanningWave.Exchange(channel);
         var work = new ArrayList<Supplier<Boolean>>(width);
         if (resume && width == independent && width == readyPeers() && budget.forkRoom() == Long.MAX_VALUE) {
+            // Only lend capacity left over after every runnable peer has a
+            // lane. Requests are siblings on this FIFO, never nested forks.
+            if (request != null && width < available) {
+                for (var ticket : tasks) {
+                    if (width + work.size() == available || slice.concurrentGrant(width + work.size() + 1) == 0) break;
+                    if (ticket.cohort != round) continue;
+                    var child = request.apply(ticket);
+                    if (child != null) work.add(() -> {
+                        child.serve(ticket, exchange);
+                        return true;
+                    });
+                }
+            }
+            if (width + work.size() < 2) return null;
             for (int i = 0; i < width; i++) {
                 var ticket = select(round);
                 work.add(new Supplier<>() {
@@ -194,6 +215,7 @@ final class AnytimeQueue {
             }
             return new PlanningWave(slice, work, exchange);
         }
+        if (width < 2) return null;
         for (int i = 0; i < width; i++) {
             var first = select(round);
             work.add(() -> {

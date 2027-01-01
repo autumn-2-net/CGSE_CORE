@@ -30,6 +30,8 @@ final class QuantityAnalysis<K> {
     private long domainBytes;
     private ConservationAnalysis<K> conservation;
     private QuantityPropagation<K> propagation;
+    private AlgorithmRequests.Handle<Boolean> sparse;
+    private boolean paired, conservationDone;
     private RecipeCountModel<K> model;
     private ExactLinearProgram linear;
     private ResourceProof<K> original;
@@ -54,6 +56,55 @@ final class QuantityAnalysis<K> {
         this.amount = amount;
         this.forceCraft = forceCraft;
         query = new ResourceProof.Query<>(stock, external, this::goal, excluded, compiler.quantityReceipts);
+    }
+
+    private QuantityPropagation<K> bounds(ConservationAnalysis<K> pending) {
+        var work = new CountModelCompilation<>(compiler, target, amount, stock, goals, external,
+                excluded, false, false, budget);
+        return new QuantityPropagation<>(target, amount, forceCraft, compiler.mode(), budget, opening(), work, pending);
+    }
+
+    // After supply activation the elimination matrix is private. The normal
+    // next pass can build sparse rows concurrently on the immutable order.
+    // Its cursor survives a change of worker count or a return to serial work.
+    AlgorithmRequests.Handle<Boolean> requestBounds() {
+        if (!eliminating()) return null;
+        if (sparse == null) {
+            var request = budget.requests.request(new AlgorithmRequests.Provider<>(budget,
+                    "quantity_sparse_overlap", () -> propagation = bounds(null)));
+            if (!request.admitted()) {
+                request.close();
+                return null;
+            }
+            sparse = request;
+        }
+        if (sparse.answered()) return null;
+        paired = true;
+        return sparse;
+    }
+
+    // Only the elimination lane runs this method. The scheduler owns the
+    // other cursor until join, including when either side stops on budget.
+    boolean paired() { return paired; }
+    boolean reduce() { return conservationDone = conservation.step(); }
+
+    void collect() {
+        if (!paired) return;
+        paired = false;
+        if ((conservationDone && conservation.blocked()) || (sparse.answered() && sparse.result())) {
+            finish(true);
+        } else if (conservationDone) {
+            needsMultipleSources = conservation.needsMultipleSources(forceCraft);
+            conservation = null;
+            stage = Stage.PROPAGATION;
+        }
+    }
+
+    private void closePropagation() {
+        if (sparse != null) sparse.close();
+        else if (propagation != null) propagation.close();
+        sparse = null;
+        propagation = null;
     }
 
     boolean step() {
@@ -89,18 +140,14 @@ final class QuantityAnalysis<K> {
                     needsMultipleSources = conservation.needsMultipleSources(forceCraft);
                     conservation = null;
                 }
-                var work = new CountModelCompilation<>(compiler, target, amount, stock, goals, external,
-                        excluded, false, false, budget);
-                propagation = new QuantityPropagation<>(target, amount, forceCraft, compiler.mode(), budget,
-                        opening(), work, conservation);
+                if (sparse == null) propagation = bounds(conservation);
                 stage = Stage.PROPAGATION;
             }
             case PROPAGATION -> {
-                if (!propagation.step()) return false;
+                if (sparse == null ? !propagation.step() : !sparse.step()) return false;
                 if (propagation.blocked()) return finish(true);
                 model = propagation.take();
-                propagation.close();
-                propagation = null;
+                closePropagation();
                 opening = null;
                 if (model == null && conservation == null) return finish(false);
                 // Hand the caller a scheduling boundary before either exact
@@ -214,7 +261,7 @@ final class QuantityAnalysis<K> {
         if (linear != null) linear.close();
         if (continuous != null) continuous.close();
         if (conservation != null) conservation.close();
-        if (propagation != null) propagation.close();
+        closePropagation();
         if (opening != null) opening.close();
         if (potential != null) potential.close();
         if (model != null) model.close();

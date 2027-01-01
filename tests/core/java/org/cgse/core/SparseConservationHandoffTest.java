@@ -46,7 +46,48 @@ public final class SparseConservationHandoffTest {
         }
     }
 
-    public static void main(String[] args) {
+    // Lend the exact same sparse pass to another worker, then take back
+    // the suspended cursors on the serial path under the original budget.
+    private static void borrow(int quantity, boolean cancel) throws Exception {
+        var b = new PlanningBudget(0, 1_000_000, () -> false);
+        var q = new QuantityAnalysis<>(new GraphCompiler<>(exchanges(16, false)), "T", quantity,
+                Map.of("K0", 1L), Set.of(), Map.of(), Set.of(), b, true);
+        var queue = new AnytimeQueue(b);
+        queue.add("proof");
+        var channel = new PlanChannel<String>(1);
+        try (var pool = new PlanningScheduler(2, 1, 4, Long.MAX_VALUE)) {
+            while (!q.eliminating()) if (q.step()) throw new AssertionError("No reduction");
+            var job = pool.submit(new PlanningScheduler.Work<Boolean>() {
+                PlanningWave wave;
+                public boolean advance(PlanningScheduler.Slice slice) {
+                    if (wave != null) {
+                        wave.join();
+                        q.collect();
+                        if (cancel) { q.discard(); return true; }
+                        return q.step();
+                    }
+                    wave = queue.stream(slice, channel, ticket -> true, (ticket, exchange) -> {
+                        if (!q.paired()) throw new AssertionError("Missing overlapping request");
+                        if (q.reduce() || cancel) exchange.requestOwner();
+                    }, ticket -> q.requestBounds());
+                    if (wave == null) throw new AssertionError("No donation");
+                    return false;
+                }
+                public java.util.concurrent.CompletableFuture<?> waitingFor() { return PlanningWave.observe(wave); }
+                public Boolean result() { return q.blocked(); }
+            }, b);
+            if (job.get(10, java.util.concurrent.TimeUnit.SECONDS) != (!cancel && quantity > 1))
+                throw new AssertionError("Changed proof after worker handoff");
+        } finally {
+            q.discard();
+            if (b.reservedBytes() != 0) throw new AssertionError("Retained sibling");
+        }
+    }
+
+    public static void main(String[] args) throws Exception {
+        borrow(1, true);
+        borrow(1, false);
+        borrow(2, false);
         for (int n : new int[]{3, 6}) for (int kib : new int[]{n == 3 ? 67 : 135, 192, 576, 4096})
             for (int quantity : new int[]{1, 2}) for (boolean feed : new boolean[]{true, false})
                 for (int cut : new int[]{-1, 2*n + 4, 4*n + 12}) run(n, quantity, kib, feed, cut);

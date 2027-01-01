@@ -513,7 +513,14 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
             if (!preparation.isDone()) return false;
             var finished = preparation;
             preparation = null;
-            finished.join();
+            try {
+                finished.join();
+            } finally {
+                if (quantities != null && quantities.paired()) {
+                    quantities.collect();
+                    quantityAdvanced = true;
+                }
+            }
             // Only drain services that actually ran. A private payment
             // wave returns to normal competition with the graph cursors.
             boolean countVisit = countAdvanced, quantityVisit = quantityAdvanced;
@@ -697,8 +704,14 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
         private boolean prepare(PlanningScheduler.Slice slice) {
             if (slice == null || slice.parallelism() == 1 || budget.proofJournal() != null ||
                     captureExcludesStock()) return false;
-            preparation = queue.stream(slice, outcomes, this::independent, this::advance);
+            preparation = queue.stream(slice, outcomes, this::independent, this::advance,
+                    quantities != null && quantities.eliminating() ? this::request : null);
             return preparation != null;
+        }
+
+        private AlgorithmRequests.Handle<?> request(AnytimeQueue.Ticket ticket) {
+            if (ticket.key() != Service.QUANTITY) return null;
+            return quantities.requestBounds();
         }
 
         private void advance(AnytimeQueue.Ticket ticket, PlanningWave.Exchange exchange) {
@@ -740,6 +753,15 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
                 }
                 case QUANTITY -> {
                     quantityAdvanced = true;
+                    if (quantities.paired()) {
+                        do {
+                            if (quantities.reduce()) {
+                                exchange.requestOwner();
+                                break;
+                            }
+                        } while (!exchange.changed() && budget.continueTurn());
+                        break;
+                    }
                     do {
                         if (quantities.step()) {
                             if (quantities.blocked()) exchange.requestOwner();
@@ -3361,6 +3383,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
     }
 
     private GraphPlan<K> interrupted(PlanningStatus reason, RuntimeException fault) {
+        if (quantities != null && quantities.paired() && !PlanningWave.inFlight(preparation)) quantities.collect();
         if (quantityDeferred && quantities != null && quantities.completed() && quantities.blocked())
             blockInventory();
         if (fault != null) stoppedBy = PlanningStatus.Stop.FAILED;

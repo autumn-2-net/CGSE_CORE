@@ -99,9 +99,40 @@ final class AlgorithmRequests {
 
         private Handle(Job<T> job) { this.job = job; }
 
+        boolean admitted() { return job != null; }
+
+        // Read only after the owning scheduler has drained this group.
+        // A stopped producer has no report to promote to a conclusion.
+        boolean answered() {
+            synchronized (AlgorithmRequests.this) {
+                checkOpen();
+                return job != null && job.done && job.failure == null;
+            }
+        }
+
+        // A donated leaf follows the normal await chain. Never spin on a
+        // provider which another worker owns or on a control-only transition.
+        void serve(AnytimeQueue.Ticket sponsor, PlanningWave.Exchange exchange) {
+            long start = budget.turnTicks();
+            try {
+                while (!exchange.changed()) {
+                    long before = budget.turnTicks();
+                    if (step(exchange)) {
+                        exchange.requestOwner();
+                        break;
+                    }
+                    if (budget.turnTicks() == before || budget.yieldRequested()) break;
+                }
+            } finally {
+                sponsor.account(budget.turnTicks() - start);
+            }
+        }
+
         /** Inside another job this operation records an await and returns
          * immediately. The caller must suspend as soon as it sees false. */
-        boolean step() {
+        boolean step() { return step(null); }
+
+        private boolean step(PlanningWave.Exchange exchange) {
             var worker = budget.measuredWorker();
             Job<?> leaf;
             synchronized (AlgorithmRequests.this) {
@@ -120,7 +151,7 @@ final class AlgorithmRequests {
                 leaf.running = true;
                 leaf.waiting = null;
             }
-            leaf.run(worker);
+            leaf.run(worker, exchange);
             synchronized (AlgorithmRequests.this) {
                 return job.completed();
             }
@@ -205,7 +236,7 @@ final class AlgorithmRequests {
             return true;
         }
 
-        private void run(WorkerWork worker) {
+        private void run(WorkerWork worker, PlanningWave.Exchange exchange) {
             worker.request = this;
             worker.requestTurn = worker.turn;
             boolean finished = false;
@@ -216,11 +247,18 @@ final class AlgorithmRequests {
                     task = Objects.requireNonNull(provider.open().get());
                     if (worker.serviceTicks() != start && budget.yieldRequested()) return;
                 }
-                if (task.step()) {
-                    if (waiting != null) throw new IllegalStateException("Completed while waiting");
-                    value = task.result();
-                    finished = true;
-                }
+                // Keep a private leaf lease while it performs real work.
+                // An await always releases it before acquiring a dependency.
+                do {
+                    long mark = exchange == null ? 0 : worker.turnTicks();
+                    if (task.step()) {
+                        if (waiting != null) throw new IllegalStateException("Completed while waiting");
+                        value = task.result();
+                        finished = true;
+                        break;
+                    }
+                    if (exchange == null || waiting != null || worker.turnTicks() == mark) break;
+                } while (!exchange.changed() && !budget.yieldRequested());
             } catch (RuntimeException | Error error) {
                 failure = error;
                 finished = true;

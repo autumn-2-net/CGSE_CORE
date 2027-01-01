@@ -9,7 +9,7 @@ import java.math.BigInteger;
  * turn to sparse propagation without losing its memory allowance or being
  * rebuilt. A declined pass has neither a model nor a negative conclusion.
  */
-final class QuantityPropagation<K> implements AutoCloseable {
+final class QuantityPropagation<K> implements AlgorithmRequests.Task<Boolean> {
     private enum Stage { MODEL, OPENING, RETURNS, ROWS, PROPAGATE, PREFIX, DONE }
     private final K target;
     private final long amount;
@@ -40,7 +40,7 @@ final class QuantityPropagation<K> implements AutoCloseable {
         stage = pending == null ? Stage.MODEL : Stage.OPENING;
     }
 
-    boolean step() {
+    @Override public boolean step() {
         do {
             budget.checkpoint();
             switch (stage) {
@@ -120,6 +120,7 @@ final class QuantityPropagation<K> implements AutoCloseable {
     }
 
     boolean blocked() { return blocked; }
+    @Override public Boolean result() { return blocked; }
 
     RecipeCountModel<K> take() {
         if (stage != Stage.DONE || blocked) throw new IllegalStateException("No complete quantity model");
