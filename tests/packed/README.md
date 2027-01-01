@@ -143,8 +143,8 @@ and controls input decoding only. Only the TSV output uses temporary storage.
 The `--judge` switch reads references in Python only after Java exits.
 The Java driver independently checks the returned physical word and its
 alternatives against the original bindings. An incomplete decision stays
-unknown. A contradictory decision fails the command. Workers share the
-specified search cap. Zero workers runs synchronously.
+unknown. A contradictory decision fails the command. Zero workers runs
+synchronously. Positive worker counts use the planning scheduler.
 
 ```powershell
 $classes = "build/v2-driver"
@@ -163,6 +163,9 @@ comparison. Use `--time-ms` to add an equal per-order deadline. The default
 has no time limit. Memory stays per order. The Java driver prints the
 effective limits on stderr and still accepts raw total limits when invoked
 directly without `--scale-work`.
+
+For the two fixed 72-order large panels, see the
+[parallel planning measurements](../../docs/parallel-planning.md).
 
 ### Optional service accounting
 
