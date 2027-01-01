@@ -71,6 +71,7 @@ final class CountInterfaceSearch implements AutoCloseable {
     private final List<Constraint> original;
     private final BigInteger[] lower, upper;
     private final PlanningBudget budget;
+    private final long capacity;
     private final Map<Block, CountInterfaceMemo<Local>> results = new IdentityHashMap<>();
     private final Set<Local> running = new LinkedHashSet<>();
     private final Deque<AnytimeQueue.Ticket> waiting = new ArrayDeque<>();
@@ -85,7 +86,7 @@ final class CountInterfaceSearch implements AutoCloseable {
     private BitSet active;
     private Tuple issuing;
     private int open, carry, removed, measured;
-    private long terms, memory, hits, calls, unknown, rejected, tupleBytes;
+    private long terms, memory, hits, calls, unknown, rejected, tupleBytes, retainedBytes;
     private boolean complete, infeasible;
 
     CountInterfaceSearch(List<Constraint> rows, BigInteger[] lower, BigInteger[] upper, PlanningBudget budget) {
@@ -105,7 +106,14 @@ final class CountInterfaceSearch implements AutoCloseable {
         queue = new AnytimeQueue(budget);
         int n = lower.length;
         long bytes = 2048L + 448L * n + 128L * rows.size();
-        if (!enabled(budget) || !budget.tryReserve(bytes)) complete = true;
+        // A table lends its checked coordinates but remains live. Even
+        // the smallest new projection needs one variable and one tuple.
+        // Only exclude a representation that cannot fit in an otherwise
+        // empty order. Do not reserve this floor or count parked siblings.
+        capacity = budget.memoryLimitBytes() - (source == null ? 0 : CountSeparator.baseBytes(n));
+        long smallest = tupleBytes(n, 0) + projectionBytes(0, 0) + entryBytes(1, 0)
+                + CountConditionalSearch.workspaceBytes(1, 0, 0, budget);
+        if (!enabled(budget) || capacity - bytes < smallest || !budget.tryReserve(bytes)) complete = true;
         else memory = bytes;
         this.lower = complete ? null : source == null ? lower.clone() : lower;
         this.upper = complete ? null : source == null ? upper.clone() : upper;
@@ -176,7 +184,8 @@ final class CountInterfaceSearch implements AutoCloseable {
         interfaceRows = layout.interfaceRows;
         cutset = layout.cut;
         removed = layout.removed;
-        tupleBytes = 256L + 8L * lower.length + 64L * removed;
+        tupleBytes = tupleBytes(lower.length, removed);
+        retainedBytes = memory;
         next = lower.clone();
         producer = queue.add(this, ASSIGN);
         budget.note(SERVICE, "admitted; interface=" + removed + "; blocks=" + blocks.size() +
@@ -305,11 +314,40 @@ final class CountInterfaceSearch implements AutoCloseable {
         return false;
     }
 
+    private static long tupleBytes(int columns, int dimensions) {
+        return 256L + 8L * columns + 64L * dimensions;
+    }
+
+    private static long projectionBytes(int rows, long overlays) {
+        return 512L + 8L * rows + 96L * overlays;
+    }
+
+    private static long entryBytes(int variables, long key) {
+        return 224L + key + 64L * variables;
+    }
+
     private Local begin(Block block, CountInterfaceMemo<Local>.Match key) {
-        long projection = 512L + 8L * block.rows.size() + 96L * block.overlays;
-        long bytes = projection + 224L + key.bytes() + 64L * block.variables.length;
+        long projection = projectionBytes(block.rows.size(), block.overlays);
+        long bytes = projection + entryBytes(block.variables.length, key.bytes());
         long matrix = CountConditionalSearch.workspaceBytes(block.variables.length, block.rows.size(), block.terms, budget);
-        if (budget.availableBytes() - bytes < matrix || !budget.tryReserve(bytes)) return null;
+        if (budget.availableBytes() - bytes < matrix || !budget.tryReserve(bytes)) {
+            // All tuples use the same block shape. If it cannot fit even
+            // with the shortest key and no other tuples, stop issuing new
+            // ones. A previously computed projection could still help, or
+            // space may return when another owner settles. Never close the
+            // model on this observation.
+            if (producer != null && key.emptyBlock() && capacity - retainedBytes - tupleBytes - projection -
+                    entryBytes(block.variables.length, key.minimumBytes()) < matrix) {
+                producer.finish();
+                producer = null;
+                if (issuing != null) {
+                    issuing = null;
+                    release(tupleBytes);
+                }
+            }
+            return null;
+        }
+        retainedBytes += bytes - projection;
         memory += bytes;
         var local = new Local(block, projection);
         key.attach(local);

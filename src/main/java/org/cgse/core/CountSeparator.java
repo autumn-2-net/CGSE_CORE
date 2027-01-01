@@ -47,7 +47,7 @@ final class CountSeparator implements CountContinuation.WithProof {
         this.upper = complete ? null : upper.clone();
     }
 
-    private static long baseBytes(int columns) { return 1024L + 64L * columns; }
+    static long baseBytes(int columns) { return 1024L + 64L * columns; }
 
     public boolean step() {
         if (complete) return true;
@@ -198,9 +198,11 @@ final class CountSeparator implements CountContinuation.WithProof {
             long bytes = 24L + 4L * size;
             if (!budget.tryReserveSpare(bytes)) return false;
             memory += bytes;
-            budget.wordOperations(0, size);
             bucket.pages[page] = new int[size];
         }
+        // Reserve the whole array, but price just the current entry,
+        // not every cell that might eventually use the page.
+        budget.operation(PlanningBudget.Operation.SCAN, 0);
         for (int id : bucket.separator) {
             assignment[id] = code % domains[id];
             code /= domains[id];

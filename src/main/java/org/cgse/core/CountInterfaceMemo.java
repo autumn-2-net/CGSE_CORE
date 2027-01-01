@@ -25,9 +25,11 @@ final class CountInterfaceMemo<T> {
         private final Iterator<Integer> ids = parameters.iterator();
         private int hash = 1, copied, index, compared;
         private List<Entry<T>> candidates;
-        private long bytes = 64L * key.length;
+        private long bytes = minimumBytes();
         private T result;
 
+        boolean emptyBlock() { return rows.isEmpty(); }
+        long minimumBytes() { return 64L * key.length; }
         long bytes() { return bytes; }
         T result() { return result; }
 

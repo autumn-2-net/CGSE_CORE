@@ -16,6 +16,12 @@ import org.cgse.core.ExactLinearProgram.Constraint;
 public final class CountInterfaceSliceTest {
     public static void main(String[] args) {
         collision();
+        if (firstCell(256) != firstCell(1 << 20)) throw new AssertionError("Prepaid unused table cells");
+        long table = capacity(31, 8192, 10_000, true, true);
+        capacity(31, 8192, table, false, true);
+        capacity(31, 32768, table, false, true);
+        capacity((1 << 20) - 1, 8192, table, false, false);
+        capacity((1 << 20) - 1, 32768, table, false, true);
         for (boolean impossible : List.of(false, true)) {
             long ticks = table(impossible, 16384, 1_000_000);
             long allowed = (ticks + PlanningBudget.WORK_SCALE - 1) / PlanningBudget.WORK_SCALE;
@@ -32,6 +38,37 @@ public final class CountInterfaceSliceTest {
             }
         }
         System.out.println("Interface key interleaving, fixed coordinates and exact assembly passed");
+    }
+
+
+    private static long firstCell(int size) {
+        BigInteger[] low = {ZERO, ZERO}, high = {ONE, valueOf(size - 1L)};
+        var rows = List.of(new Constraint(Map.of(0, ONE, 1, ONE), high[1]));
+        var b = new PlanningBudget(0, 2000, 8L << 20, () -> false, System::nanoTime);
+        try (var search = new CountSeparator(rows, low, high, b)) {
+            CountFrontierChecks.finish(b, 1, () -> search.step() || search.progress() > 0);
+            if (search.progress() != 1 || search.counts() != null || search.infeasible())
+                throw new AssertionError("An unfinished table must not claim a result");
+        }
+        if (b.reservedBytes() != 0) throw new AssertionError("Leaked a partial page");
+        return b.searchTicks();
+    }
+
+    private static long capacity(int max, long memory, long work, boolean tableOnly, boolean expectWitness) {
+        BigInteger[] low = {ZERO, ZERO, ZERO}, high = {valueOf(max), ONE, ONE};
+        var rows = List.of(new Constraint(Map.of(0, ONE, 1, TWO), ONE),
+                new Constraint(Map.of(0, ONE, 2, TWO), ONE));
+        var b = new PlanningBudget(0, work, memory, () -> false, System::nanoTime);
+        if (tableOnly) b.disableAlgorithms(Set.of("count_interface"));
+        try (var search = new CountSeparator(rows, low, high, b)) {
+            CountFrontierChecks.finish(b, 1, search::step);
+            if (search.infeasible()) throw new AssertionError("Memory refusal closed a feasible box");
+            var point = search.counts();
+            if (point != null ? !Arrays.equals(point, low) : expectWitness)
+                throw new AssertionError("Lost the all-zero assignment");
+        }
+        if (b.reservedBytes() != 0) throw new AssertionError("Leaked a declined strategy");
+        return b.searchWork();
     }
 
     private static long table(boolean impossible, int grant, long limit) {
