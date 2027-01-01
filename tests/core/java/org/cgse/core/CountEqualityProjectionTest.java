@@ -17,7 +17,42 @@ public final class CountEqualityProjectionTest {
     static final long GRANT = 60_000_000L, BYTES = 16L << 20;
     static final int N = 97;
 
+    // x+y=5, x-y=1 fixes each pair to (3,2). Replacing the last
+    // difference with zero forces 2*x=5. All coordinates are active.
+    private static void sparseBlocks() {
+        int n = 1024;
+        for (boolean odd : new boolean[]{true, false}) {
+            var rows = new ArrayList<Constraint>();
+            for (int i = 0; i < n; i += 2) {
+                for (var sign : List.of(ONE, ONE.negate())) {
+                    rows.add(new Constraint(Map.of(i, sign, i + 1, sign), sign.multiply(valueOf(5))));
+                    rows.add(new Constraint(Map.of(i, sign, i + 1, sign.negate()), odd && i + 2 == n ? ZERO : sign));
+                }
+            }
+            var c = run(rows, n, true, budget(GRANT, BYTES), null);
+            check(c.negative == odd, "Large sparse parity disagreement");
+            var h = run(rows, n, false, budget(GRANT, BYTES), new CountProof.Journal(8L << 20));
+            check(!h.cuts.isEmpty(), "Large sparse cut system not reached");
+            if (!odd) for (var cut : h.cuts) {
+                var lhs = ZERO;
+                for (var term : cut.terms().entrySet())
+                    lhs = lhs.add(term.getValue().multiply(valueOf(3 - (term.getKey() & 1))));
+                check(lhs.compareTo(cut.upper()) <= 0, "Excluded a planted sparse pair");
+            }
+        }
+    }
+
     public static void main(String[] args) {
+        sparseBlocks();
+        for (int rhs : new int[]{1, 2}) {
+            var rows = input(N, 4, rhs, true);
+            for (boolean c : new boolean[]{false, true}) {
+                var expected = run(rows, N, c, budget(GRANT, BYTES), null);
+                var sliced = run(rows, N, c, budget(GRANT, BYTES), null, true);
+                check(sliced.cuts.equals(expected.cuts) && sliced.negative == expected.negative &&
+                        sliced.ticks == expected.ticks, "Slice changed elimination, replay or cost");
+            }
+        }
         for (int n : new int[]{96, 97, 16384}) for (int size : new int[]{4, 1024, 1025}) {
             for (int rhs : new int[]{1, 2}) {
                 var rows = input(n, size, rhs, true);
@@ -131,6 +166,11 @@ public final class CountEqualityProjectionTest {
 
     static Outcome run(List<Constraint> rows, int variables, boolean congruence, PlanningBudget budget,
                        CountProof.Journal archive) {
+        return run(rows, variables, congruence, budget, archive, false);
+    }
+
+    static Outcome run(List<Constraint> rows, int variables, boolean congruence, PlanningBudget budget,
+                       CountProof.Journal archive, boolean sliced) {
         var journal = archive != null ? archive : new CountProof.Journal(1L << 20);
         budget.proofJournal(journal);
         boolean negative = false;
@@ -138,12 +178,14 @@ public final class CountEqualityProjectionTest {
         int steps = 0;
         if (congruence) {
             try (var search = new CountCongruence(rows, variables, budget)) {
-                while (!search.step()) check(++steps < 100000, "stalled congruence");
+                while (!(sliced ? CountFrontierChecks.visit(budget, 1, search::step) : search.step()))
+                    check(++steps < 100000, "stalled congruence");
                 negative = search.infeasible();
             }
         } else {
             try (var search = new CountHermite(rows, variables, budget)) {
-                while (!search.step()) check(++steps < 100000, "stalled Hermite");
+                while (!(sliced ? CountFrontierChecks.visit(budget, 1, search::step) : search.step()))
+                    check(++steps < 100000, "stalled Hermite");
                 cuts = search.cuts();
             }
         }

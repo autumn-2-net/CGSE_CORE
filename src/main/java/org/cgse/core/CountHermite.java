@@ -14,7 +14,9 @@ final class CountHermite implements AutoCloseable {
     private final List<CountProof.Row> axioms = new ArrayList<>();
     private final List<ExactLinearProgram.Constraint> cuts = new ArrayList<>();
     private final Set<ExactLinearProgram.Constraint> known;
-    private BigInteger[][] matrix, transform;
+    private CountEqualityTable table;
+    private int selected = -1, visited = -1;
+    private boolean above;
     private int rank, column, columns, proposedRow;
     private final List<CountProof.Combination> steps = new ArrayList<>();
     private final List<ExactLinearProgram.Constraint> proposed = new ArrayList<>();
@@ -35,31 +37,13 @@ final class CountHermite implements AutoCloseable {
         memory = pairs.memory;
         try {
             work = PlanningBudget.units(pairs.ticks);
-            var equations = pairs.equations;
             axioms.addAll(pairs.axioms);
-            original = pairs.active.stream().mapToInt(Integer::intValue).toArray();
+            table = new CountEqualityTable(pairs, budget, this::charge);
+            original = table.original;
             columns = original.length;
-            long rowBytes = 192L * (columns + 1L + equations.size());
-            if (equations.size() > (Long.MAX_VALUE - 4096L) / rowBytes ||
-                    !budget.tryReserve(4096L + equations.size() * rowBytes)) {
-                close();
-                complete = true;
-                return;
-            }
-            memory += 4096L + equations.size() * rowBytes;
-            matrix = new BigInteger[equations.size()][columns + 1];
-            transform = new BigInteger[equations.size()][equations.size()];
-            for (int r = 0; r < matrix.length; r++) {
-                Arrays.fill(matrix[r], BigInteger.ZERO);
-                Arrays.fill(transform[r], BigInteger.ZERO);
-                for (var term : equations.get(r).terms().entrySet()) {
-                    charge();
-                    int id = Arrays.binarySearch(original, term.getKey());
-                    matrix[r][id] = term.getValue();
-                }
-                matrix[r][columns] = equations.get(r).upper();
-                transform[r][r] = BigInteger.ONE;
-            }
+        } catch (CountEqualityTable.Declined declined) {
+            close();
+            complete = true;
         } catch (RuntimeException | Error failure) {
             close();
             throw failure;
@@ -68,88 +52,112 @@ final class CountHermite implements AutoCloseable {
 
     boolean step() {
         if (complete) return true;
-        charge();
-        if (column == columns || rank == matrix.length) return finish(true);
-        int selected = -1;
-        for (int r = rank; r < matrix.length; r++) {
-            charge();
-            if (matrix[r][column].signum() != 0 && (selected < 0 || matrix[r][column].abs().compareTo(matrix[selected][column].abs()) < 0)) selected = r;
-        }
-        if (selected < 0) {
+        budget.checkpoint();
+        try {
+            if (!table.load()) return false;
+            if (table.pending()) {
+                table.advance(this::subtract);
+                return false;
+            }
+            if (column == columns || rank == table.size()) return finish(true);
+            if (!above) {
+                // Select from the current column only, preserving row order
+                // for ties. The pivot is stable until the next row addition.
+                var active = table.column(column);
+                for (Integer i = active.higher(Math.max(rank - 1, visited)); i != null; i = active.higher(i)) {
+                    charge();
+                    var value = table.row(i).get(column).abs();
+                    if (selected < 0 || value.compareTo(table.row(selected).get(column).abs()) < 0)
+                        selected = i;
+                    visited = i;
+                    if (value.equals(BigInteger.ONE)) break;
+                    if (budget.yieldRequested()) return false;
+                }
+                visited = -1;
+                if (selected < 0) {
+                    charge();
+                    column++;
+                    return false;
+                }
+                table.swapRows(rank, selected);
+                selected = -1;
+                var pivot = table.row(rank);
+                if (pivot.get(column).signum() < 0) {
+                    pivot.terms.replaceAll((key, value) -> negate(value));
+                    pivot.weights.replaceAll((key, value) -> negate(value));
+                    pivot.rhs = negate(pivot.rhs);
+                }
+                Integer next = active.higher(rank);
+                if (next != null) {
+                    table.begin(next, rank, table.row(next).get(column).divide(pivot.get(column)));
+                    table.advance(this::subtract);
+                    return false;
+                }
+                above = true;
+            }
+            // Reduction above the pivot cannot change any other row that
+            // remains to be visited. Resume with its next incident row.
+            for (Integer i = table.column(column).higher(visited); i != null && i < rank; i = table.column(column).higher(i)) {
+                charge();
+                visited = i;
+                var qr = table.row(i).get(column).divideAndRemainder(table.row(rank).get(column));
+                var q = qr[1].signum() < 0 ? qr[0].subtract(BigInteger.ONE) : qr[0];
+                if (q.signum() != 0) {
+                    table.begin(i, rank, q);
+                    if (!table.advance(this::subtract)) return false;
+                }
+                if (budget.yieldRequested()) return false;
+            }
+            visited = -1;
+            above = false;
+            rank++;
             column++;
             return false;
+        } catch (CountEqualityTable.Declined declined) {
+            return finish(false);
         }
-        swap(rank, selected);
-        if (matrix[rank][column].signum() < 0) {
-            for (int j = 0; j <= columns; j++) {
-                charge();
-                matrix[rank][j] = matrix[rank][j].negate();
-            }
-            for (int j = 0; j < transform.length; j++) {
-                charge();
-                transform[rank][j] = transform[rank][j].negate();
-            }
-        }
-        for (int r = rank + 1; r < matrix.length; r++) if (matrix[r][column].signum() != 0) {
-            BigInteger q = matrix[r][column].divide(matrix[rank][column]);
-            if (!subtract(r, rank, q)) return finish(false);
-            return false;
-        }
-        for (int r = 0; r < rank; r++) {
-            BigInteger[] qr = matrix[r][column].divideAndRemainder(matrix[rank][column]);
-            BigInteger q = qr[1].signum() < 0 ? qr[0].subtract(BigInteger.ONE) : qr[0];
-            if (q.signum() != 0 && !subtract(r, rank, q)) return finish(false);
-        }
-        rank++;
-        column++;
-        return false;
     }
 
-    private boolean subtract(int target, int source, BigInteger q) {
-        boolean bounded = true;
-        for (int j = 0; j <= columns; j++) {
-            charge();
-            matrix[target][j] = matrix[target][j].subtract(q.multiply(matrix[source][j]));
-            bounded &= matrix[target][j].bitLength() <= 512;
-        }
-        for (int j = 0; j < transform.length; j++) {
-            charge();
-            transform[target][j] = transform[target][j].subtract(q.multiply(transform[source][j]));
-            bounded &= transform[target][j].bitLength() <= 512;
-        }
-        return bounded;
+    private BigInteger negate(BigInteger value) {
+        charge();
+        return value.negate();
     }
 
-    private void swap(int a, int b) {
-        var row = matrix[a];
-        matrix[a] = matrix[b];
-        matrix[b] = row;
-        row = transform[a];
-        transform[a] = transform[b];
-        transform[b] = row;
+    private BigInteger subtract(BigInteger value, BigInteger factor, BigInteger term) {
+        charge();
+        var result = value.subtract(factor.multiply(term));
+        if (result.bitLength() > 512) throw new CountEqualityTable.Declined();
+        return result;
     }
 
     private boolean finish(boolean reduced) {
-        if (reduced && proposedRow < matrix.length) {
-            int r = proposedRow++;
+        if (reduced && proposedRow < table.size()) {
+            var row = table.row(proposedRow++);
             BigInteger gcd = BigInteger.ZERO;
-            for (int j = 0; j < columns; j++) {
+            for (var value : row.terms.values()) {
                 charge();
-                gcd = gcd.gcd(matrix[r][j]);
+                gcd = gcd.gcd(value);
             }
             if (gcd.signum() == 0) gcd = BigInteger.ONE;
             for (int sign : new int[] { 1, -1 }) {
                 var terms = new TreeMap<Integer, BigInteger>();
-                for (int j = 0; j < columns; j++) if (matrix[r][j].signum() != 0) terms.put(original[j], matrix[r][j].multiply(BigInteger.valueOf(sign)).divide(gcd));
-                var qr = matrix[r][columns].multiply(BigInteger.valueOf(sign)).divideAndRemainder(gcd);
+                for (var term : row.terms.entrySet()) {
+                    charge();
+                    terms.put(original[term.getKey()], term.getValue().multiply(BigInteger.valueOf(sign)).divide(gcd));
+                }
+                var qr = row.rhs.multiply(BigInteger.valueOf(sign)).divideAndRemainder(gcd);
                 var cut = new ExactLinearProgram.Constraint(terms, qr[1].signum() < 0 ? qr[0].subtract(BigInteger.ONE) : qr[0]);
                 boolean gap = qr[1].signum() != 0;
                 if (!gap && (known.contains(cut) || terms.isEmpty() && cut.upper().signum() >= 0)) continue;
+                // The sparse proof rows outlive the arithmetic pass.
+                long bytes = 384L + 224L * (terms.size() + (long) row.weights.size());
+                if (!budget.tryReserve(bytes)) return finish(false);
+                memory += bytes;
                 var parents = new TreeMap<Integer, BigInteger>();
-                for (int j = 0; j < transform.length; j++) {
+                for (var term : row.weights.entrySet()) {
                     charge();
-                    BigInteger value = transform[r][j].multiply(BigInteger.valueOf(sign));
-                    if (value.signum() != 0) parents.put(2 * j + (value.signum() < 0 ? 1 : 0), value.abs());
+                    BigInteger value = term.getValue().multiply(BigInteger.valueOf(sign));
+                    parents.put(2 * term.getKey() + (value.signum() < 0 ? 1 : 0), value.abs());
                 }
                 steps.add(new CountProof.Combination(parents, gcd, CountProof.row(cut)));
                 proposed.add(cut);
@@ -161,7 +169,7 @@ final class CountHermite implements AutoCloseable {
                     steps.add(new CountProof.Combination(Map.of(end - 2, BigInteger.ONE, end - 1, BigInteger.ONE),
                             BigInteger.ONE, CountProof.row(empty)));
                     proposed.add(empty);
-                    proposedRow = matrix.length;
+                    proposedRow = table.size();
                     break;
                 }
             }
@@ -243,6 +251,8 @@ final class CountHermite implements AutoCloseable {
 
     @Override
     public void close() {
+        if (table != null) table.close();
+        table = null;
         budget.release(memory);
         memory = 0;
     }

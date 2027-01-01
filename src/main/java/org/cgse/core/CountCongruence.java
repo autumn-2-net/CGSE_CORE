@@ -10,14 +10,13 @@ import java.util.*;
 final class CountCongruence implements AutoCloseable {
 
     private static final int MAX_BITS = 512;
-    private static final long ENTRY_BYTES = 128;
     private final PlanningBudget budget;
     private final int variables;
-    private final List<ExactLinearProgram.Constraint> equations = new ArrayList<>();
     private final List<CountProof.Row> axioms = new ArrayList<>();
-    private BigInteger[][] matrix, explanations;
-    private BitSet[] rowColumns, columnRows, rowWeights;
-    private int pivot, columns;
+    private CountEqualityTable table;
+    private int other, seeking, bestRow = -1, bestColumn;
+    private Iterator<Map.Entry<Integer, BigInteger>> scanning;
+    private int pivot;
     private long workTicks, memory;
     private boolean complete, infeasible, positioned;
 
@@ -26,40 +25,12 @@ final class CountCongruence implements AutoCloseable {
         this.variables = variables;
         try {
             var pairs = CountEqualityPairs.select(rows, variables, budget);
-            if (pairs == null) throw new Stop();
+            if (pairs == null) throw new CountEqualityTable.Declined();
             memory += pairs.memory;
             workTicks += pairs.ticks;
-            var active = pairs.active;
-            equations.addAll(pairs.equations);
             axioms.addAll(pairs.axioms);
-            columns = active.size();
-            int size = equations.size();
-            // Dense reference grids share ZERO. Only live coefficients get
-            // an additional magnitude reservation.
-            long fixed = 4096L + 192L * (columns + (long) size);
-            long rowBytes = 16L * (columns + 1L + size);
-            if (size > (Long.MAX_VALUE - fixed) / rowBytes) throw new Stop();
-            reserve(fixed + size * rowBytes);
-            matrix = new BigInteger[size][columns + 1];
-            explanations = new BigInteger[size][size];
-            rowColumns = bits(size);
-            columnRows = bits(columns);
-            rowWeights = bits(size);
-            var ids = new HashMap<Integer, Integer>();
-            int next = 0;
-            for (int id : active) { scan(); ids.put(id, next++); }
-            for (int i = 0; i < size; i++) {
-                Arrays.fill(matrix[i], BigInteger.ZERO);
-                Arrays.fill(explanations[i], BigInteger.ZERO);
-                var row = equations.get(i);
-                for (var term : row.terms().entrySet()) {
-                    scan();
-                    set(i, ids.get(term.getKey()), term.getValue());
-                }
-                set(i, columns, row.upper());
-                setWeight(i, i, BigInteger.ONE);
-            }
-        } catch (Stop declined) {
+            table = new CountEqualityTable(pairs, budget, this::scan);
+        } catch (CountEqualityTable.Declined declined) {
             complete = true;
             releaseWorkspace();
         } catch (RuntimeException | Error failure) {
@@ -68,74 +39,76 @@ final class CountCongruence implements AutoCloseable {
         }
     }
 
-    private static BitSet[] bits(int size) {
-        var result = new BitSet[size];
-        for (int i = 0; i < size; i++) result[i] = new BitSet();
-        return result;
+    /** Resume an exact smallest-pivot scan; a unit is already minimal. */
+    private boolean selectPivot() {
+        while (seeking < table.size()) {
+            if (scanning == null) {
+                scan();
+                scanning = table.row(seeking).terms.entrySet().iterator();
+            }
+            while (scanning.hasNext()) {
+                var term = scanning.next();
+                scan();
+                var value = term.getValue().abs();
+                if (bestRow < 0 || value.compareTo(table.row(bestRow).get(bestColumn).abs()) < 0) {
+                    bestRow = seeking;
+                    bestColumn = term.getKey();
+                    if (value.equals(BigInteger.ONE)) return true;
+                }
+                if (budget.yieldRequested()) return false;
+            }
+            scanning = null;
+            if (table.row(seeking).terms.isEmpty() && table.row(seeking).rhs.signum() != 0)
+                return reject(seeking);
+            seeking++;
+            if (budget.yieldRequested()) return false;
+        }
+        return true;
     }
 
     boolean step() {
         if (complete) return true;
         budget.checkpoint();
         try {
-            if (pivot == equations.size()) return complete = true;
+            if (!table.load()) return false;
+            if (pivot == table.size()) return complete = true;
             if (!positioned) {
-                int r = -1, c = -1;
-                search:
-                for (int i = pivot; i < matrix.length; i++) {
-                    scan();
-                    for (int j = rowColumns[i].nextSetBit(pivot); j >= 0; j = rowColumns[i].nextSetBit(j + 1)) {
-                        scan();
-                        if (r < 0 || matrix[i][j].abs().compareTo(matrix[r][c].abs()) < 0) {
-                            r = i;
-                            c = j;
-                            if (matrix[i][j].abs().equals(BigInteger.ONE)) break search;
-                        }
-                    }
-                }
-                if (r < 0) {
-                    for (int i = pivot; i < matrix.length; i++) {
-                        scan();
-                        if (matrix[i][columns].signum() != 0) return reject(i);
-                    }
-                    return complete = true;
-                }
-                swapRows(pivot, r);
-                swapColumns(pivot, c);
+                if (!selectPivot()) return false;
+                if (complete || bestRow < 0) return complete = true;
+                scanning = null;
+                table.swapRows(pivot, bestRow);
+                table.swapColumns(pivot, bestColumn);
                 positioned = true;
             }
-            // Only the pivot support changes in a row/column operation. In
-            // particular, absent coefficients never allocate a new BigInteger
-            // or cause a scan through the whole ambient variable grid.
-            int other = columnRows[pivot].nextSetBit(pivot + 1);
-            if (other >= 0) {
-                BigInteger q = quotient(matrix[other][pivot], matrix[pivot][pivot]);
-                if (q.signum() != 0) {
-                    for (int j = rowColumns[pivot].nextSetBit(pivot); j >= 0; j = rowColumns[pivot].nextSetBit(j + 1))
-                        set(other, j, subtract(matrix[other][j], q, matrix[pivot][j]));
-                    set(other, columns, subtract(matrix[other][columns], q, matrix[pivot][columns]));
-                    for (int j = rowWeights[pivot].nextSetBit(0); j >= 0; j = rowWeights[pivot].nextSetBit(j + 1))
-                        setWeight(other, j, subtract(explanations[other][j], q, explanations[pivot][j]));
+            var row = table.row(pivot);
+            var divisor = row.get(pivot);
+            if (!table.pending()) {
+                Integer next = table.column(pivot).higher(pivot);
+                if (next == null) {
+                    // The pivot is now the only nonzero in its column:
+                    // all earlier rows are already diagonal.
+                    Integer column = row.terms.higherKey(pivot);
+                    if (column != null) {
+                        var q = quotient(row.get(column), divisor);
+                        if (q.signum() != 0) table.set(pivot, column, subtract(row.get(column), q, divisor));
+                        if (row.get(column).signum() != 0) table.swapColumns(column, pivot);
+                        return false;
+                    }
+                    integer(Math.max(row.rhs.bitLength(), divisor.bitLength()));
+                    if (row.rhs.remainder(divisor).signum() != 0) return reject(pivot);
+                    seeking = ++pivot;
+                    bestRow = -1;
+                    positioned = false;
+                    return false;
                 }
-                if (matrix[other][pivot].signum() != 0) swapRows(other, pivot);
-                return false;
+                other = next;
+                var q = quotient(table.row(other).get(pivot), divisor);
+                if (q.signum() != 0) table.begin(other, pivot, q);
             }
-            int column = rowColumns[pivot].nextSetBit(pivot + 1);
-            if (column >= 0) {
-                BigInteger q = quotient(matrix[pivot][column], matrix[pivot][pivot]);
-                if (q.signum() != 0)
-                    for (int i = columnRows[pivot].nextSetBit(0); i >= 0; i = columnRows[pivot].nextSetBit(i + 1))
-                        set(i, column, subtract(matrix[i][column], q, matrix[i][pivot]));
-                if (matrix[pivot][column].signum() != 0) swapColumns(column, pivot);
-                return false;
-            }
-            integer(Math.max(matrix[pivot][columns].bitLength(), matrix[pivot][pivot].bitLength()));
-            if (matrix[pivot][columns].remainder(matrix[pivot][pivot]).signum() != 0) return reject(pivot);
-            pivot++;
-            positioned = false;
+            if (table.pending() && !table.advance(this::subtract)) return false;
+            if (table.row(other).get(pivot).signum() != 0) table.swapRows(other, pivot);
             return false;
-        } catch (Stop declined) {
-            // A local work, magnitude or memory refusal is never a negative.
+        } catch (CountEqualityTable.Declined declined) {
             return complete = true;
         }
     }
@@ -151,18 +124,24 @@ final class CountCongruence implements AutoCloseable {
         integer(q.bitLength() + source.bitLength());
         integer(Math.max(value.bitLength(), q.bitLength() + source.bitLength()) + 1);
         var result = value.subtract(q.multiply(source));
-        if (oversized(result)) throw new Stop();
+        if (oversized(result)) throw new CountEqualityTable.Declined();
         return result;
     }
 
     private boolean reject(int id) {
+        // Compact the premise list too. Each retained premise is still an
+        // original opposite pair, never a transformed or guessed equation.
         var weights = new ArrayList<BigInteger>();
-        for (var value : explanations[id]) {
+        var premises = new ArrayList<CountProof.Row>();
+        for (var term : table.row(id).weights.entrySet()) {
             scan();
-            weights.add(value);
+            int at = 2 * term.getKey();
+            premises.add(axioms.get(at));
+            premises.add(axioms.get(at + 1));
+            weights.add(term.getValue());
             weights.add(BigInteger.ZERO);
         }
-        var proof = new CountProof.Divisibility("compiled_integer_equalities", variables, axioms, weights);
+        var proof = new CountProof.Divisibility("compiled_integer_equalities", variables, premises, weights);
         // Unimodular column operations preserve coefficient GCDs. Rebuild the
         // signed combination of paired ORIGINAL rows; no transformed matrix or
         // numerical status is trusted by this independent checker.
@@ -171,57 +150,10 @@ final class CountCongruence implements AutoCloseable {
         workTicks += budget.threadTicks() - before;
         if (infeasible) {
             budget.exportProof(sink -> sink.add(proof));
-            budget.note("count_congruence", "verified_infeasible; equalities=" + equations.size() +
-                    "; support=" + columns + "; work=" + work());
+            budget.note("count_congruence", "verified_infeasible; equalities=" + table.size() +
+                    "; support=" + table.original.length + "; work=" + work());
         }
         return complete = true;
-    }
-
-    private void set(int row, int column, BigInteger value) {
-        boolean present = matrix[row][column].signum() != 0, next = value.signum() != 0;
-        accountEntry(present, next);
-        matrix[row][column] = next ? value : BigInteger.ZERO;
-        if (column < columns && present != next) {
-            rowColumns[row].set(column, next);
-            columnRows[column].set(row, next);
-        }
-    }
-
-    private void setWeight(int row, int column, BigInteger value) {
-        accountEntry(explanations[row][column].signum() != 0, value.signum() != 0);
-        explanations[row][column] = value.signum() != 0 ? value : BigInteger.ZERO;
-        rowWeights[row].set(column, value.signum() != 0);
-    }
-
-    private void accountEntry(boolean present, boolean next) {
-        if (!present && next) reserve(ENTRY_BYTES);
-        else if (present && !next) { budget.release(ENTRY_BYTES); memory -= ENTRY_BYTES; }
-    }
-
-    private void swapRows(int a, int b) {
-        if (a == b) return;
-        var touched = (BitSet) rowColumns[a].clone(); touched.or(rowColumns[b]);
-        for (int j = touched.nextSetBit(0); j >= 0; j = touched.nextSetBit(j + 1)) {
-            scan();
-            columnRows[j].set(a, rowColumns[b].get(j));
-            columnRows[j].set(b, rowColumns[a].get(j));
-        }
-        var row = matrix[a]; matrix[a] = matrix[b]; matrix[b] = row;
-        row = explanations[a]; explanations[a] = explanations[b]; explanations[b] = row;
-        var support = rowColumns[a]; rowColumns[a] = rowColumns[b]; rowColumns[b] = support;
-        support = rowWeights[a]; rowWeights[a] = rowWeights[b]; rowWeights[b] = support;
-    }
-
-    private void swapColumns(int a, int b) {
-        if (a == b) return;
-        var touched = (BitSet) columnRows[a].clone(); touched.or(columnRows[b]);
-        for (int i = touched.nextSetBit(0); i >= 0; i = touched.nextSetBit(i + 1)) {
-            scan();
-            var value = matrix[i][a]; matrix[i][a] = matrix[i][b]; matrix[i][b] = value;
-            rowColumns[i].set(a, matrix[i][a].signum() != 0);
-            rowColumns[i].set(b, matrix[i][b].signum() != 0);
-        }
-        var support = columnRows[a]; columnRows[a] = columnRows[b]; columnRows[b] = support;
     }
 
     private static boolean oversized(BigInteger value) { return value.bitLength() > MAX_BITS; }
@@ -232,19 +164,12 @@ final class CountCongruence implements AutoCloseable {
     private void integer(int bits) {
         workTicks += budget.operation(PlanningBudget.Operation.INTEGER, bits);
     }
-    private void reserve(long bytes) {
-        if (!budget.tryReserve(bytes)) throw new Stop();
-        memory += bytes;
-    }
-    private static final class Stop extends RuntimeException {
-        Stop() { super(null, null, false, false); }
-    }
-
     boolean infeasible() { return infeasible; }
     private void releaseWorkspace() {
-        matrix = explanations = null;
-        rowColumns = columnRows = rowWeights = null;
-        axioms.clear(); equations.clear();
+        if (table != null) table.close();
+        table = null;
+        scanning = null;
+        axioms.clear();
         budget.release(memory);
         memory = 0;
     }
