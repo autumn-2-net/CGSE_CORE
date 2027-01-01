@@ -18,9 +18,12 @@ public final class CountPreferenceReceiptTest {
         IntegerCountSearch<Key> owner;
         Probe(String mode, PlanningBudget budget) { this.mode = mode; this.account = budget; }
 
-        void price() {
+        void price(String name) {
             if (fired || owner == null) return;
-            if (mode.equals("early") != (owner.result() == null)) return;
+            // The target is first read by the optional catalog lookup. The
+            // recipe input must still be indexed during actual compilation.
+            if (mode.equals("early") && !name.equals("ore")) return;
+            if ((mode.equals("early") || mode.equals("lookup")) != (owner.result() == null)) return;
             fired = true;
             if (mode.equals("plain")) return;
             if (mode.equals("cancel")) throw new CompletionException(new CancellationException("preference"));
@@ -32,7 +35,7 @@ public final class CountPreferenceReceiptTest {
         }
     }
     private record Key(String name, Probe probe) {
-        @Override public int hashCode() { probe.price(); return name.hashCode(); }
+        @Override public int hashCode() { probe.price(name); return name.hashCode(); }
     }
     private static void run(String mode) {
         var budget = new PlanningBudget(0, 1_000_000, 1_000_000, 0, 64L << 20,
@@ -51,6 +54,8 @@ public final class CountPreferenceReceiptTest {
             var result = owner.result();
 
             if (!probe.fired) throw new AssertionError("missing injection site");
+            if (mode.equals("lookup") && budget.cacheAccessWork() == 0)
+                throw new AssertionError("missed optional catalog read");
             if (mode.equals("cancel") || mode.equals("fatal") || mode.equals("early")) {
                 if (mode.equals("cancel") && issue instanceof CancellationException ||
                         mode.equals("fatal") && issue instanceof Fatal ||
@@ -69,7 +74,7 @@ public final class CountPreferenceReceiptTest {
         }
     }
     public static void main(String[] args) {
-        if (args.length == 0) args = "plain cancel fatal early work memory fault wrapped".split(" ");
+        if (args.length == 0) args = "plain cancel fatal lookup early work memory fault wrapped".split(" ");
         for (String mode : args) run(mode);
     }
 }
