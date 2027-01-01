@@ -30,7 +30,10 @@ public final class NeighborhoodQuantumTest {
         long limit = view.rows().size() + view.shape().terms() + 4L * N;
         int transfers = 1;
         try (var session = new CountLpHint.Session()) {
-            try (var first = LpTurns.visit(b, () -> session.start(view.rows(), view.lower(), view.upper(), b))) {
+            // The LP projection is sliced at worker boundaries, independent
+            // of how many algorithms currently compete for a queue turn.
+            try (var worker = new WorkerVisit(1, Long.MAX_VALUE).begin(b);
+                 var first = LpTurns.visit(b, () -> session.start(view.rows(), view.lower(), view.upper(), b))) {
                 check(first == null && session.transferring() && b.threadTicks() <= 2L * PlanningBudget.WORK_SCALE,
                         "Unbounded initial projection");
             }
@@ -39,7 +42,8 @@ public final class NeighborhoodQuantumTest {
             while (visits < 512 && !lifted) {
                 long before = b.threadTicks();
                 boolean transfer = session.transferring();
-                try (var point = LpTurns.visit(b, session::resume)) {
+                try (var worker = transfer ? new WorkerVisit(1, Long.MAX_VALUE).begin(b) : null;
+                     var point = LpTurns.visit(b, session::resume)) {
                     check(b.threadTicks() > before, "A funded step stalled");
                     if (transfer) {
                         check(++transfers <= limit, "Repeated projection or lifting");
