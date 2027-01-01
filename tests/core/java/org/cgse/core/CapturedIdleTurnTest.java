@@ -58,7 +58,7 @@ public final class CapturedIdleTurnTest {
             PlanRetention.solve(work, budget);
             var event = work.updates().latest();
             var plan = event.plan();
-            if (event.originalInfeasible() || plan == null || !plan.feasible() || !plan.missingExact().isEmpty())
+            if (event.status().originalInfeasible() || plan == null || !plan.status().executable() || !plan.missingExact().isEmpty())
                 throw new AssertionError("Lost a stock delivery at " + limit + ", pass " + pass + " " + budget.diagnostics());
             PlanVerifier.verify(plan);
             PlanVerifier.verifyRuntimeInventory(plan);
@@ -78,7 +78,7 @@ public final class CapturedIdleTurnTest {
         // has been spent. An input from a terminal source can.
         var action = new GraphRecipe<>("finish#0", "finish", List.of(new GraphRecipe.Slot<>(1, 1)), Map.of(0, 1L));
         var plan = new GraphPlan<>(0, 1, true, new PlanStep.Batch("finish#0", 1), Map.of("finish#0", action),
-                Map.of(1, 1L), Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of(1, 1L), Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
         for (int source : List.of(1, 2)) {
             var budget = new PlanningBudget(0, 10000, MEMORY, () -> false, System::nanoTime);
             var entry = new CapturedCatalog.Entry<>("grow", "grow", new CapturedRecipe<>(List.of(slot(source,1)),

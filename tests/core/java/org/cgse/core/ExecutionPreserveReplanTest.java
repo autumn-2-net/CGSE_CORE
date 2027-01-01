@@ -31,7 +31,7 @@ public final class ExecutionPreserveReplanTest {
         var plan = new GraphPlan<>("T", 1, preserve, new PlanStep.Sequence(List.of(
                 new PlanStep.Batch("prefix", 1), new PlanStep.Batch("old-finish", 1))),
                 Map.of("prefix", prefix, "grow", grow, "old-finish", finish),
-                Map.of("A", 4L, "R", 1L, "external", 2L), Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of("A", 4L, "R", 1L, "external", 2L), Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
         var fake = new Fake(new GraphJobRuntime<>(plan, Map.of("A", 4L, "R", 1L), Map.of("external", 2L)));
         eq(1, fake.runtime.tick(fake, 0, 1), "accepted prefix");
         eq(Map.of("A", 4L), fake.runtime.owned(), "prefix input ownership");
@@ -43,7 +43,7 @@ public final class ExecutionPreserveReplanTest {
     private static GraphPlan<String> replacement(boolean preserve) {
         var finish = recipe("new-finish", Map.of("A", preserve ? 3L : 4L, "I", 1L), Map.of("T", 1L));
         return new GraphPlan<>("T", 1, preserve, new PlanStep.Batch("new-finish", 1), Map.of("new-finish", finish),
-                finish.inputs(), Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                finish.inputs(), Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
     }
 
     private static void rejectedDowngrade(boolean restored) {

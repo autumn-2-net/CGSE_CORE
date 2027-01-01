@@ -61,7 +61,7 @@ public final class PlanningBudgetBatchTest {
         budget.operations(PlanningBudget.Operation.SCAN, 0, 4);
         check(budget.remainingWork() == 0, "Fractional cap not consumed");
         try { budget.operations(PlanningBudget.Operation.SCAN, 0, 1); throw new AssertionError("Cap bypassed"); }
-        catch (PlanningBudget.Exhausted expected) { check(expected.limit() == PlanningBudget.Limit.SEARCH_LIMIT, "Wrong cap"); }
+        catch (PlanningBudget.Exhausted expected) { check(expected.limit() == PlanningStatus.Stop.SEARCH_LIMIT, "Wrong cap"); }
 
         var overflow = budget(Long.MAX_VALUE);
         overflow.charge(Long.MAX_VALUE / PlanningBudget.WORK_SCALE);
@@ -114,7 +114,7 @@ public final class PlanningBudgetBatchTest {
                         if (compile) b.compilationCharge(block); else b.charge(block);
                         admitted += block;
                     } catch (PlanningBudget.Exhausted stop) {
-                        check(stop.limit() == PlanningBudget.Limit.SEARCH_LIMIT, "Wrong rejected partition");
+                        check(stop.limit() == PlanningStatus.Stop.SEARCH_LIMIT, "Wrong rejected partition");
                         failures.add(stop.getMessage());
                         return admitted;
                     }
@@ -176,7 +176,7 @@ public final class PlanningBudgetBatchTest {
                 else {
                     wave = slice.fork(phase, List.of(stale));
                     try { cross.get(); } catch (PlanningBudget.Exhausted expected) {
-                        check(expected.limit() == PlanningBudget.Limit.SEARCH_LIMIT, "Unexpected pre-wave stop");
+                        check(expected.limit() == PlanningStatus.Stop.SEARCH_LIMIT, "Unexpected pre-wave stop");
                     }
                 }
                 return false;
@@ -184,7 +184,7 @@ public final class PlanningBudgetBatchTest {
             public CompletableFuture<?> waitingFor() { return wave; }
             public Integer result() { throw new AssertionError("No fresh result"); }
             public Integer limited(PlanningBudget.Exhausted stop) {
-                check(stop.limit() == PlanningBudget.Limit.SEARCH_LIMIT, "Unexpected wave stop");
+                check(stop.limit() == PlanningStatus.Stop.SEARCH_LIMIT, "Unexpected wave stop");
                 return entered.get();
             }
         };

@@ -44,7 +44,7 @@ public final class RefillFlowHandoffTest {
                         while (!domain.step()) {}
                         while (!work.step()) {}
                         var plan = work.result();
-                        check(plan == work.latest().plan() && !work.latest().originalInfeasible(), "restricted statement escaped");
+                        check(plan == work.latest().plan() && !work.latest().status().originalInfeasible(), "restricted statement escaped");
                     var counts = plan.patternTimesExact();
                     check(plan.refillCycles().isEmpty() && counts.get("finish").equals(BigInteger.valueOf(amount)), "flow replay");
                     for (var r : rows) if (counts.containsKey(r.id()))
@@ -54,8 +54,8 @@ public final class RefillFlowHandoffTest {
                         replay(plan, stock);
                         var gap = BigInteger.valueOf(amount).shiftLeft(1).subtract(BigInteger.valueOf(stock.values().stream().mapToLong(v -> v).sum()));
                         check(plan.missingExact().values().stream().reduce(BigInteger.ZERO, BigInteger::add).equals(gap), "transfer conservation");
-                        if (gap.signum() == 0) { check(plan.feasible(), "funded transfer lost"); funded++; continue; }
-                        check(plan.conditionalPreview() && !plan.feasible(), "unfunded execution");
+                        if (gap.signum() == 0) { check(plan.status().executable(), "funded transfer lost"); funded++; continue; }
+                        check(plan.status().conditionalPreview() && !plan.status().executable(), "unfunded execution");
                         for (String key : plan.missingExact().keySet()) {
                             var allowed = domain.result().producers(key);
                         boolean incoming = allowed.stream().anyMatch(row -> counts.containsKey(row.id()));
@@ -116,22 +116,22 @@ public final class RefillFlowHandoffTest {
             var before = b.refillDiagnosticWork();
             switch (stop) {
                 case WORK -> b.charge(b.remainingWork());
-                case LIMIT -> work.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT));
+                case LIMIT -> work.limited(new PlanningBudget.Exhausted(PlanningStatus.Stop.SEARCH_LIMIT));
                 case CANCEL -> b.cancel();
             }
             try {
                 while (!work.step()) {}
                 var p = work.result();
-                check(stop != Stop.CANCEL && work.latest().plan() == p && work.latest().originalInfeasible(), "publication");
+                check(stop != Stop.CANCEL && work.latest().plan() == p && work.latest().status().originalInfeasible(), "publication");
                 if (stop == Stop.FINISH) check(!p.refillCycles().isEmpty() && b.refillDiagnosticWork() > before, "normal display");
                 else check(p.missingExact().equals(paid.missingExact()) && p.initialExact().equals(paid.initialExact())
                                 && firings(p).equals(firings(paid)) && p.recipes().equals(paid.recipes()) &&
                                 p.seeds().equals(paid.seeds()) && b.refillDiagnosticWork() == before,
                         "Started a new diagnostic or replaced the paid witness after cutoff");
-                System.out.println(stop + " primary " + p.missingExact() + " status=" + p.result() + " opts=" + p.alternatives().stream().map(GraphPlan::missingExact).toList());
+                System.out.println(stop + " primary " + p.missingExact() + " status=" + p.status() + " opts=" + p.alternatives().stream().map(GraphPlan::missingExact).toList());
                 var bills = p.alternatives().stream().map(GraphPlan::missing).toList();
                 check(bills.contains(Map.of("B", 4L, "feed", 2L)) && bills.contains(Map.of("B", 1L, "feed", 8L)), "archive lost");
-                check(p.missing().equals(Map.of("B", 5L)) && !p.feasible() && !p.conditionalPreview(), "primary lost");
+                check(p.missing().equals(Map.of("B", 5L)) && !p.status().executable() && !p.status().conditionalPreview(), "primary lost");
                 replay(p, stock);
                 for (var option : p.alternatives()) replay(option, stock);
             } catch (CancellationException cancelled) { check(stop == Stop.CANCEL, "unexpected cancellation"); }

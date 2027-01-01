@@ -97,9 +97,9 @@ public final class CountSupplyTransportTest {
             var stock = stock(missing);
             var plan = new GraphPlanner<>(compiler).plan("G", quantity, stock, false, true, budget);
             check(budget.reservedBytes() == 0, "Workspace retained");
-            check(missing == 0 ? plan.feasible() : plan.result() == GraphPlan.Result.MISSING_INPUT,
+            check(missing == 0 ? plan.status().executable() : plan.status().plan() == PlanningStatus.Plan.REFILL,
                     "Lost physical solution " + width + "/" + price + "/" + quantity + "/" + missing +
-                            " " + plan.result() + " " + budget.diagnostics());
+                            " " + plan.status() + " " + budget.diagnostics());
             boolean[] charged = new boolean[3];
             for (var e : plan.missingExact().entrySet()) {
                 check(e.getKey().startsWith("T") && e.getValue().equals(ONE), "Overbought " + plan.missingExact());

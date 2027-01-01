@@ -15,3 +15,5 @@ gradlew text eol=lf
 tests/oracles/inputs/** -text
 tests/oracles/reference/** -text
 tests/datasets/captures/** -text
+# Preserve archived probe source bytes, including historical CRLF blobs.
+tests/probes/java/** -text

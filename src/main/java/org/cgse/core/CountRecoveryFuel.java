@@ -451,7 +451,7 @@ final class CountRecoveryFuel<K> implements AutoCloseable {
                 }
                 if (!rewrite.step()) return false;
             } catch (PlanningBudget.Exhausted exhausted) {
-                if (exhausted.limit() == PlanningBudget.Limit.MEMORY_LIMIT &&
+                if (exhausted.limit() == PlanningStatus.Stop.MEMORY_LIMIT &&
                         exhausted.site() == PlanningBudget.LimitSite.OTHER) return true;
                 throw exhausted;
             }

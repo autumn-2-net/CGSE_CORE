@@ -93,7 +93,7 @@ public final class RefillWordSpansTest {
                 result = work.result();
             }
         } catch (PlanningBudget.Exhausted stop) {
-            check(stop.limit() == PlanningBudget.Limit.SEARCH_LIMIT, "Unexpected span failure");
+            check(stop.limit() == PlanningStatus.Stop.SEARCH_LIMIT, "Unexpected span failure");
         }
         check(b.reservedBytes() == 0 && b.cachePreparationWork() == 0, "Span account leak"); return result;
     }

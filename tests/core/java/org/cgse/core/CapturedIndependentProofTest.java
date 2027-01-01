@@ -72,7 +72,7 @@ public final class CapturedIndependentProofTest {
         // alone cannot prove this.
         var stock = Map.of("A", 1L);
         var closed = solve(input, 1, stock, false, false);
-        check(closed.plan.result() == GraphPlan.Result.INFEASIBLE && closed.proof.witness() == null &&
+        check(closed.plan.status().proof() == PlanningStatus.Proof.INFEASIBLE && closed.proof.witness() == null &&
                 closed.replay().checked().equals(Set.of(ORIGINAL_INFEASIBLE)), "stock proof");
         var loan = solve(input, 1, stock, false, true);
         var c = loan.proof;
@@ -107,7 +107,7 @@ public final class CapturedIndependentProofTest {
         var broader = new CapturedCatalog<>(List.of(recipe("two", List.of(choose("A", "B", "C"),
                 choose("A", "B")), "T"), recipe("bonus", List.of(), "C")));
         var valid = solve(broader, 1, stock, false, true);
-        check(valid.plan.feasible() && valid.replay().execution() == VERIFIED, "omitted alternative is useful");
+        check(valid.plan.status().executable() && valid.replay().execution() == VERIFIED, "omitted alternative is useful");
         rejectsSubject(noBindings, valid.subject);
         rejectsSubject(noBindings, new CapturedProof.Target(c.snapshot(), c.request(), GraphMode.ACYCLIC));
         var request = c.request();
@@ -123,8 +123,8 @@ public final class CapturedIndependentProofTest {
                 request, noBindings.coverage(), null, stockProof.evidence()), "capture truncated");
         var incomplete = new CapturedCatalog<>(List.of(recipe("two", List.of(choose("A", "B"), choose("A", "B")), "T")), false);
         var open = solve(incomplete, 1, stock, false, true);
-        check(open.replay().checked().isEmpty() && !open.plan.feasible() &&
-                open.plan.result() == GraphPlan.Result.INCOMPLETE_MODEL, "host omissions");
+        check(open.replay().checked().isEmpty() && !open.plan.status().executable() &&
+                open.plan.status().model() == PlanningStatus.Model.INCOMPLETE, "host omissions");
     }
 
     private static void rejectsSubject(CapturedProof.Certificate c, CapturedProof.Target target) {
@@ -146,7 +146,7 @@ public final class CapturedIndependentProofTest {
         var input = new CapturedCatalog<>(List.of(recipe("large", slots, "T")));
         var ok = solve(input, 1, Map.of("B", 72L), false, false);
         var d = ok.proof.coverage().domains().get(0);
-        check(ok.plan.feasible() && ok.replay().execution() == VERIFIED && d.total().equals(ONE.shiftLeft(72)) &&
+        check(ok.plan.status().executable() && ok.replay().execution() == VERIFIED && d.total().equals(ONE.shiftLeft(72)) &&
                 d.expanded().signum() == 0 && d.additional().equals(List.of(d.total().subtract(ONE))), "sparse last binding " + d);
         var fail = solve(input, 1, Map.of(), false, false);
         check(fail.replay().checked().contains(ORIGINAL_INFEASIBLE), "empty order");
@@ -181,12 +181,12 @@ public final class CapturedIndependentProofTest {
             while (!w.step()) {
                 var s = w.latest();
                 if (s.plan() == null) continue;
-                early |= !s.originalInfeasible() && !s.plan().missingExact().isEmpty();
+                early |= !s.status().originalInfeasible() && !s.plan().missingExact().isEmpty();
                 if (s.plan().refillOptimality() == null) continue;
                 var partial = w.certificate(WORK, BYTES);
-                check(early && s.originalInfeasible() && partial.evidence().claims().contains(REFILL_TYPES),
+                check(early && s.status().originalInfeasible() && partial.evidence().claims().contains(REFILL_TYPES),
                         "no incremental publication");
-                var answer = w.limited(b.exhausted(PlanningBudget.Limit.MEMORY_LIMIT, "test proof cut"));
+                var answer = w.limited(b.exhausted(PlanningStatus.Stop.MEMORY_LIMIT, "test proof cut"));
                 check(answer.plan().refillOptimality().cardinalityProven() &&
                         w.certificate(WORK, BYTES).evidence().claims().equals(partial.evidence().claims()), "lost paid bound");
                 boolean checkedWord = false;
@@ -199,7 +199,7 @@ public final class CapturedIndependentProofTest {
                 check(checkedWord && CapturedProof.verify(partial, WORK, 1).checked().isEmpty(), "atomic replay budget");
                 b.cancel();
                 CapturedRecipeDomainTest.expect(CancellationException.class, b::checkpoint);
-                check(w.latest().originalInfeasible(), "cancellation erased published evidence");
+                check(w.latest().status().originalInfeasible(), "cancellation erased published evidence");
                 return;
             }
             throw new AssertionError("no preterminal proof boundary");

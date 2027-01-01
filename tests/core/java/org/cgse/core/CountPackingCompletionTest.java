@@ -53,7 +53,7 @@ public final class CountPackingCompletionTest {
         do {
             if (search.step()) {
                 var plan = search.result();
-                check(plan != null && plan.feasible(), "A successful witness must be executable");
+                check(plan != null && plan.status().executable(), "A successful witness must be executable");
                 var recipes = new HashMap<String, GraphRecipe<String>>();
                 for (var recipe : fixture.recipes) recipes.put(recipe.id(), recipe);
                 HistoricalFixtures.verify(new HistoricalFixtures.Fixture("packing", fixture.recipes, fixture.stock,

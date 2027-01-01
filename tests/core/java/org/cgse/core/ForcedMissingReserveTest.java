@@ -28,8 +28,8 @@ public final class ForcedMissingReserveTest {
 
     private static void absent(PlanningSnapshot<String> value) {
         if (value.plan() != null) throw new AssertionError("Unexpected word " + value.plan().patternTimes() +
-                " bill=" + value.plan().missingExact() + " status=" + value.plan().result());
-        check(value.receipt() == null && value.originalReceipt() == null && !value.originalInfeasible(), value);
+                " bill=" + value.plan().missingExact() + " status=" + value.plan().status());
+        check(value.receipt() == null && value.originalReceipt() == null && !value.status().originalInfeasible(), value);
     }
 
     private static void forced(GraphCompiler<String> compiler, GraphMode mode, Map<String,Long> stock,
@@ -53,14 +53,14 @@ public final class ForcedMissingReserveTest {
                 check(b.nodes() == used, "Search continued after stop");
             }
             var p = run.result();
-            check(!p.feasible() && p.initialExact().isEmpty() && p.missingExact().isEmpty() &&
+            check(!p.status().executable() && p.initialExact().isEmpty() && p.missingExact().isEmpty() &&
                     p.alternatives().isEmpty() && p.patternTimesExact().isEmpty() &&
                     p.seedOptimality() == null && p.refillOptimality() == null, p);
             if (work == WORK) {
-                check(p.result() == (mode == GraphMode.FULL ? GraphPlan.Result.UNKNOWN :
-                        GraphPlan.Result.INCOMPLETE_MODEL), p.result() + " " + b.diagnostics());
+                check(p.status().unresolved() &&
+                p.status().model() == (mode == GraphMode.FULL ? PlanningStatus.Model.COMPLETE : PlanningStatus.Model.RESTRICTED), p.status() + " " + b.diagnostics());
             }
-            check(p.result() != GraphPlan.Result.INFEASIBLE && !run.originalProofComplete(), p);
+            check(p.status().proof() != PlanningStatus.Proof.INFEASIBLE && !run.originalProofComplete(), p);
             absent(run.latest());
             check(journal.root() == null && journal.executions().isEmpty(),
                     "Diagnostic entered the proof journal");
@@ -77,7 +77,7 @@ public final class ForcedMissingReserveTest {
         try {
             while (!task.step()) {}
             var p = task.result();
-            check(p.feasible() && p.patternTimesExact().isEmpty(), p);
+            check(p.status().executable() && p.patternTimesExact().isEmpty(), p);
             PlanVerifier.verify(p);
             return p;
         } finally {
@@ -102,9 +102,9 @@ public final class ForcedMissingReserveTest {
             check(replay.anchored() && replay.coverage() == VERIFIED && replay.execution() == INCOMPLETE &&
                     replay.conditional() == INCOMPLETE && replay.evidence() == VERIFIED, replay);
             if (mode == GraphMode.FULL)
-                check(x.originalInfeasible() && x.originalReceipt() != null &&
+                check(x.status().originalInfeasible() && x.originalReceipt() != null &&
                         replay.checked().equals(Set.of(CapturedProof.Claim.ORIGINAL_INFEASIBLE)), replay);
-            else check(!x.originalInfeasible() && x.originalReceipt() == null && replay.checked().isEmpty(), replay);
+            else check(!x.status().originalInfeasible() && x.originalReceipt() == null && replay.checked().isEmpty(), replay);
         }
         check(b.reservedBytes() == 0, "Captured proof leaked");
     }
@@ -117,10 +117,10 @@ public final class ForcedMissingReserveTest {
         var cut = new GraphPlanningWork<>(graph, 0, 3, Map.of(1, 2L, 3, 1L), Set.of(), Map.of(2, 1L),
                 false, true, b, GraphMode.ACYCLIC).missingPreview(true);
         try {
-            while (!cut.step()) check(cut.latest().plan() == null && !cut.latest().originalInfeasible(), cut.latest());
-            check(cut.result().result() == GraphPlan.Result.INCOMPLETE_MODEL &&
+            while (!cut.step()) check(cut.latest().plan() == null && !cut.latest().status().originalInfeasible(), cut.latest());
+            check(cut.result().status().model() == PlanningStatus.Model.RESTRICTED &&
                     cut.result().missingExact().isEmpty() && cut.latest().plan() == null &&
-                    !cut.latest().originalInfeasible() && cut.latest().receipt() == null, cut.latest());
+                    !cut.latest().status().originalInfeasible() && cut.latest().receipt() == null, cut.latest());
         } finally { cut.close(); }
         check(b.reservedBytes() == 0, "Ordinary work leaked");
         var c = account(WORK);
@@ -129,8 +129,8 @@ public final class ForcedMissingReserveTest {
         try {
             while (!task.step()) {}
             var p = task.result();
-            check(p.feasible() && p.patternTimes().equals(Map.of("r0", 3L)) &&
-                    !task.latest().originalInfeasible(), p);
+            check(p.status().executable() && p.patternTimes().equals(Map.of("r0", 3L)) &&
+                    !task.latest().status().originalInfeasible(), p);
             PlanVerifier.verify(p);
         } finally { task.close(); }
         check(c.reservedBytes() == 0, "Cross-domain execution leaked");

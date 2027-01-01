@@ -30,7 +30,7 @@ public final class RefillCandidateRetentionTest {
         var summary = SequenceSummary.of(plan.steps(), plan.recipes());
         check(summary.delta(plan.target()).compareTo(BigInteger.valueOf(plan.amount())) >= 0, "Target loan replaced production");
         PlanVerifier.verify(new GraphPlan<>(plan.target(), plan.amount(), plan.preserveSeeds(), plan.steps(), plan.recipes(),
-                plan.initialExact(), plan.seeds(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0));
+                plan.initialExact(), plan.seeds(), Map.of(), PlanningStatus.funded(), 0, 0));
         explicitSeeds.forEach((key, count) -> check(plan.initialExact().getOrDefault(key, BigInteger.ZERO)
                 .add(summary.delta(key)).compareTo(BigInteger.valueOf(count).add(key.equals(plan.target()) ?
                         BigInteger.valueOf(plan.amount()) : BigInteger.ZERO)) >= 0, "Explicit final reserve lost: " + key));
@@ -47,7 +47,7 @@ public final class RefillCandidateRetentionTest {
             while (!work.step()) {}
             var plan = work.result();
             physical(plan, stock, seeds);
-            check(plan.feasible() || !plan.missingExact().isEmpty(), name + " lost complete supply candidate");
+            check(plan.status().executable() || !plan.missingExact().isEmpty(), name + " lost complete supply candidate");
             for (var entry : plan.missingExact().entrySet())
                 check(entry.getKey().equals("k5") && entry.getValue().compareTo(BigInteger.valueOf(maximumPurchase)) <= 0,
                         name + " discarded a better complete bill: " + plan.missingExact());

@@ -53,7 +53,7 @@ public final class RegionTurnoverTest {
             var rows = new ArrayList<>(RING);
             if (order > 0) Collections.shuffle(rows.subList(0, rows.size() - 1), new Random(order));
             var plan = solve(rows, OPENING, 100_003);
-            if (!plan.feasible()) throw new AssertionError("permutation " + order + " " + plan.result());
+            if (!plan.status().executable()) throw new AssertionError("permutation " + order + " " + plan.status());
             PlanVerifier.verify(plan);
             PlanVerifier.verifyRuntimeInventory(plan);
             plan.initial().forEach((key, quantity) -> {
@@ -67,7 +67,7 @@ public final class RegionTurnoverTest {
         stocked.merge("P", available * 2, Math::addExact);
         stocked.merge("Q", available * 3, Math::addExact);
         var ready = solve(RING, stocked, available + 1);
-        if (!ready.feasible()) throw new AssertionError(ready.result());
+        if (!ready.status().executable()) throw new AssertionError(ready.status());
         PlanVerifier.verifyRuntimeInventory(ready);
         long inside = 0;
         for (var entry : ready.patternTimes().entrySet()) {
@@ -80,7 +80,7 @@ public final class RegionTurnoverTest {
         var cut = new TreeMap<>(OPENING);
         cut.keySet().removeAll(List.of("right", "u4", "u5", "u6"));
         var plan = solve(RING, cut, 100_003);
-        if (plan.feasible()) throw new AssertionError("unfunded loop");
+        if (plan.status().executable()) throw new AssertionError("unfunded loop");
         if (!plan.missingExact().isEmpty()) PlanVerifier.verifyRuntimeInventory(plan.fundedForVerification());
     }
 }

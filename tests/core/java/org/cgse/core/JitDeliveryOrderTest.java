@@ -49,7 +49,7 @@ public final class JitDeliveryOrderTest {
         var witness = new PlanStep.Repeat(new PlanStep.Sequence(sequence), 32);
         var stock = tool ? Map.of("feed", 4L, "tool", 1L) : Map.of("feed", 4L);
         var plan = new GraphPlan<>("result", 32, false, witness, recipes, stock,
-                Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
         PlanVerifier.verify(plan);
         var host = new JitMachineSimulation(plan, GraphJobRuntime.Backend.JIT_GRAPH, providers);
         var result = host.run(16, 4000, reload, true, Costs.ZERO);

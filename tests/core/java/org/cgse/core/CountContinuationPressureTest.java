@@ -37,7 +37,7 @@ public final class CountContinuationPressureTest {
         }
         var word = new PlanStep.Sequence(steps);
         PlanVerifier.verify(new GraphPlan<>(N, 1, false, word, rules, Map.of(0, 1L),
-                Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0));
+                Map.of(), Map.of(), PlanningStatus.funded(), 0, 0));
         try (var model = RecipeCountModel.create(new GraphCompiler<>(List.copyOf(rules.values())),
                 N, 1, STOCK, Map.of(), Set.of(), Set.of(), true, b);
              var pool = new CountScheduleContinuations<>(model, b)) {
@@ -120,7 +120,7 @@ public final class CountContinuationPressureTest {
                     worker.submit(() -> { while (!leased.step()) b.check(); }).get(10, TimeUnit.SECONDS);
                     check(leased.result() == CountSchedule.Result.WITNESS, "leased schedule failed to resume");
                     PlanVerifier.verify(new GraphPlan<>(N, 1, false, leased.witness(), rules, Map.of(0, 1L),
-                            Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0));
+                            Map.of(), Map.of(), PlanningStatus.funded(), 0, 0));
                 }
             } finally {
                 filler.release(warm);

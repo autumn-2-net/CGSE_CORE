@@ -174,7 +174,7 @@ final class RefillPreviewSelection<K> extends RefillComparison<K> {
             if (types > 0) return false;
             // Only a checked, transferable stock inequality allows us
             // to re-prove a smaller support across conditional receipts.
-            if (floor == null && option.conditionalPreview() != original.conditionalPreview()) return false;
+            if (floor == null && option.status().conditionalPreview() != original.status().conditionalPreview()) return false;
             return floor != null && types < 0 || !RefillFrontier.provesMore(selected, option);
         }
 

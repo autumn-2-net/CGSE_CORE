@@ -81,10 +81,10 @@ public final class RefillTradeoffTest {
             var start = Map.of("B", held, "feed", 12L, "tool", 1L);
             var direct = fixture(2, reserve, false, true, false, start);
             var paid = solve(direct, start, Set.of(), Set.of(), true);
-            check(paid.feasible() == (held == 1) && paid.initial().get("tool") == 1, "Direct prefix not exercised");
+            check(paid.status().executable() == (held == 1) && paid.initial().get("tool") == 1, "Direct prefix not exercised");
             check(paid.seeds().equals(reserve == 0 ? Map.of() : Map.of("A", 1L, "tool", 1L)),
                     "Tool not scoped to the selected PRESERVE prefix");
-            if (paid.feasible()) PlanVerifier.verify(paid);
+            if (paid.status().executable()) PlanVerifier.verify(paid);
             else check(paid.missing().equals(Map.of("B", 1L)), "Extra tool charged to the supply bill");
         }
         var f = fixture(2, 0, false, false, false, Map.of());
@@ -102,7 +102,7 @@ public final class RefillTradeoffTest {
             OpeningLifecycle.checkArchive(f.recipes, p, p, Map.of(), Set.of(), Set.of(), true);
             check(!p.alternatives().isEmpty(), "Main planner omitted archive: " + length + "/" + amount + "/" + reverse);
             check(b.reservedBytes() == 0, "Main workspace");
-            b = budget(); p = GraphFallback.plan(compiler, "G", amount, Map.of(), Set.of(), Map.of(), false, true, b);
+            b = budget(); p = GraphPlanner.plan(GraphMode.ACYCLIC, compiler, "G", amount, Map.of(), Set.of(), Map.of(), false, true, b);
             check(p.alternatives().isEmpty() && !b.diagnostics().contains("refill_supply"), "Fallback entered cyclic portfolio");
             check(b.reservedBytes() == 0, "Fallback workspace");
         }
@@ -115,12 +115,12 @@ public final class RefillTradeoffTest {
                 new GraphRecipe.Slot<>("feed", 1, 0, true, false)), Map.of("B", 1L)));
         solve(new Fixture(recipes, f.plan), Map.of(), Set.of(), Set.of(), true);
         var bindings = new LinkedHashMap<>(f.plan.recipes()); bindings.put("make", r("make", Map.of("other", 1L), Map.of("B", 1L)));
-        var conflict = GraphPlan.ownedRefill(f.plan, f.plan.steps(), bindings, f.plan.initialExact(), f.plan.missingExact(), f.plan.result(), 0);
+        var conflict = GraphPlan.ownedRefill(f.plan, f.plan.steps(), bindings, f.plan.initialExact(), f.plan.missingExact(), f.plan.status(), 0);
         OpeningLifecycle.rejectStale(f.recipes, conflict, Map.of());
-        var conditional = GraphPlan.ownedRefill(f.plan, f.plan.steps(), f.plan.recipes(), f.plan.initialExact(), f.plan.missingExact(), GraphPlan.Result.INCOMPLETE_MODEL, 0);
+        var conditional = GraphPlan.ownedRefill(f.plan, f.plan.steps(), f.plan.recipes(), f.plan.initialExact(), f.plan.missingExact(), PlanningStatus.refill(false).in(PlanningStatus.Model.INCOMPLETE), 0);
         var p = solve(new Fixture(f.recipes, conditional), Map.of(), Set.of(), Set.of(), true);
-        check(p.conditionalPreview() && !p.alternatives().isEmpty(), "Lost conditional archive");
-        for (var option : p.alternatives()) check(option.conditionalPreview() && option.seedOptimality() == null, "Tradeoff promoted coverage/optimality");
+        check(p.status().conditionalPreview() && !p.alternatives().isEmpty(), "Lost conditional archive");
+        for (var option : p.alternatives()) check(option.status().conditionalPreview() && option.seedOptimality() == null, "Tradeoff promoted coverage/optimality");
         var existing = solve(f, Map.of(), Set.of(), Set.of(), true);
         var resumed = solve(new Fixture(f.recipes, existing), Map.of(), Set.of(), Set.of(), true);
         for (var old : existing.alternatives())
@@ -142,14 +142,14 @@ public final class RefillTradeoffTest {
         var word = new PlanStep.Sequence(List.of(PlanStep.batch("split", amount),
                 new PlanStep.Batch("pack", Long.MAX_VALUE), new PlanStep.Batch("finish", 1L)));
         var p = new GraphPlan<>("G", 1, false, word, Map.of("finish", finish, "split", split, "pack", pack),
-                Map.of("B", amount), Map.of(), Map.of("B", amount), GraphPlan.Result.MISSING_INPUT, 0, 0);
+                Map.of("B", amount), Map.of(), Map.of("B", amount), PlanningStatus.refill(false), 0, 0);
         var b = budget(); var compiler = new GraphCompiler<>(recipes);
         try (var work = new CountPayments<>(compiler, p, Map.of(), Set.of(), Set.of(), true, false, b)) {
             while (!work.step()) {} var answer = work.result();
             check(answer.missingExact().equals(p.missingExact()), "Clipped exact primary");
             var best = answer.alternatives().stream().filter(q -> q.missingExact().getOrDefault("B", ZERO).equals(BigInteger.ONE)).findFirst().orElseThrow();
             check(best.missingExact().get("feed").equals(amount.subtract(BigInteger.ONE).multiply(BigInteger.TWO)), "Clipped exact tradeoff");
-            PlanVerifier.verify(GraphPlan.ownedRefill(best, best.steps(), best.recipes(), best.initialExact(), Map.of(), GraphPlan.Result.FEASIBLE, 0));
+            PlanVerifier.verify(GraphPlan.ownedRefill(best, best.steps(), best.recipes(), best.initialExact(), Map.of(), PlanningStatus.funded(), 0));
         }
         check(b.reservedBytes() == 0, "Exact-count workspace");
     }
@@ -168,7 +168,7 @@ public final class RefillTradeoffTest {
     }
     private static GraphPlan<String> vector(Map<String, ? extends Number> initial, Map<String, ? extends Number> missing, Map<String, Long> seeds) {
         return new GraphPlan<>("G", 1, false, new PlanStep.Batch("unused", 1), Map.of(), initial, seeds, missing,
-                missing.isEmpty() ? GraphPlan.Result.FEASIBLE : GraphPlan.Result.MISSING_INPUT, 0, 0);
+                missing.isEmpty() ? PlanningStatus.funded() : PlanningStatus.refill(false), 0, 0);
     }
     private static void comparisonOracle() {
         var random = new Random(19102026); var b = budget();
@@ -197,7 +197,7 @@ public final class RefillTradeoffTest {
         check(frontier.primary() == original && frontier.result().alternatives().equals(List.of(better)), "Did not evict dominated alternatives");
         var before = frontier.result(); offer(frontier, better); check(frontier.result() == before, "Duplicate rebuilt archive");
         var feasible = vector(Map.of("seed", 1L, "raw", 1L), Map.of(), Map.of()); offer(frontier, feasible);
-        check(frontier.primary() == feasible && frontier.result().feasible(), "Funded witness did not replace missing primary");
+        check(frontier.primary() == feasible && frontier.result().status().executable(), "Funded witness did not replace missing primary");
         var old = vector(Map.of("raw", 10L), Map.of("raw", 1L), Map.of()); frontier = new RefillFrontier<>(old, b);
         var lessStock = vector(Map.of("raw", 2L), Map.of("raw", 1L), Map.of()); offer(frontier, lessStock);
         check(frontier.primary() == lessStock && frontier.result().alternatives().isEmpty(), "Retained dominated primary stock use");

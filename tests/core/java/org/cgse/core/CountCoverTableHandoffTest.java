@@ -72,7 +72,7 @@ public final class CountCoverTableHandoffTest {
             check(stop == Stop.CANCEL, "unexpected cancellation");
             return null;
         } catch (PlanningBudget.Exhausted expected) {
-            check(stop == Stop.LIMIT && expected.limit() == PlanningBudget.Limit.SEARCH_LIMIT, "lost result");
+            check(stop == Stop.LIMIT && expected.limit() == PlanningStatus.Stop.SEARCH_LIMIT, "lost result");
             return null;
         } finally {
             check(b.reservedBytes() == 0, "table leak");

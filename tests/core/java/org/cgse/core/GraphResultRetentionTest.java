@@ -40,13 +40,13 @@ public final class GraphResultRetentionTest {
                         seen.seedOptimality().cardinalityProven() &&
                         seen.seedOptimality().quantitiesParetoProven() != bound) break;
                 if (done) {
-                    require(!archive && !seed && work.result().feasible(), "lost observable handoff " + mode);
+                    require(!archive && !seed && work.result().status().executable(), "lost observable handoff " + mode);
                     seen = work.result();
                     break;
                 }
             }
             replay(seen, inputs, "T");
-            var stop = new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT);
+            var stop = new PlanningBudget.Exhausted(PlanningStatus.Stop.SEARCH_LIMIT);
             b.charge(b.remainingWork());
             long before = b.nodes();
             var answer = work.limited(stop);
@@ -59,11 +59,11 @@ public final class GraphResultRetentionTest {
                 require(!answer.alternatives().get(0).missingExact().equals(answer.missingExact()),
                         "duplicate option");
                 replay(answer.alternatives().get(0), inputs, "T");
-            } else require(answer.feasible(), "lost funded result");
+            } else require(answer.status().executable(), "lost funded result");
             if (seed && (answer.seedOptimality() == null || !answer.seedOptimality().cardinalityProven() ||
                     answer.seedOptimality().quantitiesParetoProven() == bound))
                 throw new AssertionError("lost or widened a seed certificate: " + answer.seedOptimality());
-            var second = work.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.MEMORY_LIMIT));
+            var second = work.limited(new PlanningBudget.Exhausted(PlanningStatus.Stop.MEMORY_LIMIT));
             if (answer != second || work.result() != answer || !work.step() || b.nodes() != before)
                 throw new AssertionError("terminal answer recomputed, charged, or changed on reread");
         } finally { work.close(); }

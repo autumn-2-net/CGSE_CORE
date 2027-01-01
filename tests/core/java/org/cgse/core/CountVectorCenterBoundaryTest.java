@@ -56,7 +56,7 @@ public final class CountVectorCenterBoundaryTest {
             } catch (CancellationException stop) {
                 check(tail < 0 && b.searchWork() == before && p.work() == service);
             } catch (PlanningBudget.Exhausted stop) {
-                check(tail >= 0 && stop.limit() == PlanningBudget.Limit.SEARCH_LIMIT);
+                check(tail >= 0 && stop.limit() == PlanningStatus.Stop.SEARCH_LIMIT);
                 check(b.searchWork() == CAP + 1 && p.work() - service == tail + 1);
             }
             check(p.counts() == null);

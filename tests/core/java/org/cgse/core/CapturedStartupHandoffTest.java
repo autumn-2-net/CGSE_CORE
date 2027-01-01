@@ -48,7 +48,7 @@ public final class CapturedStartupHandoffTest {
         var make = new GraphRecipe<>("make#0", "make", List.of(new GraphRecipe.Slot<>(root, 1)),
                 rule == null ? Map.of("G", 1L) : Map.of("G", 1L, "tool:31", 1L));
         var word = new GraphPlan<>("G", 1, true, new PlanStep.Batch("make#0", 1), Map.of("make#0", make),
-                Map.of(root, 1L), Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of(root, 1L), Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
         PlanVerifier.verify(word);
         // Interrupt at the final paid operation even when the child and
         // consumer finish in the very same scheduler visit.
@@ -65,7 +65,7 @@ public final class CapturedStartupHandoffTest {
                     check(cancel && !gate.accepted(), "published after cancellation");
                     return null;
                 } catch (PlanningBudget.Exhausted stop) {
-                    check(!cancel && stop.limit() == PlanningBudget.Limit.SEARCH_LIMIT && !gate.accepted(),
+                    check(!cancel && stop.limit() == PlanningStatus.Stop.SEARCH_LIMIT && !gate.accepted(),
                             "accepted an unpaid guard");
                     return null;
                 }

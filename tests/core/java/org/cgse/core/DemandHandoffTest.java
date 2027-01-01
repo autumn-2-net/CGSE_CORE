@@ -58,7 +58,7 @@ public final class DemandHandoffTest {
             try {
                 while (!work.step()) {}
                 var plan = work.result();
-                check(plan.feasible() == (missing == 0), "wrong status");
+                check(plan.status().executable() == (missing == 0), "wrong status");
                 check(plan.missing().equals(switch (missing) {
                     case 0 -> Map.of();
                     case 1 -> Map.of("k0", 1L);
@@ -186,13 +186,13 @@ public final class DemandHandoffTest {
             }
             try {
                 var underfunded = GraphPlan.ownedRefill(plan, plan.steps(), plan.recipes(), Map.of(),
-                        Map.of(), GraphPlan.Result.FEASIBLE, 0);
+                        Map.of(), PlanningStatus.funded(), 0);
                 reject(fold, underfunded, b);
                 var rebound = GraphPlan.ownedRefill(plan, plan.steps(), Map.of("r", rule("r", "T", "Y")),
-                        plan.initialExact(), Map.of(), GraphPlan.Result.FEASIBLE, 0);
+                        plan.initialExact(), Map.of(), PlanningStatus.funded(), 0);
                 reject(fold, rebound, b);
                 var fewer = GraphPlan.ownedRefill(plan, PlanStep.batch("r", java.math.BigInteger.ONE),
-                        plan.recipes(), plan.initialExact(), Map.of(), GraphPlan.Result.FEASIBLE, 0);
+                        plan.recipes(), plan.initialExact(), Map.of(), PlanningStatus.funded(), 0);
                 reject(fold, fewer, b);
             } finally { b.release(fold.bytes()); }
         }
@@ -214,7 +214,7 @@ public final class DemandHandoffTest {
         var work = new GraphPlanningWork<>(c, "T", 5, Map.of("Y", 5L), false, true, b);
         try {
             while (!work.step()) {}
-            check(work.result().feasible(), "first source's bill hid an alternative");
+            check(work.result().status().executable(), "first source's bill hid an alternative");
             PlanVerifier.verify(work.result());
         } finally { work.close(); }
     }

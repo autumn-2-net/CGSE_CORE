@@ -191,7 +191,7 @@ final class SeedOptimization<K> implements AutoCloseable {
                 if (covered) macros.add(new BackwardCoverability.Action<>(original.steps(), summary));
                 summarizing = null;
                 for (K key : produced) if (!external.contains(key) && !mandatory.containsKey(key))
-                    if (!original.feasible() || stock.getOrDefault(key, 0L) > 0) choices.add(key);
+                    if (!original.status().executable() || stock.getOrDefault(key, 0L) > 0) choices.add(key);
                 choices.sort(Comparator.comparing(key -> summary.required(key).signum() == 0));
                 Map<K, BigInteger> base = funding.typeTrial();
                 Map<K, BigInteger> loans = new LinkedHashMap<>();
@@ -203,7 +203,7 @@ final class SeedOptimization<K> implements AutoCloseable {
                 // A paid repeat may stop after the last delivery without
                 // returning optional working stock. This does not require
                 // financing an earlier launch with the requested output.
-                boolean tail = original.feasible() && !funding.hasTargetInput() &&
+                boolean tail = original.status().executable() && !funding.hasTargetInput() &&
                         original.steps() instanceof PlanStep.Repeat;
                 boolean rotation = funding.pricesLaunch() && !original.seeds().containsKey(original.target()) &&
                         loans.containsKey(original.target());
@@ -541,7 +541,7 @@ final class SeedOptimization<K> implements AutoCloseable {
     // A failed rewrite cannot close a support trial. A checked tail
     // remains in the frontier when the second word changes the bill.
     private boolean anotherProposal() {
-        if (nextProposal != null && !best.feasible()) {
+        if (nextProposal != null && !best.status().executable()) {
             inspect(nextProposal);
             nextProposal = null;
             return true;
@@ -776,9 +776,9 @@ final class SeedOptimization<K> implements AutoCloseable {
             BigInteger gap = need.subtract(PlanningInventory.exactAmount(stock, key));
             if (!external.contains(key) && gap.signum() > 0) missing.put(key, gap);
         }
-        if (best.feasible() && !missing.isEmpty()) return null;
+        if (best.status().executable() && !missing.isEmpty()) return null;
         return new GraphPlan<>(original.target(), original.amount(), true, program, usedRecipes, initial, seeds, missing,
-                missing.isEmpty() ? GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL : GraphPlan.Result.MISSING_INPUT, budget.nodes(), original.planningNanos());
+                missing.isEmpty() ? PlanningStatus.funded() : PlanningStatus.refill(false), budget.nodes(), original.planningNanos());
     }
 
     private GraphPlan<K> certified(boolean quantities) {
@@ -789,7 +789,7 @@ final class SeedOptimization<K> implements AutoCloseable {
                 old.quantitiesParetoProven() && !quantities && (old.cardinalityProven() || !cardinalityProven)))
             return best;
         return best.withSeedOptimality(new GraphPlan.SeedOptimality(Math.min(lowerBound, best.seeds().size()),
-                best.seeds().size(), cardinalityProven, quantities, !original.feasible(), flexibleMaterials));
+                best.seeds().size(), cardinalityProven, quantities, !original.status().executable(), flexibleMaterials));
     }
 
     private boolean finish(String detail) {

@@ -22,7 +22,7 @@ public final class JitGraphSchedulerTest {
 
     private static GraphPlan<String> plan(PlanStep root) {
         return new GraphPlan<>("Z", 1, false, root, RECIPES, Map.of("A", 1L), Map.of(), Map.of(),
-                GraphPlan.Result.FEASIBLE, 0, 0);
+                PlanningStatus.funded(), 0, 0);
     }
 
     private static PlanStep.Batch batch(String id, long n) { return new PlanStep.Batch(id, n); }
@@ -83,7 +83,7 @@ public final class JitGraphSchedulerTest {
         many.add(batch("back", 1));
         var wide = new PlanStep.Sequence(many);
         var wideOrder = new GraphPlan<>("Z", 513, false, wide, variants, Map.of("A", 513L, "B", 1L),
-                Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
         scheduler = new JitGraphScheduler<>(wideOrder, wide);
         for (int i = 0; i < 513; i++) {
             check(scheduler.poll(0).recipe().equals("end" + i));

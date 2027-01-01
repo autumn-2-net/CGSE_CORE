@@ -18,7 +18,7 @@ public final class PlanPresentationTest {
         for (int i = 0; i < 80; i++) shared = new PlanStep.Sequence(List.of(shared, shared));
         BigInteger huge = BigInteger.ONE.shiftLeft(120).add(BigInteger.valueOf(7));
         var plan = new GraphPlan<>(output, 1, true, shared, Map.of("recipe", recipe), Map.of(input, huge),
-                Map.of(input, 1L), Map.of(input, huge.subtract(BigInteger.valueOf(6))), GraphPlan.Result.MISSING_INPUT, 0, 0);
+                Map.of(input, 1L), Map.of(input, huge.subtract(BigInteger.valueOf(6))), PlanningStatus.refill(false), 0, 0);
         var summary = PlanSummary.entries(plan, Map.of(input, BigInteger.ONE));
         check(summary.size() == 2 && summary.get(0).key().equals(input), "Summary key order");
         check(summary.get(0).stored().equals(BigInteger.valueOf(5)), "Exact subtraction must precede UI clipping");
@@ -65,20 +65,20 @@ public final class PlanPresentationTest {
         check(streamed.equals(view.rows()) && cursor.graphRows() == view.graphRows(), "Streamed view changed rows");
 
         var emptyPlan = new GraphPlan<>(output, 1, false, new PlanStep.Sequence(List.of()), Map.of(), Map.of(), Map.of(), Map.of(),
-                GraphPlan.Result.MISSING_INPUT, 0, 0);
+                PlanningStatus.refill(false), 0, 0);
         var emptyView = new PlanRingView<>(emptyPlan, List.of());
         check(emptyView.graphRows() == 0 && emptyView.rows().size() == 1, "Empty program lost sequence");
 
-        var failure = new PlanningFailure(GraphPlan.Result.INFEASIBLE, "checked");
+        var failure = new PlanningFailure(PlanningStatus.infeasible(), "checked");
         check(failure.detail().equals("checked"), "Failure detail lost");
-        check(PlanningFailure.result(new CompletionException(failure)) == GraphPlan.Result.INFEASIBLE, "Outcome hidden by cause");
-        for (var limit : PlanningBudget.Limit.values())
-            check(PlanningFailure.result(new PlanningBudget.Exhausted(limit)) == GraphPlan.Result.valueOf(limit.name()), "Budget result changed");
-        check(PlanningFailure.result(new IllegalStateException("unexpected")) == null, "Crash mislabeled as outcome");
+        check(PlanningFailure.status(new CompletionException(failure)).proof() == PlanningStatus.Proof.INFEASIBLE, "Outcome hidden by cause");
+        for (var limit : PlanningStatus.Stop.values()) if (limit.resourceLimit())
+            check(PlanningFailure.status(new PlanningBudget.Exhausted(limit)).stop() == limit, "Budget result changed");
+        check(PlanningFailure.status(new IllegalStateException("unexpected")) == null, "Crash mislabeled as outcome");
         var first = new RuntimeException();
         var second = new RuntimeException(first);
         first.initCause(second);
-        check(PlanningFailure.result(first) == null, "Cyclic cause chain did not terminate");
+        check(PlanningFailure.status(first) == null, "Cyclic cause chain did not terminate");
         System.out.println("PlanPresentationTest passed: exact totals, 80-level sharing, 250 sliced operations, failures");
     }
 

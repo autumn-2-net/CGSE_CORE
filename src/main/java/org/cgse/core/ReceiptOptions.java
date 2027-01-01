@@ -58,7 +58,7 @@ final class ReceiptOptions<K> extends AbstractList<GraphPlan<K>> implements Rand
         if (!option.alternatives().isEmpty()) throw new IllegalArgumentException("Nested refill frontier");
         left = right = null;
         value = option;
-        deliveries = option.feasible() ? this : empty();
+        deliveries = option.status().executable() ? this : empty();
         count = height = 1;
         // A result shell and index nodes, material maps and immutable binding
         // table. Recipes themselves belong to the shared catalogue.
@@ -289,8 +289,8 @@ final class ReceiptOptions<K> extends AbstractList<GraphPlan<K>> implements Rand
         var plan = node.value;
         return switch (view.compose(node.exposure)) {
             case RESTRICTED -> plan.projectedChoice();
-            case CONDITIONAL -> PlanRetention.preview(plan) && !plan.conditionalPreview()
-                    ? plan.reportedInDomain(GraphPlan.Result.INCOMPLETE_MODEL, plan.searchNodes(), plan.planningNanos())
+            case CONDITIONAL -> PlanRetention.preview(plan) && !plan.status().conditionalPreview()
+                    ? plan.withStatus(plan.status().conditional())
                     : plan;
             case ORIGINAL -> plan;
         };

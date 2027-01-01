@@ -69,7 +69,7 @@ public final class JitShadowPlannerTest {
             }
         }
         var plan = new GraphPlan<>("out", lanes * 8L, false, new PlanStep.Sequence(word),
-                rules, Map.of("raw", lanes * 8L), Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                rules, Map.of("raw", lanes * 8L), Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
         var graph = plan.executionGraph();
         var stages = graph.project(plan.steps(), plan.patternTimesExact(), rules, key -> 0, true).stages();
         check(graph.network.starts().length == lanes && stages.size() == lanes * depth, "partition");
@@ -129,7 +129,7 @@ public final class JitShadowPlannerTest {
         rules.put("E", step("E", "d", "out"));
         var plan = new GraphPlan<>("out", 16, false, new PlanStep.Sequence(rules.keySet().stream()
                 .<PlanStep>map(id -> new PlanStep.Batch(id, 8)).toList()), rules, Map.of("ore", 16L),
-                Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
         var graph = plan.executionGraph();
         var stages = new LinkedHashMap<String, JitExecutionGraph.Stage>();
         graph.project(plan.steps(), plan.patternTimesExact(), plan.recipes(), k -> plan.initial().getOrDefault(k, 0L),
@@ -204,7 +204,7 @@ public final class JitShadowPlannerTest {
                 new GraphRecipe.Slot<>("c", 1)), Map.of("out", 1L)));
         var plan = new GraphPlan<>("out", 8, false, new PlanStep.Sequence(rules.keySet().stream()
                 .<PlanStep>map(id -> new PlanStep.Batch(id, 8)).toList()), rules, Map.of("ore", 16L),
-                Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
         var graph = plan.executionGraph();
         var stages = graph.project(plan.steps(), plan.patternTimesExact(), rules, key -> 0, true).stages();
         var planner = new JitShadowPlanner(graph.network);
@@ -247,7 +247,7 @@ public final class JitShadowPlannerTest {
         }
         var plan = new GraphPlan<>("out", 16, false, new PlanStep.Sequence(rules.keySet().stream()
                 .<PlanStep>map(id -> new PlanStep.Batch(id, 8)).toList()), rules, Map.of("raw", 16L),
-                Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
         for (boolean drift : new boolean[] {false, true}) {
             var providers = new LinkedHashMap<String, JitMachineSimulation.Provider>();
             for (var key : rules.keySet()) providers.put(key, new JitMachineSimulation.Provider(key, 1, 1,
@@ -265,7 +265,7 @@ public final class JitShadowPlannerTest {
         var plan = new GraphPlan<>("out", 3, false, new PlanStep.Sequence(List.of(new PlanStep.Batch("a", 2),
                 new PlanStep.Batch("b", 1), new PlanStep.Batch("end", 2))),
                 Map.of("a", step("a", "raw", "mid"), "b", step("b", "raw", "out"), "end", step("end", "mid", "out")),
-                Map.of("raw", 3L), Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of("raw", 3L), Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
         var job = new GraphJobRuntime<>(plan, plan.initial(), Map.of(), Map.of(), GraphJobRuntime.Backend.JIT_GRAPH);
         var host = new GraphJobRuntime.Adapter<String>() {
             public long capacity(GraphRecipe<String> recipe, long runs) {
@@ -298,7 +298,7 @@ public final class JitShadowPlannerTest {
                         new GraphRecipe.Slot<>("z", 1)), Map.of("out", 1L)));
         var plan = new GraphPlan<>("out", 1, false, new PlanStep.Sequence(List.of(new PlanStep.Batch("feed", 1),
                 new PlanStep.Batch("a", 1), new PlanStep.Batch("b", 1), new PlanStep.Batch("join", 1))),
-                rules, Map.of(), Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                rules, Map.of(), Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
         var job = new GraphJobRuntime<>(plan, Map.of(), Map.of(), Map.of(), GraphJobRuntime.Backend.JIT_GRAPH);
         class Host implements GraphJobRuntime.Adapter<String> {
             int probes;

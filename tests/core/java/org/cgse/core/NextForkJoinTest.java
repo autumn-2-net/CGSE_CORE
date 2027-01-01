@@ -69,7 +69,7 @@ public final class NextForkJoinTest {
                 Map.of(), Set.of(), Set.of(), false, true, b, 0)) {
             while (!search.step()) {}
             var p = search.result();
-            check(p != null && p.feasible() && p.missingExact().isEmpty(), "Unfunded plan");
+            check(p != null && p.status().executable() && p.missingExact().isEmpty(), "Unfunded plan");
             PlanVerifier.verify(p);
             var summary = SequenceSummary.of(p.steps(), index(recipes));
             for (var e : summary.required().entrySet())
@@ -126,7 +126,7 @@ public final class NextForkJoinTest {
                 Map.of(), Set.of(), Set.of(), false, true, b, 0)) {
             while (!search.step()) {}
             var p = search.result();
-            check(p != null && p.feasible() && p.missingExact().isEmpty(), "Original search lost");
+            check(p != null && p.status().executable() && p.missingExact().isEmpty(), "Original search lost");
             PlanVerifier.verify(p);
             PlanVerifier.verifyRuntimeInventory(p);
             p.initialExact().forEach((key, amount) -> check(amount.compareTo(

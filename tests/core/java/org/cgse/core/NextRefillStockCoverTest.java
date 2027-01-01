@@ -69,10 +69,10 @@ public final class NextRefillStockCoverTest {
                         throw new AssertionError("Suboptimal same-material price " + price);
                 }
             if (minRaw == 0 || minSpare == 0) {
-                if (!plan.feasible() || !price.isEmpty()) throw new AssertionError("Free cover " + order);
+                if (!plan.status().executable() || !price.isEmpty()) throw new AssertionError("Free cover " + order);
             } else {
                 var bills = choicesSeen.stream().map(GraphPlan::missing).toList();
-                if (plan.feasible() || price.size() != 1 || mode == GraphMode.ACYCLIC && !plan.conditionalPreview() ||
+                if (plan.status().executable() || price.size() != 1 || mode == GraphMode.ACYCLIC && !plan.status().conditionalPreview() ||
                         !bills.contains(Map.of("raw", minRaw)) || !bills.contains(Map.of("spare", minSpare)))
                     throw new AssertionError(order + " " + mode + " " + raw + "/" + spare + " got " + bills);
             }
@@ -85,7 +85,7 @@ public final class NextRefillStockCoverTest {
                         Math.max(0, 14*x + 10*y + 6*z - raw) != word.missing().getOrDefault("raw", 0L) ||
                         Math.max(0, 2*t - spare) != word.missing().getOrDefault("spare", 0L))
                     throw new AssertionError("Wrong funding " + times + " " + word.missing());
-                var paid = word.feasible() ? word : word.fundedForVerification();
+                var paid = word.status().executable() ? word : word.fundedForVerification();
                 PlanVerifier.verify(paid);
                 PlanVerifier.verifyRuntimeInventory(paid);
             }

@@ -58,7 +58,7 @@ public final class CountOptimumStopTest {
             try {
                 while (!s.step()) if (measure && s.lowerBound().equals(s.cost())) break;
             } catch (PlanningBudget.Exhausted stop) {
-                if (solved || measure || stop.limit() != PlanningBudget.Limit.SEARCH_LIMIT) throw stop;
+                if (solved || measure || stop.limit() != PlanningStatus.Stop.SEARCH_LIMIT) throw stop;
             }
             boolean equal = s.lowerBound().equals(s.cost());
             if (s.infeasible() || !Arrays.equals(s.counts(), weights) ||

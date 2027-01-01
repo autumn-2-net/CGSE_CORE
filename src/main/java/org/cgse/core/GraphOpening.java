@@ -82,7 +82,7 @@ final class GraphOpening<K> implements AutoCloseable {
         try (var scope = budget.algorithm(query.id)) {
             return query == Query.FIRST ? checkFirst() : checkPath();
         } catch (PlanningBudget.Exhausted stop) {
-            if (stop.limit() != PlanningBudget.Limit.MEMORY_LIMIT) throw stop;
+            if (stop.limit() != PlanningStatus.Stop.MEMORY_LIMIT) throw stop;
             return finish(firstBlocked ? Outcome.FIRST_BLOCKED : Outcome.NO_QUOTE);
         }
     }
@@ -126,7 +126,7 @@ final class GraphOpening<K> implements AutoCloseable {
         }
         if (!assembled.step()) return TaskState.RUNNABLE;
         if (assembled.plan == null) return finish(Outcome.NO_QUOTE);
-        if (assembled.plan.feasible()) return finish(Outcome.PROPOSAL);
+        if (assembled.plan.status().executable()) return finish(Outcome.PROPOSAL);
         return finish(stockExhausted() && assembled.plan.missingExact().equals(frontier.refill())
                 ? Outcome.MINIMUM_DEBT : Outcome.NO_QUOTE);
     }

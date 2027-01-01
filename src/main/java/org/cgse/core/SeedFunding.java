@@ -55,7 +55,7 @@ final class SeedFunding<K> {
                 boolean bridge = direct && withoutReturn.contains(key);
                 if (force && !bridge && key.equals(original.target())) continue;
                 var cash = spendable(key);
-                if (withoutReturn.contains(key) && !original.feasible()) {
+                if (withoutReturn.contains(key) && !original.status().executable()) {
                     var deposit = original.missingExact().getOrDefault(key, BigInteger.ZERO)
                             .min(BigInteger.valueOf(original.seeds().getOrDefault(key, 0L)));
                     if (deposit.signum() > 0) held.put(key, deposit);
@@ -148,7 +148,7 @@ final class SeedFunding<K> {
     // may exceed the initial stock, but the extra units must come back.
     BigInteger opening(K key, BigInteger limit) {
         var available = raw.getOrDefault(key, BigInteger.ZERO);
-        return original.feasible() ? available.max(limit.min(PlanningInventory.exactAmount(stock, key))) :
+        return original.status().executable() ? available.max(limit.min(PlanningInventory.exactAmount(stock, key))) :
                 available.add(limit.max(held.getOrDefault(key, BigInteger.ZERO)));
     }
 
@@ -177,7 +177,7 @@ final class SeedFunding<K> {
             budget.operation(PlanningBudget.Operation.SCAN, 0);
             K key = entry.getKey();
             var floor = BigInteger.valueOf(mandatory.getOrDefault(key, 1L)).min(entry.getValue());
-            if (original.feasible()) floor = floor.min(PlanningInventory.exactAmount(stock, key));
+            if (original.status().executable()) floor = floor.min(PlanningInventory.exactAmount(stock, key));
             opening.merge(key, floor, BigInteger::max);
         }
         return opening;
@@ -200,7 +200,7 @@ final class SeedFunding<K> {
         // target itself. SeedLoops then charges the whole required prefix
         // as a loan. Leave the rest of the original stock aside for
         // delivery, which goals() still accounts for via forcedGain().
-        if (force && physicalTargetInput && !externalTarget && original.feasible()) {
+        if (force && physicalTargetInput && !externalTarget && original.status().executable()) {
             K key = original.target();
             var limit = limits.getOrDefault(key, BigInteger.ZERO);
             if (supply.getOrDefault(key, BigInteger.ZERO).compareTo(limit) > 0 &&
@@ -277,7 +277,7 @@ final class SeedFunding<K> {
     }
 
     boolean covers(K key, BigInteger need, long retained) {
-        var available = original.feasible() ? PlanningInventory.exactAmount(stock, key) :
+        var available = original.status().executable() ? PlanningInventory.exactAmount(stock, key) :
                 spendable(key).add(BigInteger.valueOf(retained));
         return need.compareTo(available) <= 0;
     }
@@ -285,7 +285,7 @@ final class SeedFunding<K> {
     // Search priority only. In a preview distinguish purchases and
     // tools that can instead be read without a circulating loan.
     boolean restrictedReturn(Object key, BigInteger supplied) {
-        return (original.feasible() || readable.contains(key) || original.missingExact().containsKey(key)) &&
+        return (original.status().executable() || readable.contains(key) || original.missingExact().containsKey(key)) &&
                 supplied.compareTo(limits.getOrDefault(key, BigInteger.ZERO)) > 0;
     }
 
@@ -294,7 +294,7 @@ final class SeedFunding<K> {
     // A net-consuming word may still need bridge financing. Declare
     // every such paid unit explicitly; recheck its return after delivery.
     BigInteger unfundedPrefix(K key, BigInteger need) {
-        return original.feasible() ? BigInteger.ZERO : need.subtract(spendable(key)).max(BigInteger.ZERO);
+        return original.status().executable() ? BigInteger.ZERO : need.subtract(spendable(key)).max(BigInteger.ZERO);
     }
 
     private BigInteger forcedGain() {
@@ -305,7 +305,7 @@ final class SeedFunding<K> {
         // separate gross output place and verify net gain on replay.
         if (externalTarget) return delivery;
         var gain = delivery.subtract(spendable(key));
-        if (original.feasible()) gain = gain.add(BigInteger.valueOf(mandatory.getOrDefault(key, 0L)));
+        if (original.status().executable()) gain = gain.add(BigInteger.valueOf(mandatory.getOrDefault(key, 0L)));
         return gain.max(physicalTargetInput ? BigInteger.ONE : delivery);
     }
 

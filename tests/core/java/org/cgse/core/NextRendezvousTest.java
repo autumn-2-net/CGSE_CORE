@@ -94,7 +94,7 @@ public final class NextRendezvousTest {
                 Map.of(), Set.of(), Set.of(), false, true, b, 0)) {
             while (!search.step()) {}
             var plan = search.result();
-            check(plan != null && plan.feasible() && plan.missingExact().isEmpty(), "Missing witness");
+            check(plan != null && plan.status().executable() && plan.missingExact().isEmpty(), "Missing witness");
             PlanVerifier.verify(plan);
             // Only up advances the position without irreversibly losing x.
             // Exact feed covers length moves and one delivery.
@@ -171,7 +171,7 @@ public final class NextRendezvousTest {
                 Map.of(), Set.of(), Set.of(), false, true, b, 0)) {
             while (!search.step()) {}
             var plan = search.result();
-            check(plan != null && plan.feasible() && plan.missingExact().isEmpty(), "Lost original search");
+            check(plan != null && plan.status().executable() && plan.missingExact().isEmpty(), "Lost original search");
             PlanVerifier.verify(plan);
         }
         check(b.reservedBytes() == 0, "Fallback leaked");

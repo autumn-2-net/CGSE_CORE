@@ -69,7 +69,7 @@ public final class RefillReschedulingStartupTest {
         var seeds = Map.of("tool", 1L);
         var plan = new GraphPlan<>("G", 3, preserve, word, bindings,
                 PlanVerifier.initialExact(word, bindings, "G", 3, seeds), seeds, Map.of("R", BigInteger.TWO),
-                GraphPlan.Result.MISSING_INPUT, 0, 0);
+                PlanningStatus.refill(false), 0, 0);
         verifyFunded(plan);
         return new Fixture(plan, catalog);
     }
@@ -80,7 +80,7 @@ public final class RefillReschedulingStartupTest {
         try (var search = RefillReschedulingTest.reopen(restricted(fixture), fixture.plan, STOCK, excluded, budget)) {
             try { while (!search.step()) { } }
             catch (PlanningBudget.Exhausted exhausted) {
-                if (work == 100_000 || exhausted.limit() != PlanningBudget.Limit.SEARCH_LIMIT && exhausted.limit() != PlanningBudget.Limit.MEMORY_LIMIT) throw exhausted;
+                if (work == 100_000 || exhausted.limit() != PlanningStatus.Stop.SEARCH_LIMIT && exhausted.limit() != PlanningStatus.Stop.MEMORY_LIMIT) throw exhausted;
             }
             result = search.result();
         }
@@ -96,7 +96,7 @@ public final class RefillReschedulingStartupTest {
 
     private static void verifyFunded(GraphPlan<String> plan) {
         PlanVerifier.verify(new GraphPlan<>(plan.target(), plan.amount(), plan.preserveSeeds(), plan.steps(), plan.recipes(),
-                plan.initialExact(), plan.seeds(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0));
+                plan.initialExact(), plan.seeds(), Map.of(), PlanningStatus.funded(), 0, 0));
         plan.initialExact().forEach((key, required) -> check(required.compareTo(BigInteger.valueOf(STOCK.getOrDefault(key, 0L))
                 .add(plan.missingExact().getOrDefault(key, BigInteger.ZERO))) <= 0, "Unfunded initial inventory: " + key));
     }

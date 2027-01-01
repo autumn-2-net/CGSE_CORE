@@ -155,7 +155,7 @@ public final class ResourceReuseBoundaryTest {
             if (r.blocked) check(work.result() == null, "impossible delivery");
             else {
                 var plan = work.result();
-                check(plan != null && plan.feasible(), "lost a stocked order");
+                check(plan != null && plan.status().executable(), "lost a stocked order");
                 PlanVerifier.verify(plan);
                 PlanVerifier.verifyRuntimeInventory(plan);
             }

@@ -81,7 +81,7 @@ public final class CohortSnapshotBoundaryTest {
             System.out.println("roots=" + input.copied.size() + " held=" + budget.reservedBytes());
             throw new AssertionError("retained the updated roots on the old size reservation");
         } catch (PlanningBudget.Exhausted stopped) {
-            if (stopped.limit() != PlanningBudget.Limit.MEMORY_LIMIT) throw stopped;
+            if (stopped.limit() != PlanningStatus.Stop.MEMORY_LIMIT) throw stopped;
         } finally {
             if (budget.reservedBytes() != 0) throw new AssertionError("unbalanced constructor ownership");
         }

@@ -81,7 +81,7 @@ final class HistoricalFixtures {
     }
     /** A plan may pass its own replay but serve a different target or use a substituted recipe. */
     static Summary delivery(Fixture f,GraphPlan<String> plan,boolean preserve,boolean force){
-        if(!plan.feasible())throw new AssertionError("Expected funded order "+f.name);
+        if(!plan.status().executable())throw new AssertionError("Expected funded order "+f.name);
         Map<String,GraphRecipe<String>> primitives=new HashMap<>();
         for(var recipe:f.recipes)
             if(primitives.put(recipe.id(),recipe)!=null)throw new AssertionError("Duplicate binding "+recipe.id());

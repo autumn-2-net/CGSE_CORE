@@ -175,7 +175,7 @@ final class JitTemplateServiceTest {
             steps.add(new PlanStep.Repeat(new PlanStep.Sequence(body), 128));
         }
         var plan = new GraphPlan<>("out", 128 * rings, true, new PlanStep.Sequence(steps),
-                recipes, seeds, seeds, Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                recipes, seeds, seeds, Map.of(), PlanningStatus.funded(), 0, 0);
         return new GraphJobRuntime<>(plan, plan.initial(), Map.of(), Map.of(), GraphJobRuntime.Backend.JIT_GRAPH);
     }
 

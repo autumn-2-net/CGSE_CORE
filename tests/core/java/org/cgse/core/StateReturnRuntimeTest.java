@@ -37,7 +37,7 @@ public final class StateReturnRuntimeTest {
                                            List<GraphRecipe<String>> recipes, PlanStep steps) {
         Map<String, GraphRecipe<String>> index = new LinkedHashMap<>();
         recipes.forEach(r -> index.put(r.id(), r));
-        return new GraphPlan<>(target, amount, false, steps, index, stock, Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+        return new GraphPlan<>(target, amount, false, steps, index, stock, Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
     }
 
     private static PlanStep sequence(String... recipes) {

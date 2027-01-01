@@ -59,10 +59,10 @@ public final class CountSupplyAlternativeSettlementTest {
                 Set.of(), true, budget, System.nanoTime())) {
             while (!arm.step()) {}
             var plan = Objects.requireNonNull(arm.result());
-            if (!plan.missingExact().equals(expected) || plan.feasible() != expected.isEmpty() ||
+            if (!plan.missingExact().equals(expected) || plan.status().executable() != expected.isEmpty() ||
                     arm.blocked() != !expected.isEmpty() || budget.searchWork() > work)
                 throw new AssertionError("At " + work + " got " + plan.missingExact());
-            var funded = plan.feasible() ? plan : plan.fundedForVerification();
+            var funded = plan.status().executable() ? plan : plan.fundedForVerification();
             PlanVerifier.verify(funded);
             PlanVerifier.verifyRuntimeInventory(funded);
             var word = SequenceSummary.of(plan.steps(), plan.recipes());

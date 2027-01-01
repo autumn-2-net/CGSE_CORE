@@ -22,7 +22,7 @@ public final class SeedProofClosingTest {
                     new GraphRecipe.Slot<>("B", 4), new GraphRecipe.Slot<>("R", 1)),
                     Map.of("A", 8L, "B", 4L, "T", 1L));
             var original = new GraphPlan<>("T", 1, true, new PlanStep.Batch("make", 1), Map.of("make", make),
-                    make.inputs(), seeds, Map.of("R", 1L), GraphPlan.Result.MISSING_INPUT, 0, 0);
+                    make.inputs(), seeds, Map.of("R", 1L), PlanningStatus.refill(false), 0, 0);
             PlanVerifier.verify(original.fundedForVerification());
             return new SeedOptimization<>(new GraphCompiler<>(List.of(make)), original, seeds, Map.of(),
                     Set.of(), Set.of(), true, b);
@@ -36,13 +36,13 @@ public final class SeedProofClosingTest {
                     List.of(new GraphRecipe.Slot<>("B", 8), new GraphRecipe.Slot<>("R", 1)), RULE.outputs());
             var word = new PlanStep.Sequence(List.of(new PlanStep.Batch("c", 8), new PlanStep.Batch("p", 1)));
             var p = new GraphPlan<>("T", 1, true, word, Map.of("c", convert, "p", press), RULE.inputs(), STOCK,
-                    RULE.inputs(), GraphPlan.Result.MISSING_INPUT, 0, 0);
+                    RULE.inputs(), PlanningStatus.refill(false), 0, 0);
             PlanVerifier.verify(p.fundedForVerification());
             return new SeedOptimization<>(new GraphCompiler<>(List.of(convert, press)), p, Map.of(), Map.of(),
                     Set.of(), Set.of(), true, b);
         }
         var p = new GraphPlan<>("T", 1, true, new PlanStep.Batch("r", 1),
-                Map.of("r", RULE), RULE.inputs(), STOCK, Map.of("R", 1L), GraphPlan.Result.MISSING_INPUT, 0, 0);
+                Map.of("r", RULE), RULE.inputs(), STOCK, Map.of("R", 1L), PlanningStatus.refill(false), 0, 0);
         PlanVerifier.verify(p.fundedForVerification());
         return new SeedOptimization<>(new GraphCompiler<>(List.of(RULE)), p, STOCK, order == Order.FIXED ? STOCK : Map.of(), Set.of(), Set.of(), true, b);
     }
@@ -60,7 +60,7 @@ public final class SeedProofClosingTest {
                 proof.baseMaterialTradeoff() || cardinality != (proof.lowerTypeBound() == types)))
             throw new AssertionError("wrong evidence scope " + order + " " + proof);
         var bill = order == Order.CONVERSION ? RULE.inputs() : Map.of("R", 1L);
-        if (plan.feasible() || !plan.missing().equals(bill)) throw new AssertionError("unfunded stock");
+        if (plan.status().executable() || !plan.missing().equals(bill)) throw new AssertionError("unfunded stock");
         PlanVerifier.verify(plan.fundedForVerification());
     }
 
@@ -110,7 +110,7 @@ public final class SeedProofClosingTest {
                     done = search.step();
                 } while (!done);
             } catch (PlanningBudget.Exhausted limit) {
-                var expected = pressure ? PlanningBudget.Limit.MEMORY_LIMIT : PlanningBudget.Limit.SEARCH_LIMIT;
+                var expected = pressure ? PlanningStatus.Stop.MEMORY_LIMIT : PlanningStatus.Stop.SEARCH_LIMIT;
                 if (limit.limit() != expected) throw limit;
                 refused = true;
             } finally { budget.release(occupied); }

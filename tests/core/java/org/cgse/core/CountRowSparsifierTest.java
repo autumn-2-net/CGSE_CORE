@@ -157,7 +157,7 @@ public final class CountRowSparsifierTest {
                     check(valid(result, witness), "Budget refusal changed model");
                     check(budget.nodes() <= work, "Successful work crossed the request limit");
                 } catch (PlanningBudget.Exhausted stop) {
-                    check(stop.limit() == PlanningBudget.Limit.SEARCH_LIMIT && budget.workRejected(),
+                    check(stop.limit() == PlanningStatus.Stop.SEARCH_LIMIT && budget.workRejected(),
                             "Unexpected stop during sparse compilation");
                 }
                 check(budget.reservedBytes() == 0, "Refusal leaked memory");

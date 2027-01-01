@@ -163,7 +163,7 @@ final class GraphStockViewWork<K> implements AutoCloseable {
             done = true;
             return true;
         } catch (PlanningBudget.Exhausted failure) {
-            if (failure.limit() != PlanningBudget.Limit.MEMORY_LIMIT) throw failure;
+            if (failure.limit() != PlanningStatus.Stop.MEMORY_LIMIT) throw failure;
             // Optional view admission cannot discard the retained full search.
             budget.failureDetail(previousFailure);
             budget.note("stock_view", "workspace_declined; original_frontier_retained");
@@ -255,7 +255,7 @@ final class GraphStockViewWork<K> implements AutoCloseable {
             releaseRoute();
             completedWork = usedWork();
             roundCost = Math.max(1, completedWork / Math.max(1, rounds));
-            unresolvedRound = candidate.result() == GraphPlan.Result.UNKNOWN;
+            unresolvedRound = candidate.status().unresolved();
             if (unresolvedRound) {
                 // Keep the last measured deficit for the next round's trend,
                 // but do not score this inconclusive graph as if that old
@@ -267,12 +267,12 @@ final class GraphStockViewWork<K> implements AutoCloseable {
                 missingKeys = missing;
             }
             budget.note("stock_view", "round=" + rounds + "; variant=" + variant + "; recipes=" + graph.recipes().size() +
-                    "; result=" + candidate.result() + "; missing_keys=" + candidate.missingExact().size());
-            if (neighborhood != null && !candidate.feasible() && !candidate.missingExact().isEmpty()) {
+                    "; result=" + candidate.status() + "; missing_keys=" + candidate.missingExact().size());
+            if (neighborhood != null && !candidate.status().executable() && !candidate.missingExact().isEmpty()) {
                 offering = neighborhood.new Offer(compiler, graph, candidate);
                 failedRegion = unresolved;
             }
-            if (candidate.feasible()) {
+            if (candidate.status().executable()) {
                 result = candidate;
                 budget.note("stock_view", "witness; rounds=" + rounds + "; recipes=" + graph.recipes().size() +
                         "; variant=" + variant + "; work=" + usedWork());
@@ -313,8 +313,7 @@ final class GraphStockViewWork<K> implements AutoCloseable {
                     }
                 }
             }
-            if (!refined && (candidate.result() == GraphPlan.Result.MISSING_INPUT ||
-                    candidate.result() == GraphPlan.Result.MISSING_SEED) && !variant.consumer()) {
+            if (!refined && candidate.status().preview() && !variant.consumer()) {
                 if (compiler.mode() == GraphMode.FULL && variant == Variant.ENTRY_COST && !entryChecked) {
                     entryRepair = new GraphSeedEntries<>(compiler, graph, candidate.missingExact().keySet(), stock,
                             external, excluded, triedSources, budget);

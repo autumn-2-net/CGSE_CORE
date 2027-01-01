@@ -26,7 +26,7 @@ public final class ReplayMinimumWorkTest {
         var recipes = Map.of("dummy", dormant, "make", MAKE);
         var stock = Map.of("ore", runs, "tool", 1L);
         var plan = new GraphPlan<>("out", runs, false, steps, recipes, stock, SEEDS, Map.of(),
-                GraphPlan.Result.FEASIBLE, 0, 0);
+                PlanningStatus.funded(), 0, 0);
 
         var lookup = budget();
         var delivery = new PlanVerification.DeliveryMinimum(plan);

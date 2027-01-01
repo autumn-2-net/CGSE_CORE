@@ -61,7 +61,7 @@ public final class CapturedReachableWindowTest {
             witness.publishTo(channel);
             while (!witness.step()) {}
             var plan = witness.result();
-            if (plan == null || !plan.feasible()) throw new AssertionError("No funded forward witness");
+            if (plan == null || !plan.status().executable()) throw new AssertionError("No funded forward witness");
             PlanVerifier.verify(plan);
             var scope = witness.witnessCoverage(1, index -> BigInteger.ZERO);
             if (scope.complete() || scope.domains().size() != order.entries().size())
@@ -70,7 +70,7 @@ public final class CapturedReachableWindowTest {
                     d.additional().contains(BigInteger.valueOf(CapturedRecipe.MAX_VARIANTS))))
                 throw new AssertionError("Missing final candidate binding");
             var saved = channel.latest().plan();
-            if (preserve ? saved != null : saved == null || !saved.feasible())
+            if (preserve ? saved != null : saved == null || !saved.status().executable())
                 throw new AssertionError("Incorrect startup publication");
         }
         if (account.reservedBytes() != 0) throw new AssertionError("Forward storage retained");
@@ -94,7 +94,7 @@ public final class CapturedReachableWindowTest {
             while (!done && work.latest().plan() == null) done = work.step();
             var published = work.latest();
             var paid = published.plan();
-            if (paid == null || !paid.feasible() || published.receipt() == null || published.originalInfeasible())
+            if (paid == null || !paid.status().executable() || published.receipt() == null || published.status().originalInfeasible())
                 throw new AssertionError("No verified delivery " + b.diagnostics());
             PlanVerifier.verify(paid);
             CapturedCatalog.Result<String> answer;
@@ -109,14 +109,14 @@ public final class CapturedReachableWindowTest {
                     else b.charge(b.remainingWork() + 1);
                     throw new AssertionError("Missing limit");
                 } catch (PlanningBudget.Exhausted limit) {
-                    if (limit.limit() != (wide ? PlanningBudget.Limit.TIMEOUT : PlanningBudget.Limit.SEARCH_LIMIT)) throw limit;
+                    if (limit.limit() != (wide ? PlanningStatus.Stop.TIMEOUT : PlanningStatus.Stop.SEARCH_LIMIT)) throw limit;
                     if (stop == Stop.CANCEL) b.cancel();
                     answer = work.limited(limit);
                 }
                 if (stop == Stop.CANCEL) throw new AssertionError("Cancellation ignored");
             }
             var plan = answer.plan();
-            if (!plan.feasible() || answer.coverage().complete() || plan.seedOptimality() != null ||
+            if (!plan.status().executable() || answer.coverage().complete() || plan.seedOptimality() != null ||
                     !plan.patternTimesExact().equals(paid.patternTimesExact()) || !plan.initialExact().equals(paid.initialExact()))
                 throw new AssertionError("Changed a restricted delivery " + b.diagnostics());
             PlanVerifier.verify(plan);

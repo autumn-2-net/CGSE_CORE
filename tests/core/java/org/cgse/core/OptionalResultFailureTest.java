@@ -32,7 +32,7 @@ public final class OptionalResultFailureTest {
                 case EARLY -> true;
                 case VALIDATION -> budget.candidates().firstVerifiedSearchWork() >= 0;
                 case CACHE -> snapshot.plan() != null && budget.cachePreparationWork() > cacheWork;
-                case PROOF -> snapshot.originalInfeasible() && snapshot.plan() == null;
+                case PROOF -> snapshot.status().originalInfeasible() && snapshot.plan() == null;
                 case RETRY -> reported;
             };
             if (fire) {
@@ -57,15 +57,15 @@ public final class OptionalResultFailureTest {
         try (var scheduler = new PlanningScheduler(1, 1, 10, 1_000_000L)) {
             try {
                 if (stage == Stage.PROOF) {
-                    while (!work.latest().originalInfeasible() && !work.advance(null)) {}
-                    if (!work.latest().originalInfeasible() || work.latest().plan() != null)
+                    while (!work.latest().status().originalInfeasible() && !work.advance(null)) {}
+                    if (!work.latest().status().originalInfeasible() || work.latest().plan() != null)
                         throw new AssertionError("no independent proof before preview " + work.latest());
                 }
                 var answer = stage == Stage.RETRY || stage == Stage.PROOF ?
-                        work.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT)) :
+                        work.limited(new PlanningBudget.Exhausted(PlanningStatus.Stop.SEARCH_LIMIT)) :
                         scheduler.submit(work, budget).get(10, TimeUnit.SECONDS);
                 if (stage == Stage.PROOF || stage == Stage.EARLY) throw new AssertionError("spurious plan");
-                if (!answer.feasible() || !answer.patternTimes().equals(Map.of("P", 3L)) ||
+                if (!answer.status().executable() || !answer.patternTimes().equals(Map.of("P", 3L)) ||
                         work.latest().plan() != answer) throw new AssertionError("changed result");
                 PlanVerifier.verify(answer);
                 if (stage == Stage.CACHE && answer.executionGraph() == null) throw new AssertionError("unusable execution");
@@ -75,8 +75,8 @@ public final class OptionalResultFailureTest {
                     throw new AssertionError("attempt reports");
             } catch (ExecutionException | RuntimeException e) {
                 if (stage == Stage.PROOF) {
-                    if (PlanningFailure.result(e) != GraphPlan.Result.INFEASIBLE ||
-                            !work.attempts().primary().fullInfeasibilityProven() || !work.latest().originalInfeasible())
+                    if (PlanningFailure.status(e).proof() != PlanningStatus.Proof.INFEASIBLE ||
+                            !work.attempts().primary().status().originalInfeasible() || !work.latest().status().originalInfeasible())
                         throw new AssertionError("lost proof", e);
                 } else if (stage != Stage.EARLY || PlanRetention.cause(e) != clock.fault) throw e;
             }

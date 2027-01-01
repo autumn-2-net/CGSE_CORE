@@ -74,7 +74,7 @@ public final class QuarterJoinThroughput {
             mask = search.candidate();
             if (mask >= 0) result = "WITNESS";
         } catch (PlanningBudget.Exhausted exhausted) {
-            if (exhausted.limit() != PlanningBudget.Limit.SEARCH_LIMIT) throw exhausted;
+            if (exhausted.limit() != PlanningStatus.Stop.SEARCH_LIMIT) throw exhausted;
         }
         long nanos = System.nanoTime() - start, allocated = THREADS.getThreadAllocatedBytes(thread) - startAllocated;
         if (allocated < 0 || budget.reservedBytes() != 0) throw new AssertionError("Invalid memory accounting");

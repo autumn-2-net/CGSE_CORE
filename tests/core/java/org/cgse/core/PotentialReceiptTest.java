@@ -62,7 +62,7 @@ public final class PotentialReceiptTest {
                     try {
                         while(!p.step()) {}
                     } catch (PlanningBudget.Exhausted stop) {
-                        if (!interrupt || stop.limit()!=PlanningBudget.Limit.SEARCH_LIMIT) throw stop;
+                        if (!interrupt || stop.limit()!=PlanningStatus.Stop.SEARCH_LIMIT) throw stop;
                         if (!p.certificate().isEmpty()) throw new AssertionError("published an incomplete proof");
                         return b.searchWork();
                     }
@@ -94,8 +94,8 @@ public final class PotentialReceiptTest {
                 var work=new GraphPlanningWork<>(c,"T",amount,stock,Set.of(),Map.of(),false,true,b).missingPreview(false);
                 try {
                     while(!work.step()) {}
-                    if (work.result().result()!=GraphPlan.Result.INFEASIBLE || !work.originalProofComplete())
-                        throw new AssertionError("lost full proof n="+n+" result="+work.result().result());
+                    if (work.result().status().proof() != PlanningStatus.Proof.INFEASIBLE || !work.originalProofComplete())
+                        throw new AssertionError("lost full proof n="+n+" result="+work.result().status());
                 } finally { work.close(); }
             }
             return b.searchWork();

@@ -83,7 +83,7 @@ public final class DemandCacheBudgetTest {
     }
 
     private static void wrappedStops() {
-        for (var stop : List.of(new CancellationException(), new PlanningBudget.Exhausted(PlanningBudget.Limit.TIMEOUT))) {
+        for (var stop : List.of(new CancellationException(), new PlanningBudget.Exhausted(PlanningStatus.Stop.TIMEOUT))) {
             var compiler = compiler();
             var graph = compiler.compile("k64", Map.of(), Set.of(), budget());
             var first = new PlanningBudget(0, 1, 1, 40, 1, () -> false, System::nanoTime);
@@ -127,7 +127,7 @@ public final class DemandCacheBudgetTest {
                 long available = b.remainingCachePreparationTicks();
                 var order = new GraphPlanningWork<>(compiler, n, 1, Map.of(0, 1L), false, true, b);
                 var plan = scheduler.submit(order, b).get(5, TimeUnit.SECONDS);
-                check(plan.feasible() && b.reservedBytes() == 0, "Short visit lost current order");
+                check(plan.status().executable() && b.reservedBytes() == 0, "Short visit lost current order");
                 PlanVerifier.verifyRuntimeInventory(plan);
                 ticks += available - b.remainingCachePreparationTicks();
                 ready = compiler.demandProgram(graph, reader);
@@ -153,9 +153,9 @@ public final class DemandCacheBudgetTest {
         for (long quantity : new long[]{1, 17, 1_000_000, Long.MAX_VALUE / 4}) for (long stock : new long[]{0, quantity}) {
             var inventory = stock == 0 ? Map.<String, Long>of() : Map.of("k0", stock);
             var direct = solve(graph, null, quantity, inventory); var cached = solve(equivalent, p, quantity, inventory);
-            check(direct.result() == cached.result() && direct.missingExact().equals(cached.missingExact()) &&
+            check(direct.status().equals(cached.status()) && direct.missingExact().equals(cached.missingExact()) &&
                     direct.steps().equals(cached.steps()), "Cached ports changed current stock/quantity semantics");
-            if (cached.feasible()) { PlanVerifier.verify(cached); PlanVerifier.verifyRuntimeInventory(cached); }
+            if (cached.status().executable()) { PlanVerifier.verify(cached); PlanVerifier.verifyRuntimeInventory(cached); }
         }
         var foreign = compiler().compile("k64", Map.of(), Set.of(), budget());
         try { solve(foreign, p, 1, Map.of("k0", 1L)); throw new AssertionError("Foreign topology accepted"); }
@@ -215,7 +215,7 @@ public final class DemandCacheBudgetTest {
         check(wideCompiler.demandProgram(wideGraph, budget()) != null, "Wide unit ports did not resume");
         clock.set(1_000_000);
         try { wideCompiler.demandProgram(wideGraph, timed); throw new AssertionError("Timeout ignored"); }
-        catch (PlanningBudget.Exhausted expected) { check(expected.limit() == PlanningBudget.Limit.TIMEOUT, "Wrong timeout"); }
+        catch (PlanningBudget.Exhausted expected) { check(expected.limit() == PlanningStatus.Stop.TIMEOUT, "Wrong timeout"); }
         check(wideCompiler.cacheMetrics().caches().get("demand_preparation").estimatedBytes() == 0, "Timed preparation leaked");
     }
 
@@ -245,7 +245,7 @@ public final class DemandCacheBudgetTest {
                     done = CountFrontierChecks.visit(b, 1, solve::step);
                     check(b.serviceTicks() - before <= PlanningBudget.WORK_SCALE, "Overran the service grant");
                 } while (!done);
-                check(solve.result().feasible(), "Lost a paid plan");
+                check(solve.result().status().executable(), "Lost a paid plan");
                 PlanVerifier.verify(solve.result());
                 PlanVerifier.verifyRuntimeInventory(solve.result());
             }

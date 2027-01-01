@@ -34,7 +34,7 @@ public final class ReceiptRelationTest {
         set(seeds, "q", q);
         var recipe = recipes.get(id);
         return new GraphPlan<>("unit", 1, false, new PlanStep.Batch(recipe.id(), 1), Map.of(recipe.id(), recipe),
-                input, seeds, bill, GraphPlan.Result.MISSING_INPUT, 0, 0);
+                input, seeds, bill, PlanningStatus.refill(false), 0, 0);
     }
 
     private static boolean covers(int a, int b) {

@@ -80,7 +80,7 @@ public final class CountSupportClosureTest {
                 try {
                     CountFrontierChecks.finish(b, 37, arm::step);
                 } catch (PlanningBudget.Exhausted exhausted) {
-                    if (!partial || exhausted.limit() != PlanningBudget.Limit.SEARCH_LIMIT) throw exhausted;
+                    if (!partial || exhausted.limit() != PlanningStatus.Stop.SEARCH_LIMIT) throw exhausted;
                     stopped = true;
                 } finally {
                     if (pressure) b.release(held);

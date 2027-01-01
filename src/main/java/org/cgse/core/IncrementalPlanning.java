@@ -37,7 +37,7 @@ final class IncrementalPlanning {
     }
 
     private static <K> Path<K> path(GraphPlan<K> plan, List<String> selected) {
-        if (!plan.feasible() || !plan.missingExact().isEmpty() || !plan.seeds().isEmpty() ||
+        if (!plan.status().executable() || !plan.missingExact().isEmpty() || !plan.seeds().isEmpty() ||
                 selected.size() < 2 || selected.size() > MAX_STATES) return null;
         var active = plan.patternTimesExact();
         if (active.isEmpty() || active.size() > selected.size()) return null;
@@ -162,7 +162,7 @@ final class IncrementalPlanning {
         }
         var candidate = GraphPlan.ownedRefill(plan, FrozenPlanSteps.owned(word), bindings,
                 ExactAmounts.copy(inventory), Map.of(),
-                GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL, 0);
+                PlanningStatus.funded(), 0);
         // Neither unchanged counts nor a local correction certify the fixed
         // inputs, batch prefix, or delivery. Replay the entire candidate.
         return PlanVerifier.fundedBatches(candidate) ? candidate : null;

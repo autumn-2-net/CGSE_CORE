@@ -41,7 +41,7 @@ public final class FallbackCycleBoundaryTest {
                 r("ba", Map.of("B", 1L), Map.of("A", 2L)), r("finish", Map.of("A", 10L), Map.of("g", 1L)));
         var budget = new PlanningBudget(0, 1_000_000, 16L << 20, () -> false, System::nanoTime);
         var p = fullRefill(new GraphCompiler<>(recipes), "g", 1, Map.of("A", 1L), Set.of(), Map.of(), false, true, budget);
-        check(!p.feasible() && !p.missingExact().isEmpty(), "An unfunded loop became feasible");
+        check(!p.status().executable() && !p.missingExact().isEmpty(), "An unfunded loop became feasible");
 
         check(budget.nodes() < 131_072 && budget.reservedBytes() == 0, "Ordinary scope grew into a cyclic portfolio");
         selfAmplification();
@@ -69,7 +69,7 @@ public final class FallbackCycleBoundaryTest {
         var grow = new GraphRecipe<>("grow", "grow", List.of(new GraphRecipe.Slot<>("A", 1),
                 new GraphRecipe.Slot<>("ore", 1), new GraphRecipe.Slot<>("config", 1, 0, true, false)), Map.of("A", 2L));
         var budget = new PlanningBudget(0, 131_072, 16L << 20, () -> false, System::nanoTime);
-        var p = GraphFallback.plan(new GraphCompiler<>(List.of(grow, r("finish", Map.of("A", 3L), Map.of("G", 1L)))),
+        var p = GraphPlanner.plan(GraphMode.ACYCLIC, new GraphCompiler<>(List.of(grow, r("finish", Map.of("A", 3L), Map.of("G", 1L)))),
                 "G", 1, Map.of("A", 1L, "ore", 2L, "config", 2L), Set.of(), Map.of(), true, true, budget);
         check(p.missingExact().getOrDefault("A", BigInteger.ZERO).signum() > 0,
                 "Finite configuration was treated as an ordinary reusable source");
@@ -85,7 +85,7 @@ public final class FallbackCycleBoundaryTest {
         // must be checked even when dependency expansion has nothing to add.
         for (boolean preserve : List.of(false, true)) {
             var original = new GraphPlan<>("G", 1, preserve, word, Map.of("grow", grow, "finish", finish),
-                    Map.of("A", 1L, "ore", 2L), Map.of(), Map.of("ore", 2L), GraphPlan.Result.MISSING_INPUT, 0, 0);
+                    Map.of("A", 1L, "ore", 2L), Map.of(), Map.of("ore", 2L), PlanningStatus.refill(false), 0, 0);
             var budget = new PlanningBudget(0, 131_072, 16L << 20, () -> false, System::nanoTime);
             try (var work = new CountPayments<>(compiler, original, stock, Set.of(), Set.of(), true, true, budget)) {
                 while (!work.step()) {}

@@ -44,7 +44,7 @@ public final class GraphArithmeticReceiptTest {
                         "G", 1, Map.of(), false, false, b);
         try {
             if (!mode.equals("empty")) {
-                while (mode.equals("proof") ? !work.latest().originalInfeasible() : work.latest().plan() == null)
+                while (mode.equals("proof") ? !work.latest().status().originalInfeasible() : work.latest().plan() == null)
                     check(!work.step(), "No observable receipt before termination in " + mode);
             }
             var snapshot = work.latest();
@@ -54,19 +54,19 @@ public final class GraphArithmeticReceiptTest {
             while (!work.step()) {}
             var plan = work.result();
             check(clock.fired, "clock not reached");
-            check(work.domainStop() == null, "arithmetic relabelled resource exhaustion");
-            check(!snapshot.originalInfeasible() || work.originalProofComplete(), "Lost original proof");
+            check(!plan.status().stop().resourceLimit(), "arithmetic relabelled resource exhaustion");
+            check(!snapshot.status().originalInfeasible() || work.originalProofComplete(), "Lost original proof");
             if (witness != null) {
-                check(!plan.feasible() && plan.missingExact().equals(witness.missingExact()) &&
-                        plan.patternTimesExact().equals(witness.patternTimesExact()), "lost bill " + plan.result());
+                check(!plan.status().executable() && plan.missingExact().equals(witness.missingExact()) &&
+                        plan.patternTimesExact().equals(witness.patternTimesExact()), "lost bill " + plan.status());
                 PlanVerifier.verify(plan.fundedForVerification());
                 if (mode.equals("restricted"))
-                    check(plan.conditionalPreview() && !work.originalProofComplete(), "scope promotion");
+                    check(plan.status().conditionalPreview() && !work.originalProofComplete(), "scope promotion");
             } else if (mode.equals("proof")) {
-                check(plan.result() == GraphPlan.Result.INFEASIBLE && work.originalProofComplete() &&
+                check(plan.status().proof() == PlanningStatus.Proof.INFEASIBLE && work.originalProofComplete() &&
                         plan.missingExact().isEmpty() && b.failureDetail().contains("PROVEN_INFEASIBLE"),
-                        "lost proof " + plan.result());
-            } else check(plan.result() == GraphPlan.Result.AMOUNT_LIMIT && !work.originalProofComplete(), "invented proof");
+                        "lost proof " + plan.status());
+            } else check(plan.status().stop() == PlanningStatus.Stop.AMOUNT_LIMIT && !work.originalProofComplete(), "invented proof");
         } finally { work.close(); }
         check(b.reservedBytes() == 0L, "memory leaked");
     }

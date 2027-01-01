@@ -52,7 +52,7 @@ public final class CountPropagationStopTest {
                 try {
                     while (!search.step()) {}
                 } catch (PlanningBudget.Exhausted stop) {
-                    if (stop.limit() != PlanningBudget.Limit.MEMORY_LIMIT) throw stop;
+                    if (stop.limit() != PlanningStatus.Stop.MEMORY_LIMIT) throw stop;
                 } finally {
                     b.release(pressure);
                 }
@@ -67,7 +67,7 @@ public final class CountPropagationStopTest {
                     search.step();
                     throw new AssertionError("Refused worker returned a live cursor");
                 } catch (PlanningBudget.Exhausted stop) {
-                    if (stop.limit() != PlanningBudget.Limit.SEARCH_LIMIT || !b.workRejected() ||
+                    if (stop.limit() != PlanningStatus.Stop.SEARCH_LIMIT || !b.workRejected() ||
                             search.infeasible() || search.result() != null)
                         throw new AssertionError("Budget exhaustion classified as an answer");
                 }

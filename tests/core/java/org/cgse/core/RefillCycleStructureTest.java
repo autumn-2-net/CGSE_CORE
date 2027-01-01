@@ -72,7 +72,7 @@ public final class RefillCycleStructureTest {
         var initial = Map.of("A", BigInteger.ONE, "feed", huge);
         var bindings = new LinkedHashMap<String, GraphRecipe<String>>(); fixture.recipes.forEach(r -> bindings.put(r.id(), r));
         var large = new GraphPlan<>("G", 1, false, new PlanStep.Sequence(List.of(repeated, new PlanStep.Batch("finish", 1))), bindings,
-                initial, Map.of(), initial, GraphPlan.Result.MISSING_INPUT, 0, 0);
+                initial, Map.of(), initial, PlanningStatus.refill(false), 0, 0);
         check(prune(large, Map.of()).patternTimesExact().get("r0").equals(BigInteger.valueOf(9)), "Huge repeat was expanded or clipped");
         var zeroWord = new PlanStep.Sequence(List.of(new PlanStep.Repeat(fixture.body, 0), new PlanStep.Batch("r0", 0), new PlanStep.Batch("finish", 1)));
         old = RefillWordPruningTest.literalPlan(fixture.recipes, zeroWord, Map.of(), Map.of(), Set.of());
@@ -104,7 +104,7 @@ public final class RefillCycleStructureTest {
             b = MissingMaterialExpansionTest.budget(limit);
             try (var pruning = new RefillWordPruning<>(old, Map.of(), Set.of(), true, false, b)) {
                 try { while (!pruning.step()) {} check(b.searchWork() <= limit, "Exceeded request limit"); }
-                catch (PlanningBudget.Exhausted e) { check(e.limit() == PlanningBudget.Limit.SEARCH_LIMIT && pruning.result() == old, "Wrong cutoff"); }
+                catch (PlanningBudget.Exhausted e) { check(e.limit() == PlanningStatus.Stop.SEARCH_LIMIT && pruning.result() == old, "Wrong cutoff"); }
                 RefillWordPruningTest.literalVerify(pruning.result(), Map.of(), Set.of());
             }
             check(b.reservedBytes() == 0, "Interrupted structural scan");

@@ -96,7 +96,7 @@ public final class AnytimeQueueTest {
                 }
                 visits.append(ticket.key());
             } catch (PlanningBudget.Exhausted exhausted) {
-                if (exhausted.limit() != PlanningBudget.Limit.SEARCH_LIMIT ||
+                if (exhausted.limit() != PlanningStatus.Stop.SEARCH_LIMIT ||
                         budget.searchWork() <= limit || PlanningBudget.units(cost) > limit)
                     throw new AssertionError("unearned rejection");
                 return visits.toString();
@@ -232,7 +232,7 @@ public final class AnytimeQueueTest {
             budget.charge(1);
             throw new AssertionError("Weight increased the request budget");
         } catch (PlanningBudget.Exhausted exhausted) {
-            if (exhausted.limit() != PlanningBudget.Limit.SEARCH_LIMIT) throw exhausted;
+            if (exhausted.limit() != PlanningStatus.Stop.SEARCH_LIMIT) throw exhausted;
         }
         return early;
     }

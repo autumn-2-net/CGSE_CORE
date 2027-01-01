@@ -42,7 +42,7 @@ public final class RequestCoverageTest {
                 Map.of("funded", 1L), false, true, local).missingPreview(false);
         try {
             while (!subset.step()) {}
-            check(subset.originalProofComplete() && subset.result().result() == GraphPlan.Result.INFEASIBLE,
+            check(subset.originalProofComplete() && subset.result().status().proof() == PlanningStatus.Proof.INFEASIBLE,
                     "no local proof for the restricted domain");
         } finally { subset.close(); }
         check(local.reservedBytes() == 0, "subset account leaked");
@@ -55,21 +55,21 @@ public final class RequestCoverageTest {
             try {
                 var plan = run(request, b);
                 check(plan == request.result(), "Completed plan not stable");
-                check(plan.conditionalPreview() && !plan.feasible(), "Restricted proof became an executable plan");
+                check(plan.status().conditionalPreview() && !plan.status().executable(), "Restricted proof became an executable plan");
                 funded(plan);
                 preview = true;
             } catch (ExecutionException failure) {
-                var reason = PlanningFailure.result(failure);
-                check(reason == GraphPlan.Result.INCOMPLETE_MODEL || reason == GraphPlan.Result.SEARCH_LIMIT,
-                        "Natural restricted proof escaped as " + PlanningFailure.result(failure));
-                limited |= reason == GraphPlan.Result.SEARCH_LIMIT;
+                var reason = PlanningFailure.status(failure);
+                check(reason.model() == PlanningStatus.Model.INCOMPLETE || reason.stop() == PlanningStatus.Stop.SEARCH_LIMIT,
+                        "Natural restricted proof escaped as " + PlanningFailure.status(failure));
+                limited |= reason.stop() == PlanningStatus.Stop.SEARCH_LIMIT;
                 checkUnpublished(request);
-                check(!request.attempts().primary().fullInfeasibilityProven(),
+                check(!request.attempts().primary().status().originalInfeasible(),
                         "An unsuccessful restricted attempt proved the full model infeasible");
-                check(!request.latest().originalInfeasible(), "Restricted event proved the full order");
+                check(!request.latest().status().originalInfeasible(), "Restricted event proved the full order");
             }
-            check(!request.latest().originalInfeasible() &&
-                            !request.attempts().primary().fullInfeasibilityProven(), "restricted proof escaped");
+            check(!request.latest().status().originalInfeasible() &&
+                            !request.attempts().primary().status().originalInfeasible(), "restricted proof escaped");
             check(b.reservedBytes() == 0, "Natural handoff leaked ownership");
         }
         check(preview && limited, "Natural resource/proof/preview boundaries were not exercised");
@@ -79,7 +79,7 @@ public final class RequestCoverageTest {
             if (reverse) Collections.reverse(complete);
             b = budget(1_000_000);
             var plan = run(request(complete, Map.of("funded", 1L), false, false, b, report -> {}), b);
-            check(plan.feasible(), "Explicit complete-model witness lost after reordering");
+            check(plan.status().executable(), "Explicit complete-model witness lost after reordering");
             check(plan.patternTimes().equals(Map.of("omitted", 1L)), "Wrong witness");
             PlanVerifier.verify(plan);
         }
@@ -95,9 +95,9 @@ public final class RequestCoverageTest {
             var b = budget(1_000_000);
             var request = request(chain(), Map.of("x4", 1L), false, bounded, b, report -> {});
             var plan = run(request, b);
-            check(plan.feasible(), "Capture incompleteness discarded a positive witness");
+            check(plan.status().executable(), "Capture incompleteness discarded a positive witness");
             if (bounded) {
-                check(plan.result() == GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL, "Restricted witness claimed optimality");
+                check(plan.status().plan() == PlanningStatus.Plan.FUNDED, "Restricted witness claimed optimality");
                 check(plan.seedOptimality() == null, "Restricted seed proof escaped");
             }
             check(!request.fallbackMode(), "Positive witness needlessly fell back");
@@ -114,7 +114,7 @@ public final class RequestCoverageTest {
                 var request = request(chain(), Map.of(), fallback, bounded, b, observed::set);
                 try {
                     var plan = run(request, b);
-                    check(plan.result() == (bounded ? GraphPlan.Result.INCOMPLETE_MODEL : GraphPlan.Result.MISSING_INPUT)
+                    check(plan.status().conditionalPreview() == (bounded)
                             && !plan.missingExact().isEmpty(), "Missing preview lost or mislabeled");
                     check(!request.fallbackMode() && observed.get() == null, "Verified main preview triggered ACYCLIC");
                     funded(plan);
@@ -135,31 +135,31 @@ public final class RequestCoverageTest {
             var complete = request(chain(), Map.of(), fallback, false, b, report -> {});
             var restricted = request(chain(), Map.of(), fallback, true, restrictedBudget, report -> {});
             try {
-                while (!complete.latest().originalInfeasible()) {
+                while (!complete.latest().status().originalInfeasible()) {
                     check(!complete.advance(null) && !restricted.advance(null), "ended before proof handoff");
                 }
                 check(complete.latest().plan() == null && restricted.latest().plan() == null,
                         "Expected a live proof before either receipt");
-                check(!restricted.latest().originalInfeasible(), "Restricted proof became global");
-                var stop = new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT);
+                check(!restricted.latest().status().originalInfeasible(), "Restricted proof became global");
+                var stop = new PlanningBudget.Exhausted(PlanningStatus.Stop.SEARCH_LIMIT);
                 try {
                     complete.limited(stop);
                     throw new AssertionError("Complete contradiction returned a plan");
                 } catch (PlanningFailure proof) {
-                    check(proof.result() == GraphPlan.Result.INFEASIBLE &&
-                            complete.attempts().primary().fullInfeasibilityProven() &&
+                    check(proof.status().proof() == PlanningStatus.Proof.INFEASIBLE &&
+                            complete.attempts().primary().status().originalInfeasible() &&
                             complete.attempts().fallback() == null, "Full proof lost or retried");
                 }
                 try {
                     var bill = restricted.limited(stop);
-                    check(fallback && restricted.fallbackMode() && bill.conditionalPreview(),
+                    check(fallback && restricted.fallbackMode() && bill.status().conditionalPreview(),
                             "Expected scoped recovery after restricted proof");
                     funded(bill);
                 } catch (PlanningBudget.Exhausted limit) {
                     check(!fallback && limit == stop, "Wrong restricted attempt outcome");
                 }
-                check(!restricted.attempts().primary().fullInfeasibilityProven() &&
-                        !restricted.latest().originalInfeasible(), "Incomplete support proved a shortage");
+                check(!restricted.attempts().primary().status().originalInfeasible() &&
+                        !restricted.latest().status().originalInfeasible(), "Incomplete support proved a shortage");
             } finally {
                 complete.close();
                 restricted.close();
@@ -169,7 +169,7 @@ public final class RequestCoverageTest {
     }
 
     private static void resourceLimits() {
-        for (var limit : PlanningBudget.Limit.values()) {
+        for (var limit : PlanningStatus.Stop.values()) if (limit.resourceLimit()) {
             for (boolean bounded : new boolean[]{false, true}) {
                 var b = budget(1_000_000);
                 var request = request(chain(), Map.of(), false, bounded, b, report -> {});
@@ -179,7 +179,7 @@ public final class RequestCoverageTest {
                     throw new AssertionError("Resource failure escaped");
                 } catch (PlanningBudget.Exhausted failure) {
                     check(failure == exhausted, "Capture guard replaced actual resource limit " + limit);
-                    check(request.attempts().primary().stoppedBy() == limit && !request.latest().originalInfeasible(),
+                    check(request.attempts().primary().status().stop() == limit && !request.latest().status().originalInfeasible(),
                             "Lost resource reason or claimed proof");
                 } finally { request.close(); }
                 check(b.reservedBytes() == 0, "Request account leaked");
@@ -208,42 +208,42 @@ public final class RequestCoverageTest {
             var b = budget(2_000_000);
             var request = domainRequest(prefix, catalog, amount, Map.of("a299", amount), Set.of(), null, false, b);
             var plan = run(request, b);
-            check(plan.feasible() && plan.patternTimesExact().get("r#299").equals(java.math.BigInteger.valueOf(amount)),
+            check(plan.status().executable() && plan.patternTimesExact().get("r#299").equals(java.math.BigInteger.valueOf(amount)),
                     "Public request lost later candidate at amount " + amount);
             check(!request.fallbackMode(), "Complete-domain witness came from fallback");
-            check(plan.result() == GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL, "Sparse-domain witness claimed full proof");
+            check(plan.status().plan() == PlanningStatus.Plan.FUNDED, "Sparse-domain witness claimed full proof");
             check(b.reservedBytes() == 0, "Captured request leaked ownership");
             PlanVerifier.verify(plan);
         }
 
         var b = budget(2_000_000);
         var reduced = run(domainRequest(prefix, catalog, 10, Map.of("a299", 4L), Set.of(), null, true, b), b);
-        check(reduced.feasible() && reduced.amount() == 4, "Craft-less probes did not use retained candidate domain");
-        check(reduced.result() == GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL && reduced.seedOptimality() == null,
+        check(reduced.status().executable() && reduced.amount() == 4, "Craft-less probes did not use retained candidate domain");
+        check(reduced.status().plan() == PlanningStatus.Plan.PARTIAL && reduced.seedOptimality() == null,
                 "Later complete negative probe promoted an earlier restricted positive witness");
 
         b = budget(2_000_000);
         var checkpoint = new GraphJobRuntime.ReplanCheckpoint<>(1, "x0", 3, Map.of(), Map.of("a299", 2L));
         var replanned = run(domainRequest(prefix, catalog, 3, Map.of("a299", 1L), Set.of(), checkpoint, false, b), b);
-        check(replanned.feasible() && replanned.patternTimes().get("r#299") == 3, "Domain replan lost owned forecast");
+        check(replanned.status().executable() && replanned.patternTimes().get("r#299") == 3, "Domain replan lost owned forecast");
 
         b = budget(2_000_000);
         var external = run(domainRequest(prefix, catalog, 2, Map.of(), Set.of("a299"), null, false, b), b);
-        check(external.feasible(), "Domain request lost external supply");
+        check(external.status().executable(), "Domain request lost external supply");
 
         b = budget(2_000_000);
         var missing = run(domainRequest(prefix, catalog, 1, Map.of(), Set.of(), null, false, b), b);
-        check(missing.result() == GraphPlan.Result.MISSING_INPUT, "Complete catalog inherited prefix incompleteness");
+        check(missing.status().plan() == PlanningStatus.Plan.REFILL, "Complete catalog inherited prefix incompleteness");
 
         b = budget(2_000_000);
         var omitted = domainRequest(prefix, new CapturedCatalog<>(List.of(entry), false), 1, Map.of(), Set.of(), null, false, b);
         var conditional = run(omitted, b);
-        check(conditional.result() == GraphPlan.Result.INCOMPLETE_MODEL && conditional.conditionalPreview() && !conditional.feasible(),
+        check(conditional.status().model() == PlanningStatus.Model.INCOMPLETE && conditional.status().conditionalPreview() && !conditional.status().executable(),
                 "Incomplete registry published a proof or lost its verified refill");
         check(conditional.seedOptimality() == null && omitted.reuseCandidate() == null && !omitted.fallbackMode(),
                 "Conditional refill gained optimality, feasibility reuse or fallback provenance");
         PlanVerifier.verify(new GraphPlan<>(conditional.target(), conditional.amount(), conditional.preserveSeeds(), conditional.steps(),
-                conditional.recipes(), conditional.initialExact(), conditional.seeds(), Map.of(), GraphPlan.Result.FEASIBLE,
+                conditional.recipes(), conditional.initialExact(), conditional.seeds(), Map.of(), PlanningStatus.funded(),
                 conditional.searchNodes(), conditional.planningNanos()));
 
         // A return outside the 256-window can itself be the requested target.
@@ -256,14 +256,14 @@ public final class RequestCoverageTest {
         var returnRequest = domainRequest(List.of(), returnCatalog, 1, Map.of("a299", 1L, "x0", 5L), Set.of("x0"), null, false, b);
         check(returnRequest.availability().get("x0") == 5, "Installing complete domain failed to restore captured target stock");
         var returned = run(returnRequest, b);
-        check(returned.feasible() && returned.patternTimes().getOrDefault("return#299", 0L) == 1,
+        check(returned.status().executable() && returned.patternTimes().getOrDefault("return#299", 0L) == 1,
                 "Late return producer was bypassed by direct-emission shortcut");
 
         b = budget(1_000_000);
         var empty = domainRequest(List.of(), new CapturedCatalog<String>(List.of()), 5, Map.of("x0", 9L), Set.of("x0"), null, false, b);
         check(!empty.availability().containsKey("x0"), "True direct emission retained target stock");
         var emitted = run(empty, b);
-        check(emitted.feasible() && emitted.initial().get("x0") == 5, "Complete-domain direct emission changed semantics");
+        check(emitted.status().executable() && emitted.initial().get("x0") == 5, "Complete-domain direct emission changed semantics");
 
         b = budget(1_000_000);
         var cancelled = domainRequest(prefix, catalog, 1, Map.of(), Set.of(), null, false, b);
@@ -301,21 +301,21 @@ public final class RequestCoverageTest {
                 var request = domainRequest(chain(), catalog, 1, Map.of(), Set.of(), null, false, b);
                 try {
                     var plan = run(request, b);
-                    check(plan.result() == GraphPlan.Result.MISSING_INPUT, "Complete catalog returned wrong negative preview");
+                    check(plan.status().plan() == PlanningStatus.Plan.REFILL, "Complete catalog returned wrong negative preview");
                     check(plan.missing().equals(Map.of("x4", 1L)), "Completed chain returned the wrong bill");
                     previewSeen = true;
                 } catch (ExecutionException failure) {
-                    var result = PlanningFailure.result(failure);
-                    check(result == GraphPlan.Result.INFEASIBLE || result == GraphPlan.Result.SEARCH_LIMIT,
+                    var result = PlanningFailure.status(failure);
+                    check(result.proof() == PlanningStatus.Proof.INFEASIBLE || result.stop() == PlanningStatus.Stop.SEARCH_LIMIT,
                             "Complete captured proof lost its scope: " + result);
-                    if (result == GraphPlan.Result.INFEASIBLE) {
-                        check(request.latest().originalInfeasible() &&
-                                request.attempts().primary().fullInfeasibilityProven(), "missing proof event");
+                    if (result.proof() == PlanningStatus.Proof.INFEASIBLE) {
+                        check(request.latest().status().originalInfeasible() &&
+                                request.attempts().primary().status().originalInfeasible(), "missing proof event " + request.latest().status() + " " + request.attempts() + " actual=" + result);
                         proofSeen = true;
                     } else {
-                        check(!request.latest().originalInfeasible(), "resource limit hid a completed proof");
+                        check(!request.latest().status().originalInfeasible(), "resource limit hid a completed proof");
                     }
-                    resourceLimitSeen |= result == GraphPlan.Result.SEARCH_LIMIT;
+                    resourceLimitSeen |= result.stop() == PlanningStatus.Stop.SEARCH_LIMIT;
                 }
                 check(b.reservedBytes() == 0, "Limited captured request leaked ownership");
             }
@@ -335,11 +335,11 @@ public final class RequestCoverageTest {
             while (!reference.advance(null)) {
                 check(!request.advance(null), "request settled before control");
                 var plan = request.latest().plan();
-                if (plan != null && plan.feasible() && first == -1) first = b.nodes();
+                if (plan != null && plan.status().executable() && first == -1) first = b.nodes();
             }
             check(first >= 0 && first < b.nodes(), "missing larger probe after funded small delivery");
-            var retained = request.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT));
-            check(retained.feasible() && retained.amount() == 1 && retained.initial().equals(Map.of("x4", 1L)),
+            var retained = request.limited(new PlanningBudget.Exhausted(PlanningStatus.Stop.SEARCH_LIMIT));
+            check(retained.status().executable() && retained.amount() == 1 && retained.initial().equals(Map.of("x4", 1L)),
                     "Negative larger probe overwrote funded smaller plan");
             PlanVerifier.verify(retained);
             PlanVerifier.verifyRuntimeInventory(retained);

@@ -56,7 +56,7 @@ public final class NextStockFrontierTest {
                         .graphMode(GraphMode.FULL).conditionalPreviews(preview)) {
                     while (!work.step()) {}
                     var plan = work.result().plan();
-                    check(plan.feasible() && plan.missingExact().isEmpty(), budget.diagnostics());
+                    check(plan.status().executable() && plan.missingExact().isEmpty(), budget.diagnostics());
                     NextBindingSessionTest.evidence(work, GraphMode.FULL, false, false);
                     PlanVerifier.verify(plan);
                     PlanVerifier.verifyRuntimeInventory(plan);
@@ -127,17 +127,17 @@ public final class NextStockFrontierTest {
                         boolean closed = false;
                         while (!work.step()) {
                             var live = work.latest();
-                            if (closed) check(live.originalInfeasible() && live.plan() != null &&
-                                    !live.plan().conditionalPreview(), "exact stock judgment lost");
-                            closed |= live.originalInfeasible() && live.plan() != null && !live.plan().conditionalPreview();
+                            if (closed) check(live.status().originalInfeasible() && live.plan() != null &&
+                                    !live.plan().status().conditionalPreview(), "exact stock judgment lost");
+                            closed |= live.status().originalInfeasible() && live.plan() != null && !live.plan().status().conditionalPreview();
                         }
                         var plan = work.result().plan();
-                        check(plan != null && plan.feasible() == (shortage == 0), b.diagnostics());
+                        check(plan != null && plan.status().executable() == (shortage == 0), b.diagnostics());
                         check(plan.missingExact().equals(shortage == 0 ? Map.of()
                                 : Map.of("R", BigInteger.valueOf(shortage))), b.diagnostics());
-                        var funded = plan.feasible() ? plan : new GraphPlan<>("T", 7, false, plan.steps(),
+                        var funded = plan.status().executable() ? plan : new GraphPlan<>("T", 7, false, plan.steps(),
                                 plan.recipes(), plan.initialExact(), plan.seeds(), Map.of(),
-                                GraphPlan.Result.FEASIBLE, 0, 0);
+                                PlanningStatus.funded(), 0, 0);
                         PlanVerifier.verify(funded);
                         PlanVerifier.verifyRuntimeInventory(funded);
                         plan.initialExact().forEach((k, v) -> check(v.compareTo(BigInteger.valueOf(
@@ -146,7 +146,7 @@ public final class NextStockFrontierTest {
                         // Independently replay the exact funded or supplied physical word.
                         var replay = NextBindingSessionTest.replay(work, GraphMode.FULL);
                         check(work.coverage().complete() && work.originalProofComplete() == (shortage != 0) &&
-                                work.latest().originalInfeasible() == (shortage != 0), replay);
+                                work.latest().status().originalInfeasible() == (shortage != 0), replay);
                         if (shortage == 0) paidWork = b.searchWork();
                         else check(b.searchWork() < paidWork * 20, "unit=" + unit + " order=" + order +
                                 " shortage=" + shortage + " paidWork=" + paidWork + " search=" + b.searchWork() +

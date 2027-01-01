@@ -34,18 +34,18 @@ public final class HistoricalFallbackDirectTest {
             plan = work.result();
         } finally { work.close(); }
         name = mode + ":" + name;
-        if (mode == GraphMode.ACYCLIC && !plan.feasible() && plan.result() != GraphPlan.Result.INCOMPLETE_MODEL)
-            throw new AssertionError(name + " restricted negative escaped: " + plan.result());
+        if (mode == GraphMode.ACYCLIC && !plan.status().executable() && plan.status().model() != PlanningStatus.Model.RESTRICTED)
+            throw new AssertionError(name + " restricted negative escaped: " + plan.status());
         if (!plan.missingExact().isEmpty()) {
             // A preview must remain a physically valid, funded full order.
             PlanVerifier.verify(new GraphPlan<>(plan.target(), plan.amount(), plan.preserveSeeds(), plan.steps(),
-                    plan.recipes(), plan.initialExact(), plan.seeds(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0));
+                    plan.recipes(), plan.initialExact(), plan.seeds(), Map.of(), PlanningStatus.funded(), 0, 0));
             for (var entry : plan.initialExact().entrySet())
                 if (BigInteger.valueOf(stock.getOrDefault(entry.getKey(), 0L)).add(plan.missingExact().getOrDefault(entry.getKey(), BigInteger.ZERO)).compareTo(entry.getValue()) < 0)
                     throw new AssertionError(name + " unfunded preview " + entry.getKey());
         }
-        if(plan.feasible()!=feasible)throw new AssertionError(name+" expected "+feasible+" got "+plan.result()+" missing "+plan.missingExact()+" counts "+plan.patternTimes());
-        if(plan.feasible()) {
+        if(plan.status().executable()!=feasible)throw new AssertionError(name+" expected "+feasible+" got "+plan.status()+" missing "+plan.missingExact()+" counts "+plan.patternTimes());
+        if(plan.status().executable()) {
             funded++;
             try(var computation=new SummaryComputation<>(plan.steps(),plan.recipes(),budget)) {
                 while(!computation.step()){}
@@ -60,7 +60,7 @@ public final class HistoricalFallbackDirectTest {
         }
         if(budget.reservedBytes()!=0)throw new AssertionError(name+" memory "+budget.reservedBytes());
         passed++;
-        System.out.println(name+"\t"+plan.result()+"\twork="+budget.nodes()+"\tcounts="+plan.patternTimes()+"\tmissing="+plan.missingExact());
+        System.out.println(name+"\t"+plan.status()+"\twork="+budget.nodes()+"\tcounts="+plan.patternTimes()+"\tmissing="+plan.missingExact());
     }
     public static void main(String[]args) {
         var bad=r("bad",m("missing",1),m("T",1));

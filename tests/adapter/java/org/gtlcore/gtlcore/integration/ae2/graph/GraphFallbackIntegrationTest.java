@@ -25,7 +25,7 @@ public final class GraphFallbackIntegrationTest {
     private enum Stop { NONE, AFTER_CAPTURE, BEFORE_CAPTURE, CANCELLED, UNSUPPORTED }
 
     private record Scenario(AEKey input, AEKey target, AEProcessingPattern binding) {
-        private AeGraphPlan solve(boolean bounded, Stop stop, PlanningBudget.Limit limit) throws Exception {
+        private AeGraphPlan solve(boolean bounded, Stop stop, PlanningStatus.Stop limit) throws Exception {
             var memory = new PlanningMemory(64L << 20);
             var budget = new PlanningBudget(0, 10_000, 10_000, 8192, 64L << 20, () -> false, System::nanoTime)
                     .memory(memory);
@@ -87,25 +87,25 @@ public final class GraphFallbackIntegrationTest {
                 scheduler.submit(routed, budget).get(10, TimeUnit.SECONDS);
                 throw new AssertionError("Absent pattern produced an order");
             } catch (ExecutionException failure) {
-                var expected = bounded ? GraphPlan.Result.INCOMPLETE_MODEL : GraphPlan.Result.UNKNOWN;
-                check(routed.retried && PlanningFailure.result(failure) == expected,
+                var expected = bounded ? PlanningStatus.unresolved(PlanningStatus.Model.INCOMPLETE) : PlanningStatus.unresolved(PlanningStatus.Model.COMPLETE);
+                check(routed.retried && expected.equals(PlanningFailure.status(failure)),
                         "Lost primary classification or no retry " + bounded + "/" + routed.retried + "/" + failure);
             }
         }
 
-        private void rejected(Stop stop, PlanningBudget.Limit limit) throws Exception {
+        private void rejected(Stop stop, PlanningStatus.Stop limit) throws Exception {
             try {
                 solve(false, stop, limit);
                 throw new AssertionError("Fallback bypassed " + stop + " " + limit);
             } catch (CancellationException cancelled) {
                 check(stop == Stop.CANCELLED, "Unexpected cancellation");
             } catch (ExecutionException failure) {
-                check(PlanningFailure.result(failure) == GraphPlan.Result.valueOf(limit.name()),
+                check(PlanningFailure.status(failure).stop() == limit,
                         "Wrong router failure " + failure);
             }
         }
 
-        private void preview(boolean bounded, PlanningBudget.Limit limit) throws Exception {
+        private void preview(boolean bounded, PlanningStatus.Stop limit) throws Exception {
             var answer = solve(bounded, limit == null ? Stop.NONE : Stop.AFTER_CAPTURE, limit);
             check(answer.fallback() == (limit != null), "Unexpected retry status " + bounded + "/" + limit);
             check(answer.simulation() && answer.missingItems().get(input) == 1, "Wrong routed supply preview");
@@ -114,9 +114,9 @@ public final class GraphFallbackIntegrationTest {
             check(answer.useJit(), "Routing changed the selected executor");
             var plan = answer.graph();
             check(plan.seeds().isEmpty(), "Invented a seed");
-            check(plan.conditionalPreview() == (bounded || limit != null), "Wrong proof scope");
+            check(plan.status().conditionalPreview() == (bounded || limit != null), "Wrong proof scope");
             PlanVerifier.verify(new GraphPlan<>(plan.target(), plan.amount(), plan.preserveSeeds(), plan.steps(),
-                    plan.recipes(), plan.initialExact(), plan.seeds(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0));
+                    plan.recipes(), plan.initialExact(), plan.seeds(), Map.of(), PlanningStatus.funded(), 0, 0));
             check(SequenceSummary.of(plan.steps(), plan.recipes()).delta(target).compareTo(BigInteger.valueOf(7)) >= 0,
                     "Target stock replaced actual manufacturing");
             var keys = new HashSet<>(plan.initialExact().keySet());
@@ -153,25 +153,25 @@ public final class GraphFallbackIntegrationTest {
             unitFlow(true);
             ae.ae2JitGraph = true;
             var order = new Scenario(input, target, RoutedRequest.pattern(input, 2, target, 3));
-            for (var limit : List.of(PlanningBudget.Limit.SEARCH_LIMIT, PlanningBudget.Limit.TIMEOUT,
-                    PlanningBudget.Limit.MEMORY_LIMIT, PlanningBudget.Limit.GRAPH_LIMIT))
+            for (var limit : List.of(PlanningStatus.Stop.SEARCH_LIMIT, PlanningStatus.Stop.TIMEOUT,
+                    PlanningStatus.Stop.MEMORY_LIMIT, PlanningStatus.Stop.GRAPH_LIMIT))
                 order.preview(false, limit);
             order.preview(false, null);
             order.preview(true, null);
-            order.preview(true, PlanningBudget.Limit.SEARCH_LIMIT);
+            order.preview(true, PlanningStatus.Stop.SEARCH_LIMIT);
             order.unavailable(false);
             order.unavailable(true);
             ae.ae2GraphFallback = false;
-            order.rejected(Stop.AFTER_CAPTURE, PlanningBudget.Limit.SEARCH_LIMIT);
+            order.rejected(Stop.AFTER_CAPTURE, PlanningStatus.Stop.SEARCH_LIMIT);
             ae.ae2GraphFallback = true;
-            order.rejected(Stop.CANCELLED, PlanningBudget.Limit.SEARCH_LIMIT);
-            order.rejected(Stop.BEFORE_CAPTURE, PlanningBudget.Limit.MEMORY_LIMIT);
-            order.rejected(Stop.AFTER_CAPTURE, PlanningBudget.Limit.QUEUE_LIMIT);
+            order.rejected(Stop.CANCELLED, PlanningStatus.Stop.SEARCH_LIMIT);
+            order.rejected(Stop.BEFORE_CAPTURE, PlanningStatus.Stop.MEMORY_LIMIT);
+            order.rejected(Stop.AFTER_CAPTURE, PlanningStatus.Stop.QUEUE_LIMIT);
             try {
                 order.solve(false, Stop.UNSUPPORTED, null);
                 throw new AssertionError("Unsupported semantics bypassed");
             } catch (ExecutionException failure) {
-                check(PlanningFailure.result(failure) == GraphPlan.Result.UNSUPPORTED_PATTERN_SEMANTICS,
+                check(PlanningFailure.status(failure).stop() == PlanningStatus.Stop.UNSUPPORTED_PATTERN_SEMANTICS,
                         "Wrong unsupported failure");
                 check("gtlcore.ae.graph.failure.unsupported_pattern_semantics".equals(GraphPlanningFailure.messageKey(failure)),
                         "Host failure translation changed");

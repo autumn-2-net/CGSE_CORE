@@ -34,7 +34,7 @@ public final class CapturedStateDeficitTest {
                     if (direct) try (var work = new CapturedStatePlanning<>(entries, "out", 3, stock, Set.of(), Map.of(), false, false, budget)) {
                         while (!work.step()) {} plan = work.result();
                     } else plan = new CapturedCatalog<>(entries).plan("out", 3, stock, false, false, budget).plan();
-                    check(plan != null && plan.feasible(), "Lost funded entity matching: " + budget.diagnostics());
+                    check(plan != null && plan.status().executable(), "Lost funded entity matching: " + budget.diagnostics());
                     replay(plan, entries, stock, 3);
                     check(budget.searchWork() < 150_000, "Small deficit consumed the main budget");
                     check(budget.reservedBytes() == 0, "Deficit/proposal workspace leak");
@@ -62,7 +62,7 @@ public final class CapturedStateDeficitTest {
                     if (direct) try (var task = new CapturedStatePlanning<>(entries, "out", 3, stock, Set.of(), Map.of(), false, false, budget)) {
                         while (!task.step()) {} plan = task.result();
                     } else plan = new CapturedCatalog<>(entries).plan("out", 3, stock, false, false, budget).plan();
-                    check(plan != null && plan.feasible(), "Lost indivisible subset repair: " + budget.diagnostics());
+                    check(plan != null && plan.status().executable(), "Lost indivisible subset repair: " + budget.diagnostics());
                     replay(plan, entries, stock, 3);
                     check(budget.searchWork() < 150_000, "Enumerated whole-key assignments in a small repair");
                     check(budget.reservedBytes() == 0, "Subset repair workspace leak");
@@ -78,7 +78,7 @@ public final class CapturedStateDeficitTest {
             if (!funded) stock.remove("metal");
             var budget = budget(40_000_000);
             var plan = catalog.plan("out", 1, stock, true, true, budget).plan();
-            check(plan != null && plan.feasible() == funded, "Reused a stale tool or invented a replacement");
+            check(plan != null && plan.status().executable() == funded, "Reused a stale tool or invented a replacement");
             if (funded) replay(plan, entries, stock, 1);
             check(budget.reservedBytes() == 0, "Warm request leaked"); cases++;
         }
@@ -86,7 +86,7 @@ public final class CapturedStateDeficitTest {
         try (var work = new CapturedStatePlanning<>(entries, "out", 1, stock(false, 1, 1), Set.of(),
                 Map.of("X", 1L, "Y", 1L, "Z", 1L), true, true, budget)) {
             while (!work.step()) {}
-            check(work.result() != null && work.result().feasible(), "Lost exact final tool seeds");
+            check(work.result() != null && work.result().status().executable(), "Lost exact final tool seeds");
             replay(work.result(), entries, stock(false, 1, 1), 1);
         }
         check(budget.reservedBytes() == 0, "Seed request leaked"); cases++;
@@ -98,7 +98,7 @@ public final class CapturedStateDeficitTest {
             try (var task = new CapturedStatePlanning<>(entries(false, true, 1, false), "out", 1,
                     stock(false, 1, 1), Set.of(), Map.of(), false, false, budget)) {
                 paid = CapturedStateTest.bounded(task, budget);
-                check(task.result() == null || task.result().feasible(), "Restricted failure became negative proof");
+                check(task.result() == null || task.result().status().executable(), "Restricted failure became negative proof");
             }
             check(budget.nodes() == paid && budget.reservedBytes() == 0, "State cleanup resumed work or leaked storage");
         }

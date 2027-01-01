@@ -37,7 +37,7 @@ public final class CountFarkasClosingTest {
                     if (proof.blocked()) throw new AssertionError("Premature shortage");
                 }
             } catch (PlanningBudget.Exhausted stop) {
-                if (stop.limit() != PlanningBudget.Limit.SEARCH_LIMIT || expected) throw stop;
+                if (stop.limit() != PlanningStatus.Stop.SEARCH_LIMIT || expected) throw stop;
             }
             if (proof.blocked() != expected) throw new AssertionError("Incorrect shortage at " + work);
             if (expected) verify(proof, rows);

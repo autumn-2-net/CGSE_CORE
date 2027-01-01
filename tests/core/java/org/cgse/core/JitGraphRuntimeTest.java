@@ -27,7 +27,7 @@ public final class JitGraphRuntimeTest {
                 new PlanStep.Sequence(List.of(new PlanStep.Batch("use", 1), new PlanStep.Batch("grow", 1),
                         new PlanStep.Batch("spend", 1), new PlanStep.Batch("parallel", 1))),
                 Map.of("use", use, "grow", grow, "spend", spend, "parallel", parallel),
-                Map.of("a", 1L, "r", 1L), Map.of("a", 1L), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of("a", 1L, "r", 1L), Map.of("a", 1L), Map.of(), PlanningStatus.funded(), 0, 0);
         var host = new Host(plan);
         host.block = "use";
         host.tick(0, 8);
@@ -100,7 +100,7 @@ public final class JitGraphRuntimeTest {
     private static GraphPlan<String> simple() {
         return new GraphPlan<>("p", 5, false, new PlanStep.Batch("make", 5),
                 Map.of("make", recipe("make", "r", "p", 1)), Map.of("r", 5L),
-                Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
     }
 
     private static void require(boolean ok, String detail) {

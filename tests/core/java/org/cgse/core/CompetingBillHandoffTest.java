@@ -36,17 +36,17 @@ public final class CompetingBillHandoffTest {
             var request = new RequestPlanningWork<>(compiler(expansion), "g", amount, Map.of(), Set.of(), null, false, false,
                     "DEFAULT", CatalystPolicy.MINIMAL, false, bounded, budget, () -> false, ignored -> {});
             var answer = scheduler.submit(request, budget).get(10, TimeUnit.SECONDS);
-            if (budget.reservedBytes() != 0 || request.latest().originalInfeasible() == bounded ||
-                    bounded != answer.conditionalPreview() ||
-                    !bounded && answer.result() != GraphPlan.Result.MISSING_INPUT)
-                throw new AssertionError("Receipt scope or memory at " + work + ": " + answer.result());
+            if (budget.reservedBytes() != 0 || request.latest().status().originalInfeasible() == bounded ||
+                    bounded != answer.status().conditionalPreview() ||
+                    !bounded && answer.status().plan() != PlanningStatus.Plan.REFILL)
+                throw new AssertionError("Receipt scope or memory at " + work + ": " + answer.status());
             var words = new ArrayList<>(answer.alternatives());
             words.add(answer);
             var bills = new HashSet<Map<String, BigInteger>>();
             for (var word : words) {
                 AnytimeCaptureChecks.replay(word, Map.of(), "g", amount);
-                if (word.feasible() || bounded && !word.conditionalPreview())
-                    throw new AssertionError("Unfunded or unscoped word " + word.result());
+                if (word.status().executable() || bounded && !word.status().conditionalPreview())
+                    throw new AssertionError("Unfunded or unscoped word " + word.status());
                 bills.add(word.missingExact());
             }
             if (!bills.containsAll(seen))

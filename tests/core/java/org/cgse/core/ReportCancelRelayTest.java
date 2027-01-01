@@ -71,7 +71,7 @@ public final class ReportCancelRelayTest {
         if (clock.paid == null || source.latest().plan() != clock.paid.plan())
             throw new AssertionError("lost the historical witness");
         var original = clock.paid.plan();
-        if (original.feasible() != stock || original.amount() != 1 || !original.target().equals("G") ||
+        if (original.status().executable() != stock || original.amount() != 1 || !original.target().equals("G") ||
                 !original.missing().equals(stock ? Map.of() : Map.of("raw", 1L))) throw new AssertionError("wrong witness");
         PlanVerifier.verifyRuntimeInventory(original.fundedForVerification());
         boolean stop = action != Action.OK && action != Action.CLOCK_FAULT;

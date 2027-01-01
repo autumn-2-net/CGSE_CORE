@@ -154,7 +154,7 @@ public final class CapturedStateSupportTest {
         try (var work = CapturedStateSupport.create(entries, index, "target", Set.of(), budget)) {
             try { while (!work.step()) {} throw new AssertionError("Early producer scan completion"); }
             catch (PlanningBudget.Exhausted exhausted) {
-                check(work.result() == null && exhausted.limit() == PlanningBudget.Limit.SEARCH_LIMIT &&
+                check(work.result() == null && exhausted.limit() == PlanningStatus.Stop.SEARCH_LIMIT &&
                         budget.remainingCompilationWork() == 0, "Incomplete family scan became full support");
             }
         }

@@ -45,14 +45,8 @@ public final class SubsetMatchingThroughput {
             var budget = new PlanningBudget(0, cap, 256L << 20, () -> false, System::nanoTime);
             long allocated = THREADS.getThreadAllocatedBytes(Thread.currentThread().getId()), start = System.nanoTime();
             BigInteger[] counts;
-            try (var search = new CountMeetInMiddle(model.rows, model.lower, model.upper, budget, 262144).retained()) {
-                for (;;) {
-                    long before = budget.searchWork();
-                    while (!search.step()) {}
-                    if (!search.paused() || search.counts() != null || search.infeasible()) break;
-                    if (budget.searchWork() <= before) throw new AssertionError("Paused without progress");
-                    search.resume(Math.min(262144, budget.remainingWork()));
-                }
+            try (var search = new CountMeetInMiddle(model.rows, model.lower, model.upper, budget)) {
+                CountFrontierChecks.finish(budget, 262144, search::step);
                 counts = search.counts();
             }
             long elapsed = System.nanoTime() - start;

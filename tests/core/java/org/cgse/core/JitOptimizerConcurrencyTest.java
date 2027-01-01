@@ -200,7 +200,7 @@ public final class JitOptimizerConcurrencyTest implements GraphJobRuntime.Adapte
         var stock = new LinkedHashMap<>(SEEDS);
         stock.put("ore", 16L);
         var plan = new GraphPlan<>("out", 2 * TURNS + 16, true, new PlanStep.Sequence(steps), recipes,
-                stock, SEEDS, Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                stock, SEEDS, Map.of(), PlanningStatus.funded(), 0, 0);
         var scheduler = new JitGraphScheduler<>(plan, null, plan.patternTimesExact(), k -> stock.getOrDefault(k, 0L));
         var queue = new ArrayDeque<Runnable>();
         try {
@@ -239,7 +239,7 @@ public final class JitOptimizerConcurrencyTest implements GraphJobRuntime.Adapte
             }
         }
         return new GraphPlan<>("out", 2 * TURNS, true, ROOT, recipes, SEEDS, SEEDS, Map.of(),
-                GraphPlan.Result.FEASIBLE, 0, 0);
+                PlanningStatus.funded(), 0, 0);
     }
 
     private JitOptimizerConcurrencyTest(int unit) {

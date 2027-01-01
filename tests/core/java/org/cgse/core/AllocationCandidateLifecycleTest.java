@@ -45,7 +45,7 @@ public final class AllocationCandidateLifecycleTest {
             check(plan == null, "Depleted startup proposal became executable");
             return;
         }
-        check(plan != null && plan.feasible(), "Executable allocation proposal was lost");
+        check(plan != null && plan.status().executable(), "Executable allocation proposal was lost");
         // The published plan remains usable after its builder was closed.
         PlanVerifier.verify(plan);
         var held = new HashMap<String, BigInteger>();

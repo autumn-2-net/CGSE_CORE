@@ -45,8 +45,8 @@ public final class CountPeriodPipelineTest {
         long start=System.nanoTime();PlanStep witness=null;String result="LIMIT";
         if(full) {
             var p=new GraphPlanner<>(new GraphCompiler<>(f.recipes)).plan("target",1,f.stock,false,true,b);
-            if(p!=null) result=String.valueOf(p.result());
-            if(p!=null && p.feasible() && p.missingExact().isEmpty()) {
+            if(p!=null) result=String.valueOf(p.status());
+            if(p!=null && p.status().executable() && p.missingExact().isEmpty()) {
                 PlanVerifier.verify(p);check(p.missingExact().isEmpty(),"Missing stock");
                 p.initialExact().forEach((k,v)->check(v.compareTo(BigInteger.valueOf(f.stock.getOrDefault(k,0L)))<=0,"Invented stock"));
                 var initial=new LinkedHashMap<String,Long>();p.initialExact().forEach((k,v)->initial.put(k,v.longValueExact()));

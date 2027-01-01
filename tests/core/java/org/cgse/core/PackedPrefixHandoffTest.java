@@ -19,8 +19,8 @@ public final class PackedPrefixHandoffTest {
     }
 
     private static void verify(GraphPlan<String> plan, boolean direct) {
-        if (plan.feasible() != direct || plan.conditionalPreview() == direct)
-            throw new AssertionError("Incorrect owner scope: " + plan.result());
+        if (plan.status().executable() != direct || plan.status().conditionalPreview() == direct)
+            throw new AssertionError("Incorrect owner scope: " + plan.status());
         verifyFunding(plan);
     }
 
@@ -28,9 +28,9 @@ public final class PackedPrefixHandoffTest {
         var funded = plan.fundedForVerification();
         PlanVerifier.verify(funded);
         PlanVerifier.verifyRuntimeInventory(funded);
-        var expected = plan.feasible() ? Map.of() : Map.of("A", BigInteger.ONE);
+        var expected = plan.status().executable() ? Map.of() : Map.of("A", BigInteger.ONE);
         if (!expected.equals(plan.missingExact()))
-            throw new AssertionError(plan.result() + " missing " + plan.missingExact());
+            throw new AssertionError(plan.status() + " missing " + plan.missingExact());
         for (var key : plan.initialExact().keySet()) {
             var stock = BigInteger.valueOf(STOCK.getOrDefault(key, 0L));
             var gap = plan.initialExact().get(key).subtract(stock).max(BigInteger.ZERO);
@@ -63,30 +63,30 @@ public final class PackedPrefixHandoffTest {
             while (work.latest().plan() == null) if (work.step()) break;
             var paid = work.latest().plan();
             if (paid == null) throw new AssertionError("No verified witness");
-            verify(paid, paid.feasible());
-            if (!paid.feasible() && paid.refillOptimality() != null) throw new AssertionError("Provisional loan marked optimal");
-            if (mode.equals("resume") && !paid.feasible()) {
+            verify(paid, paid.status().executable());
+            if (!paid.status().executable() && paid.refillOptimality() != null) throw new AssertionError("Provisional loan marked optimal");
+            if (mode.equals("resume") && !paid.status().executable()) {
                 long mark = b.searchWork();
                 do {
                     if (work.step()) break;
                 } while (b.searchWork() == mark);
                 paid = work.latest().plan();
-                if (!paid.feasible() && b.reservedBytes() <= 0) throw new AssertionError("Uncharged pending plan");
+                if (!paid.status().executable() && b.reservedBytes() <= 0) throw new AssertionError("Uncharged pending plan");
             }
             if (mode.equals("memory")) {
                 held = b.availableBytes();
                 b.reserve(held);
             }
             var cause = switch (mode) {
-                case "memory" -> PlanningBudget.Limit.MEMORY_LIMIT;
-                case "handoff" -> PlanningBudget.Limit.TIMEOUT;
-                default -> PlanningBudget.Limit.SEARCH_LIMIT;
+                case "memory" -> PlanningStatus.Stop.MEMORY_LIMIT;
+                case "handoff" -> PlanningStatus.Stop.TIMEOUT;
+                default -> PlanningStatus.Stop.SEARCH_LIMIT;
             };
             var limit = SupportRetentionTest.exhaust(b, clock, cause);
             long before = b.nodes();
             var plan = work.limited(limit);
             if (before != b.nodes() || work.originalProofComplete()) throw new AssertionError("Promoted local bill");
-            verify(plan, paid.feasible());
+            verify(plan, paid.status().executable());
         } finally {
             work.close();
             b.release(held);
@@ -100,7 +100,7 @@ public final class PackedPrefixHandoffTest {
             search.allowBill();
             while (!search.step()) {}
             var paid = search.result();
-            if (paid == null || !paid.feasible() && (!search.directBill() || search.minimumShortfall()))
+            if (paid == null || !paid.status().executable() && (!search.directBill() || search.minimumShortfall()))
                 throw new AssertionError("Invalid packed receipt or false optimum");
             verifyFunding(paid);
         }

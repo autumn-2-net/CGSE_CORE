@@ -18,7 +18,7 @@ public final class VerifiedProposalHandoffTest {
                 var compiler = new GraphCompiler<>(List.of(recipe()));
                 var budget = budget();
                 var found = produce(producer, compiler, stock, seeds, preserve, budget);
-                check(found != null && found.feasible(), "No verified production word: " + producer);
+                check(found != null && found.status().executable(), "No verified production word: " + producer);
                 execute(found, stock);
                 check(budget.reservedBytes() == 0, "Producer retained workspace: " + producer);
                 var owner = new GraphPlanningWork<>(compiler, "goal", 1, stock, Set.of(), seeds, preserve, true, budget)
@@ -93,10 +93,10 @@ public final class VerifiedProposalHandoffTest {
     private static void retain(GraphPlanningWork<String> owner, PlanningBudget budget, GraphPlan<String> found,
                                Map<String, Long> stock) {
         long work = budget.nodes();
-        for (var limit : List.of(PlanningBudget.Limit.SEARCH_LIMIT, PlanningBudget.Limit.TIMEOUT,
-                PlanningBudget.Limit.MEMORY_LIMIT)) {
+        for (var limit : List.of(PlanningStatus.Stop.SEARCH_LIMIT, PlanningStatus.Stop.TIMEOUT,
+                PlanningStatus.Stop.MEMORY_LIMIT)) {
             var retained = owner.limited(new PlanningBudget.Exhausted(limit));
-            check(retained.feasible() && retained.missingExact().isEmpty(), "Verified word lost at " + limit);
+            check(retained.status().executable() && retained.missingExact().isEmpty(), "Verified word lost at " + limit);
             check(retained.steps() == found.steps() && retained.seeds().equals(found.seeds()), "Retained witness changed");
             execute(retained, stock);
             check(budget.nodes() == work, "Deadline harvesting started additional search or verification");
@@ -104,18 +104,18 @@ public final class VerifiedProposalHandoffTest {
     }
 
     private static void ordinaryProposalsStayUnverified() {
-        for (var status : List.of(GraphPlan.Result.FEASIBLE, GraphPlan.Result.MISSING_INPUT, GraphPlan.Result.UNKNOWN)) {
+        for (var status : List.of(PlanningStatus.funded(), PlanningStatus.refill(false), PlanningStatus.unresolved(PlanningStatus.Model.COMPLETE))) {
             var budget = budget();
             var stock = Map.of("goal", 1L);
             var proposal = new GraphPlan<String>("goal", 1, false, new PlanStep.Sequence(List.of()), Map.of(),
                     Map.of("goal", BigInteger.ONE), Map.of(),
-                    status == GraphPlan.Result.MISSING_INPUT ? Map.of("goal", BigInteger.ONE) : Map.of(), status, 0, 0);
+                    status.plan() == PlanningStatus.Plan.REFILL ? Map.of("goal", BigInteger.ONE) : Map.of(), status, 0, 0);
             var owner = new GraphPlanningWork<>(new GraphCompiler<>(List.of(recipe())), "goal", 1, stock,
                     false, true, budget).reuseCandidate(proposal);
             try {
                 check(!owner.step() && owner.latest().plan() == null, "Unverified ordinary proposal escaped");
-                var result = owner.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT));
-                check(!result.feasible(), "Unverified ordinary proposal was retained: " + status);
+                var result = owner.limited(new PlanningBudget.Exhausted(PlanningStatus.Stop.SEARCH_LIMIT));
+                check(!result.status().executable(), "Unverified ordinary proposal was retained: " + status);
             } finally { owner.close(); }
             check(budget.reservedBytes() == 0, "Unverified control leaked workspace");
         }
@@ -131,7 +131,7 @@ public final class VerifiedProposalHandoffTest {
                 search.forward(order, scope);
                 while (!search.step()) {}
                 check(search.result() == null && order.latest().plan() == null, "Unfunded control produced a witness");
-                check(order.latest().originalInfeasible() == (scope == PlanChannel.Scope.EXACT && search.infeasible()),
+                check(order.latest().status().originalInfeasible() == (scope == PlanChannel.Scope.EXACT && search.infeasible()),
                         "Negative count result escaped its domain");
             }
             check(budget.reservedBytes() == 0, "Negative count control leaked workspace");

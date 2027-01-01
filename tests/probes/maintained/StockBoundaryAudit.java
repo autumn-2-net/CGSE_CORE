@@ -23,7 +23,7 @@ public final class StockBoundaryAudit {
             int steps = 0;
             while (!view.step()) if (++steps > 10_000_000) throw new AssertionError("Nontermination");
             var plan = view.result();
-            if (plan == null || !plan.feasible() || !plan.missingExact().isEmpty())
+            if (plan == null || !plan.status().executable() || !plan.missingExact().isEmpty())
                 throw new AssertionError("Premature stop before the last stocked leaf");
             PlanVerifier.verify(plan);
             PlanVerifier.verifyRuntimeInventory(plan);

@@ -88,9 +88,10 @@ Result.coverage() records the request-local revision and, per reached pattern,
 the covered prefix, exact total, explicitly instantiated additional ordinals,
 and capture completeness. A complete relevant closure is required before a
 negative result or a seed optimality certificate can escape. Otherwise the
-answer is UNKNOWN (or the actual work/memory/time limit); misleading restricted
-missing-material previews are removed. A verified positive witness is valid
-even with incomplete coverage, but is labelled FEASIBLE_NOT_PROVEN_OPTIMAL.
+original proof remains OPEN and stop records the actual termination.
+Misleading restricted missing-material previews are removed. A verified positive
+witness can establish FUNDED with incomplete coverage. Optimality requires
+separate evidence.
 An explicitly incomplete provider catalog also prevents a global negative claim.
 
 Existing proof archives certify concrete count models, not captured domains.

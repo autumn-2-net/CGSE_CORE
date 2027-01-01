@@ -178,7 +178,7 @@ public final class CountPackingQueryTest {
                     else CountPackingQuery.reject(query, 0, query, 0, limited);
                     throw new AssertionError("Published a result after budget exhaustion");
                 } catch (PlanningBudget.Exhausted expected) {
-                    check(expected.limit() == PlanningBudget.Limit.SEARCH_LIMIT, "Wrong exhaustion reason");
+                    check(expected.limit() == PlanningStatus.Stop.SEARCH_LIMIT, "Wrong exhaustion reason");
                 }
             }
             var cancelled = new PlanningBudget(0, 1_000_000, 1L << 20, () -> true, System::nanoTime);

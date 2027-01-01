@@ -116,7 +116,7 @@ public final class GraphAeIntegrationTest {
         var recipe = new GraphRecipe<AEKey>("test", "test", List.of(new GraphRecipe.Slot<>(input, 1)), Map.of(output, 1L));
         var plan = new GraphPlanner<>(new GraphCompiler<>(List.of(recipe))).plan(output, amount, Map.of(input, amount),
                 true, true, new PlanningBudget(5000, 10000, 10000, 8192, 64L << 20, () -> false, System::nanoTime));
-        if (!plan.feasible()) throw new AssertionError(plan.result());
+        if (!plan.status().executable()) throw new AssertionError(plan.status());
         var runtime = new GraphJobRuntime<>(plan, plan.initial(), Map.of());
         CompoundTag saved = GraphJobCodec.write(runtime.snapshot());
         var loaded = new GraphJobRuntime<>(GraphJobCodec.read(saved));
@@ -257,10 +257,10 @@ public final class GraphAeIntegrationTest {
         var exactPlan = new GraphPlanner<>(new GraphCompiler<>(List.of(recipe))).plan(output, Long.MAX_VALUE,
                 exactStock, true, true, new PlanningBudget(5000, 10000, 10000, 8192, 64L << 20, () -> false, System::nanoTime));
         var exactView = new AeGraphPlan(exactPlan, Map.of("wide", pattern), Set.of(), exactStock);
-        if (!exactPlan.feasible() || exactView.simulation() || !exactView.missingItems().isEmpty() ||
+        if (!exactPlan.status().executable() || exactView.simulation() || !exactView.missingItems().isEmpty() ||
                 !exactPlan.initialExact().get(input).equals(PlanningInventory.exactAmount(exactStock, input)))
             throw new AssertionError("Exact wide stock was converted back into a saturated-counter shortage");
-        var emittedGraph = new GraphPlan<>(output, Long.MAX_VALUE, true, graph.steps(), graph.recipes(), graph.initialExact(), graph.seeds(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+        var emittedGraph = new GraphPlan<>(output, Long.MAX_VALUE, true, graph.steps(), graph.recipes(), graph.initialExact(), graph.seeds(), Map.of(), PlanningStatus.funded(), 0, 0);
         var emissionView = new AeGraphPlan(emittedGraph, Map.of("wide", pattern), Set.of(input), Map.of());
         if (emissionView.usedItems().get(input) != 0 || emissionView.emittedItems().get(input) != Long.MAX_VALUE)
             throw new AssertionError("External requirement was clipped before partitioning used/emitted");
@@ -282,7 +282,7 @@ public final class GraphAeIntegrationTest {
             recipes.put(name, new GraphRecipe<>(name, name, r.slots().stream().map(s -> new GraphRecipe.Slot<>(keys.get(s.key()), s.amount())).toList(), outs));
         });
         var actual = new GraphPlan<>(keys.get("P"), Long.MAX_VALUE, true, source.plan().steps(), recipes,
-                Map.of(keys.get("C"), 1L), Map.of(keys.get("C"), 1L), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of(keys.get("C"), 1L), Map.of(keys.get("C"), 1L), Map.of(), PlanningStatus.funded(), 0, 0);
         var recovery = new RecoveryObligation<AEKey>(source.recovery().owner(), "order", actual.seeds(), 0, source.recovery().status());
         var saved = new GraphJobRuntime.Snapshot<>(actual, Map.of(keys.get("C"), 1L, keys.get("P"), Long.MAX_VALUE - 1),
                 Map.<AEKey, Long>of(), Map.<AEKey, Long>of(), source.acceptedRuns(), source.cursor(), source.pipeline(), Long.MAX_VALUE,
@@ -301,7 +301,7 @@ public final class GraphAeIntegrationTest {
         // the witness still needs the protected cyclic pipeline.
         var recipe = new GraphRecipe<AEKey>("loop", "loop", List.of(new GraphRecipe.Slot<>(input, 2)), Map.of(input, 1L, output, 1L));
         var plan = new GraphPlan<>(output, 3, true, new PlanStep.Sequence(List.of(new PlanStep.Batch("loop", 3))),
-                Map.of("loop", recipe), Map.of(input, 4L), Map.of(input, 1L), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of("loop", recipe), Map.of(input, 4L), Map.of(input, 1L), Map.of(), PlanningStatus.funded(), 0, 0);
         var runtime = new GraphJobRuntime<>(plan, plan.initial(), Map.of());
         var legacyFresh = GraphJobCodec.write(runtime.snapshot());
         legacyFresh.putInt("schemaVersion", 3);
@@ -363,7 +363,7 @@ public final class GraphAeIntegrationTest {
     private static void conservedToolPersistence(AEKey input, AEKey output) {
         var recipe = new GraphRecipe<AEKey>("tool", "tool", List.of(new GraphRecipe.Slot<>(input, 1)), Map.of(input, 1L, output, 1L));
         var plan = new GraphPlan<>(output, 3, true, new PlanStep.Sequence(List.of(new PlanStep.Batch("tool", 3))),
-                Map.of("tool", recipe), Map.of(input, 1L), Map.of(input, 1L), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of("tool", recipe), Map.of(input, 1L), Map.of(input, 1L), Map.of(), PlanningStatus.funded(), 0, 0);
         long[] totals = new long[3];
         var adapter = new GraphJobRuntime.Adapter<AEKey>() {
 
@@ -442,7 +442,7 @@ public final class GraphAeIntegrationTest {
         var recipe = new GraphRecipe<AEKey>("recover", "recover", List.of(new GraphRecipe.Slot<>(input, 1)), Map.of(input, 1L, output, 1L));
         var steps = new PlanStep.Repeat(new PlanStep.Batch("recover", 1), amount);
         var plan = new GraphPlan<>(output, amount, true, steps, Map.of("recover", recipe), Map.of(input, 1L),
-                Map.of(input, 1L), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of(input, 1L), Map.of(), PlanningStatus.funded(), 0, 0);
         PlanVerifier.verify(plan);
         var id = java.util.UUID.randomUUID();
         var view = new GraphRingView(id, plan, plan.patternTimes());
@@ -467,7 +467,7 @@ public final class GraphAeIntegrationTest {
         java.util.ArrayList<PlanStep> children = new java.util.ArrayList<>();
         for (int i = 0; i < 150; i++) children.add(new PlanStep.Batch("recover", 1));
         var large = new GraphPlan<>(output, 150, true, new PlanStep.Sequence(children), Map.of("recover", recipe),
-                Map.of(input, 1L), Map.of(input, 1L), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of(input, 1L), Map.of(input, 1L), Map.of(), PlanningStatus.funded(), 0, 0);
         view = new GraphRingView(id, large, large.patternTimes());
         int received = 0;
         while (received < view.page(0).total()) {
@@ -516,7 +516,7 @@ public final class GraphAeIntegrationTest {
             throw new AssertionError("Summary view lost plan data");
         display.usedItems().add(input, 99);
         if (nativePlan.usedItems().get(input) != 2) throw new AssertionError("Display mutated the execution plan");
-        if (nativePlan.graph() != missing || nativePlan.graph().feasible()) throw new AssertionError("Display replaced execution ownership");
+        if (nativePlan.graph() != missing || nativePlan.graph().status().executable()) throw new AssertionError("Display replaced execution ownership");
 
         var available = Map.of(water, 4000L, input, 8L);
         var feasible = planner.plan(output, 4, available, true, true, new PlanningBudget(5000, 10000, 10000, 8192, 64L << 20, () -> false, System::nanoTime));
@@ -543,7 +543,7 @@ public final class GraphAeIntegrationTest {
                 List.of(new GraphRecipe.Slot<>(water, 1), new GraphRecipe.Slot<>(lava, 1), new GraphRecipe.Slot<>(input, 2)), Map.of(output, 1L));
         for (long count : new long[] { 1, 1001, 123456 }) {
             var graph = new GraphPlan<>(output, count, true, new PlanStep.Batch(mixed.id(), count), Map.of(mixed.id(), mixed),
-                    Map.of(water, count, lava, count, input, count * 2), Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                    Map.of(water, count, lava, count, input, count * 2), Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
             // Binding is not executed here; only the immutable quantity view is tested.
             var charged = new AeGraphPlan(graph, Map.of(mixed.binding(), pattern), Set.of(), graph.initial());
             long expected = (long) Math.ceil(32 + count + 3.0 * count * 8 / input.getType().getAmountPerByte() +

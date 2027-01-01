@@ -34,7 +34,7 @@ public final class JitPauseLifecycleTest implements GraphJobRuntime.Adapter<Stri
             steps.add(new PlanStep.Batch(id, 1L));
         }
         var plan = new GraphPlan<>("P", 128L, true, new PlanStep.Repeat(new PlanStep.Sequence(steps), 128L),
-                rules, Map.of("k0", 3L), Map.of("k0", 3L), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                rules, Map.of("k0", 3L), Map.of("k0", 3L), Map.of(), PlanningStatus.funded(), 0, 0);
         job = new GraphJobRuntime<>(plan, plan.initial(), Map.of(), Map.of(), GraphJobRuntime.Backend.JIT_GRAPH);
     }
 

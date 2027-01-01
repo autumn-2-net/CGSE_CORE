@@ -12,7 +12,6 @@ public final class NextMeteringTest {
         var plain = new PlanningBudget(0, 1, 2, 0, 1024, () -> false, () -> 0);
         check(!plain.metricsEnabled(), "unobserved request retained a profile");
         check(!plain.independentSolve(() -> false).metricsEnabled(), "unobserved attempt retained a profile");
-        checkHostCompatibility(plain);
         plain.enableMetrics();
         check(plain.independentSolve(() -> false).metricsEnabled(), "observed request lost retry attribution");
         plain.phase(PlanningBudget.Phase.SNAPSHOT);
@@ -34,7 +33,7 @@ public final class NextMeteringTest {
                 throw new AssertionError("expected schedule exhaustion");
             }
         } catch (PlanningBudget.Exhausted failure) {
-            check(failure.limit() == PlanningBudget.Limit.SEARCH_LIMIT, "limit");
+            check(failure.limit() == PlanningStatus.Stop.SEARCH_LIMIT, "limit");
         }
         var result = budget.nextMetrics();
         var costs = result.pipeline().costs();
@@ -64,14 +63,6 @@ public final class NextMeteringTest {
         check(accepted.pipeline().costs().get(new PlanningCostTrace.Context(INTEGER_COUNTS, VERIFY))
                 .searchTicks() == 16, "verification");
         System.out.println("Metering passed for capture, model, count, schedule and independent retries.");
-    }
-
-    // The public 0.5 descriptor enables host metrics even when passed false.
-    // This checks its ABI and telemetry only. Solver selection is model-driven.
-    @SuppressWarnings("deprecation")
-    private static void checkHostCompatibility(PlanningBudget plain) {
-        var host = new PlanningBudget(0, 1, 2, 0, 1024, () -> false, () -> 0, false);
-        check(host.metricsEnabled() && host.acyclicUnitFlow() == plain.acyclicUnitFlow(), "host ABI");
     }
 
     private static void check(boolean valid, String message) {

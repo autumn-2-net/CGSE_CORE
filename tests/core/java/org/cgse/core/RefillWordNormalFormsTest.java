@@ -134,7 +134,7 @@ public final class RefillWordNormalFormsTest {
         try {
             try { while (!work.step()) {} }
             catch (PlanningBudget.Exhausted stop) {
-                check(stop.limit() == PlanningBudget.Limit.SEARCH_LIMIT && work.result() == null, "Unverified partial result");
+                check(stop.limit() == PlanningStatus.Stop.SEARCH_LIMIT && work.result() == null, "Unverified partial result");
             }
             result = work.result();
             check(b.peakBytes() <= bytes, "Exceeded request memory");

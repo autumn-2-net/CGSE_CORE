@@ -23,11 +23,10 @@ public final class CountUnitFlowTest {
                 var budget = budget();
                 var plan = new GraphPlanner<>(compiler).plan("T", amount, stock, true, true, budget);
                 boolean possible = amount <= fluid / 144;
-                check(plan.feasible() == possible, "conversion capacity/order=" + order + "; fluid=" + fluid +
-                        "; amount=" + amount + "; result=" + plan.result());
-                check(Set.of(GraphPlan.Result.FEASIBLE, GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL,
-                        GraphPlan.Result.MISSING_INPUT, GraphPlan.Result.MISSING_SEED, GraphPlan.Result.INFEASIBLE).contains(plan.result()),
-                        "unit conversion still exhausts budget: " + plan.result());
+                check(plan.status().executable() == possible, "conversion capacity/order=" + order + "; fluid=" + fluid +
+                        "; amount=" + amount + "; result=" + plan.status());
+                check(plan.status().proof() != PlanningStatus.Proof.OPEN,
+                        "unit conversion still exhausts budget: " + plan.status());
                 if (possible) {
                     PlanVerifier.verify(plan);
                     var delta = SequenceSummary.of(plan.steps(), plan.recipes()).delta("T");
@@ -83,7 +82,7 @@ public final class CountUnitFlowTest {
         recipes.forEach(r -> byId.put(r.id(), r));
         try (var candidate = new AllocationSearch.Candidate<>(witness, byId, "T", 2, stock, seeds, Set.of(), false, true, false, budget, System.nanoTime())) {
             while (!candidate.step()) {}
-            check(candidate.plan != null && candidate.plan.feasible(), "legitimate target-consuming startup was rejected");
+            check(candidate.plan != null && candidate.plan.status().executable(), "legitimate target-consuming startup was rejected");
             check(candidate.summary.delta("T").equals(BigInteger.ONE), "startup counterexample no longer has low net gain");
             PlanVerifier.verify(candidate.plan);
         }

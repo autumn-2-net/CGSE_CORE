@@ -65,16 +65,16 @@ public final class NextWearRefillTest {
         try (var scheduler = new PlanningScheduler(1, 2, 4096, 2_000_000)) {
             var p = scheduler.submit(request, budget).get(20, TimeUnit.SECONDS);
             if (request.fallbackMode() || p.amount() != count || !p.missing().equals(missing) ||
-                    !(missing.isEmpty() ? p.feasible() : p.conditionalPreview()))
+                    !(missing.isEmpty() ? p.status().executable() : p.status().conditionalPreview()))
                 throw new AssertionError("Order " + count + " stock " + (inventory.size() > 16 ? inventory.size() + " keys" : inventory) + " expected " + missing +
-                        " got " + p.result() + " " + p.missing());
+                        " got " + p.status() + " " + p.missing());
             var paid = new LinkedHashMap<>(inventory);
             missing.forEach((k, v) -> paid.merge(k, v, Math::addExact));
             p.initial().forEach((key, uses) -> {
                 if (paid.getOrDefault(key, 0L) < uses) throw new AssertionError("Unfunded " + key);
             });
             var plan = new GraphPlan<>(p.target(), p.amount(), p.preserveSeeds(), p.steps(), p.recipes(),
-                    p.initialExact(), p.seeds(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                    p.initialExact(), p.seeds(), Map.of(), PlanningStatus.funded(), 0, 0);
             PlanVerifier.verify(plan);
             PlanVerifier.verifyRuntimeInventory(plan);
         } finally {

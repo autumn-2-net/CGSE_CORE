@@ -158,7 +158,7 @@ final class CountQuickSolve implements AutoCloseable {
         // Ordinary inputs need two endpoint arrays and the row references.
         // Saturating a trial can also materialize reverse group constraints.
         long bytes = 1024 + (saturate ? 384L : 16L) * variables + 16L * rows.size();
-        if (!CountBounds.supports(lower) || !budget.tryReserve(bytes)) {
+        if (!budget.algorithmEnabled(CountRequests.QUICK) || !CountBounds.supports(lower) || !budget.tryReserve(bytes)) {
             this.rows = List.of();
             complete = true;
             return;
@@ -240,7 +240,7 @@ final class CountQuickSolve implements AutoCloseable {
         budget.relay();
         if (portfolio == null) {
             portfolio = new AnytimeQueue(budget);
-            ordinary = portfolio.add(CountQuickSolve.class, "count_quick");
+            ordinary = portfolio.add(CountQuickSolve.class, CountRequests.QUICK);
             originalBoolean = CountAlgorithm.BOOLEAN.quick(budget) &&
                     CountBoolean.preferred(rows, initialLower, initialUpper, budget);
             if (originalBoolean) register(CountAlgorithm.BOOLEAN, CountCursor.Binding.original(

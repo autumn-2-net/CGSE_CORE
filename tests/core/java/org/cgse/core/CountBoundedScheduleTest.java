@@ -91,7 +91,7 @@ public final class CountBoundedScheduleTest {
                 solve(List.of(catalyst), counts, stock, Set.of(), used - 1, enough);
                 throw new AssertionError("Missing final debit");
             } catch (PlanningBudget.Exhausted stop) {
-                if (stop.limit() != PlanningBudget.Limit.SEARCH_LIMIT) throw stop;
+                if (stop.limit() != PlanningStatus.Stop.SEARCH_LIMIT) throw stop;
             }
         }
         System.out.println("320 multiset oracles, feasible=" + feasible + ", exact and short 37-firing boundaries");

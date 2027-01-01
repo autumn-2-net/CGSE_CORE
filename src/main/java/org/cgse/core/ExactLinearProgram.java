@@ -244,7 +244,8 @@ final class ExactLinearProgram implements AutoCloseable {
     private ExactRational[][] table;
     private int[] basic, nonbasic;
     private int phase, pivotRow = -1, pivotColumn;
-    private long entries, cell;
+    private long entries, cell, paidCells;
+    private int normalColumn, normalRow;
     private ExactRational divisor;
     private ExactRational.ProductQuotient rowFactor;
     private int factorRow = -1;
@@ -871,7 +872,8 @@ final class ExactLinearProgram implements AutoCloseable {
         pivotRow = row;
         pivotColumn = column;
         divisor = table[row][column];
-        cell = 0;
+        cell = paidCells = 0;
+        normalColumn = normalRow = 0;
         rowFactor = null;
         factorRow = -1;
     }
@@ -885,10 +887,16 @@ final class ExactLinearProgram implements AutoCloseable {
         }
         int columns = variables + 2;
         long end = (rows + 2L) * columns;
-        long until = Math.min(end, cell + 256);
-        budget.wordOperations(0, (int) (until - cell));
-        for (; cell < until; cell++) {
+        long start = cell, until = Math.min(end, cell + 256);
+        while (cell < until) {
+            if (cell == paidCells) {
+                if (cell != start && budget.yieldRequested()) return;
+                int batch = budget.scanBatch((int) (until - cell));
+                budget.wordOperations(0, batch);
+                paidCells += batch;
+            }
             int i = (int) (cell / columns), j = (int) (cell % columns);
+            cell++;
             if (i == pivotRow || j == pivotColumn || table[i][pivotColumn].signum() == 0 || table[pivotRow][j].signum() == 0) continue;
             chargePivot(table[i][j], table[pivotRow][j], table[i][pivotColumn], divisor);
             if (factorMemory != 0 && factorRow != i) {
@@ -901,19 +909,26 @@ final class ExactLinearProgram implements AutoCloseable {
             ExactRational change = rowFactor != null ? rowFactor.apply(table[pivotRow][j]) :
                     table[pivotRow][j].multiply(table[i][pivotColumn]).divide(divisor);
             table[i][j] = table[i][j].subtract(change);
+            if (budget.yieldRequested()) return;
         }
         if (cell < end) return;
         // The column entries are about to be replaced; do not retain an old
         // multiplier alongside the next pivot's optional fraction.
         rowFactor = null;
         factorRow = -1;
-        for (int j = 0; j < columns; j++) if (j != pivotColumn) {
+        while (normalColumn < columns) {
+            int j = normalColumn++;
+            if (j == pivotColumn) continue;
             charge();
             table[pivotRow][j] = table[pivotRow][j].divide(divisor);
+            if (budget.yieldRequested()) return;
         }
-        for (int i = 0; i < rows + 2; i++) if (i != pivotRow) {
+        while (normalRow < rows + 2) {
+            int i = normalRow++;
+            if (i == pivotRow) continue;
             charge();
             table[i][pivotColumn] = table[i][pivotColumn].divide(divisor).negate();
+            if (budget.yieldRequested()) return;
         }
         table[pivotRow][pivotColumn] = ExactRational.ONE.divide(divisor);
         int previous = basic[pivotRow];

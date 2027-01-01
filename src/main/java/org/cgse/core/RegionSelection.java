@@ -47,7 +47,7 @@ public final class RegionSelection<K> implements AutoCloseable {
     private boolean possible, needsWork;
     private Choice<K> best;
     private Choice<K> fundedStartup;
-    private PlanPreference<K> preference;
+    private PlanPreference.Regional<K> preference, trial;
     private CatalystPolicy catalystPolicy = CatalystPolicy.MINIMAL;
     private boolean scaled;
     private int workingCopies = 1;
@@ -127,10 +127,15 @@ public final class RegionSelection<K> implements AutoCloseable {
         }
         var ticket = frontier.select();
         if (ticket == null) {
-            if (counted != null && (best == null || !regionFunded(best) &&
+            if (trial != null) {
+                if (!score()) return false;
+            } else if (counted != null && (best == null || !regionFunded(best) &&
                     (!deliberateCopies() || !missingSeed(best)))) {
                 if (regionFunded(counted)) best = counted;
-                else consider(counted);
+                else {
+                    trial = new PlanPreference.Regional<>(counted, produced);
+                    if (!score()) return false;
+                }
             }
             return finish();
         }
@@ -227,6 +232,7 @@ public final class RegionSelection<K> implements AutoCloseable {
     }
 
     private boolean advanceOrder() {
+        if (trial != null) return scoreOrder();
         budget.check();
         budget.phase(PlanningBudget.Phase.SOLVE);
         List<GraphRecipe<K>> recipes = region.recipes();
@@ -410,9 +416,8 @@ public final class RegionSelection<K> implements AutoCloseable {
                 } else {
                     var choice = new Choice<>(body, summary, runs, PlanningInventory.orderedCopy(reserve));
                     if (waves != null) { best = choice; phase = Stage.DONE; return true; }
-                    consider(choice);
-                    if (missing == 0 || fundedStartup != null) phase = Stage.DONE;
-                    else nextTrial();
+                    trial = new PlanPreference.Regional<>(choice, produced);
+                    return scoreOrder();
                 }
             }
             case TAIL -> {
@@ -464,8 +469,8 @@ public final class RegionSelection<K> implements AutoCloseable {
                     // direction can be a valid funded preview even when a full
                     // traversal has zero net gain. The caller proves missing
                     // stock independently and verifies the complete program.
-                    consider(choice);
-                    if (fundedStartup != null) phase = Stage.DONE;
+                    trial = new PlanPreference.Regional<>(choice, produced);
+                    return scoreOrder();
                 }
             }
             case DONE -> {
@@ -507,6 +512,7 @@ public final class RegionSelection<K> implements AutoCloseable {
 
     private boolean regionFunded(Choice<K> choice) {
         if (choice == fundedStartup) return true;
+        if (preference != null && preference.choice == choice) return preference.funded;
         BigInteger runs = choice.runs(), preceding = runs.subtract(BigInteger.ONE).max(BigInteger.ZERO);
         for (K key : produced) {
             budget.check();
@@ -520,40 +526,26 @@ public final class RegionSelection<K> implements AutoCloseable {
         return true;
     }
 
-    private void consider(Choice<K> choice) {
-        if (fundedStartup == null && regionFunded(choice)) fundedStartup = choice;
-        if (best != null && preference == null) preference = PlanPreference.of(best, produced, demand, stock, external, seedCredits, budget);
-        if (preference != null && cannotPreferStartup(choice)) return;
-        PlanPreference<K> next = PlanPreference.of(choice, produced, demand, stock, external, seedCredits, budget);
-        // When resource vectors are incomparable, retain the existing startup
-        // policy: prefer topping up a known catalyst to introducing an absent
-        // catalyst type. This is a choice heuristic, never a dominance proof.
-        if (best == null || next.preferredTo(preference) || !preference.preferredTo(next) &&
-                next.absentRequirements(produced, stock) < preference.absentRequirements(produced, stock)) {
-            best = choice;
-            preference = next;
+    private boolean scoreOrder() {
+        if (!score()) return false;
+        if (fundedStartup != null) phase = Stage.DONE;
+        else if (phase == Stage.DEBIT) {
+            if (missing == 0) phase = Stage.DONE;
+            else nextTrial();
         }
+        return orderDone();
     }
 
-    private boolean cannotPreferStartup(Choice<K> choice) {
-        int absent = 0;
-        boolean largerDeficit = false;
-        BigInteger runs = choice.runs(), preceding = runs.subtract(BigInteger.ONE).max(BigInteger.ZERO);
-        for (K key : produced) {
-            budget.check();
-            if (external.contains(key)) continue;
-            BigInteger delta = choice.summary().delta(key);
-            BigInteger prefix = runs.signum() == 0 ? BigInteger.ZERO : choice.summary().required(key)
-                    .add(delta.negate().max(BigInteger.ZERO).multiply(preceding));
-            BigInteger goal = demand.getOrDefault(key, BigInteger.ZERO).add(BigInteger.valueOf(extraSeed(key, choice.seeds().getOrDefault(key, 0L))));
-            BigInteger deficit = prefix.max(goal.subtract(delta.multiply(runs)))
-                    .subtract(PlanningInventory.exactAmount(stock, key)).max(BigInteger.ZERO);
-            largerDeficit |= deficit.compareTo(preference.missing(key)) > 0;
-            if (deficit.signum() > 0 && stock.getOrDefault(key, 0L) == 0) absent++;
+    private boolean score() {
+        if (!trial.price(demand, stock, external, seedCredits, budget)) return false;
+        if (fundedStartup == null && trial.funded) fundedStartup = trial.choice;
+        if (!trial.compareTo(preference, budget)) return false;
+        if (trial.preferred) {
+            preference = trial;
+            best = trial.choice;
         }
-        // One worse deficit already rules out vector improvement. Only the
-        // explicit catalyst-startup tie-break can still select this ordering.
-        return largerDeficit && absent >= preference.absentRequirements(produced, stock);
+        trial = null;
+        return true;
     }
 
     private PlanStep parallelBody(long copies) {
@@ -583,6 +575,7 @@ public final class RegionSelection<K> implements AutoCloseable {
     }
 
     private void closeTrials() {
+        trial = null;
         if (frontier != null) frontier.finish();
         if (computation != null) computation.close();
         computation = null;

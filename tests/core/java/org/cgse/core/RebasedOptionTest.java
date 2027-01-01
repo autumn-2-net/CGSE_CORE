@@ -26,14 +26,14 @@ public final class RebasedOptionTest {
         var c = new GraphCompiler<>(List.of(source,loan));
         var stock = shorted ? Map.of("T",1L) : Map.of("T",1L,"X",1L);
         var p = new GraphPlan<>("T",1,false,new PlanStep.Batch("source",1),Map.of("source",source),
-                source.inputs(),Map.of(),source.inputs(),GraphPlan.Result.MISSING_INPUT,0,0);
+                source.inputs(),Map.of(),source.inputs(),PlanningStatus.refill(false),0,0);
         PlanVerifier.verify(p.fundedForVerification());
         p.markNetProductionVerified();
         var option = fake
                 ? new GraphPlan<String>("T",1,false,new PlanStep.Sequence(List.of()),Map.of(),
-                        Map.of("T",1L),Map.of(),Map.of("T",1L),GraphPlan.Result.MISSING_INPUT,0,0)
+                        Map.of("T",1L),Map.of(),Map.of("T",1L),PlanningStatus.refill(false),0,0)
                 : new GraphPlan<>("T",wrong?2:1,false,new PlanStep.Batch("loan",1),Map.of("loan",alias ? borrow(1) : loan),
-                        loan.inputs(),Map.of(),shorted ? loan.inputs() : Map.of("T",1L),GraphPlan.Result.MISSING_INPUT,0,0);
+                        loan.inputs(),Map.of(),shorted ? loan.inputs() : Map.of("T",1L),PlanningStatus.refill(false),0,0);
         PlanVerifier.verify(option.fundedForVerification());
         if (!fake) option.markNetProductionVerified();
         var archive = control ? p : p.withAlternatives(List.of(option));
@@ -43,18 +43,18 @@ public final class RebasedOptionTest {
                 normal.step();
                 var partial = normal.result();
                 if (partial != null) {
-                    if (partial.feasible() && !accept) throw new AssertionError("Early promotion");
+                    if (partial.status().executable() && !accept) throw new AssertionError("Early promotion");
                     PlanVerifier.verify(partial.fundedForVerification());
                     for (var o : partial.alternatives()) PlanVerifier.verify(o.fundedForVerification());
                 }
             }
             answer = normal.result();
         }
-        System.out.println(mode + " spent=" + budget.nodes() + " result=" + answer.result() +
-                " bill=" + answer.missing() + " options=" + answer.alternatives().stream().map(GraphPlan::result).toList());
-        if (answer.feasible()!=accept || !answer.missing().equals(accept ? Map.of() : Map.of("Y",1L)))
+        System.out.println(mode + " spent=" + budget.nodes() + " result=" + answer.status() +
+                " bill=" + answer.missing() + " options=" + answer.alternatives().stream().map(GraphPlan::status).toList());
+        if (answer.status().executable()!=accept || !answer.missing().equals(accept ? Map.of() : Map.of("Y",1L)))
             throw new AssertionError("funded route not selected or invalid alternative promoted");
-        if (answer.alternatives().stream().anyMatch(GraphPlan::feasible))
+        if (answer.alternatives().stream().anyMatch(value -> value.status().executable()))
             throw new AssertionError("funded route hidden among alternatives");
         if (accept && (!answer.initial().equals(stock) || answer.recipes().get("loan") != loan ||
                 !answer.patternTimesExact().containsKey("loan"))) throw new AssertionError("wrong binding");
@@ -71,9 +71,9 @@ public final class RebasedOptionTest {
         var c = new GraphCompiler<>(List.of(costly, loan));
         var stock = covered ? Map.of("T",1L, "X",1L) : Map.of("T",1L);
         var held = new GraphPlan<>("T",1,false,new PlanStep.Batch("costly",1),Map.of("costly",costly),
-                costly.inputs(),Map.of(), Map.of("X",1L), GraphPlan.Result.MISSING_INPUT,0,0);
+                costly.inputs(),Map.of(), Map.of("X",1L), PlanningStatus.refill(false),0,0);
         var next = new GraphPlan<>("T",1,false,new PlanStep.Batch("loan",1),Map.of("loan",loan),
-                loan.inputs(),Map.of(),covered ? Map.of("T",1L) : loan.inputs(),GraphPlan.Result.MISSING_INPUT,0,0);
+                loan.inputs(),Map.of(),covered ? Map.of("T",1L) : loan.inputs(),PlanningStatus.refill(false),0,0);
         PlanVerifier.verify(held.fundedForVerification());
         PlanVerifier.verify(next.fundedForVerification());
         held.markNetProductionVerified();
@@ -88,7 +88,7 @@ public final class RebasedOptionTest {
                 try {
                     while (normal.busy()) normal.step();
                 } catch (PlanningBudget.Exhausted ex) {
-                    if (ex.limit() != PlanningBudget.Limit.MEMORY_LIMIT) throw ex;
+                    if (ex.limit() != PlanningStatus.Stop.MEMORY_LIMIT) throw ex;
                     stopped = true;
                 }
                 var answer = normal.result();
@@ -97,7 +97,7 @@ public final class RebasedOptionTest {
                     early = true;
                     answer = held;
                 } else {
-                    if (!answer.steps().equals(next.steps()) || answer.feasible() != covered ||
+                    if (!answer.steps().equals(next.steps()) || answer.status().executable() != covered ||
                             !answer.missing().equals(covered ? Map.of() : Map.of("X",1L)))
                         throw new AssertionError("Incomplete rebase at " + bytes);
                 }
@@ -119,7 +119,7 @@ public final class RebasedOptionTest {
                     while (book.busy()) book.step();
                     throw new AssertionError("Failed to interrupt the second receipt");
                 } catch (PlanningBudget.Exhausted ex) {
-                    if (ex.limit() != PlanningBudget.Limit.MEMORY_LIMIT ||
+                    if (ex.limit() != PlanningStatus.Stop.MEMORY_LIMIT ||
                             !book.result().missing().equals(Map.of("X",1L)))
                         throw new AssertionError("Lost the earlier improvement");
                     PlanVerifier.verify(book.result().fundedForVerification());

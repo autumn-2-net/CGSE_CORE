@@ -90,7 +90,7 @@ public final class SeedDebitOracleTest {
             boolean found = false;
             for (int loan = reserve[j]; loan <= Math.max(reserve[j], alt.peak[j]); loan++) {
                 if (alt.used[j] <= 0 && loan < alt.peak[j]) continue;
-                int cash = initial.feasible() ? stock[j] : raw[j] + loan;
+                int cash = initial.status().executable() ? stock[j] : raw[j] + loan;
                 if (alt.peak[j] > cash || cash - alt.used[j] < loan + (j == 2 ? n : 0)) continue;
                 alt.limits[j] = loan;
                 found = true;
@@ -128,7 +128,7 @@ public final class SeedDebitOracleTest {
         }
         initial = new GraphPlan<>("T", n, true, new PlanStep.Sequence(required), Map.of("r0", moves[0].recipe(0)),
                 positive(ref.need), positive(ref.limits), positive(missing),
-                size(missing) == 0 ? GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL : GraphPlan.Result.MISSING_INPUT, 0,
+                size(missing) == 0 ? PlanningStatus.funded() : PlanningStatus.refill(false), 0,
                 0);
         for (int length = force ? 1 : 0; length <= n; length++) {
             for (int encoded = 0; encoded < (1 << (2 * length)); encoded++) {
@@ -154,7 +154,7 @@ public final class SeedDebitOracleTest {
         for (int j = 0; j < 4; j++) {
             long kept = p.seeds().getOrDefault(keys[j], 0L);
             long paid = p.initial().getOrDefault(keys[j], 0L);
-            if (kept < reserve[j] || paid > (initial.feasible() ? stock[j] : raw[j] + kept)
+            if (kept < reserve[j] || paid > (initial.status().executable() ? stock[j] : raw[j] + kept)
                     || p.missing().getOrDefault(keys[j], 0L) != Math.max(0L, paid - stock[j]))
                 throw error("funding", p);
         }
@@ -196,7 +196,7 @@ public final class SeedDebitOracleTest {
             } catch (PlanningBudget.Exhausted stop) {
                 // Small reruns deliberately interrupt the request. Check the
                 // retained word and all claims even when the final trial paused.
-                if (quota == 2_000_000 || stop.limit() != PlanningBudget.Limit.SEARCH_LIMIT) throw stop;
+                if (quota == 2_000_000 || stop.limit() != PlanningStatus.Stop.SEARCH_LIMIT) throw stop;
                 interrupted++;
             }
             var p = search.result();
@@ -224,7 +224,7 @@ public final class SeedDebitOracleTest {
                 types += test.types;
                 pareto += test.pareto;
                 interrupted += test.interrupted;
-                if (test.initial.feasible()) stock++;
+                if (test.initial.status().executable()) stock++;
             } catch (RuntimeException | AssertionError e) {
                 failed++;
                 if (failed <= 4) e.printStackTrace();

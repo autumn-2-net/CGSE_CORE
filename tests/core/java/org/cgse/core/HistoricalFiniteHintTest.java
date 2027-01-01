@@ -217,7 +217,7 @@ public final class HistoricalFiniteHintTest {
             }
             if (after >= 0 && calls.get() > after) throw new AssertionError("missed cancellation");
         } catch (PlanningBudget.Exhausted exhausted) {
-            if (exhausted.limit() != PlanningBudget.Limit.SEARCH_LIMIT) throw exhausted;
+            if (exhausted.limit() != PlanningStatus.Stop.SEARCH_LIMIT) throw exhausted;
         } catch (CancellationException stopped) {
             if (after < 0 || calls.get() <= after) throw stopped;
         } finally { released(budget); }

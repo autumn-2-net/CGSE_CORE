@@ -63,7 +63,7 @@ public final class RegionBoundaryProjectionTest {
                 var result = counts.result();
                 check(result != null, "No restored region witness: " + solveBudget.diagnostics());
                 for (int i = 0; i < ports; i++) check(result.summary().delta("feed" + i).equals(BigInteger.valueOf(-99)), "Lost upstream consumption");
-                var plan = new GraphPlan<>("B", 100, false, result.body(), byId, stock, Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                var plan = new GraphPlan<>("B", 100, false, result.body(), byId, stock, Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
                 PlanVerifier.verify(plan);
                 PlanVerifier.verifyRuntimeInventory(plan);
             }
@@ -118,7 +118,7 @@ public final class RegionBoundaryProjectionTest {
         try {
             while (!work.step()) {}
             var plan = work.result();
-            check(plan.feasible() && !work.latest().originalInfeasible(), "Local deficit escaped to full catalog");
+            check(plan.status().executable() && !work.latest().status().originalInfeasible(), "Local deficit escaped to full catalog");
             PlanVerifier.verifyRuntimeInventory(plan);
         } finally { work.close(); }
         check(budget.reservedBytes() == 0, "Full catalog leaked");
@@ -158,7 +158,7 @@ public final class RegionBoundaryProjectionTest {
             } while (!done);
             var result = counts.result();
             check(turns > 1 && result != null && result.runs().equals(BigInteger.ONE), "Interrupted count search lost");
-            var plan = new GraphPlan<>("goal", 7, false, result.body(), many, stock, Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+            var plan = new GraphPlan<>("goal", 7, false, result.body(), many, stock, Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
             PlanVerifier.verify(plan);
             PlanVerifier.verifyRuntimeInventory(plan);
         }

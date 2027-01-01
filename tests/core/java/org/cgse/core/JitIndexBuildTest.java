@@ -50,7 +50,7 @@ public final class JitIndexBuildTest {
         var word = new PlanStep.Sequence(steps);
         var stock = PlanVerifier.initialExact(word, recipes, 511, 2, Map.of());
         return new GraphPlan<>(511, 2, false, word, recipes, stock, Map.of(), Map.of(),
-                GraphPlan.Result.FEASIBLE, 0, 0);
+                PlanningStatus.funded(), 0, 0);
     }
 
     private static void verifyTurns(boolean wide) {
@@ -146,8 +146,8 @@ public final class JitIndexBuildTest {
         try {
             while (b.cachePreparationWork() == 0) check(!second.advance(null), "index blocked publication");
             var settled = second.latest().plan();
-            check(settled != null && settled.feasible(), "verified result not published before optional build");
-            var retained = second.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.MEMORY_LIMIT));
+            check(settled != null && settled.status().executable(), "verified result not published before optional build");
+            var retained = second.limited(new PlanningBudget.Exhausted(PlanningStatus.Stop.MEMORY_LIMIT));
             check(retained == settled && second.result() == settled && !second.fallbackMode(), "index changed answer");
             PlanVerifier.verify(retained);
             PlanVerifier.verifyRuntimeInventory(retained);
@@ -176,7 +176,7 @@ public final class JitIndexBuildTest {
         var recipe = new GraphRecipe<>("r", "r", inputs, Map.of(goal, 1L));
         var word = new PlanStep.Sequence(List.of(new PlanStep.Batch("r", 1)));
         var plan = new GraphPlan<>(goal, 1, false, word, Map.of("r", recipe), stock, Map.of(), Map.of(),
-                GraphPlan.Result.FEASIBLE, 0, 0);
+                PlanningStatus.funded(), 0, 0);
         if (terminal) {
             var paid = new PlanningBudget(0, 100000, () -> false);
             try (var fold = new SummaryComputation<>(word, plan.recipes(), paid, true)) {

@@ -30,7 +30,7 @@ public final class ReplanDormantBindingTest {
                 new PlanStep.Sequence(List.of(new PlanStep.Batch("idle", 0), new PlanStep.Repeat(active, 8)));
         var plan = new GraphPlan<>("P", 8, true, word,
                 Map.of("ab", ab, "ba", ba, "idle", idle, "retired", retired),
-                STOCK, STOCK, Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                STOCK, STOCK, Map.of(), PlanningStatus.funded(), 0, 0);
         PlanVerifier.verifyRuntimeInventory(plan);
         return plan;
     }

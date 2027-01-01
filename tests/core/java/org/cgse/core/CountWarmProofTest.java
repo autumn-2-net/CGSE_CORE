@@ -24,7 +24,7 @@ public final class CountWarmProofTest {
                 Map.of(), Set.of(), Set.of(), false, false, b, 0)) {
             while (!s.step()) {}
             if (replenished) {
-                if (s.infeasible() || s.result() == null || !s.result().feasible())
+                if (s.infeasible() || s.result() == null || !s.result().status().executable())
                     throw new AssertionError("changed ore inventory must invalidate the old contradiction");
             } else if (s.result() != null || !s.infeasible()) throw new AssertionError("lost full count proof");
         } finally {
@@ -65,7 +65,7 @@ public final class CountWarmProofTest {
         try {
             solve(c, b, positive);
         } catch (PlanningBudget.Exhausted limit) {
-            if (shortByOne && limit.limit() == PlanningBudget.Limit.SEARCH_LIMIT &&
+            if (shortByOne && limit.limit() == PlanningStatus.Stop.SEARCH_LIMIT &&
                     c.countSessions.cacheMetrics().hits() == hits) return;
             throw limit;
         }

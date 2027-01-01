@@ -40,7 +40,7 @@ public final class CapturedCatalogTest {
         }
         var stock = Map.of("a19", 1L, "b19", 1L);
         var old = new GraphPlanner<>(new GraphCompiler<>(prefix)).plan("out", 1, stock, false, true, budget());
-        check(!old.feasible(), "baseline unexpectedly has the omitted variant");
+        check(!old.status().executable(), "baseline unexpectedly has the omitted variant");
         var catalog = new CapturedCatalog<>(List.of(entry("r", recipe)));
         var budget = budget();
         var result = catalog.plan("out", 1, stock, false, true, budget);
@@ -51,7 +51,7 @@ public final class CapturedCatalogTest {
         var first = catalog.plan("out", 1, Map.of("a0", 1L, "b0", 1L), false, true, budget());
         feasible(first, Map.of("a0", 1L, "b0", 1L));
         sparse(first, 400, 0);
-        check(first.plan().result() == GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL && first.plan().seedOptimality() == null,
+        check(first.plan().status().plan() == PlanningStatus.Plan.FUNDED && first.plan().seedOptimality() == null,
                 "restricted seed optimum escaped");
     }
 
@@ -97,12 +97,12 @@ public final class CapturedCatalogTest {
         var truncated = new CapturedRecipe<>(List.of(single("missing", 1)), List.of(new CapturedRecipe.Amount<>("out", 1)), true, true);
         var catalog = new CapturedCatalog<>(List.of(entry("r", truncated)));
         var failure = catalog.plan("out", 1, Map.of(), false, true, budget());
-        check(failure.plan().result() == GraphPlan.Result.UNKNOWN && failure.plan().missing().isEmpty(), "truncated capture claimed missing input");
+        check(failure.plan().status().unresolved() && failure.plan().missing().isEmpty(), "truncated capture claimed missing input");
         var success = catalog.plan("out", 1, Map.of("missing", 1L), false, true, budget());
         feasible(success, Map.of("missing", 1L));
         check(!success.coverage().complete(), "stock refill changed capture coverage");
         var omittedProvider = new CapturedCatalog<>(List.of(entry("r", captured(List.of(single("missing", 1)), "out"))), false);
-        check(omittedProvider.plan("out", 1, Map.of(), false, true, budget()).plan().result() == GraphPlan.Result.UNKNOWN, "incomplete registry proof");
+        check(omittedProvider.plan("out", 1, Map.of(), false, true, budget()).plan().status().unresolved(), "incomplete registry proof");
         var replacement = new CapturedCatalog<>(List.of(entry("r", captured(List.of(single("new", 1)), "out"))));
         feasible(replacement.plan("out", 1, Map.of("new", 1L), false, true, budget()), Map.of("new", 1L));
         var budget = budget();
@@ -111,7 +111,7 @@ public final class CapturedCatalogTest {
         catalog.plan("out", 1, Map.of(), false, true, budget);
         check(journal.truncated(), "restricted proof archive lost coverage boundary");
         var forced = replacement.plan("out", 1, Map.of("out", 10L), false, true, budget());
-        check(!forced.plan().feasible(), "forced crafting silently used existing target stock");
+        check(!forced.plan().status().executable(), "forced crafting silently used existing target stock");
     }
 
     private static void jointSupplyAndAmounts() {
@@ -153,7 +153,7 @@ public final class CapturedCatalogTest {
         var multi = new CapturedCatalog<>(List.of(entry("a", captured(List.of(input), "a")), entry("b", captured(List.of(input), "b")),
                 entry("join", captured(List.of(single("a", 1), single("b", 1)), "out"))));
         var conflict = multi.plan("out", 1, Map.of("shared", 1L), false, true, budget());
-        check(!conflict.plan().feasible(), "factorized proposals in separate patterns spent the same inventory twice");
+        check(!conflict.plan().status().executable(), "factorized proposals in separate patterns spent the same inventory twice");
     }
 
     private static void orderPermutations() {
@@ -181,8 +181,8 @@ public final class CapturedCatalogTest {
             var noise = entry("noise", captured(List.of(input("unused", 300, 1)), "noise"));
             var catalog = new CapturedCatalog<>(trial % 2 == 0 ? List.of(main, noise) : List.of(noise, main));
             var result = catalog.plan("out", requested, stock, false, true, budget());
-            check(result.plan().feasible() == (requested <= capacity), "order/joint supply mismatch " + trial + ": " + result.plan().result());
-            if (result.plan().feasible()) feasible(result, stock);
+            check(result.plan().status().executable() == (requested <= capacity), "order/joint supply mismatch " + trial + ": " + result.plan().status());
+            if (result.plan().status().executable()) feasible(result, stock);
             else shortage(result, stock, requested - capacity + Math.max(0L, requested - (totalAvailable - capacity)));
         }
     }
@@ -192,16 +192,16 @@ public final class CapturedCatalogTest {
         for (int cap : new int[]{1, 16, 128, 1024}) {
             var budget = new PlanningBudget(0, cap, 16L << 20, () -> false, System::nanoTime);
             var result = catalog.plan("out", 1, Map.of("a19", 1L, "b19", 1L), false, true, budget);
-            if (result.plan().feasible()) {
+            if (result.plan().status().executable()) {
                 feasible(result, Map.of("a19", 1L, "b19", 1L));
                 sparse(result, 400, 399);
-            } else check(result.plan().result() == GraphPlan.Result.SEARCH_LIMIT,
-                    "small work falsely concluded missing: " + cap + "/" + result.plan().result());
+            } else check(result.plan().status().stop() == PlanningStatus.Stop.SEARCH_LIMIT,
+                    "small work falsely concluded missing: " + cap + "/" + result.plan().status());
             check(budget.searchWork() <= cap, "exceeded work cap " + cap);
             check(budget.reservedBytes() == 0, "small-work ownership: " + cap);
         }
         var small = new PlanningBudget(0, 1_000_000, 4096, () -> false, System::nanoTime);
-        check(catalog.plan("out", 1, Map.of(), false, true, small).plan().result() == GraphPlan.Result.MEMORY_LIMIT, "memory outcome");
+        check(catalog.plan("out", 1, Map.of(), false, true, small).plan().status().stop() == PlanningStatus.Stop.MEMORY_LIMIT, "memory outcome");
         check(small.reservedBytes() == 0, "memory refusal ownership");
         var cancelled = budget();
         try (var work = catalog.begin("out", 1, Map.of(), false, true, cancelled)) {
@@ -243,9 +243,9 @@ public final class CapturedCatalogTest {
 
     private static void shortage(CapturedCatalog.Result<String> result, Map<String, Long> stock, long minimum) {
         var plan = result.plan();
-        check(!result.coverage().complete() && plan.result() == GraphPlan.Result.MISSING_INPUT &&
+        check(!result.coverage().complete() && plan.status().plan() == PlanningStatus.Plan.REFILL &&
                 plan.refillOptimality() != null && plan.refillOptimality().quantitiesParetoProven() && plan.seedOptimality() == null,
-                "expected exact material gap proof despite sparse execution: " + plan.result() + " " + plan.missingExact() + " " + result.coverage());
+                "expected exact material gap proof despite sparse execution: " + plan.status() + " " + plan.missingExact() + " " + result.coverage());
         var funded = plan.fundedForVerification();
         PlanVerifier.verify(funded);
         check(plan.missingExact().values().stream().reduce(BigInteger.ZERO, BigInteger::add).equals(BigInteger.valueOf(minimum)),
@@ -258,7 +258,7 @@ public final class CapturedCatalogTest {
     }
 
     private static void feasible(CapturedCatalog.Result<String> result, Map<String, Long> stock) {
-        check(result.plan().feasible(), "expected feasible, got " + result.plan().result() + " at " + result.coverage());
+        check(result.plan().status().executable(), "expected feasible, got " + result.plan().status() + " at " + result.coverage());
         PlanVerifier.verify(result.plan());
         for (var e : result.plan().initialExact().entrySet()) {
             check(e.getValue().compareTo(BigInteger.valueOf(stock.getOrDefault(e.getKey(), 0L))) <= 0, "plan invented stock: " + e);

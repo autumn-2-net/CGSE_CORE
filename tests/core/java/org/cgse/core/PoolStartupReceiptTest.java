@@ -18,7 +18,7 @@ public final class PoolStartupReceiptTest {
     }
 
     private static void verify(GraphPlan<String> p, GraphCompiler<String> compiler, boolean keep) {
-        if (p == null || p.feasible() || p.amount() != 3 || !p.target().equals("G") || p.preserveSeeds() != keep)
+        if (p == null || p.status().executable() || p.amount() != 3 || !p.target().equals("G") || p.preserveSeeds() != keep)
             throw new AssertionError("Wrong order");
         var bill = p.missingExact();
         if (!(bill.equals(Map.of("R", BigInteger.ONE)) || bill.equals(Map.of("W", BigInteger.ONE))) ||
@@ -67,7 +67,7 @@ public final class PoolStartupReceiptTest {
         if (b.reservedBytes() != 0) throw new AssertionError("Child leaked");
     }
 
-    private static void checkOwner(boolean keep, boolean advance, PlanningBudget.Limit limit) {
+    private static void checkOwner(boolean keep, boolean advance, PlanningStatus.Stop limit) {
         var compiler = compiler();
         var b = TerminalBillHandoffTest.budget();
         var w = new GraphPlanningWork<>(compiler, "G", 3, Map.of(), keep, false, b);
@@ -75,14 +75,14 @@ public final class PoolStartupReceiptTest {
             while (w.latest().plan() == null)
                 if (w.step()) throw new AssertionError("No live inventory receipt");
             checkArchive(w.latest().plan(), compiler, keep);
-            if (!w.latest().originalInfeasible()) throw new AssertionError("Empty inventory cannot start the pool");
+            if (!w.latest().status().originalInfeasible()) throw new AssertionError("Empty inventory cannot start the pool");
             GraphPlan<String> result;
             if (limit == null) {
                 while (!w.step()) {}
                 result = w.result();
             } else {
                 if (advance) w.step();
-                result = TerminalBillHandoffTest.cut(w, b, limit == PlanningBudget.Limit.MEMORY_LIMIT);
+                result = TerminalBillHandoffTest.cut(w, b, limit == PlanningStatus.Stop.MEMORY_LIMIT);
             }
             checkArchive(result, compiler, keep);
             if (!w.originalProofComplete()) throw new AssertionError("Lost empty-inventory proof");
@@ -97,7 +97,7 @@ public final class PoolStartupReceiptTest {
             checkChild(keep);
             checkOwner(keep, false, null);
             for (boolean advance : List.of(false, true))
-                for (var limit : List.of(PlanningBudget.Limit.SEARCH_LIMIT, PlanningBudget.Limit.MEMORY_LIMIT))
+                for (var limit : List.of(PlanningStatus.Stop.SEARCH_LIMIT, PlanningStatus.Stop.MEMORY_LIMIT))
                     checkOwner(keep, advance, limit);
         }
     }

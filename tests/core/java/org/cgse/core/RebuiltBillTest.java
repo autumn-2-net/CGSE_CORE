@@ -22,7 +22,7 @@ public final class RebuiltBillTest {
         PlanStep finish=new PlanStep.Batch("finish",1);
         PlanStep word=viaB?new PlanStep.Sequence(List.of(new PlanStep.Batch("return",5),finish)):finish;
         var gap=viaB?B5:A10;
-        var p=new GraphPlan<>("G",1,false,word,bindings,gap,Map.of(),gap,GraphPlan.Result.MISSING_SEED,0,0);
+        var p=new GraphPlan<>("G",1,false,word,bindings,gap,Map.of(),gap,PlanningStatus.refill(true),0,0);
         check(p);
         p.markNetProductionVerified();
         return p;
@@ -33,7 +33,7 @@ public final class RebuiltBillTest {
         var v = new RefillWitnessCheck<>(new GraphCompiler<>(CATALOG),Map.of(),Set.of(),Map.of(),Set.of(),true,b);
         try {
             while(!v.step(p)) {}
-            if(!v.accepted() || !v.netProduction(p) || p.feasible() || !p.seeds().isEmpty() || !p.target().equals("G"))
+            if(!v.accepted() || !v.netProduction(p) || p.status().executable() || !p.seeds().isEmpty() || !p.target().equals("G"))
                 throw new AssertionError("noncanonical word "+p.missing());
             PlanVerifier.verify(p.fundedForVerification());
         } finally {v.reset(); if(b.reservedBytes()!=0) throw new AssertionError("replay leak");}
@@ -53,7 +53,7 @@ public final class RebuiltBillTest {
         var word=new PlanStep.Sequence(List.of(new PlanStep.Batch("return",1),new PlanStep.Batch("finish",1)));
         var gap=Map.of("B",1L,"A",8L);
         var p=new GraphPlan<>("G",1,false,word,Map.of("return",CATALOG.get(1),"finish",CATALOG.get(2)),
-                gap,Map.of(),gap,GraphPlan.Result.MISSING_SEED,0,0);
+                gap,Map.of(),gap,PlanningStatus.refill(true),0,0);
         check(p);
         p.markNetProductionVerified();
         return p;
@@ -85,7 +85,7 @@ public final class RebuiltBillTest {
                     if (!mode.contains("whole") && now != first) expired[0] = true;
                 }
             } catch (PlanningBudget.Exhausted ex) {
-                if (!expired[0] || ex.limit() != PlanningBudget.Limit.TIMEOUT) throw ex;
+                if (!expired[0] || ex.limit() != PlanningStatus.Stop.TIMEOUT) throw ex;
             }
             if (!mode.contains("whole") && !expired[0]) throw new AssertionError("Missed replacement");
             var p=search.result();

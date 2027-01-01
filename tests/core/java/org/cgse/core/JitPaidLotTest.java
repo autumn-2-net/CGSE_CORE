@@ -59,7 +59,7 @@ public final class JitPaidLotTest {
         body.add(new PlanStep.Batch("R", 3));
         var order = new PlanStep.Repeat(new PlanStep.Sequence(body), turns);
         var plan = new GraphPlan<>("T", turns, false, order, recipes, Map.of("x", 12L),
-                Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
         PlanVerifier.verify(plan);
         PlanVerifier.verifyRuntimeInventory(plan);
         var host = new JitMachineSimulation(plan, GraphJobRuntime.Backend.JIT_GRAPH, providers);
@@ -91,7 +91,7 @@ public final class JitPaidLotTest {
         // Each turn needs ten x before returning sixteen. A paid advance
         // may use currently surplus x; it must also leave the cycle viable.
         var plan = new GraphPlan<>("T", initialSink + 10L * turns, false, new PlanStep.Sequence(order),
-                recipes, Map.of("x", (long) initialSink + seed), Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                recipes, Map.of("x", (long) initialSink + seed), Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
         PlanVerifier.verify(plan);
         PlanVerifier.verifyRuntimeInventory(plan);
         var host = new JitMachineSimulation(plan, GraphJobRuntime.Backend.JIT_GRAPH, providers);

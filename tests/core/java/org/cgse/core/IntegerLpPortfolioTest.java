@@ -141,7 +141,7 @@ public final class IntegerLpPortfolioTest {
             CountIntegerLpLearning.support(List.of(row), low, high, budget(1, 16L << 20));
             throw new AssertionError("A partial row was accepted");
         } catch (PlanningBudget.Exhausted stop) {
-            check(stop.limit() == PlanningBudget.Limit.SEARCH_LIMIT, "Wrong scope limit");
+            check(stop.limit() == PlanningStatus.Stop.SEARCH_LIMIT, "Wrong scope limit");
         }
         check(CountIntegerLpLearning.support(List.of(row), low, high, small) == 0, "Affordable row missed");
         check(CountIntegerLpLearning.support(List.of(unboundedRow, row), sparseLow, sparseHigh, small) == 1,
@@ -160,7 +160,7 @@ public final class IntegerLpPortfolioTest {
             CountIntegerLpLearning.support(unrelated, ambient, limits, budget(8, 16L << 20));
             throw new AssertionError("Unchecked wide rows");
         } catch (PlanningBudget.Exhausted stop) {
-            check(stop.limit() == PlanningBudget.Limit.SEARCH_LIMIT, "Wrong support scan limit");
+            check(stop.limit() == PlanningStatus.Stop.SEARCH_LIMIT, "Wrong support scan limit");
         }
         check(small.reservedBytes() == 0, "Read-only support retained workspace");
         check(budget.reservedBytes() == 0, "Admission retained workspace");

@@ -177,7 +177,7 @@ final class CapturedBindingTrial<K> implements AutoCloseable {
             gaps.put(key, gap);
         }
         return gaps.isEmpty() ? plan : GraphPlan.ownedRefill(plan, plan.steps(), plan.recipes(), plan.initialExact(), gaps,
-                GraphPlan.Result.INCOMPLETE_MODEL, budget.nodes());
+                PlanningStatus.refill(false), budget.nodes());
     }
 
     /** Transfer only the immutable receipt. Funded inventory was charged

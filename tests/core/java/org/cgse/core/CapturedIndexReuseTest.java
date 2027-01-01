@@ -38,7 +38,7 @@ public final class CapturedIndexReuseTest {
                 while (!work.step()) {}
                 throw new AssertionError("new domain discovery escaped compilation");
             } catch (PlanningBudget.Exhausted stop) {
-                check(stop.limit() == PlanningBudget.Limit.SEARCH_LIMIT, "unexpected stop");
+                check(stop.limit() == PlanningStatus.Stop.SEARCH_LIMIT, "unexpected stop");
             }
         }
         check(b.reservedBytes() == 0 && capture.producerIndexMetrics().hits() == 1, "lost hot index");
@@ -53,7 +53,7 @@ public final class CapturedIndexReuseTest {
                 long amount = 7 + run; var stock = Map.of("raw", amount, "tool", 1L);
                 var budget = budget(run < 2 ? 40_000_000 : 5000, 64L << 20);
                 var result = solve(catalog, run % 2 == 0 ? "product" : "part", amount, stock, budget);
-                check(result.plan().feasible(), "Repeated request exhausted compilation: " + budget.diagnostics());
+                check(result.plan().status().executable(), "Repeated request exhausted compilation: " + budget.diagnostics());
                 check(result.coverage().complete() != state, "Cache changed state coverage"); positives++;
                 if (run == 0) check(catalog.producerIndexMetrics().estimatedBytes() == 0, "One-off capture retained its index");
                 if (run == 1) {
@@ -84,7 +84,7 @@ public final class CapturedIndexReuseTest {
             // A retained index has an independent memory allowance; a small
             // request can borrow it without allocating a second full catalog.
             var budget = budget(5000, 64L << 10);
-            check(solve(catalog, "product", 5, Map.of("raw", 5L, "tool", 1L), budget).plan().feasible(), "Retained structure stole request workspace");
+            check(solve(catalog, "product", 5, Map.of("raw", 5L, "tool", 1L), budget).plan().status().executable(), "Retained structure stole request workspace");
             check(budget.peakBytes() <= (64L << 10), "Request workspace overflowed");
         }
     }
@@ -104,12 +104,12 @@ public final class CapturedIndexReuseTest {
         check(catalog.hasPotentialProducer("can:299", config) && !catalog.hasPotentialProducer("kept", config) &&
                 !catalog.hasPotentialProducer("ghost", config) && !catalog.hasPotentialProducer("zero-output", config), "Cached producer scope differs from physical capture");
         var late = solve(catalog, "can:299", 1, Map.of("filled:299", 1L), budget());
-        check(late.plan().feasible() && late.plan().recipes().values().stream().anyMatch(r -> r.id().equals("drain#299")), "Omitted a return beyond the first concrete window");
+        check(late.plan().status().executable() && late.plan().recipes().values().stream().anyMatch(r -> r.id().equals("drain#299")), "Omitted a return beyond the first concrete window");
         for (long raw : new long[]{0, 7, 0, 8}) {
             var stock = raw == 0 ? Map.<String, Long>of() : Map.of("raw", raw);
             var hot = solve(catalog, "product", 7, stock, budget());
             var cold = solve(new CapturedCatalog<>(entries), "product", 7, stock, budget());
-            check(hot.plan().result() == cold.plan().result() && hot.coverage().equals(cold.coverage()), "Cached failure/stock/coverage escaped request scope");
+            check(hot.plan().status().equals(cold.plan().status()) && hot.coverage().equals(cold.coverage()), "Cached failure/stock/coverage escaped request scope");
         }
         for (boolean preserve : List.of(false, true)) for (boolean force : List.of(false, true)) {
             var stock = Map.of("raw", 5L, "product", 3L, "seed", 1L);
@@ -124,12 +124,12 @@ public final class CapturedIndexReuseTest {
         }
         var changed = new ArrayList<>(entries); changed.set(0, entry("make-part", List.of(in("different-raw")), "part"));
         var replacement = new CapturedCatalog<>(changed);
-        check(!solve(replacement, "product", 1, Map.of("raw", 1L), budget()).plan().feasible(), "Replaced capture borrowed an old producer body");
-        check(solve(replacement, "product", 1, Map.of("different-raw", 1L), budget()).plan().feasible(), "Replacement failed to build its own structure");
+        check(!solve(replacement, "product", 1, Map.of("raw", 1L), budget()).plan().status().executable(), "Replaced capture borrowed an old producer body");
+        check(solve(replacement, "product", 1, Map.of("different-raw", 1L), budget()).plan().status().executable(), "Replacement failed to build its own structure");
         var incomplete = new CapturedCatalog<>(entries, false);
         for (int i = 0; i < 3; i++) {
             var result = solve(incomplete, "absent", 1, Map.of(), budget());
-            check(result.plan().result() == GraphPlan.Result.UNKNOWN && !result.coverage().complete(), "Cached absence became a complete negative proof");
+            check(result.plan().status().unresolved() && !result.coverage().complete(), "Cached absence became a complete negative proof");
         }
     }
 
@@ -153,8 +153,8 @@ public final class CapturedIndexReuseTest {
             var hot = solve(catalog, "product", 5, stocks.get(i), budget());
             var cold = solve(new CapturedCatalog<>(entries), "product", 5, stocks.get(i), budget());
             check(!hot.coverage().complete() && hot.coverage().equals(cold.coverage()), "Worn stock changed cached coverage");
-            check(hot.plan().result() == cold.plan().result(), "Cached state discovery reused an old inventory result");
-            if (i == 1 || i == 4) check(!hot.plan().feasible() && hot.plan().result() != GraphPlan.Result.INFEASIBLE, "Insufficient tool capacity became a witness or a global proof");
+            check(hot.plan().status().equals(cold.plan().status()), "Cached state discovery reused an old inventory result");
+            if (i == 1 || i == 4) check(!hot.plan().status().executable() && hot.plan().status().proof() != PlanningStatus.Proof.INFEASIBLE, "Insufficient tool capacity became a witness or a global proof");
             else {
                 equivalent(hot.plan(), cold.plan());
                 for (var recipe : hot.plan().recipes().values()) if (recipe.binding().equals("make-part")) {
@@ -194,7 +194,7 @@ public final class CapturedIndexReuseTest {
         var catalog = new CapturedCatalog<>(entries(1024, false));
         for (int i = 0; i < 2; i++) {
             var b = budget(); check(b.tryCacheCharge(PlanningBudget.CACHE_PREPARATION_WORK), "Cannot fill optional cache account");
-            check(solve(catalog, "product", 1, Map.of("raw", 1L), b).plan().feasible(), "Optional retention refusal failed the request");
+            check(solve(catalog, "product", 1, Map.of("raw", 1L), b).plan().status().executable(), "Optional retention refusal failed the request");
             check(catalog.producerIndexMetrics().estimatedBytes() == 0, "Exhausted optional account published storage");
         }
         solve(catalog, "product", 1, Map.of("raw", 1L), budget());
@@ -209,7 +209,7 @@ public final class CapturedIndexReuseTest {
         }
         check(b.reservedBytes() == 0 && catalog.producerIndexMetrics().estimatedBytes() == 0, "Cancelled partial index was published");
         var partial = solve(catalog, "product", 1, Map.of("raw", 1L), budget(64, 64L << 20));
-        check(partial.plan().result() == GraphPlan.Result.SEARCH_LIMIT && catalog.producerIndexMetrics().estimatedBytes() == 0, "Limited index became a complete cache");
+        check(partial.plan().status().stop() == PlanningStatus.Stop.SEARCH_LIMIT && catalog.producerIndexMetrics().estimatedBytes() == 0, "Limited index became a complete cache");
         solve(catalog, "product", 1, Map.of("raw", 1L), budget()); metrics(catalog, entries(2048, false));
         var tooLarge = new CapturedCatalog<>(entries(60_000, false));
         for (int i = 0; i < 2; i++) solve(tooLarge, "absent", 1, Map.of(), budget());
@@ -232,7 +232,7 @@ public final class CapturedIndexReuseTest {
                     check(b.reservedBytes() == 0, "Losing publisher leaked its duplicate index");
                     for (int i = 0; i < 8; i++) {
                         var result = solve(catalog, (i & 1) == 0 ? "part" : "product", 3 + worker, stock, budget(5000, 64L << 10));
-                        check(result.plan().feasible(), "Another borrower cleared shared producers");
+                        check(result.plan().status().executable(), "Another borrower cleared shared producers");
                     }
                     return null;
                 }));
@@ -274,11 +274,11 @@ public final class CapturedIndexReuseTest {
     }
     private static CapturedCatalog.Result<String> solve(CapturedCatalog<String> catalog, String target, long n, Map<String, Long> stock, PlanningBudget budget) {
         budget.enableMetrics(); var result = catalog.plan(target, n, stock, false, false, budget);
-        if (result.plan().feasible()) verify(result.plan(), stock);
+        if (result.plan().status().executable()) verify(result.plan(), stock);
         check(budget.reservedBytes() == 0, "Request ownership leaked"); PlanningCostTraceTest.conserved(budget); return result;
     }
     private static void equivalent(GraphPlan<String> actual, GraphPlan<String> expected) {
-        check(actual.feasible() && expected.feasible() && actual.steps().equals(expected.steps()) && actual.initialExact().equals(expected.initialExact()), "Changed canonical source priority / execution word");
+        check(actual.status().executable() && expected.status().executable() && actual.steps().equals(expected.steps()) && actual.initialExact().equals(expected.initialExact()), "Changed canonical source priority / execution word");
         check(actual.recipes().keySet().equals(expected.recipes().keySet()), "Changed selected variant identity");
         actual.recipes().forEach((id, recipe) -> {
             var original = expected.recipes().get(id);
@@ -286,7 +286,7 @@ public final class CapturedIndexReuseTest {
         });
     }
     private static void verify(GraphPlan<String> plan, Map<String, Long> stock) {
-        check(plan.feasible(), "Expected executable physical witness"); PlanVerifier.verify(plan); PlanVerifier.verifyRuntimeInventory(plan);
+        check(plan.status().executable(), "Expected executable physical witness"); PlanVerifier.verify(plan); PlanVerifier.verifyRuntimeInventory(plan);
         plan.initialExact().forEach((key, count) -> check(count.compareTo(BigInteger.valueOf(stock.getOrDefault(key, 0L))) <= 0, "Cache supplied a previous request's inventory"));
     }
     static PlanningBudget budget() { return budget(40_000_000, 64L << 20); }

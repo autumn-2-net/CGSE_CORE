@@ -72,7 +72,7 @@ public final class CapturedStateSupportPipelineTest {
         try (var work = new CapturedCatalog<>(entries).begin("product", n, stock, Set.of(), seeds, preserve, force, budget)) {
             while (!work.step()) {}
             plan = work.result().plan();
-            check(plan.feasible(), "Lost padded-catalog witness: " + budget.diagnostics());
+            check(plan.status().executable(), "Lost padded-catalog witness: " + budget.diagnostics());
             check(!work.result().coverage().complete(), "Selected support made original capture complete");
             check(plan.recipes().values().stream().map(GraphRecipe::binding).distinct().count() == expectedBindings,
                     "Physical source list omitted a producer or retained unrelated recipes");
@@ -95,8 +95,8 @@ public final class CapturedStateSupportPipelineTest {
             try (var work = catalog.begin("product", 7, stock, false, false, budget)) {
                 boolean originalResumed = false;
                 while (!work.step()) if (!originalResumed) originalResumed = budget.diagnostics().contains("retry_full_state");
-                check(work.result().plan().feasible() == supplied, "Selected keys became stock / cached a private miss");
-                check(!work.result().coverage().complete() && work.result().plan().result() != GraphPlan.Result.INFEASIBLE, "Selected failure escaped its scope");
+                check(work.result().plan().status().executable() == supplied, "Selected keys became stock / cached a private miss");
+                check(!work.result().coverage().complete() && work.result().plan().status().proof() != PlanningStatus.Proof.INFEASIBLE, "Selected failure escaped its scope");
                 check(supplied || originalResumed, "Private miss discarded the original state attempt");
             }
             check(budget.reservedBytes() == 0, "Repeated scoped request leaked");
@@ -117,11 +117,11 @@ public final class CapturedStateSupportPipelineTest {
                     Set.of(), Map.of(), false, false, directBudget)) {
                 try {
                     while (!work.step()) {}
-                    check(work.result() != null && work.result().feasible() && !directBudget.workRejected(),
+                    check(work.result() != null && work.result().status().executable() && !directBudget.workRejected(),
                             "State support failed despite remaining budget");
                     verify(work.result(), entries, stock, 1_000_000_000L);
                 } catch (PlanningBudget.Exhausted limit) {
-                    check(!selected && limit.limit() == PlanningBudget.Limit.SEARCH_LIMIT && directBudget.workRejected() &&
+                    check(!selected && limit.limit() == PlanningStatus.Stop.SEARCH_LIMIT && directBudget.workRejected() &&
                             work.result() == null, "Selected support failed or partial state escaped");
                 }
             }

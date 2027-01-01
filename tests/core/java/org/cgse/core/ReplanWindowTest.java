@@ -42,7 +42,7 @@ public final class ReplanWindowTest implements ReplanCoordinator.Host<String, St
         var steps = new PlanStep.Sequence(List.of(new PlanStep.Batch("raw", 1),
                 new PlanStep.Batch("heat", 1), new PlanStep.Batch("finish", 1)));
         var plan = new GraphPlan<>("target", 1, false, steps, recipes, Map.of("ore", 1L), Map.of(), Map.of(),
-                GraphPlan.Result.FEASIBLE, 0, 0);
+                PlanningStatus.funded(), 0, 0);
         job = new GraphJobRuntime<>(plan, plan.initial(), Map.of(), Map.of(), backend);
         check(job.tick(this, 0, 4) == 1 && job.expected().equals(Map.of("reagent", 1L)), "prefix");
         if (restore) job = new GraphJobRuntime<>(job.snapshot());
@@ -152,7 +152,7 @@ public final class ReplanWindowTest implements ReplanCoordinator.Host<String, St
         var steps = new PlanStep.Sequence(List.of(new PlanStep.Batch("fresh", 1), new PlanStep.Batch("finish", 1)));
         var replacement = new GraphPlan<>("target", 1, false, steps,
                 Map.of("fresh", recipe("fresh", "reagent", "hot"), "finish", recipe("finish", "hot", "target")),
-                Map.of("reagent", 1L), Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of("reagent", 1L), Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
         return job.replaceSuffix(replan.checkpoint().epoch(), replacement, Map.of(), Map.of()) ? null : "stale";
     }
 

@@ -100,7 +100,7 @@ public class GeneralSearchReview {
   System.out.println("COVERABILITY cases=1000 witness="+found+" closed="+closed+" unknown="+unknown+" unsound=0; long*5 acceleration passed");
  }
  static GraphPlan<String> plan(List<GraphRecipe<String>>rs,List<String>path,Map<String,Long>seeds,Map<String,Long>stock,long amount){
-  var by=new LinkedHashMap<String,GraphRecipe<String>>();rs.forEach(r->by.put(r.id(),r));var steps=new PlanStep.Sequence(path.stream().map(id->(PlanStep)new PlanStep.Batch(id,1)).toList());var sum=SequenceSummary.of(steps,by);var initial=new LinkedHashMap<>(sum.required());seeds.forEach((k,v)->initial.merge(k,z(v),BigInteger::max));var p=new GraphPlan<>("p",amount,true,steps,by,initial,seeds,Map.of(),GraphPlan.Result.FEASIBLE,0,0);PlanVerifier.verify(p);return p;
+  var by=new LinkedHashMap<String,GraphRecipe<String>>();rs.forEach(r->by.put(r.id(),r));var steps=new PlanStep.Sequence(path.stream().map(id->(PlanStep)new PlanStep.Batch(id,1)).toList());var sum=SequenceSummary.of(steps,by);var initial=new LinkedHashMap<>(sum.required());seeds.forEach((k,v)->initial.merge(k,z(v),BigInteger::max));var p=new GraphPlan<>("p",amount,true,steps,by,initial,seeds,Map.of(),PlanningStatus.funded(),0,0);PlanVerifier.verify(p);return p;
  }
  static void seeds(){
   var rs=List.of(r("a",Map.of("a",1L,"f",1L),Map.of("a",1L,"x",1L)),r("b",Map.of("b",1L,"f",1L),Map.of("b",1L,"y",1L)),r("p",Map.of("x",1L,"y",1L),Map.of("p",1L)),r("alt",Map.of("c",1L,"f",2L),Map.of("c",1L,"p",1L)));

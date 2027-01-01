@@ -26,7 +26,7 @@ public final class ReplanReentrantOwnerTest implements ReplanCoordinator.Host<St
         this.action = action;
         var recipe = new GraphRecipe<>("make", "make", List.of(new GraphRecipe.Slot<>("R", 1L, 0)), Map.of("P", 1L));
         var plan = new GraphPlan<>("P", 1L, false, new PlanStep.Batch("make", 1L), Map.of("make", recipe),
-                Map.of("R", 1L), Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of("R", 1L), Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
         job = new GraphJobRuntime<>(plan, plan.initial(), Map.of(), Map.of(), backend);
     }
 

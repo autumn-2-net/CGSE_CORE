@@ -40,7 +40,7 @@ public final class LinearMacroSharingTest {
             var root = compiled.expand(new PlanStep.Sequence(word));
             var initial = Map.of("A0", 3L * REPEATS, "B0", 3L * REPEATS);
             var plan = new GraphPlan<>("goal", 6L * REPEATS, false, root, rules, initial, Map.of(), Map.of(),
-                    GraphPlan.Result.FEASIBLE, 0, 0);
+                    PlanningStatus.funded(), 0, 0);
             PlanVerifier.verify(plan);
             PlanVerifier.verifyRuntimeInventory(plan);
             var cursor = new PlanCursor(root);

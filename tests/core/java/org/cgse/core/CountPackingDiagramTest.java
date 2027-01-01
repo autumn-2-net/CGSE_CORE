@@ -115,7 +115,7 @@ public final class CountPackingDiagramTest {
                 }
             }
         } catch (PlanningBudget.Exhausted exhausted) {
-            check(mode == 4 && exhausted.limit() == PlanningBudget.Limit.SEARCH_LIMIT &&
+            check(mode == 4 && exhausted.limit() == PlanningStatus.Stop.SEARCH_LIMIT &&
                     budget.remainingWork() == 0 && result.isEmpty(), "invalid interruption");
         } finally {
             if (worker != null) worker.shutdownNow();

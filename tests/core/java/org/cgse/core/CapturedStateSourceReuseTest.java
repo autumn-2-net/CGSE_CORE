@@ -135,7 +135,7 @@ public final class CapturedStateSourceReuseTest {
                     injected = true;
                 }
             }
-            check(injected && work.result().plan().feasible(), "Sibling work discarded the source selection");
+            check(injected && work.result().plan().status().executable(), "Sibling work discarded the source selection");
             check(catalog.stateSourceMetrics().hits() == before + 1 && b.compilationWork() - 70_000 < 2_000,
                     "Sibling work restarted the full source scan");
             CapturedStateRecoveryPipelineTest.verify(work.result().plan(), input.entries(), input.stock(), "product:3", Map.of());
@@ -154,8 +154,8 @@ public final class CapturedStateSourceReuseTest {
             }
             var trace = b.diagnostics(); hinted |= trace.contains("candidate_state_source_hints"); recovered |= trace.contains("candidate_state_support_recovery");
             plan = work.result().plan();
-            check(plan.feasible() == feasible, "Wrong cross-target result " + plan.result() + "; " + trace);
-            check(!work.result().coverage().complete() && plan.result() != GraphPlan.Result.INFEASIBLE, "Private source hint exported a negative proof");
+            check(plan.status().executable() == feasible, "Wrong cross-target result " + plan.status() + "; " + trace);
+            check(!work.result().coverage().complete() && plan.status().proof() != PlanningStatus.Proof.INFEASIBLE, "Private source hint exported a negative proof");
         }
         check(b.reservedBytes() == 0 && b.searchWork() <= cap + 1, "Cross-target trial leaked / renewed search work");
         PlanningCostTraceTest.conserved(b);

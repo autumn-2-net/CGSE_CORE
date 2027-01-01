@@ -61,7 +61,7 @@ public final class TerminalCoproductTest {
         // No fixed counts or reference execution order enter the planner.
         var full = budget();
         var plan = new GraphPlanner<>(new GraphCompiler<>(recipes)).plan("target", 1, f.stock(), false, true, full);
-        check(plan != null && plan.feasible() && plan.missingExact().isEmpty(), "No funded FULL plan " + name);
+        check(plan != null && plan.status().executable() && plan.missingExact().isEmpty(), "No funded FULL plan " + name);
         PlanVerifier.verify(plan);
         var initial = new LinkedHashMap<String, Long>();
         plan.initialExact().forEach((key, count) -> {

@@ -15,7 +15,7 @@ public final class ExpansionEventTest {
     }
     static long price(GraphPlan<String> p, int extras) {
         if (p == null) return -1;
-        check(p.target().equals("G") && p.amount() == 1 && !p.feasible() && p.seeds().isEmpty(), "wrong order");
+        check(p.target().equals("G") && p.amount() == 1 && !p.status().executable() && p.seeds().isEmpty(), "wrong order");
         check(p.missingExact().equals(p.initialExact()) && !p.missing().containsKey("G"), "wrong ledger");
         check(p.missing().size() == 1 + extras && p.missing().containsKey("raw"), "wrong material");
         for (int i = 0; i < extras; i++) check(p.missing().get("side" + i) == i + 7L, "changed side input");
@@ -25,11 +25,11 @@ public final class ExpansionEventTest {
     }
     static void scope(GraphMode mode, PlanningSnapshot<String> s) {
         if (mode != GraphMode.ACYCLIC) return;
-        check(!s.originalInfeasible(), "ACYCLIC proof escape");
+        check(!s.status().originalInfeasible(), "ACYCLIC proof escape");
         var p = s.plan();
         if (p == null) return;
-        check(p.conditionalPreview() && p.seedOptimality() == null, "ACYCLIC claim");
-        for (var alt : p.alternatives()) check(alt.conditionalPreview() && alt.seedOptimality() == null, "ACYCLIC option claim");
+        check(p.status().conditionalPreview() && p.seedOptimality() == null, "ACYCLIC claim");
+        for (var alt : p.alternatives()) check(alt.status().conditionalPreview() && alt.seedOptimality() == null, "ACYCLIC option claim");
     }
     private static void run(String[] args) throws Exception {
         At at = At.valueOf(args[0]);
@@ -54,7 +54,7 @@ public final class ExpansionEventTest {
             owner.witness(branch.result(), false);
         } finally { branch.close(); }
         var original = owner.latest();
-        check(price(original.plan(), extras) == 100 && !original.originalInfeasible(), "initial branch");
+        check(price(original.plan(), extras) == 100 && !original.status().originalInfeasible(), "initial branch");
         check(a.reservedBytes() == 0, "branch retained memory");
         var b = new PlanningBudget(0, 2_000_000, 2_000_000, 8192, 64L << 20, () -> false, System::nanoTime);
         var w = new GraphPlanningWork<>(new GraphCompiler<>(rows), "G", 1,
@@ -76,9 +76,9 @@ public final class ExpansionEventTest {
                 if (first && at == At.CHOICE) { first = false; continue; }
                 var seen = price(s.plan(), extras);
                 owner.improve(s.plan(), mode == GraphMode.FULL);
-                check(price(owner.latest().plan(), extras) == 1 && !owner.latest().originalInfeasible(), label);
+                check(price(owner.latest().plan(), extras) == 1 && !owner.latest().status().originalInfeasible(), label);
                 long work = b.nodes();
-                var answer = w.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT));
+                var answer = w.limited(new PlanningBudget.Exhausted(PlanningStatus.Stop.SEARCH_LIMIT));
                 check(b.nodes() == work, "late work");
                 long finalCost = price(answer, extras);
                 scope(mode, w.latest());

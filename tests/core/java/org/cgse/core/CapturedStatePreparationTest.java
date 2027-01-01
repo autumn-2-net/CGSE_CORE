@@ -40,7 +40,7 @@ public final class CapturedStatePreparationTest {
                     check(++steps < 5000, "Discovery did not observe request cap for " + shape);
                 } while (true);
             } catch (PlanningBudget.Exhausted limit) {
-                check(limit.limit() == PlanningBudget.Limit.SEARCH_LIMIT && work.result() == null,
+                check(limit.limit() == PlanningStatus.Stop.SEARCH_LIMIT && work.result() == null,
                         "Partial discovery became a theorem for " + shape);
                 check(budget.remainingCompilationWork() == 0 && budget.searchWork() == 0,
                         "Preparation charged the wrong account for " + shape);
@@ -80,7 +80,7 @@ public final class CapturedStatePreparationTest {
             long before = budget.nodes(); now.set(2_000_000);
             try { work.step(); throw new AssertionError("Ignored timeout during " + shape); }
             catch (PlanningBudget.Exhausted expected) {
-                check(expected.limit() == PlanningBudget.Limit.TIMEOUT && budget.nodes() == before && work.result() == null, "Timeout changed meaning for " + shape);
+                check(expected.limit() == PlanningStatus.Stop.TIMEOUT && budget.nodes() == before && work.result() == null, "Timeout changed meaning for " + shape);
             }
         }
         check(budget.reservedBytes() == 0, "Timed out discovery leaked " + shape);

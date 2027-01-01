@@ -306,12 +306,12 @@ public final class GraphPacketProbe {
         check(graph.regions().stream().anyMatch(region -> region.cyclic() && region.recipes().size() == 2), "Expanded wildcard back-edge was lost");
         var planner = new GraphPlanner<>(compiler);
         var plan = planner.plan(product, 100, Map.of(dust, 1L, fuel, 100L), true, true, new PlanningBudget(0, 1_000_000, 1_000_000, 8192, 64L << 20, () -> false, System::nanoTime));
-        check(plan.feasible(), "Productive wildcard recovery loop rejected: " + plan.result());
+        check(plan.status().executable(), "Productive wildcard recovery loop rejected: " + plan.status());
         PlanVerifier.verify(plan);
         check(plan.initial().get(dust) == 1 && plan.initial().get(fuel) == 100, "Wildcard initial inventory changed");
         check(plan.seeds().get(dust) == 1, "Wildcard catalyst was not preserved");
         var unseeded = planner.plan(product, 100, Map.of(fuel, 100L), true, true, new PlanningBudget(0, 1_000_000, 1_000_000, 8192, 64L << 20, () -> false, System::nanoTime));
-        check(!unseeded.feasible(), "Wildcard cycle created a seed from future output");
+        check(!unseeded.status().executable(), "Wildcard cycle created a seed from future output");
         logic.setData(new WildcardPatternData(logic.getData().inputs(), List.of(tag(TagPrefix.dust, 2)), java.util.Set.of()));
         var changed = ironPattern(logic, level);
         check(!oldBinding.equals(PatternFingerprint.of(changed)), "Changing wildcard output reused stale binding");

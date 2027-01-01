@@ -102,7 +102,7 @@ public final class CapturedStateRecoveryTest {
                     while (!work.step()) {}
                     check(List.of(entries.get(0), entries.get(1)).equals(work.result()), "Recovered support omitted an implicit producer");
                 } catch (PlanningBudget.Exhausted limit) {
-                    check(maximum < 1_000_000 && limit.limit() == PlanningBudget.Limit.SEARCH_LIMIT &&
+                    check(maximum < 1_000_000 && limit.limit() == PlanningStatus.Stop.SEARCH_LIMIT &&
                             b.remainingCompilationWork() == 0 && work.result() == null, "Partial discovery published a support");
                 }
             }

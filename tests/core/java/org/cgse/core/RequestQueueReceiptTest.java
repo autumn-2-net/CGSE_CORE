@@ -22,7 +22,7 @@ public final class RequestQueueReceiptTest {
                 throw new AssertionError("queue did not reject second order");
             } catch (ExecutionException failed) {
                 if(failed.getCause() instanceof PlanningBudget.Exhausted refusal &&
-                        refusal.limit()==PlanningBudget.Limit.QUEUE_LIMIT) return refusal;
+                        refusal.limit()==PlanningStatus.Stop.QUEUE_LIMIT) return refusal;
                 throw failed;
             } finally {
                 gate.complete(null);
@@ -41,7 +41,7 @@ public final class RequestQueueReceiptTest {
         try {
             PlanningBudget.Exhausted original;
             if(mode.startsWith("direct")) {
-                original=new PlanningBudget.Exhausted(PlanningBudget.Limit.QUEUE_LIMIT);
+                original=new PlanningBudget.Exhausted(PlanningStatus.Stop.QUEUE_LIMIT);
                 try {r.limited(original);throw new AssertionError("manual rejection reopened");}
                 catch(PlanningBudget.Exhausted failed){if(failed!=original)throw failed;}
                 r.close();
@@ -52,7 +52,7 @@ public final class RequestQueueReceiptTest {
             RuntimeException outcome=null;
             try {
                 if(mode.contains("Advance")) r.advance(null);
-                else r.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.MEMORY_LIMIT, "late diagnostic"));
+                else r.limited(new PlanningBudget.Exhausted(PlanningStatus.Stop.MEMORY_LIMIT, "late diagnostic"));
             } catch(RuntimeException failed){outcome=failed;}
             if(mode.endsWith("Cancel")) {
                 if(!(outcome instanceof CancellationException))throw new AssertionError("lost real cancellation",outcome);

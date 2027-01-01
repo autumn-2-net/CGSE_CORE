@@ -177,7 +177,7 @@ public final class StateTransitionTest {
         var steps = new ArrayList<PlanStep>();
         recipes.keySet().forEach(id -> steps.add(new PlanStep.Batch(id, tools)));
         var plan = new GraphPlan<>("P", (long) count * tools, false, new PlanStep.Sequence(steps), recipes,
-                Map.of("tool:0", (long) tools, "R", (long) count * tools), Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of("tool:0", (long) tools, "R", (long) count * tools), Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
         PlanVerifier.verify(plan);
         return plan;
     }
@@ -226,7 +226,7 @@ public final class StateTransitionTest {
         var recipes = recipes(12, false);
         var plan = new GraphPlanner<>(new GraphCompiler<>(List.copyOf(recipes.values())))
                 .plan("P", 12, Map.of("tool:0", 1L, "R", 12L), false, true, budget());
-        check(plan.feasible() && plan.missing().isEmpty(), "ordinary planner consumes the captured successor chain");
+        check(plan.status().executable() && plan.missing().isEmpty(), "ordinary planner consumes the captured successor chain");
         check(plan.initial().getOrDefault("tool:0", 0L) == 1 &&
                 plan.initial().keySet().stream().filter(key -> key.startsWith("tool:")).count() == 1,
                 "future candidates do not turn into initial stock");
@@ -272,7 +272,7 @@ public final class StateTransitionTest {
             work.run();
             throw new AssertionError("Expected unsupported semantics");
         } catch (PlanningFailure failure) {
-            check(failure.result() == GraphPlan.Result.UNSUPPORTED_PATTERN_SEMANTICS,
+            check(failure.status().stop() == PlanningStatus.Stop.UNSUPPORTED_PATTERN_SEMANTICS,
                     "unsupported return contracts never become missing input or infeasible");
         }
     }

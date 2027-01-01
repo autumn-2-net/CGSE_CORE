@@ -12,7 +12,7 @@ public final class RequestPreviewHandoffTest {
     private static int checks;
 
     public static void main(String[] args) {
-        for (var limit : List.of(PlanningBudget.Limit.SEARCH_LIMIT, PlanningBudget.Limit.MEMORY_LIMIT, PlanningBudget.Limit.TIMEOUT)) {
+        for (var limit : List.of(PlanningStatus.Stop.SEARCH_LIMIT, PlanningStatus.Stop.MEMORY_LIMIT, PlanningStatus.Stop.TIMEOUT)) {
             for (boolean bounded : List.of(false, true)) {
                 var b = budget();
                 var request = request(5, false, bounded, b);
@@ -25,7 +25,7 @@ public final class RequestPreviewHandoffTest {
                     var exhausted = new PlanningBudget.Exhausted(limit);
                     try {
                         var retained = request.limited(exhausted);
-                        check(retained.result() == (bounded ? GraphPlan.Result.INCOMPLETE_MODEL : GraphPlan.Result.MISSING_INPUT),
+                        check(retained.status().conditionalPreview() == (bounded),
                                 "Retained preview lost its capture coverage");
                         check(retained.amount() == 5 && retained.missing().equals(Map.of("raw", 10L)), "Completed refill was lost");
                         verify(retained);
@@ -55,12 +55,12 @@ public final class RequestPreviewHandoffTest {
                         if (first == -1) first = b.nodes();
                     }
                     check(first >= 0 && b.nodes() > first, "no optional probe work after the full receipt");
-                    check(probe.result().conditionalPreview() && probe.result().amount() == 5, "control lost its larger bill");
+                    check(probe.result().status().conditionalPreview() && probe.result().amount() == 5, "control lost its larger bill");
                 } finally { probe.close(); }
                 check(probeBudget.reservedBytes() == 0, "replica leaked workspace");
                 var retained = request.limited(new PlanningBudget.Exhausted(limit));
                 check(retained.amount() == 5 && retained.missing().equals(Map.of("raw", 10L)), "Smaller unfunded probe replaced full-order preview");
-                check(retained.conditionalPreview() && !retained.feasible() && request.attempts().fallback() == null, "Retained refill lost its scope");
+                check(retained.status().conditionalPreview() && !retained.status().executable() && request.attempts().fallback() == null, "Retained refill lost its scope");
                 verify(retained);
             } finally { request.close(); }
             check(b.reservedBytes() == 0, "Partial handoff leaked workspace");
@@ -69,7 +69,7 @@ public final class RequestPreviewHandoffTest {
     }
 
     private static void verify(GraphPlan<String> p) {
-        check(!p.feasible(), "Unfunded preview became executable");
+        check(!p.status().executable(), "Unfunded preview became executable");
         check(p.patternTimes().equals(Map.of("make", p.amount())), "Supplied target replaced actual manufacturing");
         var funded = p.fundedForVerification();
         PlanVerifier.verify(funded);

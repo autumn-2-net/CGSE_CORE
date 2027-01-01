@@ -18,10 +18,17 @@ final class WorkerVisit implements AutoCloseable {
     private long deadline, carried;
     private WorkerWork accounts;
     private int steps, startSteps;
+    private final int pollSpan;
+    private long pollAt;
+    private int polls;
+    private boolean expired;
 
     WorkerVisit(int limit, long nanos) {
         this.limit = limit;
         this.nanos = nanos;
+        // Balance clock reads and the longest unchecked run of cheap
+        // operations. The first debit and all outer admissions check time.
+        pollSpan = (int) Math.sqrt(limit);
     }
 
     private boolean partition;
@@ -52,6 +59,9 @@ final class WorkerVisit implements AutoCloseable {
         }
         startSteps = steps;
         deadline = System.nanoTime() + nanos;
+        expired = false;
+        polls = 0;
+        pollAt = (long) limit * WORK_SCALE - carried;
         link(initial.measuredWorker());
         return this;
     }
@@ -79,6 +89,20 @@ final class WorkerVisit implements AutoCloseable {
 
     boolean spent() { return remainingTicks() < WORK_SCALE; }
 
+    // Inner cursors can own a whole turn without another outer admission.
+    // A real debit since begin(), including cache service on a linked account,
+    // permits a wall-clock handoff. Never expire a fresh visit just because it
+    // inherited debt or spent time waiting in the executor.
+    boolean shouldYield() {
+        long left = remainingTicks();
+        if (left < WORK_SCALE || expired) return true;
+        if (left == (long) limit * WORK_SCALE - carried) return false;
+        if (left > pollAt && --polls > 0) return false;
+        pollAt = left - (long) pollSpan * WORK_SCALE;
+        polls = pollSpan;
+        return expired = System.nanoTime() - deadline >= 0;
+    }
+
     // Forward a duration, never a reference to this worker's mutable clocks.
     // Admissions and paid work constrain the same slice and do not add up.
     long donationTicks() {
@@ -96,8 +120,8 @@ final class WorkerVisit implements AutoCloseable {
     }
 
     boolean finished() {
-        // Wall time gates outer dispatches, not the search trajectory
-        // inside a ticket. Even the shortest visit gets a first dispatch.
+        // Even the shortest visit gets a first dispatch. Control-only
+        // admissions have no service ticks, but must also yield here.
         return steps >= limit || spent() || steps != startSteps && System.nanoTime() - deadline >= 0;
     }
     int admissions() { return steps; }

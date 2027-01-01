@@ -56,11 +56,8 @@ public final class CountThroughput {
             }
         } else if (engine.startsWith("lattice")) {
             try (var search = new CountAffineLattice(model.rows, model.low, model.high, budget)) {
-                if (retainedAffine) search.retained();
-                do {
-                    if (search.paused()) search.resume(131072);
-                    while (!search.step()) {}
-                } while (search.paused());
+                if (retainedAffine) CountFrontierChecks.finish(budget, 131072, search::step);
+                else while (!search.step()) {}
                 counts = search.counts();
                 result = counts != null ? "WITNESS" : "UNKNOWN";
             }

@@ -43,7 +43,7 @@ public final class SupplyPaymentWindowTest {
                     } catch (CancellationException expected) {
                         if (stop != Stop.CANCEL) throw expected;
                     } catch (PlanningBudget.Exhausted limit) {
-                        if (stop != Stop.LIMIT || limit.limit() != PlanningBudget.Limit.SEARCH_LIMIT) throw limit;
+                        if (stop != Stop.LIMIT || limit.limit() != PlanningStatus.Stop.SEARCH_LIMIT) throw limit;
                     }
                     if (!arm.blocked()) throw new AssertionError("lost original cut");
                     return budget.searchWork();

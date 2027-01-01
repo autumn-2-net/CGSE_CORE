@@ -37,7 +37,7 @@ public final class OrderHandoffTest {
                     reports.incrementAndGet();
                     switch (mode) {
                         case "report", "refill" -> throw new IllegalStateException("report sink unavailable");
-                        case "deadline" -> throw new PlanningBudget.Exhausted(PlanningBudget.Limit.TIMEOUT);
+                        case "deadline" -> throw new PlanningBudget.Exhausted(PlanningStatus.Stop.TIMEOUT);
                         case "cancel" -> budget.cancel();
                     }
                 });
@@ -49,7 +49,7 @@ public final class OrderHandoffTest {
                 return;
             }
             GraphPlan<String> plan;
-            try { plan = request.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT)); }
+            try { plan = request.limited(new PlanningBudget.Exhausted(PlanningStatus.Stop.SEARCH_LIMIT)); }
             catch (CancellationException cancelled) {
                 if (!mode.equals("cancel")) throw cancelled;
                 check(request.result() == null && request.latest().plan() != null && reports.get() == 1,
@@ -64,7 +64,7 @@ public final class OrderHandoffTest {
                 // A resource failure is applied at the actual shared retirement boundary
                 // with an already admitted request, never by installing a new delegate.
                 var failure = mode.equals("lateCleanup") ?
-                        new PlanningBudget.Exhausted(PlanningBudget.Limit.MEMORY_LIMIT) :
+                        new PlanningBudget.Exhausted(PlanningStatus.Stop.MEMORY_LIMIT) :
                         new IllegalStateException("cleanup failed");
                 if (PlanRetention.cleanupFailure(request, budget, plan, null, failure) != null)
                     throw new AssertionError("paid plan lost on cleanup");
@@ -75,16 +75,16 @@ public final class OrderHandoffTest {
                 }
             }
             if (shortfall) {
-                check(plan.conditionalPreview() && plan.missing().equals(Map.of("raw", 1L)), "wrong bill");
+                check(plan.status().conditionalPreview() && plan.missing().equals(Map.of("raw", 1L)), "wrong bill");
                 PlanVerifier.verify(plan.fundedForVerification());
             } else {
-                check(plan.feasible() && plan.patternTimes().equals(Map.of("make", 4L)), "result lost");
+                check(plan.status().executable() && plan.patternTimes().equals(Map.of("make", 4L)), "result lost");
                 PlanVerifier.verify(plan);
             }
             var log = request.attempts();
-            check(log.primary().stoppedBy() == PlanningBudget.Limit.SEARCH_LIMIT, "wrong primary");
-            check(log.fallback() != null && log.fallback().stoppedBy() == null &&
-                    !log.fallback().fullInfeasibilityProven(), "diagnostic failure changed search scope");
+            check(log.primary().status().stop() == PlanningStatus.Stop.SEARCH_LIMIT, "wrong primary");
+            check(log.fallback() != null && log.fallback().status().stop() == PlanningStatus.Stop.COMPLETED &&
+                    !log.fallback().status().originalInfeasible(), "diagnostic failure changed search scope");
             if (!mode.equals("control")) check(budget.diagnostics().contains(release ? "cleanup" : "report"), "missing failure note");
         } finally {
             request.close();

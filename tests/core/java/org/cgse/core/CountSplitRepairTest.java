@@ -40,7 +40,7 @@ public final class CountSplitRepairTest {
         var word = new PlanStep.Sequence(List.of(new PlanStep.Batch("pA", 2), new PlanStep.Batch("qB", 2),
                 new PlanStep.Batch("r0", 1), new PlanStep.Batch("finish", 1)));
         var plan = new GraphPlan<>("T", 1, false, word, recipes, Map.of("p", TWO, "q", TWO, "r", ONE),
-                Map.of(), Map.of("p", ONE, "q", ONE), GraphPlan.Result.MISSING_INPUT, 0, 0);
+                Map.of(), Map.of("p", ONE, "q", ONE), PlanningStatus.refill(false), 0, 0);
         PlanVerifier.verify(plan.fundedForVerification());
         return plan;
     }

@@ -39,13 +39,13 @@ public final class RefillOpeningTest {
         var table = Map.of(PUSH.id(), PUSH);
         var initial = PlanVerifier.initialExact(direct, table, "T", 60, Map.of());
         return new GraphPlan<>("T", 60, true, direct, table, initial, Map.of(),
-                Map.of("A", 24, "B", 60), GraphPlan.Result.MISSING_INPUT, 0, 0);
+                Map.of("A", 24, "B", 60), PlanningStatus.refill(false), 0, 0);
     }
 
     private static void verify(GraphPlan<String> plan) {
         for (var e : plan.missingExact().entrySet()) require(plan.initialExact().containsKey(e.getKey()));
-        require(!plan.feasible() && !plan.missingExact().isEmpty() &&
-                (plan.result() == GraphPlan.Result.MISSING_INPUT || plan.result() == GraphPlan.Result.MISSING_SEED));
+        require(!plan.status().executable() && !plan.missingExact().isEmpty() &&
+                (plan.status().plan() == PlanningStatus.Plan.REFILL || plan.status().plan() == PlanningStatus.Plan.SEED_REFILL));
         require(plan.initialExact().entrySet().stream().allMatch(e ->
                 plan.missingExact().getOrDefault(e.getKey(), BigInteger.ZERO).equals(
                 e.getValue().subtract(PlanningInventory.exactAmount(STOCK, e.getKey())).max(BigInteger.ZERO))));
@@ -100,7 +100,7 @@ public final class RefillOpeningTest {
         var reserve = Map.of("A", 6L, "B", 15L);
         var initial = PlanVerifier.initialExact(base.steps(), base.recipes(), "T", 60, reserve);
         var reference = new GraphPlan<>("T", 60, true, base.steps(), base.recipes(), initial,
-                reserve, Map.of("A",30,"B",75), GraphPlan.Result.MISSING_INPUT, 0, 0);
+                reserve, Map.of("A",30,"B",75), PlanningStatus.refill(false), 0, 0);
         verify(reference);
         reference.markNetProductionVerified();
         var compiler = graph(shared);
@@ -123,15 +123,15 @@ public final class RefillOpeningTest {
                             ? other.submit(() -> OpeningLifecycle.fundedTurn(search, budget)).get()
                             : OpeningLifecycle.fundedTurn(search, budget);
                 } catch (PlanningBudget.Exhausted exhausted) {
-                    if (exhausted.limit() != PlanningBudget.Limit.MEMORY_LIMIT || limit != 1 << 12) throw exhausted;
+                    if (exhausted.limit() != PlanningStatus.Stop.MEMORY_LIMIT || limit != 1 << 12) throw exhausted;
                     break;
                 }
                 step++;
                 if (done) break;
             }
             var result = search.result();
-            require(result.result() == GraphPlan.Result.MISSING_INPUT ||
-                    result.result() == GraphPlan.Result.MISSING_SEED &&
+            require(result.status().plan() == PlanningStatus.Plan.REFILL ||
+                    result.status().plan() == PlanningStatus.Plan.SEED_REFILL &&
                     result.missingExact().keySet().stream().anyMatch(result.seeds()::containsKey));
             // A constrained run may publish an improved, independently checked bill.
             if (limit == 1 << 12) reference.missingExact().forEach((k, n) ->
@@ -174,7 +174,7 @@ public final class RefillOpeningTest {
         var table = Map.of(PUSH.id(), PUSH);
         var initial = PlanVerifier.initialExact(step, table, "T", 11, Map.of());
         var original = new GraphPlan<>("T", 11, false, step, table, initial, Map.of(),
-                Map.of("A", 6, "B", 15), GraphPlan.Result.MISSING_INPUT, 0, 0);
+                Map.of("A", 6, "B", 15), PlanningStatus.refill(false), 0, 0);
         var budget = new PlanningBudget(0, 1 << 16, () -> false);
         var skip = excluded ? Set.of("A") : Set.<String>of();
         try (var attempt = CountFunding.entry(graph(shared), original, PUSH, STOCK,

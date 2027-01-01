@@ -57,7 +57,7 @@ public final class CountDemandPortfolioTest {
         total++;
         if (result != null) {
             solved++;
-            check(result.feasible() && result.missingExact().isEmpty(), input.name + " invented purchases");
+            check(result.status().executable() && result.missingExact().isEmpty(), input.name + " invented purchases");
             verify(input, List.of(result.steps()));
         }
         if (survey) System.out.println(input.name + " " + (result == null ? "UNKNOWN" : "FEASIBLE") +
@@ -224,9 +224,9 @@ public final class CountDemandPortfolioTest {
             try { while (!work.step()) {} plan = work.result(); }
             finally { work.close(); }
             check(budget.reservedBytes() == 0, input.name + " full planner retained workspace");
-            if (survey) System.out.println("full-" + input.name + " " + plan.result() + " work=" + budget.threadWork());
-            else check(plan.feasible(), input.name + " not reached by the main planning strategy");
-            if (plan.feasible()) verify(input, List.of(plan.steps()));
+            if (survey) System.out.println("full-" + input.name + " " + plan.status() + " work=" + budget.threadWork());
+            else check(plan.status().executable(), input.name + " not reached by the main planning strategy");
+            if (plan.status().executable()) verify(input, List.of(plan.steps()));
         }
     }
 

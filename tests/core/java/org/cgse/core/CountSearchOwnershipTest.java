@@ -194,7 +194,7 @@ public final class CountSearchOwnershipTest {
                 }
                 check(fuel > 9, "Preview is already funded");
                 var candidate = new GraphPlan<>("G", 1, false, new PlanStep.Sequence(steps), sources,
-                        Map.of("A0", 1L, "F", fuel), Map.of(), Map.of("F", fuel - 9), GraphPlan.Result.MISSING_INPUT, 0, 0);
+                        Map.of("A0", 1L, "F", fuel), Map.of(), Map.of("F", fuel - 9), PlanningStatus.refill(false), 0, 0);
                 PlanVerifier.verify(candidate.fundedForVerification());
                 SupportRelayTest.publish(neighborhood, compiler, new GraphCompiler.Compiled<>(sources, Map.of(), List.of()), candidate);
             }

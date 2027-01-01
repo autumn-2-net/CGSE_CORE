@@ -71,11 +71,11 @@ final class AnytimeCaptureChecks {
 
     static void replay(GraphPlan<String> p, Map<String, Long> stock, String target, long amount) {
         require(p != null && p.target().equals(target) && p.amount() == amount, "wrong order");
-        require(p.feasible() || p.conditionalPreview() ||
-                (!p.missingExact().isEmpty() && (p.result() == GraphPlan.Result.MISSING_INPUT ||
-                p.result() == GraphPlan.Result.MISSING_SEED)), "not a usable word " + p.result());
-        require(p.feasible() == p.missingExact().isEmpty(), "unfunded execution");
-        var funded = p.feasible() ? p : p.fundedForVerification();
+        require(p.status().executable() || p.status().conditionalPreview() ||
+                (!p.missingExact().isEmpty() && (p.status().plan() == PlanningStatus.Plan.REFILL ||
+                p.status().plan() == PlanningStatus.Plan.SEED_REFILL)), "not a usable word " + p.status());
+        require(p.status().executable() == p.missingExact().isEmpty(), "unfunded execution");
+        var funded = p.status().executable() ? p : p.fundedForVerification();
         PlanVerifier.verify(funded);
         PlanVerifier.verifyRuntimeInventory(funded);
         var opening = PlanVerifier.initialExact(p.steps(), p.recipes(), p.target(), p.amount(), p.seeds());
@@ -98,8 +98,8 @@ final class AnytimeCaptureChecks {
         require(make.binding().equals("binding-make") &&
                 make.inputs().equals(Map.of("raw", 1L, "spare", 1L)) &&
                 make.outputs().equals(Map.of("P", 1L)), "foreign slot or binding");
-        require(p.feasible() == stock.containsKey("raw"), "wrong stock scope");
-        if (!p.feasible()) require(p.conditionalPreview() && p.missing().equals(Map.of("raw", 1L)),
+        require(p.status().executable() == stock.containsKey("raw"), "wrong stock scope");
+        if (!p.status().executable()) require(p.status().conditionalPreview() && p.missing().equals(Map.of("raw", 1L)),
                 "unjustified original inventory proof");
         require(p.seedOptimality() == null, "restricted seed evidence");
     }
@@ -114,7 +114,7 @@ final class AnytimeCaptureChecks {
     static PlanningBudget.Exhausted searchCut(PlanningBudget b) {
         try { b.charge(b.remainingWork() + 1); }
         catch (PlanningBudget.Exhausted stopped) {
-            require(stopped.limit() == PlanningBudget.Limit.SEARCH_LIMIT, "wrong stop");
+            require(stopped.limit() == PlanningStatus.Stop.SEARCH_LIMIT, "wrong stop");
             return stopped;
         }
         throw new AssertionError("search stop did not fire");
@@ -131,7 +131,7 @@ final class AnytimeCaptureChecks {
 
         static View inspect(PlanningSnapshot<String> snapshot, long expected) {
             require(snapshot.requestedAmount() == expected, "wrong original quantity");
-            return new View(snapshot, snapshot.revision(), snapshot.plan(), snapshot.originalInfeasible());
+            return new View(snapshot, snapshot.revision(), snapshot.plan(), snapshot.status().originalInfeasible());
         }
 
         void unchanged() {
@@ -173,8 +173,8 @@ final class AnytimeCaptureChecks {
                 require(view.revision >= previous.revision, "revision moved backwards");
                 require(!previous.proof || view.proof, "proof lost");
                 require(previous.plan == null || view.plan != null, "word lost");
-                if (previous.plan != null && previous.plan.feasible())
-                    require(view.plan.feasible() && view.plan.amount() >= previous.plan.amount(), "funded word downgraded");
+                if (previous.plan != null && previous.plan.status().executable())
+                    require(view.plan.status().executable() && view.plan.amount() >= previous.plan.amount(), "funded word downgraded");
                 if (view.proof != previous.proof || previous.plan == null && view.plan != null)
                     require(view.revision > previous.revision, "new evidence without revision");
             }

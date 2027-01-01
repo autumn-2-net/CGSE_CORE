@@ -63,7 +63,7 @@ public final class AcyclicSourcePublicationTest {
             var plan = work.result();
             var expected = cut == Cut.NONE ? GraphPlan.MissingSource.TERMINAL_UNDER_CURRENT_COVERAGE
                     : GraphPlan.MissingSource.UNASSESSED;
-            if (!plan.conditionalPreview() || !plan.missingExact().equals(Map.of(raw, BigInteger.ONE))
+            if (!plan.status().conditionalPreview() || !plan.missingExact().equals(Map.of(raw, BigInteger.ONE))
                     || plan.missingBoundary(raw).source() != expected || plan.seedOptimality() != null
                     || work.originalProofComplete() || !work.step() || work.result() != plan
                     || work.limited(new PlanningBudget.Exhausted()) != plan)

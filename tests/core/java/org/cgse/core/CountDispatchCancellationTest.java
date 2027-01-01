@@ -71,7 +71,7 @@ public final class CountDispatchCancellationTest {
         } catch (CancellationException expected) {
             if (timeout || !gate.fired) throw expected;
         } catch (PlanningBudget.Exhausted expected) {
-            if (!timeout || !gate.fired || expected.limit() != PlanningBudget.Limit.TIMEOUT) throw expected;
+            if (!timeout || !gate.fired || expected.limit() != PlanningStatus.Stop.TIMEOUT) throw expected;
         }
         if (budget.reservedBytes() != 0) throw new AssertionError("leaked " + budget.reservedBytes());
         return gate.positions;

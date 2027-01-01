@@ -46,7 +46,7 @@ public final class ExactProbeAdmissionTest {
                 run(negative, paid - 1);
                 throw new AssertionError("Published a conclusion without completing replay");
             } catch (PlanningBudget.Exhausted stop) {
-                if (stop.limit() != PlanningBudget.Limit.SEARCH_LIMIT) throw stop;
+                if (stop.limit() != PlanningStatus.Stop.SEARCH_LIMIT) throw stop;
             }
         }
     }

@@ -35,7 +35,7 @@ public final class StockFrontierAdmissionTest {
                 while (!view.step()) {}
                 throw new AssertionError("resumed with no grant");
             } catch (PlanningBudget.Exhausted exhausted) {
-                if (cancel || exhausted.limit() != PlanningBudget.Limit.SEARCH_LIMIT) throw exhausted;
+                if (cancel || exhausted.limit() != PlanningStatus.Stop.SEARCH_LIMIT) throw exhausted;
             } catch (CancellationException ex) {
                 if (!cancel) throw ex;
             }
@@ -61,15 +61,15 @@ public final class StockFrontierAdmissionTest {
                 if (b.remainingWork() == 0 && ++idle > 4096) throw new AssertionError("zero-grant loop at " + cap);
             }
             var plan = work.result();
-            if (!plan.feasible() && !plan.conditionalPreview()) throw new AssertionError("lost paid execution " + plan.result());
-            PlanVerifier.verify(plan.feasible() ? plan : plan.fundedForVerification());
+            if (!plan.status().executable() && !plan.status().conditionalPreview()) throw new AssertionError("lost paid execution " + plan.status());
+            PlanVerifier.verify(plan.status().executable() ? plan : plan.fundedForVerification());
             for (var e : plan.initialExact().entrySet()) {
                 var missing = e.getValue().subtract(BigInteger.valueOf(stock.getOrDefault(e.getKey(), 0L))).max(BigInteger.ZERO);
                 if (!missing.equals(plan.missingExact().getOrDefault(e.getKey(), BigInteger.ZERO)))
                     throw new AssertionError("incorrect debit " + e.getKey());
             }
             b.cancel();
-            if (work.result() != plan || work.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT)) != plan)
+            if (work.result() != plan || work.limited(new PlanningBudget.Exhausted(PlanningStatus.Stop.SEARCH_LIMIT)) != plan)
                 throw new AssertionError("late cancellation replaced a published plan");
         } finally { work.close(); }
         if (b.reservedBytes() != 0) throw new AssertionError("order leaked memory");

@@ -34,7 +34,7 @@ public final class CapturedStartupPublicationTest {
     private static GraphPlan<String> proposal(boolean preserve, long retained) {
         var finish = new GraphRecipe<>("finish#0", "finish", List.of(new GraphRecipe.Slot<>("A", 1)), Map.of("G", 1L));
         return new GraphPlan<>("G", 1, preserve, new PlanStep.Batch("finish#0", 1), Map.of("finish#0", finish),
-                Map.of("A", retained + 1), Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of("A", retained + 1), Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
     }
     private static PlanningBudget budget() { return new PlanningBudget(0, 4_000_000, 64L << 20, () -> false, System::nanoTime); }
     private static Map<String, List<Integer>> producers(List<CapturedCatalog.Entry<String>> entries) {
@@ -76,7 +76,7 @@ public final class CapturedStartupPublicationTest {
                     if (pass == 2) throw new AssertionError("Unpaid startup reported as a completed check");
                     eq(true, gate.accepted(), "funded word rejected by " + gate.reason());
                 } catch (PlanningBudget.Exhausted stop) {
-                    if (pass != 2 || stop.limit() != PlanningBudget.Limit.SEARCH_LIMIT) throw stop;
+                    if (pass != 2 || stop.limit() != PlanningStatus.Stop.SEARCH_LIMIT) throw stop;
                 }
                 eq(0L, b.reservedBytes(), "metered guard leaked workspace");
                 if (pass == 0) {
@@ -104,7 +104,7 @@ public final class CapturedStartupPublicationTest {
             stock.put(key, count);
             var recipe = new GraphRecipe<>(id + "#0", id, List.of(new GraphRecipe.Slot<>(key, 1, 0)), Map.of("G", 1L));
             var word = new GraphPlan<>("G", 1, true, new PlanStep.Batch(recipe.id(), 1), Map.of(recipe.id(), recipe),
-                    Map.of(key, count), retain ? Map.of(key, 1L) : Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                    Map.of(key, count), retain ? Map.of(key, 1L) : Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
             PlanVerifier.verify(word);
             proposals.add(word);
         }
@@ -198,7 +198,7 @@ public final class CapturedStartupPublicationTest {
             while (!work.step()) {}
             plan = work.result().plan();
         }
-        eq(true, plan.feasible(), "captured publication lost solvability: " + plan.result());
+        eq(true, plan.status().executable(), "captured publication lost solvability: " + plan.status());
         PlanVerifier.verify(plan);
         BigInteger finalA = BigInteger.ONE.add(SequenceSummary.of(plan.steps(), plan.recipes()).delta("A"));
         eq(true, !preserve || finalA.signum() > 0, "published word exhausted productive startup");
@@ -207,13 +207,13 @@ public final class CapturedStartupPublicationTest {
     private static void stockedTarget() {
         var entries = List.of(entry("grow", List.of(candidate("A")), "A", 2));
         var empty = new GraphPlan<String>("A", 1, true, new PlanStep.Sequence(List.of()), Map.of(),
-                Map.of("A", 1L), Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of("A", 1L), Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
         eq(false, verify(entries, empty, false), "empty delivery spent the only growth token");
         var budget = budget();
         try (var work = new CapturedCatalog<>(entries, false).begin("A", 1, Map.of("A", 1L), true, false, budget)) {
             while (!work.step()) {}
             var plan = work.result().plan();
-            eq(true, plan.feasible(), "stocked target lost feasible growth: " + plan.result());
+            eq(true, plan.status().executable(), "stocked target lost feasible growth: " + plan.status());
             var left = BigInteger.ONE.add(SequenceSummary.of(plan.steps(), plan.recipes()).delta("A")).subtract(BigInteger.ONE);
             eq(true, left.signum() > 0, "stock delivery bypassed startup guard");
         }
@@ -237,7 +237,7 @@ public final class CapturedStartupPublicationTest {
             word.add(new PlanStep.Batch(id, 1));
         }
         var plan = new GraphPlan<>("G", 20, true, new PlanStep.Sequence(word), bindings, Map.of("tool:20", 1L),
-                Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
         eq(true, verify(List.of(use), plan, true), "ordinary finite wear became a seed obligation");
         for (String id : List.of("wear", "repair")) {
             StateFamily<String> repair = new StateFamily<>() {
@@ -294,7 +294,7 @@ public final class CapturedStartupPublicationTest {
             try {
                 while (!check.step()) {}
             } catch (PlanningBudget.Exhausted stop) {
-                eq(PlanningBudget.Limit.SEARCH_LIMIT, stop.limit(), "wrong stop");
+                eq(PlanningStatus.Stop.SEARCH_LIMIT, stop.limit(), "wrong stop");
                 eq(true, budget.workRejected(), "unaccounted stop");
             }
             eq(false, check.accepted(), "interrupted guard published an unverified word");

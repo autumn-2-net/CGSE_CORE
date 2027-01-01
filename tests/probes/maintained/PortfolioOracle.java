@@ -91,7 +91,7 @@ public final class PortfolioOracle {
 
     private static void verify(Work work, GraphPlan<String> plan) {
         boolean paid = possible(39, work.needB);
-        if (work.search.infeasible() == paid || (plan != null && plan.feasible()) != paid)
+        if (work.search.infeasible() == paid || (plan != null && plan.status().executable()) != paid)
             throw new AssertionError("Invalid partition result B=" + work.needB);
         if (paid) {
             AnytimeCaptureChecks.replay(plan, work.stock, "Q", 1);

@@ -16,7 +16,7 @@ public final class OptionRelayTest {
     private static Set<Map<String, Long>> replay(GraphPlan<String> archive) {
         var prices = new HashSet<Map<String, Long>>();
         for (var bill : OpeningLifecycle.options(archive)) {
-            if (bill.feasible() || bill.amount() != 1 || !"G".equals(bill.target()) ||
+            if (bill.status().executable() || bill.amount() != 1 || !"G".equals(bill.target()) ||
                     !bill.initialExact().equals(bill.missingExact()) || bill.missingExact().containsKey("G"))
                 throw new AssertionError("Wrong order or stock " + bill.missing());
             for (var id : bill.patternTimes().keySet()) {
@@ -53,7 +53,7 @@ public final class OptionRelayTest {
                 if (at == Cut.FINISH) continue;
                 if (at == Cut.CANCEL) b.cancel();
                 long work = b.nodes();
-                var answer = owner.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT));
+                var answer = owner.limited(new PlanningBudget.Exhausted(PlanningStatus.Stop.SEARCH_LIMIT));
                 if (at == Cut.CANCEL || work != b.nodes()) throw new AssertionError("Invalid interruption");
                 if (!PlanRetention.sameWitness(shown, answer) || !replay(answer).containsAll(paid))
                     throw new AssertionError("Lost approved prices " + paid + " on " + at);

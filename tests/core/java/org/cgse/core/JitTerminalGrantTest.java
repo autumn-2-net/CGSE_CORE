@@ -52,7 +52,7 @@ public final class JitTerminalGrantTest {
                 new PlanStep.Batch("source", each), new PlanStep.Batch("sink", each)));
         if (repeat) root = new PlanStep.Repeat(root, n);
         var plan = new GraphPlan<>("target", n, false, root, recipes, Map.of("raw", (long) n),
-                Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
         PlanVerifier.verify(plan);
         PlanVerifier.verifyRuntimeInventory(plan);
         var sim = new JitMachineSimulation(plan, GraphJobRuntime.Backend.JIT_GRAPH, Map.of(

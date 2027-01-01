@@ -104,9 +104,9 @@ public final class CapturedRecipeTest {
         while (expansion.hasNext()) expansion.next();
         check(budget.compilationWork() == 13 && budget.reservedBytes() == 2560, "shared expansion budget accounting changed");
         var smallWork = new PlanningBudget(0, 1, 1L << 20, () -> false, System::nanoTime);
-        expectLimit(PlanningBudget.Limit.SEARCH_LIMIT, () -> simple.expand(smallWork).next());
+        expectLimit(PlanningStatus.Stop.SEARCH_LIMIT, () -> simple.expand(smallWork).next());
         var smallMemory = new PlanningBudget(0, 1000, 1, () -> false, System::nanoTime);
-        expectLimit(PlanningBudget.Limit.MEMORY_LIMIT, () -> simple.expand(smallMemory).next());
+        expectLimit(PlanningStatus.Stop.MEMORY_LIMIT, () -> simple.expand(smallMemory).next());
         var cancelled = budget();
         cancelled.cancel();
         expect(CancellationException.class, () -> simple.expand(cancelled).next());
@@ -160,7 +160,7 @@ public final class CapturedRecipeTest {
         return new PlanningBudget(0, 1_000_000, () -> false);
     }
 
-    private static void expectLimit(PlanningBudget.Limit limit, Runnable operation) {
+    private static void expectLimit(PlanningStatus.Stop limit, Runnable operation) {
         try {
             operation.run();
         } catch (PlanningBudget.Exhausted exhausted) {

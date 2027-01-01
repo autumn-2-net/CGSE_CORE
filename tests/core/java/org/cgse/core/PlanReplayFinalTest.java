@@ -21,7 +21,7 @@ public final class PlanReplayFinalTest {
             List.of(new GraphRecipe.Slot<>(ORE, 1)), Map.of(PLATE, 1L));
     private static GraphPlan<Item> word() {
         return new GraphPlan<>(PLATE, 1, false, new PlanStep.Batch("press", 1),
-            Map.of("press", PRESS), Map.of(ORE, 1L), Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+            Map.of("press", PRESS), Map.of(ORE, 1L), Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
     }
 
     private static void copy() {
@@ -60,7 +60,7 @@ public final class PlanReplayFinalTest {
         var c = new GraphCompiler<>(startup ? List.of(PRESS, grow) : List.of(loop));
         var stock = Map.of(startup ? ORE : PLATE, 1L);
         var proposal = new GraphPlan<>(PLATE, 1, startup, new PlanStep.Batch(recipe.id(), 1),
-                Map.of(recipe.id(), recipe), stock, Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of(recipe.id(), recipe), stock, Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
         PlanVerifier.verify(proposal);
         var b = new PlanningBudget(0, WIDE, WIDE, 0, 16L << 20, () -> false, () -> 1L);
         try (var replay = new PlanReuseVerification<>(proposal, c, PLATE, 1, stock, Set.of(), Map.of(),

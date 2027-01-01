@@ -73,8 +73,8 @@ public final class CapturedWearPublicationTest {
                 "REPORT_MISSING_ITEMS", CatalystPolicy.MINIMAL, true, false, budget, () -> false, report -> {});
         try (var scheduler = new PlanningScheduler(1, 2, 1024, 2_000_000)) {
             var plan = scheduler.submit(request, budget).get(30, TimeUnit.SECONDS);
-            if (!plan.feasible() || request.fallbackMode() || !plan.missingExact().isEmpty())
-                throw new AssertionError("Lost verified wear proposal " + plan.result() + " " + budget.diagnostics());
+            if (!plan.status().executable() || request.fallbackMode() || !plan.missingExact().isEmpty())
+                throw new AssertionError("Lost verified wear proposal " + plan.status() + " " + budget.diagnostics());
             var replay = GraphFixtureRegression.summary(plan.steps(), plan.recipes(), new IdentityHashMap<>());
             for (String key : adjacent ? List.of("tool0/2", "tool0/3") : List.of(held)) {
                 if (!BigInteger.ONE.equals(plan.initialExact().get(key)) || !BigInteger.ONE.equals(replay.need().get(key)))
@@ -122,7 +122,7 @@ public final class CapturedWearPublicationTest {
                 true, false, "REPORT_MISSING_ITEMS", CatalystPolicy.STOCK, true, false, budget, () -> false, report -> {});
         try (var scheduler = new PlanningScheduler(1, 2, 1024, 2_000_000)) {
             var plan = scheduler.submit(request, budget).get(45, TimeUnit.SECONDS);
-            if (!plan.feasible() || request.fallbackMode() || !plan.missingExact().isEmpty())
+            if (!plan.status().executable() || request.fallbackMode() || !plan.missingExact().isEmpty())
                 throw new AssertionError("Lost funded suffix " + plan.missingExact() + " " + budget.diagnostics());
             PlanVerifier.verify(plan);
             var replay = GraphFixtureRegression.summary(plan.steps(), plan.recipes(), new IdentityHashMap<>());
@@ -156,7 +156,7 @@ public final class CapturedWearPublicationTest {
                 craftLess ? "CRAFT_LESS" : "REPORT_MISSING_ITEMS", policy, true, false, budget, () -> false, report -> {});
         try (var scheduler = new PlanningScheduler(1, 2, 1024, 2_000_000)) {
             var plan = scheduler.submit(request, budget).get(30, TimeUnit.SECONDS);
-            if (!plan.feasible() || plan.amount() != 40) throw new AssertionError("Lost the funded order");
+            if (!plan.status().executable() || plan.amount() != 40) throw new AssertionError("Lost the funded order");
             // Both values of the compatibility constructor select the same solver.
             if (!craftLess && policy.parallelism() > 1) {
                 if (!plan.initialExact().equals(Map.of("pair/64", BigInteger.TWO)))

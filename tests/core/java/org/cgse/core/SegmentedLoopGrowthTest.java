@@ -41,7 +41,7 @@ public final class SegmentedLoopGrowthTest {
             steps = new PlanStep.Sequence(children);
         }
         return new GraphPlan<>(tail ? "T" : "P", tail ? 1 : amount, true, steps, recipes, initial,
-                Map.of("A", 1L), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of("A", 1L), Map.of(), PlanningStatus.funded(), 0, 0);
     }
     private static final class Host implements GraphJobRuntime.Adapter<String> {
         final GraphPlan<String> plan;

@@ -80,8 +80,8 @@ public final class CapturedCutPriceTest {
             while (!work.step()) {}
             var p = work.result().plan();
             var bill = p.missingExact().values().stream().reduce(BigInteger.ZERO, BigInteger::add);
-            if (!PlanRetention.usable(p) || p.feasible() != (shortage == 0) || bill.intValueExact() != shortage)
-                throw new AssertionError(p.result() + " " + p.missingExact());
+            if (!PlanRetention.usable(p) || p.status().executable() != (shortage == 0) || bill.intValueExact() != shortage)
+                throw new AssertionError(p.status() + " " + p.missingExact());
             PlanVerifier.verify(p.fundedForVerification());
             PlanVerifier.verifyRuntimeInventory(p.fundedForVerification());
             var proof = work.certificate(1_000_000, 64L << 20);

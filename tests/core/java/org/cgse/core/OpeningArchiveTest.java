@@ -17,7 +17,7 @@ public final class OpeningArchiveTest {
 
     private static void verify(GraphPlan<String> plan, Map<String, Long> stock) {
         var paid = new GraphPlan<>("T", 1, true, plan.steps(), plan.recipes(), plan.initialExact(), plan.seeds(),
-                Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of(), PlanningStatus.funded(), 0, 0);
         PlanVerifier.verify(paid);
         PlanVerifier.verifyRuntimeInventory(paid);
         paid.initialExact().forEach((key, need) -> {
@@ -39,7 +39,7 @@ public final class OpeningArchiveTest {
         var recipes = Map.of("goal", entry);
         var initial = PlanVerifier.initialExact(word, recipes, "T", amount, Map.of());
         var direct = new GraphPlan<>("T", amount, true, word, recipes, initial, Map.of(),
-                Map.of("R", 10, "B", 1), GraphPlan.Result.MISSING_INPUT, 0, 0);
+                Map.of("R", 10, "B", 1), PlanningStatus.refill(false), 0, 0);
         var budget = new PlanningBudget(0, 1 << 18, () -> false);
         try (var search = new CountPayments<>(compiler, direct, stock, Set.of(), Set.of(),
                 true, false, budget)) {

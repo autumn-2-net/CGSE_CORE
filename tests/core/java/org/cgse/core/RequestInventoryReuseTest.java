@@ -61,7 +61,7 @@ public final class RequestInventoryReuseTest {
     private static GraphPlan<String> run(PlanningScheduler scheduler, RequestPlanningWork<String> request,
                                          PlanningBudget account) {
         var plan = scheduler.submitProgressive(request, account).join();
-        check(plan.feasible() && !account.workRejected() && account.reservedBytes() == 0, account.diagnostics());
+        check(plan.status().executable() && !account.workRejected() && account.reservedBytes() == 0, account.diagnostics());
         PlanVerifier.verify(plan);
         PlanVerifier.verifyRuntimeInventory(plan);
         return plan;
@@ -75,7 +75,7 @@ public final class RequestInventoryReuseTest {
     private static void checkAlternate(GraphPlan<String> plain, PlanningBudget cold, GraphPlan<String> current,
                                        PlanningBudget offered, boolean cheaper) {
         check(plain.initialExact().equals(Map.of("backup", BigInteger.TWO)) &&
-                current.initialExact().equals(plain.initialExact()) && current.result() == plain.result() &&
+                current.initialExact().equals(plain.initialExact()) && current.status().equals(plain.status()) &&
                 offered.searchWork() == cold.searchWork() && offered.compilationWork() == cold.compilationWork() &&
                 offered.diagnostics().contains("reason=" + (cheaper ? "replay_budget" : "stock")) &&
                 replay(offered) == 0, offered.diagnostics());
@@ -88,7 +88,7 @@ public final class RequestInventoryReuseTest {
         var owner = source.order(source.stock, initial);
         var old = PlanRetention.solve(owner, initial);
         var handle = owner.reuseCandidate();
-        check(old.feasible() && handle != null && old.initialExact().size() == width, "original");
+        check(old.status().executable() && handle != null && old.initialExact().size() == width, "original");
         // Use the last key of the actual receipt, independently of map order.
         var tail = List.copyOf(old.initialExact().keySet()).get(width - 1);
         var stock = new LinkedHashMap<>(source.stock);
@@ -151,7 +151,7 @@ public final class RequestInventoryReuseTest {
         var owner = original.order(original.stock, initial, replan);
         var old = PlanRetention.solve(owner, initial);
         var handle = owner.reuseCandidate();
-        check(old.feasible() && handle != null && old.initialExact().size() == 64, "original");
+        check(old.status().executable() && handle != null && old.initialExact().size() == 64, "original");
         var stock = new LinkedHashMap<>(original.stock);
         var keys = List.copyOf(old.initialExact().keySet());
         stock.put(keys.get(keys.size() - 1), cheaper ? 3L : 1L);
@@ -170,7 +170,7 @@ public final class RequestInventoryReuseTest {
         var paid = budget(null);
         var clone = source(captured, 64, ids).order(original.stock, paid, replan).reuseCandidate(handle);
         var replayed = PlanRetention.solve(clone, paid);
-        check(replayed.feasible() && replayed.steps() == old.steps() && replay(paid) > 0 &&
+        check(replayed.status().executable() && replayed.steps() == old.steps() && replay(paid) > 0 &&
                 paid.reservedBytes() == 0 && !paid.diagnostics().contains("identical_request"), paid.diagnostics());
         PlanVerifier.verifyRuntimeInventory(replayed);
         java.lang.ref.Reference.reachabilityFence(original);
@@ -204,9 +204,9 @@ public final class RequestInventoryReuseTest {
         }
         var stale = budget(null);
         var unfunded = PlanRetention.solve(source.order(shortStock, stale).reuseCandidate(retry), stale);
-        check(!unfunded.feasible() && unfunded.missingExact().equals(preview.missingExact()) &&
+        check(!unfunded.status().executable() && unfunded.missingExact().equals(preview.missingExact()) &&
                 stale.diagnostics().contains("reason=stock") && replay(stale) == 0 && stale.reservedBytes() == 0 &&
-                !preview.feasible() && owner.reuseCandidate() == null, "stale retry or changed owner");
+                !preview.status().executable() && owner.reuseCandidate() == null, "stale retry or changed owner");
     }
 
     public static void main(String[] args) {

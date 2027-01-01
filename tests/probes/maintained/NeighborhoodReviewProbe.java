@@ -38,7 +38,7 @@ public final class NeighborhoodReviewProbe {
                 try {
                     while (!done) done = search.step();
                 } catch (PlanningBudget.Exhausted stop) {
-                    if (stop.limit() != PlanningBudget.Limit.SEARCH_LIMIT) throw stop;
+                    if (stop.limit() != PlanningStatus.Stop.SEARCH_LIMIT) throw stop;
                 }
                 var answer = search.counts();
                 if (answer != null && !model.valid(answer)) throw new AssertionError("Invalid dense witness");

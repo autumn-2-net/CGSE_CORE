@@ -49,7 +49,7 @@ public final class DispatchStampTest implements GraphJobRuntime.Adapter<Dispatch
     private void run(String mode) {
         var r = new GraphRecipe<>("r", "r", List.of(new GraphRecipe.Slot<>(raw, 1)), Map.of(target, 1L));
         var plan = new GraphPlan<>(target, 1, false, new PlanStep.Batch("r", 1), Map.of("r", r),
-                Map.of(raw, 1L), Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of(raw, 1L), Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
         PlanVerifier.verifyRuntimeInventory(plan);
         job = new GraphJobRuntime<>(plan, plan.initial(), Map.of(), Map.of(),
                 mode.endsWith("Jit") ? GraphJobRuntime.Backend.JIT_GRAPH : GraphJobRuntime.Backend.GRAPH);

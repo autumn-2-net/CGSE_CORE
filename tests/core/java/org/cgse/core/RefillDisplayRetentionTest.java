@@ -16,7 +16,7 @@ public final class RefillDisplayRetentionTest {
     }
     static GraphPlan<String> bill(GraphRecipe<String> row) {
         var p = new GraphPlan<>("T",1,false,new PlanStep.Batch(row.id(),1),Map.of(row.id(),row),
-                row.inputs(),Map.of(),row.inputs(),GraphPlan.Result.MISSING_INPUT,0,0);
+                row.inputs(),Map.of(),row.inputs(),PlanningStatus.refill(false),0,0);
         PlanVerifier.verify(p.fundedForVerification());
         return p;
     }
@@ -116,7 +116,7 @@ public final class RefillDisplayRetentionTest {
                 if (visit == n) break;
             }
             long charged = b.nodes();
-            var answer = done ? work.result() : work.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT));
+            var answer = done ? work.result() : work.limited(new PlanningBudget.Exhausted(PlanningStatus.Stop.SEARCH_LIMIT));
             if (charged != b.nodes() || answer != work.result() || answer != work.latest().plan())
                 throw new AssertionError("unpaid or stale diagnostic view");
             if ((done && (visit > 0 || answer.refillCycles().isEmpty())) || answer.alternatives().isEmpty())

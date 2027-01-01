@@ -43,7 +43,7 @@ public final class StockDeliveryTest {
                 .graphMode(GraphMode.FULL).conditionalPreviews(true)) {
             while (!work.step()) {}
             var plan = work.result().plan();
-            if (gap == 0 ? !plan.feasible() : plan.result() != GraphPlan.Result.MISSING_INPUT ||
+            if (gap == 0 ? !plan.status().executable() : plan.status().plan() != PlanningStatus.Plan.REFILL ||
                     !work.originalProofComplete() ||
                     !plan.missingExact().equals(Map.of("R", BigInteger.valueOf(unit * gap))))
                 throw new AssertionError(seed + "/" + gap + " " + plan.missingExact() + " " + b.diagnostics());

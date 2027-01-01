@@ -18,7 +18,7 @@ public final class PlanningSnapshotTest {
         var recipe = new GraphRecipe<>(id, id, List.of(new GraphRecipe.Slot<>("R", 1L)), Map.of("T", 1L));
         var plan = new GraphPlan<>("T", n, true, new PlanStep.Batch(id, n), Map.of(id, recipe),
                 Map.of("R", n), Map.of(), supplied ? Map.of() : Map.of("R", n),
-                supplied ? GraphPlan.Result.FEASIBLE : GraphPlan.Result.MISSING_INPUT, 10, 20);
+                supplied ? PlanningStatus.funded() : PlanningStatus.refill(false), 10, 20);
         PlanVerifier.verify(supplied ? plan : plan.fundedForVerification());
         return plan;
     }
@@ -44,7 +44,7 @@ public final class PlanningSnapshotTest {
         var other = new PlanChannel<String>(2);
         exact.forward(other, PlanChannel.Scope.SUBSET);
         check(other.latest().plan().seedOptimality() == null, "local proof promoted");
-        var settled = exact.settle(plan.reported(GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL, 15, 27));
+        var settled = exact.settle(plan.reported(PlanningStatus.funded(), 15, 27), PlanningStatus.Stop.COMPLETED, PlanningStatus.Model.COMPLETE);
         check(settled == exact.latest().plan() && proof.equals(settled.seedOptimality()), "lost optimality");
         check(other.latest().plan().seedOptimality() == null, "local proof escaped on final report");
     }
@@ -55,10 +55,11 @@ public final class PlanningSnapshotTest {
         child.forward(order, PlanChannel.Scope.EXACT);
         var accepted = make("make", 3, true);
         child.select(accepted);
-        check(order.settle(accepted) == accepted, "settlement");
+        var finalPlan = order.settle(accepted, PlanningStatus.Stop.COMPLETED, PlanningStatus.Model.COMPLETE);
+        check(PlanRetention.sameArchive(finalPlan, accepted) && finalPlan.status().equals(accepted.status()), "settlement");
         var end = order.latest();
         child.select(make("alternate", 3, true));
-        check(order.latest() == end && end.plan() == accepted, "late worker changed final receipt");
+        check(order.latest() == end && end.plan() == finalPlan, "late worker changed final receipt");
     }
 
     private static void amount() {
@@ -67,13 +68,13 @@ public final class PlanningSnapshotTest {
         small.forward(order, PlanChannel.Scope.EXACT);
         small.select(make("make", 2, true));
         var partial = order.latest();
-        check(partial.plan().amount() == 2 && !partial.originalInfeasible(), "partial word");
+        check(partial.plan().amount() == 2 && !partial.status().originalInfeasible(), "partial word");
         order.proveOriginal(); // R x 2 cannot pay for three.
         var smaller = new PlanChannel<String>(1);
         smaller.forward(order, PlanChannel.Scope.EXACT);
         smaller.select(make("make", 1, true));
         var end = order.latest();
-        check(end.originalInfeasible() && end.plan() == partial.plan() && !partial.originalInfeasible(),
+        check(end.status().originalInfeasible() && PlanRetention.sameArchive(end.plan(), partial.plan()) && end.status().plan() == PlanningStatus.Plan.PARTIAL && !partial.status().originalInfeasible(),
                 "full proof and smaller delivery must coexist");
 
         var outer = new PlanChannel<String>(3);

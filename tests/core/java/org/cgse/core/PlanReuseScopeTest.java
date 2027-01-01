@@ -16,7 +16,7 @@ public final class PlanReuseScopeTest {
     private static final GraphCompiler<String> COMPILER = new GraphCompiler<>(List.of(MAKE));
     private static final GraphPlan<String> PLAN = new GraphPlan<>("product", 2, true,
             new PlanStep.Batch("make", 1), Map.of("make", MAKE), Map.of("ore", 2L, "tool", 1L),
-            Map.of("tool", 1L), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+            Map.of("tool", 1L), Map.of(), PlanningStatus.funded(), 0, 0);
 
     public static void main(String[] args) throws Exception {
         forecastRefresh();
@@ -29,18 +29,18 @@ public final class PlanReuseScopeTest {
         var firstBudget = budget();
         var first = request(COMPILER, Map.of("tool", 1L), Set.of(),
                 checkpoint(1, Map.of("ore", 2L)), firstBudget).reuseCandidate(PLAN);
-        check(run(first, firstBudget).feasible() && accepted(firstBudget), "forecast funds the retained suffix");
+        check(run(first, firstBudget).status().executable() && accepted(firstBudget), "forecast funds the retained suffix");
         var handle = first.reuseCandidate();
         check(handle != null, "completed suffix lost its handle");
 
         var sameBudget = budget();
         var same = request(COMPILER, Map.of("tool", 1L, "ore", 1L), Set.of(),
                 checkpoint(2, Map.of("ore", 1L)), sameBudget).reuseCandidate(handle);
-        check(run(same, sameBudget).feasible() && accepted(sameBudget), "new epoch and forecast/network split should be checked on current availability");
+        check(run(same, sameBudget).status().executable() && accepted(sameBudget), "new epoch and forecast/network split should be checked on current availability");
         var lostBudget = budget();
         var lost = request(COMPILER, Map.of("tool", 1L), Set.of(),
                 checkpoint(3, Map.of("ore", 1L)), lostBudget).reuseCandidate(handle);
-        check(!run(lost, lostBudget).feasible() && !accepted(lostBudget), "old forecast cannot fund the new suffix");
+        check(!run(lost, lostBudget).status().executable() && !accepted(lostBudget), "old forecast cannot fund the new suffix");
         check(lostBudget.diagnostics().contains("reason=stock"), "missing forecast must reject at current inventory");
 
         var seeds = new HashMap<>(Map.of("tool", 1L));
@@ -52,12 +52,12 @@ public final class PlanReuseScopeTest {
         seeds.put("tool", 9L);
         forecast.clear();
         network.clear();
-        check(run(captured, capturedBudget).feasible() && accepted(capturedBudget), "caller mutation changed captured request inputs");
+        check(run(captured, capturedBudget).status().executable() && accepted(capturedBudget), "caller mutation changed captured request inputs");
 
         var changedBudget = budget();
         var changed = request(COMPILER, Map.of("tool", 2L, "ore", 2L), Set.of(),
                 new GraphJobRuntime.ReplanCheckpoint<>(5, "product", 2, Map.of("tool", 2L), Map.of()), changedBudget).reuseCandidate(handle);
-        check(run(changed, changedBudget).feasible() && !accepted(changedBudget), "new recovery obligation must rebuild a suffix");
+        check(run(changed, changedBudget).status().executable() && !accepted(changedBudget), "new recovery obligation must rebuild a suffix");
         check(changedBudget.diagnostics().contains("reason=request_configuration"), "recovery-seed scope wasn't captured");
     }
 
@@ -66,11 +66,11 @@ public final class PlanReuseScopeTest {
         var originalBudget = budget();
         var original = request(COMPILER, Map.of("tool", 1L), external, null, originalBudget).reuseCandidate(PLAN);
         external.clear();
-        check(run(original, originalBudget).feasible() && accepted(originalBudget), "external set must be a request snapshot");
+        check(run(original, originalBudget).status().executable() && accepted(originalBudget), "external set must be a request snapshot");
         var handle = original.reuseCandidate();
         var removedBudget = budget();
         var removed = request(COMPILER, Map.of("tool", 1L), Set.of(), null, removedBudget).reuseCandidate(handle);
-        check(!run(removed, removedBudget).feasible() && !accepted(removedBudget), "removed external source retained free materials");
+        check(!run(removed, removedBudget).status().executable() && !accepted(removedBudget), "removed external source retained free materials");
         check(removedBudget.diagnostics().contains("reason=request_configuration"), "external scope change went unnoticed");
 
         // Bypassing the typed handoff still owes current external and force checks.
@@ -85,15 +85,15 @@ public final class PlanReuseScopeTest {
         // A replan may reuse already-held target without new production, but a
         // normal forced order must not accept that same empty execution.
         var empty = new GraphPlan<>("product", 2, true, new PlanStep.Sequence(List.of()), Map.<String, GraphRecipe<String>>of(),
-                Map.of("product", 2L, "tool", 1L), Map.of("tool", 1L), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of("product", 2L, "tool", 1L), Map.of("tool", 1L), Map.of(), PlanningStatus.funded(), 0, 0);
         var replanBudget = budget();
         var replan = request(COMPILER, Map.of("product", 2L, "tool", 1L), Set.of(),
                 checkpoint(6, Map.of()), replanBudget).reuseCandidate(empty);
-        check(run(replan, replanBudget).feasible() && accepted(replanBudget), "remaining target in checkpoint inventory is valid");
+        check(run(replan, replanBudget).status().executable() && accepted(replanBudget), "remaining target in checkpoint inventory is valid");
         var forcedBudget = budget();
         var forced = request(COMPILER, Map.of("product", 2L, "ore", 2L, "tool", 1L), Set.of(),
                 null, forcedBudget).reuseCandidate(replan.reuseCandidate());
-        check(run(forced, forcedBudget).feasible() && !accepted(forcedBudget), "checkpoint's nonforced empty program escaped into a forced order");
+        check(run(forced, forcedBudget).status().executable() && !accepted(forcedBudget), "checkpoint's nonforced empty program escaped into a forced order");
     }
 
     private static void exactRepetitionAndWorkLimits() {
@@ -102,7 +102,7 @@ public final class PlanReuseScopeTest {
         var total = BigInteger.valueOf(Long.MAX_VALUE).multiply(BigInteger.TWO);
         var steps = new PlanStep.Repeat(new PlanStep.Batch("huge", Long.MAX_VALUE), 2);
         var candidate = new GraphPlan<>("product", Long.MAX_VALUE, false, steps, Map.of("huge", recipe),
-                Map.of("ore", total), Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of("ore", total), Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
         int accepted = 0, exhausted = 0;
         for (int cap = 1; cap <= 192; cap++) {
             var b = new PlanningBudget(0, cap, 1L << 20, () -> false, System::nanoTime);
@@ -114,7 +114,7 @@ public final class PlanReuseScopeTest {
                 PlanVerifier.verify(result);
                 accepted++;
             } catch (PlanningBudget.Exhausted limit) {
-                check(limit.limit() == PlanningBudget.Limit.SEARCH_LIMIT && !accepted(b), "work exhaustion published a partial witness");
+                check(limit.limit() == PlanningStatus.Stop.SEARCH_LIMIT && !accepted(b), "work exhaustion published a partial witness");
                 exhausted++;
             }
             check(b.reservedBytes() == 0, "work exhaustion leaked");

@@ -158,7 +158,7 @@ public final class RefillBlockIndexTest {
         try (var work = new RefillWordBlocks(word, b, 2)) {
             try { while (!work.step()) {} }
             catch (PlanningBudget.Exhausted e) {
-                check(e.limit() == PlanningBudget.Limit.MEMORY_LIMIT || e.limit() == PlanningBudget.Limit.SEARCH_LIMIT, "Unexpected failure");
+                check(e.limit() == PlanningStatus.Stop.MEMORY_LIMIT || e.limit() == PlanningStatus.Stop.SEARCH_LIMIT, "Unexpected failure");
                 check(work.result() == null, "Partial index publication");
             }
             result = work.result();

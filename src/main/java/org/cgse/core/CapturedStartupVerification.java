@@ -177,7 +177,7 @@ final class CapturedStartupVerification<K> implements AutoCloseable {
                 reason = accepted ? "checked_finite_producers" : "lost_startup";
             }
         } catch (PlanningBudget.Exhausted exhausted) {
-            if (exhausted.limit() != PlanningBudget.Limit.MEMORY_LIMIT) throw exhausted;
+            if (exhausted.limit() != PlanningStatus.Stop.MEMORY_LIMIT) throw exhausted;
             return decline("workspace_declined");
         } catch (ArithmeticException | ExactRational.PrecisionLimit unrepresentable) {
             return decline("unrepresentable_domain");

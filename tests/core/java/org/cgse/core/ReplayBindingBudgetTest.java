@@ -61,7 +61,7 @@ public final class ReplayBindingBudgetTest {
             }
             var recipe = new GraphRecipe<>(id, binding, prior, Map.of(output, 1L));
             previous = new GraphPlan<>(target, 1, false, new PlanStep.Batch(id, 1), Map.of(id, recipe),
-                    Map.of(raw, available), reserve ? Map.of(seed, 1L) : Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                    Map.of(raw, available), reserve ? Map.of(seed, 1L) : Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
             PlanVerifier.verifyRuntimeInventory(previous);
             checkpoint = path == Path.SUFFIX ? new GraphJobRuntime<>(previous, stock, Map.of()).beginReplan() : null;
             var input = new Input<>(1, List.of(new Candidate<>(new Amount<>(RAW, 1), null, false)));
@@ -81,7 +81,7 @@ public final class ReplayBindingBudgetTest {
                                 .reuseCandidate(saved), b).plan() :
                         PlanRetention.solve(new GraphPlanningWork<>(new GraphCompiler<>(rows), PRODUCT, 1, stock,
                                 false, true, b).reuseCandidate(saved), b);
-                check(result.feasible() && (result.steps() == previous.steps()) == accepted, path + " " + result.result());
+                check(result.status().executable() && (result.steps() == previous.steps()) == accepted, path + " " + result.status());
                 PlanVerifier.verify(result);
                 PlanVerifier.verifyRuntimeInventory(result);
             } finally { check(b.reservedBytes() == 0, "order leaked"); }
@@ -180,10 +180,10 @@ public final class ReplayBindingBudgetTest {
             check(b.diagnostics().contains("declined_cache_read"), b.diagnostics());
         }
         for (var cause : List.of(new CancellationException(), new PlanChannel.Conflict(), new AssertionError(),
-                new PlanningBudget.Exhausted(PlanningBudget.Limit.TIMEOUT),
-                new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT))) {
+                new PlanningBudget.Exhausted(PlanningStatus.Stop.TIMEOUT),
+                new PlanningBudget.Exhausted(PlanningStatus.Stop.SEARCH_LIMIT))) {
             var f = new Fixture(path, 3, "make", "binding", List.of("make"));
-            f.last.fault = cause instanceof PlanningBudget.Exhausted limit && limit.limit() == PlanningBudget.Limit.TIMEOUT ?
+            f.last.fault = cause instanceof PlanningBudget.Exhausted limit && limit.limit() == PlanningStatus.Stop.TIMEOUT ?
                     new CompletionException(cause) : new IllegalArgumentException(cause);
             var b = budget(WORK, WORK);
             try { f.replay(b, false, f.stock); }
@@ -200,7 +200,7 @@ public final class ReplayBindingBudgetTest {
             long before = b.serviceTicks();
             try {
                 var checked = f.replay(b, cut, f.stock);
-                check(!cut && checked != null && checked.feasible(), "uninterruptible comparison");
+                check(!cut && checked != null && checked.status().executable(), "uninterruptible comparison");
                 long comparison = (width + 1L) * PlanningBudget.Operation.SCAN.ticks;
                 check(b.serviceTicks() - before - b.threadTicks() >= comparison, path + " unmetered static ports");
                 if (path != Path.SUFFIX) {

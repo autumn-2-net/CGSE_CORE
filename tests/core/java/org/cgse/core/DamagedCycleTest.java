@@ -27,12 +27,12 @@ public final class DamagedCycleTest {
                 verify(p, stock);
                 check(p.missingExact().equals(fuel == 8 ? Map.of() : Map.of("fuel", BigInteger.valueOf(8 - fuel))),
                         "Changed fuel must reach its conservation shortage: n=" + size + "; fuel=" + fuel + "; " + p.missingExact());
-                check(p.feasible() == (fuel == 8), "Warm structural reuse ignored changed stock");
+                check(p.status().executable() == (fuel == 8), "Warm structural reuse ignored changed stock");
             }
             var noSeed = Map.of("fuel", 8L);
             var p = solve(compiler, noSeed, seeds);
             verify(p, noSeed);
-            check(!p.feasible() && p.missingExact().keySet().stream().anyMatch(k -> k.startsWith("k")), "Unseeded cycle invented a startup");
+            check(!p.status().executable() && p.missingExact().keySet().stream().anyMatch(k -> k.startsWith("k")), "Unseeded cycle invented a startup");
             var broken = new ArrayList<>(recipes);
             String removed = "turn" + size / 2;
             broken.removeIf(r -> r.id().equals(removed));
@@ -43,7 +43,7 @@ public final class DamagedCycleTest {
             check(p.missingExact().keySet().stream().allMatch(k -> broken.stream().noneMatch(r -> r.outputs().containsKey(k))),
                     "Broken acyclic chain stopped at a producible intermediate: " + p.missingExact());
             p = solve(compiler, Map.of("k0", 1L, "fuel", 8L), seeds);
-            check(p.feasible(), "Repair did not restore the original executable cycle");
+            check(p.status().executable(), "Repair did not restore the original executable cycle");
         }
     }
 
@@ -64,7 +64,7 @@ public final class DamagedCycleTest {
             result = work.result();
         } finally { work.close(); }
         check(budget.reservedBytes() == 0, "Damaged search leaked memory");
-        check(result.feasible() || !result.missingExact().isEmpty(), "Damaged cycle lost its whole preview: " + result.result());
+        check(result.status().executable() || !result.missingExact().isEmpty(), "Damaged cycle lost its whole preview: " + result.status());
         return result;
     }
     private static void verify(GraphPlan<String> p, Map<String, Long> stock) {

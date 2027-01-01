@@ -254,7 +254,7 @@ public final class AcyclicUnitFlowTest {
             propose(rs, stock, Set.of(), Map.of(), TARGET, 1, true, low);
             throw new AssertionError("work limit ignored");
         } catch (PlanningBudget.Exhausted expected) {
-            check(expected.limit() == PlanningBudget.Limit.SEARCH_LIMIT && low.reservedBytes() == 0, "work cleanup");
+            check(expected.limit() == PlanningStatus.Stop.SEARCH_LIMIT && low.reservedBytes() == 0, "work cleanup");
         }
         var pressure = new PlanningBudget(0, WORK, 4096, () -> false, System::nanoTime).acyclicUnitFlow(true);
         pressure.reserve(2048);
@@ -279,7 +279,7 @@ public final class AcyclicUnitFlowTest {
             while (!ordinary.step()) {}
             var plan = ordinary.result();
             PlanVerifier.verify(plan);
-            check(plan.feasible(), "ordinary fallback");
+            check(plan.status().executable(), "ordinary fallback");
         } finally {
             ordinary.close();
         }
@@ -326,7 +326,7 @@ public final class AcyclicUnitFlowTest {
             while (!work.step()) {}
             var plan = work.result();
             PlanVerifier.verify(plan);
-            check(plan.feasible() && plan.patternTimesExact().equals(counts(hint)), "wide recovery");
+            check(plan.status().executable() && plan.patternTimesExact().equals(counts(hint)), "wide recovery");
         } finally {
             work.close();
         }

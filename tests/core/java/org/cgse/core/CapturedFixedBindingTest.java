@@ -41,7 +41,7 @@ public final class CapturedFixedBindingTest {
             while (!work.step()) {}
             var result = work.result();
             var plan = result.plan();
-            check(plan.feasible() && plan.initial().equals(stock), "borrowed a stale choice or captured input");
+            check(plan.status().executable() && plan.initial().equals(stock), "borrowed a stale choice or captured input");
             PlanVerifier.verify(plan);
             PlanVerifier.verifyRuntimeInventory(plan);
             var scopes = result.coverage().domains();

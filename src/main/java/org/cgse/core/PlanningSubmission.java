@@ -14,18 +14,6 @@ import java.util.function.BooleanSupplier;
  * The owner must still check the current network before executing any plan.
  */
 public final class PlanningSubmission<K> {
-    public enum State { SEARCHING, COMPLETE, STOPPED, CANCELLED, FAILED }
-
-    /**
-     * Evidence may precede completion. A conditional plan and a proof against
-     * original stock may coexist. Only COMPLETE carries the final return value.
-     * STOPPED reports a structured planning failure or resource limit. FAILED
-     * denotes an unexpected error, retrievable with join(). Neither an empty
-     * update nor a stop is evidence of infeasibility.
-     */
-    public record Update<K>(State state, PlanningSnapshot<K> evidence, GraphPlan<K> result,
-                            GraphPlan.Result stopReason) {}
-
     /**
      * Elapsed monotonic nanoseconds since request construction, or -1 when
      * not observed. Verification refers to the first checked word that reaches
@@ -81,36 +69,31 @@ public final class PlanningSubmission<K> {
     }
 
     /** Nonblocking. An explicit stop suppresses pending delivery, even while workers drain. */
-    public Update<K> poll() {
+    public PlanningSnapshot<K> poll() {
+        var snapshot = updates.latest();
         if (!completion.isDone()) {
-            var evidence = updates.latest();
-            if (!completion.isDone()) {
-                if (cancelled.getAsBoolean()) return stopped(State.CANCELLED);
-                if (evidence.plan() != null) clock.observed(true, false);
-                return new Update<>(State.SEARCHING, evidence, null, null);
-            }
+            if (cancelled.getAsBoolean()) return suppressed(snapshot, PlanningStatus.Stop.CANCELLED);
+            if (snapshot.plan() != null) clock.observed(true, false);
+            return snapshot;
         }
         try {
-            var plan = join();
-            return new Update<>(State.COMPLETE, updates.latest(), plan, null);
+            join();
         } catch (CancellationException cancelled) {
-            return stopped(State.CANCELLED);
+            return suppressed(updates.latest(), PlanningStatus.Stop.CANCELLED);
         } catch (CompletionException failure) {
             var cause = PlanRetention.cause(failure);
-            if (cause instanceof CancellationException) return stopped(State.CANCELLED);
-            var reason = stopReason(cause);
-            if (reason == null) return stopped(State.FAILED);
-            return new Update<>(State.STOPPED, updates.latest(), null, reason);
+            if (cause instanceof CancellationException)
+                return suppressed(updates.latest(), PlanningStatus.Stop.CANCELLED);
+            if (PlanRetention.severity(cause) != 0 || PlanningFailure.status(cause) == null)
+                return suppressed(updates.latest(), PlanningStatus.Stop.FAILED);
         }
+        return updates.latest();
     }
 
-    // An async cancellation, conflict or fatal error can wrap an earlier
-    // resource stop. That stop no longer permits handing off a saved plan.
-    private static GraphPlan.Result stopReason(Throwable cause) {
-        return PlanRetention.severity(cause) == 0 ? PlanningFailure.result(cause) : null;
+    private PlanningSnapshot<K> suppressed(PlanningSnapshot<K> snapshot, PlanningStatus.Stop stop) {
+        return new PlanningSnapshot<>(snapshot.revision(), snapshot.requestedAmount(), null,
+                PlanningStatus.stopped(stop).in(snapshot.status().model()), null, null);
     }
-
-    private Update<K> stopped(State state) { return new Update<>(state, null, null, null); }
 
     /** Same terminal value and exception semantics as joining the ordinary submission. */
     public GraphPlan<K> join() {
@@ -119,7 +102,7 @@ public final class PlanningSubmission<K> {
             clock.observed(plan != null, true);
             return plan;
         } catch (CompletionException failure) {
-            if (stopReason(PlanRetention.cause(failure)) != null) clock.observed(false, true);
+            if (PlanRetention.severity(PlanRetention.cause(failure)) == 0 && PlanningFailure.status(failure) != null) clock.observed(false, true);
             throw failure;
         }
     }

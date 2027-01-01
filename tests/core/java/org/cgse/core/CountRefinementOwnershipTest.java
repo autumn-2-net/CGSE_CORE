@@ -93,7 +93,7 @@ public final class CountRefinementOwnershipTest {
                 stock, Set.of(), Map.of(), Set.of(), false, true, budget, 0)) {
             // Drive actual count and order transitions. The stock covers exactly one firing.
             finish(search);
-            check(search.result() != null && search.result().feasible(), "Original witness lost its final scheduling quota");
+            check(search.result() != null && search.result().status().executable(), "Original witness lost its final scheduling quota");
             check(search.result().patternTimesExact().equals(Map.of("finish", BigInteger.ONE)),
                     "Original delivery acquired unnecessary full-stock work");
         }
@@ -110,7 +110,7 @@ public final class CountRefinementOwnershipTest {
             budget.reserve(held);
             try {
                 finish(search);
-                check(search.result() != null && search.result().feasible(), "Lost funded counts under pressure");
+                check(search.result() != null && search.result().status().executable(), "Lost funded counts under pressure");
                 check(search.result().patternTimesExact().equals(Map.of("craft", BigInteger.ONE)), "Wrong firing");
                 check(budget.reservedBytes() >= held, "Borrowed owner was released");
             } finally { budget.release(held); }
@@ -186,7 +186,7 @@ public final class CountRefinementOwnershipTest {
         }
         try (var search = demand(recipes, stock, budget)) {
             finish(search);
-            check(search.result() != null && search.result().feasible(), "Startup repair lost executable route");
+            check(search.result() != null && search.result().status().executable(), "Startup repair lost executable route");
             check(search.result().patternTimesExact().equals(Map.of("supply", BigInteger.ONE, "gate", BigInteger.ONE)),
                     "Stock not reused for the first gate");
         }

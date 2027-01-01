@@ -27,7 +27,7 @@ public final class QuantityPotentialTest {
             check(!analyze(compiler, 3, stock(2, 0, 260), Map.of(), Set.of(), Set.of(), budget()), "old seed condition survived relaxation");
             check(!analyze(compiler, 3, stock, Map.of(), Set.of("B"), Set.of(), budget()), "external supply inherited a finite capacity");
             var plan = new GraphPlanner<>(compiler).plan("T", 2, stock, true, true, budget());
-            check(plan.feasible(), "cached proof damaged executable boundary");
+            check(plan.status().executable(), "cached proof damaged executable boundary");
             PlanVerifier.verify(plan);
         }
         lateSourceAdmission();
@@ -47,7 +47,7 @@ public final class QuantityPotentialTest {
         try {
             while (!work.step()) {}
             var plan = work.result();
-            check(plan.feasible(), "optional proof starved the funded later source: " + plan.result());
+            check(plan.status().executable(), "optional proof starved the funded later source: " + plan.status());
             PlanVerifier.verify(plan);
             PlanVerifier.verifyRuntimeInventory(plan);
         } finally { work.close(); }

@@ -196,7 +196,7 @@ final class CapturedStatePlanning<K> implements AutoCloseable {
             else if (planning.stepAuxiliary()) {
                 proposed = planning.result().plan();
                 planning.close(); planning = null;
-                if (!proposed.feasible()) {
+                if (!proposed.status().executable()) {
                     proposed = null;
                     if (expandStateBoundary(Reason.AUXILIARY_RESULT)) return false;
                     return stop(Reason.AUXILIARY_RESULT);
@@ -206,7 +206,7 @@ final class CapturedStatePlanning<K> implements AutoCloseable {
             }
             return done;
         } catch (PlanningBudget.Exhausted limit) {
-            if (limit.limit() != PlanningBudget.Limit.MEMORY_LIMIT) throw limit;
+            if (limit.limit() != PlanningStatus.Stop.MEMORY_LIMIT) throw limit;
             return stop(Reason.WORKSPACE_DECLINED);
         } catch (ArithmeticException overflow) {
             return stop(Reason.UNREPRESENTABLE_RESTORATION);

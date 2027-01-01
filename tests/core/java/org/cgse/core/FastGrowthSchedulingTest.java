@@ -98,7 +98,7 @@ public final class FastGrowthSchedulingTest {
         var body = new PlanStep.Sequence(List.of(new PlanStep.Batch("grow", 1),
                 new PlanStep.Batch("return", 1), new PlanStep.Batch("consume", 1)));
         return new GraphPlan<>("P", amount, true, new PlanStep.Repeat(body, amount), recipes,
-                Map.of("A", 1L, "raw", (long) amount), Map.of("A", 1L), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of("A", 1L, "raw", (long) amount), Map.of("A", 1L), Map.of(), PlanningStatus.funded(), 0, 0);
     }
 
     private static Result run(Returns mode, boolean enabled) {

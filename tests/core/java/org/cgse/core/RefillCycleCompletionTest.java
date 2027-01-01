@@ -27,7 +27,7 @@ public final class RefillCycleCompletionTest {
         suffix.add(new PlanStep.Batch("finish", amount));
         if (reverse) Collections.reverse(recipes);
         var p = RefillWordPruningTest.literalPlan(recipes, new PlanStep.Sequence(suffix), seed == 0 ? Map.of() : Map.of("A", seed), stock, Set.of());
-        p = new GraphPlan<>("G", amount, p.preserveSeeds(), p.steps(), p.recipes(), p.initialExact(), p.seeds(), p.missingExact(), p.result(), 0, 0);
+        p = new GraphPlan<>("G", amount, p.preserveSeeds(), p.steps(), p.recipes(), p.initialExact(), p.seeds(), p.missingExact(), p.status(), 0, 0);
         return new Fixture(recipes, p, key(entry));
     }
     static GraphPlan<String> solve(Fixture f, Map<String, Long> stock, PlanningBudget budget) {
@@ -124,7 +124,7 @@ public final class RefillCycleCompletionTest {
             var b = BigInteger.valueOf(n).multiply(BigInteger.valueOf(n - 2)); var c = BigInteger.valueOf(n).pow(2);
             var gcd = a.gcd(b).gcd(c); a = a.divide(gcd); b = b.divide(gcd); c = c.divide(gcd);
             for (var action : completion.actions()) {
-                var plan = new GraphPlan<>("R", 1, false, action.program(), recipes, action.summary().required(), Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                var plan = new GraphPlan<>("R", 1, false, action.program(), recipes, action.summary().required(), Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
                 check(plan.patternTimesExact().equals(Map.of("out", a, "middle", b, "back", c)), "Exact count clipped");
                 check(action.summary().delta("R").equals(c.multiply(BigInteger.valueOf(n)).subtract(a)), "Exact net balance");
                 PlanVerifier.verify(plan);
@@ -174,12 +174,12 @@ public final class RefillCycleCompletionTest {
             if (restriction.equals("binding")) rs.set(0, r("edge0", Map.of("other", 1L), Map.of("B", 1L)));
             if (restriction.equals("forced")) {
                 rs.set(0, r("edge0", Map.of("A", 1L, "G", 1L), Map.of("B", 1L))); external = Set.of("G");
-                p = GraphPlan.ownedRefill(p, p.steps(), MissingMaterialExpansionTest.index(rs), p.initialExact(), p.missingExact(), p.result(), 0);
+                p = GraphPlan.ownedRefill(p, p.steps(), MissingMaterialExpansionTest.index(rs), p.initialExact(), p.missingExact(), p.status(), 0);
             }
             var used = new LinkedHashMap<>(p.recipes());
             used.keySet().retainAll(p.patternTimes().keySet());
             p = GraphPlan.ownedRefill(p, p.steps(), used, p.initialExact(), p.missingExact(),
-                    restriction.equals("conditional") ? GraphPlan.Result.INCOMPLETE_MODEL : p.result(), 0);
+                    restriction.equals("conditional") ? PlanningStatus.refill(false).in(PlanningStatus.Model.INCOMPLETE) : p.status(), 0);
             var b = MissingMaterialExpansionTest.budget(1_000_000); var compiler = new GraphCompiler<>(rs);
             try (var work = new CountPayments<>(compiler, p, Map.of(), external, excluded, true, false, b)) {
                 while (!work.step()) {} var answer = work.result();

@@ -55,7 +55,7 @@ public final class CountCooperationTest {
                 check(cancel && !search.infeasible(), "Cancellation changed proof status");
                 return null;
             } catch (PlanningBudget.Exhausted end) {
-                check(!cancel && end.limit() == PlanningBudget.Limit.SEARCH_LIMIT, "Unexpected " + end.limit());
+                check(!cancel && end.limit() == PlanningStatus.Stop.SEARCH_LIMIT, "Unexpected " + end.limit());
                 limited = true;
             }
             check((limited ? b.remainingWork() == 0 : b.searchWork() <= cap) && b.nodes() > 0 && !search.infeasible(), "Wrong cost or infeasibility " + f.name() + " " + b.nodes() + " " + b.searchWork() + " " + limited + " " + search.infeasible());

@@ -51,7 +51,7 @@ public final class AnytimeDeliveryTest {
             if (cut == Cut.CANCEL) {
                 b.cancel();
                 try {
-                    work.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT));
+                    work.limited(new PlanningBudget.Exhausted(PlanningStatus.Stop.SEARCH_LIMIT));
                     throw new AssertionError(name + " ignored cancellation");
                 } catch (CancellationException expected) {
                     paid.unchanged();
@@ -87,7 +87,7 @@ public final class AnytimeDeliveryTest {
                         throw new AssertionError(name + " competing task escaped compilation cap");
                     } catch (PlanningBudget.Exhausted exhausted) {
                         stop = exhausted;
-                        require(stop.limit() == PlanningBudget.Limit.SEARCH_LIMIT, name + " unexpected compilation stop");
+                        require(stop.limit() == PlanningStatus.Stop.SEARCH_LIMIT, name + " unexpected compilation stop");
                     }
                 } else stop = searchCut(b);
                 long search = b.searchWork(), compilation = b.compilationWork();
@@ -118,7 +118,7 @@ public final class AnytimeDeliveryTest {
         require(replay.coverage() == CountProof.Verdict.VERIFIED && replay.witnessPresent() == funded,
                 name + " invalid scope certificate " + replay);
         if (funded) require(replay.execution() == CountProof.Verdict.VERIFIED, name + " invalid execution");
-        System.out.println("OK " + name + " " + answer.plan().result() + " " + answer.plan().missingExact()
+        System.out.println("OK " + name + " " + answer.plan().status() + " " + answer.plan().missingExact()
                 + " search=" + b.searchWork() + " compile=" + b.compilationWork());
     }
 

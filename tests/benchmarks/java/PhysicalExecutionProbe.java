@@ -86,7 +86,7 @@ public final class PhysicalExecutionProbe {
         long copies = Long.parseLong(fields[4]);
         if (copies != 1) word = new PlanStep.Repeat(word, copies);
         var plan = new GraphPlan<>("T", Long.parseLong(fields[1]), false, word, recipes,
-                port(fields[2]), Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                port(fields[2]), Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
         PlanVerifier.verify(plan);
         PlanVerifier.verifyRuntimeInventory(plan);
         long before = bytes(), start = System.nanoTime();

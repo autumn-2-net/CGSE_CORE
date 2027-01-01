@@ -29,7 +29,7 @@ public final class ApiSymbolicReceiptTest {
                 if (mode.startsWith("deadline")) return 2_000_000;
                 if (mode.startsWith("cancel")) throw new CompletionException(new CancellationException("order-cancel"));
                 if (mode.startsWith("fatal")) throw new CompletionException(new AssertionError("order-fatal"));
-                if (mode.startsWith("limit")) throw new CompletionException(new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT));
+                if (mode.startsWith("limit")) throw new CompletionException(new PlanningBudget.Exhausted(PlanningStatus.Stop.SEARCH_LIMIT));
                 throw new Probe();
             }
             return 1;
@@ -60,21 +60,21 @@ public final class ApiSymbolicReceiptTest {
             var plan=answer.plan();
             if (answer.coverage().complete() || !plan.target().equals("T") || plan.amount()!=amount ||
                     !plan.initialExact().equals(PlanVerifier.initialExact(plan.steps(),plan.recipes(),"T",amount,plan.seeds())))
-                throw new AssertionError("scope or physical replay mismatch "+plan.result());
-            if (plan.feasible()) {
+                throw new AssertionError("scope or physical replay mismatch "+plan.status());
+            if (plan.status().executable()) {
                 if (bill || direct && !plan.initial().equals(stock) || saved && !plan.patternTimes().equals(Map.of("P#0", 1L)) ||
                         !direct && !saved && !plan.initialExact().equals(Map.of("B",BigInteger.ONE))) throw new AssertionError("incorrect stock");
                 PlanVerifier.verify(plan);
             } else {
                 PlanVerifier.verify(plan.fundedForVerification());
                 boolean complete=bill && mode.startsWith("control");
-                if (complete ? plan.result()!=GraphPlan.Result.MISSING_INPUT ||
+                if (complete ? plan.status().plan() != PlanningStatus.Plan.REFILL ||
                         !new GraphPlan.RefillOptimality(true,true).equals(plan.refillOptimality()) :
-                        !plan.conditionalPreview()) throw new AssertionError("incorrect proof scope "+plan.result());
+                        !plan.status().conditionalPreview()) throw new AssertionError("incorrect proof scope "+plan.status());
                 if (plan.missingExact().isEmpty() || saved && !(plan.missing().equals(Map.of("Z",1L)) ||
                         plan.missing().equals(Map.of("Y",1L))) ||
                         !bill && !saved || bill && !(plan.missingExact().equals(Map.of("A",BigInteger.ONE)) ||
-                    plan.missingExact().equals(Map.of("B",BigInteger.ONE)))) throw new AssertionError("lost paid witness "+plan.result());
+                    plan.missingExact().equals(Map.of("B",BigInteger.ONE)))) throw new AssertionError("lost paid witness "+plan.status());
             }
         } catch (RuntimeException | AssertionError error) {
             Throwable cause=error;

@@ -99,7 +99,7 @@ public final class StockSupplyTest {
                     var b = budget(4_000_000, 32L << 20);
                     var work = new GraphPlanner<>(new GraphCompiler<>(recipes)).begin("T", n, stock, false, true, b);
                     var plan = scheduler.submit(work, b).get(15, TimeUnit.SECONDS);
-                    check(plan.feasible() && plan.missingExact().isEmpty());
+                    check(plan.status().executable() && plan.missingExact().isEmpty());
                     PlanVerifier.verify(plan);
                     replay(plan.steps(), recipes, stock, n);
                     check(b.reservedBytes() == 0);
@@ -177,7 +177,7 @@ public final class StockSupplyTest {
                 while (!walk.step()) {}
                 throw new AssertionError("Missed unpaid final operation");
             } catch (PlanningBudget.Exhausted stop) {
-                check(stop.limit() == PlanningBudget.Limit.SEARCH_LIMIT && !walk.funded());
+                check(stop.limit() == PlanningStatus.Stop.SEARCH_LIMIT && !walk.funded());
             }
         }
         check(limited.reservedBytes() == 0);
@@ -240,7 +240,7 @@ public final class StockSupplyTest {
             var w = new GraphPlanningWork<>(new GraphCompiler<>(recipes), "T", demand, stock, true, true, b)
                     .catalysts(new CatalystPolicy(width, 0));
             var plan = PlanRetention.solve(w, b);
-            check(plan.feasible() && !plan.initial().containsKey("metal"));
+            check(plan.status().executable() && !plan.initial().containsKey("metal"));
             check(plan.initial().get("borrow") == width);
             replay(plan.steps(), recipes, stock, demand);
             check(b.reservedBytes() == 0);
@@ -289,9 +289,9 @@ public final class StockSupplyTest {
                 var job = new GraphPlanner<>(graph).begin("T", 2, stock, false, true, b).missingPreview(show);
                 try {
                     while (!job.step()) {}
-                    check(job.latest().originalInfeasible() != connected);
+                    check(job.latest().status().originalInfeasible() != connected);
                     var plan = job.result();
-                    check(plan.feasible() == connected);
+                    check(plan.status().executable() == connected);
                     if (connected) replay(plan.steps(), rows, stock, 2);
                     else if (show) {
                         check(!plan.missingExact().isEmpty());

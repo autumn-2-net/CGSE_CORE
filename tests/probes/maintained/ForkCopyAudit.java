@@ -21,7 +21,7 @@ public final class ForkCopyAudit {
                                String required) {
         while (!view.step()) {}
         var plan = view.result();
-        if (plan == null || !plan.feasible() || !plan.missingExact().isEmpty()
+        if (plan == null || !plan.status().executable() || !plan.missingExact().isEmpty()
                 || !plan.patternTimes().containsKey(required) || !Collections.disjoint(plan.patternTimes().keySet(), excluded))
             throw new AssertionError("Failed repair through " + required);
         PlanVerifier.verify(plan);
@@ -98,7 +98,7 @@ public final class ForkCopyAudit {
         } catch (CancellationException expected) {
             if (stop != Stop.CANCEL) throw expected;
         } catch (PlanningBudget.Exhausted expected) {
-            if (stop != Stop.WORK || expected.limit() != PlanningBudget.Limit.SEARCH_LIMIT) throw expected;
+            if (stop != Stop.WORK || expected.limit() != PlanningStatus.Stop.SEARCH_LIMIT) throw expected;
         } finally {
             b.release(pressure);
             if (b.reservedBytes() != 128) throw new AssertionError("Partial fork leak " + b.reservedBytes());

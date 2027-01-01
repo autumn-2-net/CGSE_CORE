@@ -98,7 +98,7 @@ public class HistoricalBranchSchedulingTest {
         var forkWork=new PlanningScheduler.Work<Integer>(){
             CompletableFuture<?> wave;
             public boolean advance(PlanningScheduler.Slice slice){
-                if(wave==null){wave=slice.fork(PlanningBudget.Phase.SOLVE,List.of(()->{answer.set(42);return 42;},()->{throw new PlanningBudget.Exhausted(PlanningBudget.Limit.TIMEOUT);}));return false;}
+                if(wave==null){wave=slice.fork(PlanningBudget.Phase.SOLVE,List.of(()->{answer.set(42);return 42;},()->{throw new PlanningBudget.Exhausted(PlanningStatus.Stop.TIMEOUT);}));return false;}
                 wave.join();return true;
             }
             public CompletableFuture<?> waitingFor(){return wave;}

@@ -10,7 +10,7 @@ public final class SaturatedWorkTest {
             action.run();
             throw new AssertionError("Saturated account reopened");
         } catch (PlanningBudget.Exhausted limit) {
-            if (limit.limit() != PlanningBudget.Limit.SEARCH_LIMIT ||
+            if (limit.limit() != PlanningStatus.Stop.SEARCH_LIMIT ||
                     !limit.getMessage().contains("compilation_work_accounting_overflow")) throw limit;
         }
     }

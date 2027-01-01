@@ -117,12 +117,12 @@ public final class RefillBatchCountsTest {
         b = new PlanningBudget(0, 5, 1L << 20, () -> false, System::nanoTime);
         try (var work = CountPayments.fromRequest(new GraphCompiler<>(recipes), "G", 65, Map.of(), Set.of(), Map.of(), Set.of(), false, true, b)) {
             try { while (!work.step()) {} throw new AssertionError("search cap ignored"); }
-            catch (PlanningBudget.Exhausted expected) { check(expected.limit() == PlanningBudget.Limit.SEARCH_LIMIT, "wrong search cap"); check(work.result() == null, "limit published an unfinished bill"); }
+            catch (PlanningBudget.Exhausted expected) { check(expected.limit() == PlanningStatus.Stop.SEARCH_LIMIT, "wrong search cap"); check(work.result() == null, "limit published an unfinished bill"); }
         }
         check(b.reservedBytes() == 0, "limited workspace leaked");
         b = new PlanningBudget(0, 100_000, 300, () -> false, System::nanoTime);
         try { CountPayments.fromRequest(new GraphCompiler<>(recipes), "G", 1, Map.of(), Set.of(), Map.of(), Set.of(), false, true, b); throw new AssertionError("memory cap ignored"); }
-        catch (PlanningBudget.Exhausted expected) { check(expected.limit() == PlanningBudget.Limit.MEMORY_LIMIT, "wrong memory cap"); }
+        catch (PlanningBudget.Exhausted expected) { check(expected.limit() == PlanningStatus.Stop.MEMORY_LIMIT, "wrong memory cap"); }
         check(b.reservedBytes() == 0, "failed constructor leaked");
     }
 
@@ -133,14 +133,14 @@ public final class RefillBatchCountsTest {
             while (!work.step()) if (++step == completion) b.operation(PlanningBudget.Operation.SCAN, 256);
             var plan = Objects.requireNonNull(work.result(), "generator lost the candidate");
             check(plan.missingExact().equals(positive("raw", BigInteger.valueOf(expected))), "generator chose a larger refill: " + plan.missingExact() + " expected " + expected);
-            PlanVerifier.verify(new GraphPlan<>("G", count, false, plan.steps(), plan.recipes(), plan.initialExact(), plan.seeds(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0));
+            PlanVerifier.verify(new GraphPlan<>("G", count, false, plan.steps(), plan.recipes(), plan.initialExact(), plan.seeds(), Map.of(), PlanningStatus.funded(), 0, 0));
         }
         check(b.reservedBytes() == 0, "generator workspace leaked");
     }
 
     private static PlanStep exact(List<GraphRecipe<String>> recipes, Map<String, BigInteger> stock, Map<String, BigInteger> goals) {
         var b = budget(); PlanStep result;
-        var boundary = new GraphPlan<>("G", goals.get("G").min(ExactAmounts.LONG_MAX).longValueExact(), false, new PlanStep.Sequence(List.of()), Map.of(), goals, Map.of(), goals, GraphPlan.Result.MISSING_INPUT, 0, 0);
+        var boundary = new GraphPlan<>("G", goals.get("G").min(ExactAmounts.LONG_MAX).longValueExact(), false, new PlanStep.Sequence(List.of()), Map.of(), goals, Map.of(), goals, PlanningStatus.refill(false), 0, 0);
         try (var work = CountPrefix.fromGoals(new GraphCompiler<>(recipes), boundary, PlanningInventory.exactSnapshot(stock), Set.of(), Set.of(), false, b)) {
             while (!work.step()) {}
             result = Objects.requireNonNull(work.result()).steps();

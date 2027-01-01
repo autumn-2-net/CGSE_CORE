@@ -63,11 +63,11 @@ public final class CountAnytimeTest {
                 long paid = b.searchWork(), reserved = b.reservedBytes();
                 var now = decisions.latest();
                 check(now.plan() == null && owner.confirmedPlan() == null &&
-                        owner.confirmedInfeasible() == now.originalInfeasible(), "inconsistent open receipt");
+                        owner.confirmedInfeasible() == now.status().originalInfeasible(), "inconsistent open receipt");
                 check(b.searchWork() == paid && b.reservedBytes() == reserved && decisions.latest() == now,
                         "poll changed progress");
             }
-            check(owner.infeasible() && owner.result() == null && decisions.latest().originalInfeasible(),
+            check(owner.infeasible() && owner.result() == null && decisions.latest().status().originalInfeasible(),
                     "three odd requirements cannot be covered by disjoint pairs");
         }
         check(b.reservedBytes() == 0, "odd partition leak");
@@ -129,7 +129,7 @@ public final class CountAnytimeTest {
                 PlanVerifier.verify(owner.result());
                 PlanVerifier.verifyRuntimeInventory(owner.result());
             } else {
-                check(owner.infeasible() && owner.result() == null && receipts.latest().originalInfeasible(),
+                check(owner.infeasible() && owner.result() == null && receipts.latest().status().originalInfeasible(),
                         "failed to close the original domain");
                 if (recovery) check(journal.executions().stream().anyMatch(proof ->
                         proof.marked().isEmpty() && ExecutionProof.verify(proof, 1_000_000) == CountProof.Verdict.VERIFIED),

@@ -95,7 +95,7 @@ public final class CountStockRepairTest {
                     word.add(PlanStep.batch(recipe.id(), count));
                 }
                 var witness = new GraphPlan<>("T", 7, false, new PlanStep.Sequence(word), bindings,
-                        stock, Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                        stock, Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
                 PlanVerifier.verify(witness);
                 PlanVerifier.verifyRuntimeInventory(witness);
                 if (!witness.patternTimesExact().equals(flow.counts())) throw new AssertionError(flow.counts());
@@ -110,7 +110,7 @@ public final class CountStockRepairTest {
         try (var trial = new BalanceTrial<>(compiler, "T", 7, stock, Set.of(), false, true, b, System.nanoTime())) {
             while (!trial.step()) {}
             var plan = trial.result();
-            if (plan == null || !plan.feasible() || !plan.missingExact().isEmpty())
+            if (plan == null || !plan.status().executable() || !plan.missingExact().isEmpty())
                 throw new AssertionError(b.diagnostics());
             PlanVerifier.verify(plan);
             PlanVerifier.verifyRuntimeInventory(plan);

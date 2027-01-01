@@ -25,7 +25,7 @@ public final class GraphDependencyCodecTest {
         var loop=new PlanStep.Repeat(new PlanStep.Sequence(List.of(new PlanStep.Batch("a",1),new PlanStep.Batch("b",1))),count);
         var steps=new PlanStep.Sequence(List.of(loop,new PlanStep.Batch("independent",count),new PlanStep.Batch("join",count)));
         var stock=Map.of(seed,1L,raw,(long)count,other,(long)count);
-        var plan=new GraphPlan<>(target,count,true,steps,recipes,stock,Map.of(seed,1L),Map.of(),GraphPlan.Result.FEASIBLE,0,0);
+        var plan=new GraphPlan<>(target,count,true,steps,recipes,stock,Map.of(seed,1L),Map.of(),PlanningStatus.funded(),0,0);
         var runner=new Runner(new GraphJobRuntime<>(plan,stock,Map.of()));
         runner.blocked=true;
         for(int tick=0;tick<20;tick++)runner.step();

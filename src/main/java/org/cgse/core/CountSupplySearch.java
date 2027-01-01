@@ -148,7 +148,7 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
         if (funded == null) {
             try (var service = budget.algorithm("count_supply_pricing")) {
                 boolean done = stepPricing();
-                return done && (funded == null || tight() || tightTransfer() || checked != null && checked.feasible());
+                return done && (funded == null || tight() || tightTransfer() || checked != null && checked.status().executable());
             }
         }
         // The archive has a single incremental writer. While its caller
@@ -158,7 +158,7 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
         try (var visit = turn.begin()) {
             if (turn == countsTurn) return advanceCorner();
             if (!stepPricing()) return false;
-            return tight() || tightTransfer() || checked != null && checked.feasible();
+            return tight() || tightTransfer() || checked != null && checked.status().executable();
         }
     }
 
@@ -195,7 +195,7 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
                 case DONE -> true;
             };
         } catch (PlanningBudget.Exhausted limit) {
-            if (limit.limit() != PlanningBudget.Limit.MEMORY_LIMIT) throw limit;
+            if (limit.limit() != PlanningStatus.Stop.MEMORY_LIMIT) throw limit;
             budget.failureDetail(failure);
             return retryMix();
         } finally {
@@ -640,7 +640,7 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
         // This replay certifies a single physical word. Publish it before
         // retiring the old assembly or starting price/lot comparisons.
         if (!candidate.alternatives().isEmpty()) candidate = candidate.withAlternatives(List.of());
-        boolean compare = checked != null && !candidate.feasible();
+        boolean compare = checked != null && !candidate.status().executable();
         if (compare) {
             // Keep the old price reference stable while publishing the
             // checked challenger to the interruption and owner channels.
@@ -668,7 +668,7 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
         }
         replay.reset();
         replay = null;
-        if (candidate.feasible()) return finish();
+        if (candidate.status().executable()) return finish();
         if (compare) {
             if (checkingAlternative || polishing) phase = Phase.PUBLISH;
             else {
@@ -1124,7 +1124,7 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
     // The owner may retain the first verified physical word while we
     // continue improving it. Fold, model and later alternatives stay here.
     long takeOpeningCharge() {
-        if (publication != null || checked == null || checked.feasible() || !checked.alternatives().isEmpty() ||
+        if (publication != null || checked == null || checked.status().executable() || !checked.alternatives().isEmpty() ||
                 savedBytes <= 0 || savedBytes > retained) return 0;
         long bytes = savedBytes;
         savedBytes = 0;

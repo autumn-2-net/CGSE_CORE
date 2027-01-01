@@ -47,6 +47,11 @@ class BoundaryCosts(unittest.TestCase):
         def check(row):
             return runner.boundary_costs(row, {'a': 'SAT'}, {'a': 2}, require_clocks=True)
 
+        for label in ('REFILL', 'SEED_REFILL', 'OPEN', 'MISSING_INPUT', 'MISSING_SEED'):
+            row = ok.replace('FEASIBLE', label)
+            self.assertTrue(runner.boundary_costs(row, {'a': 'UNSAT'}, {})['errors'])
+        self.assertFalse(runner.boundary_costs(ok.replace('FEASIBLE', 'INFEASIBLE') +
+            '\tstop=SEARCH_LIMIT\tplan=REFILL', {'a': 'UNSAT'}, {})['errors'])
         good = check(ok)
         self.assertFalse(good['errors'])
         self.assertEqual(['a'], good['historical_overruns'])

@@ -225,7 +225,7 @@ public final class CountLatticeJoinTest {
             try {
                 repeat(rows, low, high, point, limited, true);
             } catch (PlanningBudget.Exhausted expected) {
-                require(expected.limit() == PlanningBudget.Limit.SEARCH_LIMIT, "unexpected stop");
+                require(expected.limit() == PlanningStatus.Stop.SEARCH_LIMIT, "unexpected stop");
             }
         }
         for (int bytes : new int[]{1, 256, 2048, 8192, 65536, 262144})

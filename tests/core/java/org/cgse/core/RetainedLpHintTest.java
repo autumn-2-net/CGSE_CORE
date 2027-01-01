@@ -84,7 +84,7 @@ public final class RetainedLpHintTest {
                         }
                     }
                 } catch (PlanningBudget.Exhausted limit) {
-                    check(limit.limit() == PlanningBudget.Limit.SEARCH_LIMIT, "Wrong shared limit");
+                    check(limit.limit() == PlanningStatus.Stop.SEARCH_LIMIT, "Wrong shared limit");
                 }
                 check(!search.infeasible(), "Continuous hint excluded a planted witness");
                 if (search.counts() != null)
@@ -141,7 +141,7 @@ public final class RetainedLpHintTest {
             boolean stopped = false;
             shortBudget.charge(shortBudget.remainingWork());
             try (var ignored = shortSession.resume()) { }
-            catch (PlanningBudget.Exhausted expected) { stopped = expected.limit() == PlanningBudget.Limit.SEARCH_LIMIT; }
+            catch (PlanningBudget.Exhausted expected) { stopped = expected.limit() == PlanningStatus.Stop.SEARCH_LIMIT; }
             check(stopped && !shortSession.pending(), "Global cap left a partially written tableau");
         } finally { shortSession.close(); }
         check(shortBudget.reservedBytes() == 0, "Global cap leaked");

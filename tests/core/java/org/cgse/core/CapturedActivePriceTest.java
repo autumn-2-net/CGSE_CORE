@@ -66,7 +66,7 @@ public final class CapturedActivePriceTest {
             while (!work.step()) {}
             var plan = work.result().plan();
             long actual = plan.missingExact().values().stream().mapToLong(BigInteger::longValueExact).sum();
-            if (actual != gap || plan.feasible() != (gap == 0))
+            if (actual != gap || plan.status().executable() != (gap == 0))
                 throw new AssertionError(mode + " expected " + gap + " got " + plan.missingExact());
             var funded = plan.fundedForVerification();
             PlanVerifier.verify(funded);
@@ -76,7 +76,7 @@ public final class CapturedActivePriceTest {
                 var replay = CapturedProof.verify(proof, 1_000_000, 16L << 20);
                 if (!replay.checked().contains(CapturedProof.Claim.ORIGINAL_INFEASIBLE) ||
                         !replay.checked().contains(CapturedProof.Claim.REFILL_PARETO)) throw new AssertionError(replay);
-            } else if (work.latest() != null && work.latest().originalInfeasible()) throw new AssertionError(mode);
+            } else if (work.latest() != null && work.latest().status().originalInfeasible()) throw new AssertionError(mode);
         }
         if (b.reservedBytes() != 0) throw new AssertionError("Unreleased " + b.reservedBytes());
     }

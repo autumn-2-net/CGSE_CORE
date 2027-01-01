@@ -35,7 +35,7 @@ public final class RefillTerminalSearchTest {
                     32_000_000, 64L << 20) == null, "Excluded terminal route was used");
             var external = solve(compiler, original(recipes), Map.of("seed", 1L), Set.of("raw"), Set.of(), true,
                     32_000_000, 64L << 20);
-            check(external != null && external.feasible() && external.missingExact().isEmpty(), "External supply was charged as missing");
+            check(external != null && external.status().executable() && external.missingExact().isEmpty(), "External supply was charged as missing");
             physical(external, Map.of("seed", 1L), Set.of("raw"));
             var forced = solve(compiler, original(recipes), Map.of("seed", 1L, "g", 64L), Set.of(), Set.of(), true,
                     32_000_000, 64L << 20);
@@ -70,7 +70,7 @@ public final class RefillTerminalSearchTest {
             while (!search.step()) {}
             result = search.result();
         } catch (PlanningBudget.Exhausted limit) {
-            check(limit.limit() == PlanningBudget.Limit.SEARCH_LIMIT && budget.workRejected(),
+            check(limit.limit() == PlanningStatus.Stop.SEARCH_LIMIT && budget.workRejected(),
                     "Unexpected budget rejection");
             result = null;
         }
@@ -112,7 +112,7 @@ public final class RefillTerminalSearchTest {
         var old = new GraphPlan<>("g", 64, true,
                 new PlanStep.Sequence(List.of(new PlanStep.Repeat(new PlanStep.Batch("old-source", 1), 64), suffix.steps())), used,
                 Map.of("old-seed", BigInteger.valueOf(17), "waste", BigInteger.valueOf(64), "seed", BigInteger.ONE),
-                oldSeeds, oldMissing, GraphPlan.Result.MISSING_INPUT, 0, 0);
+                oldSeeds, oldMissing, PlanningStatus.refill(false), 0, 0);
         physical(old, Map.of("seed", 1L), Set.of());
         for (int state = 0; state < 3; state++) {
             var stock = state == 2 ? Map.of("seed", 1L, "old-seed", 17L) : Map.of("seed", 1L);
@@ -149,7 +149,7 @@ public final class RefillTerminalSearchTest {
         var finish = rule("finish", Map.of("middle", 1L), Map.of("g", 1L)); recipes.add(finish);
         var compiler = new GraphCompiler<>(recipes);
         var original = new GraphPlan<>("g", 1, false, new PlanStep.Batch("finish", 1), Map.of("finish", finish),
-                Map.of("middle", BigInteger.ONE), Map.of(), Map.of("middle", BigInteger.ONE), GraphPlan.Result.MISSING_INPUT, 0, 0);
+                Map.of("middle", BigInteger.ONE), Map.of(), Map.of("middle", BigInteger.ONE), PlanningStatus.refill(false), 0, 0);
         var budget = new PlanningBudget(0, 131072, 32L << 20, () -> false, System::nanoTime);
         try (var search = CountFunding.terminals(compiler, original, Map.of(), original.seeds(),
                 Set.of(), Set.of("raw"), Set.of(), true, budget)) {
@@ -195,7 +195,7 @@ public final class RefillTerminalSearchTest {
                 } catch (CancellationException stopped) {
                     check(cancel, "Exhaustion became cancellation");
                 } catch (PlanningBudget.Exhausted stopped) {
-                    check(!cancel && stopped.limit() == PlanningBudget.Limit.SEARCH_LIMIT &&
+                    check(!cancel && stopped.limit() == PlanningStatus.Stop.SEARCH_LIMIT &&
                             hard.searchWork() <= 8193, "Purchase search overran request work");
                 }
                 check(child.result() == null, "Unverified witness escaped interruption");
@@ -213,7 +213,7 @@ public final class RefillTerminalSearchTest {
         recipes.add(finish);
         var missing = Map.of("middle", 1L, "slag", 1L);
         var old = new GraphPlan<>("g", 1, false, new PlanStep.Batch("finish", 1), Map.of("finish", finish),
-                missing, Map.of(), missing, GraphPlan.Result.MISSING_INPUT, 0, 0);
+                missing, Map.of(), missing, PlanningStatus.refill(false), 0, 0);
         for (boolean first : List.of(true, false)) {
             var compiler = new GraphCompiler<>(recipes);
             var stock = Map.of("raw", 1L, "g", 1L);
@@ -280,7 +280,7 @@ public final class RefillTerminalSearchTest {
         for (int i = LENGTH - 1; i >= 0; i--) { word.add(new PlanStep.Batch("r" + i, 64)); used.put("r" + i, recipes.get(i)); }
         return new GraphPlan<>("g", 64, true, new PlanStep.Sequence(word), used,
                 Map.of(ENTRY, BigInteger.valueOf(64), "seed", BigInteger.ONE), Map.of("seed", 1L),
-                Map.of(ENTRY, BigInteger.valueOf(64)), GraphPlan.Result.MISSING_INPUT, 0, 0);
+                Map.of(ENTRY, BigInteger.valueOf(64)), PlanningStatus.refill(false), 0, 0);
     }
 
     private static void physical(GraphPlan<String> plan, Map<String, Long> stock, Set<String> external) {
@@ -329,7 +329,7 @@ public final class RefillTerminalSearchTest {
             var budget = new PlanningBudget(0, 2_000_000, 16L << 20, () -> false, System::nanoTime);
             GraphPlan<String> restored;
             var goal = new GraphPlan<String>("g", 1, false, new PlanStep.Sequence(List.of()), Map.of(), Map.of(),
-                    Map.of(), Map.of(), GraphPlan.Result.UNKNOWN, 0, 0);
+                    Map.of(), Map.of(), PlanningStatus.unresolved(PlanningStatus.Model.COMPLETE), 0, 0);
             try (var search = CountFunding.terminals(compiler, goal, stock, Map.of(), Set.of(),
                     supply, Set.of(), true, budget)) {
                 while (!search.step()) { }
@@ -348,7 +348,7 @@ public final class RefillTerminalSearchTest {
             check(budget.reservedBytes() == 0, "Supply view leaked memory");
             // A finite-port solve after an unlimited supply proposal must still fail.
             var finite = new GraphPlanningWork<>(compiler, "g", 1, stock, false, true, budget).missingPreview(false);
-            try { while (!finite.step()) {} check(!finite.result().feasible(), "Supply witness contaminated finite-stock search"); }
+            try { while (!finite.step()) {} check(!finite.result().status().executable(), "Supply witness contaminated finite-stock search"); }
             finally { finite.close(); }
             check(budget.reservedBytes() == 0, "Finite check leaked");
         }

@@ -38,7 +38,7 @@ public final class CoverBoundaryTest {
             try {
                 while (!search.step()) {}
             } catch (PlanningBudget.Exhausted stop) {
-                if (!mode.equals("guard") || stop.limit() != PlanningBudget.Limit.SEARCH_LIMIT) throw stop;
+                if (!mode.equals("guard") || stop.limit() != PlanningStatus.Stop.SEARCH_LIMIT) throw stop;
             }
             System.out.println(mode + " spent=" + budget.nodes() + " result=" + search.result());
             if (mode.equals("guard") || mode.equals("forbid")) {
@@ -52,7 +52,7 @@ public final class CoverBoundaryTest {
                 if (search.result() != BackwardCoverability.Result.WITNESS || search.witness() == null)
                     throw new AssertionError("lost backward witness");
                 PlanVerifier.verify(new GraphPlan<>("t", units, false, search.witness(), Map.of("m", MAKE),
-                        Map.of("x", (long) units), Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0));
+                        Map.of("x", (long) units), Map.of(), Map.of(), PlanningStatus.funded(), 0, 0));
             }
         }
         if (budget.reservedBytes() != 0) throw new AssertionError("leaked backward state");

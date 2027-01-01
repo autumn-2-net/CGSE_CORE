@@ -91,7 +91,7 @@ public final class JitAsyncExecutionTest implements GraphJobRuntime.Adapter<Stri
             steps.add(new PlanStep.Batch(id, 1));
         }
         return new GraphPlan<>("out", 128, true, new PlanStep.Repeat(new PlanStep.Sequence(steps), 128),
-                recipes, Map.of("k0", stock), Map.of("k0", stock), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                recipes, Map.of("k0", stock), Map.of("k0", stock), Map.of(), PlanningStatus.funded(), 0, 0);
     }
 
     private void compile(ExecutorService worker, Runnable beforeCompile) throws Exception {

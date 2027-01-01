@@ -30,7 +30,7 @@ public final class CapturedPriceHandoffTest {
         var recipe = new GraphRecipe<>("P#0", "P", List.of(
                 new GraphRecipe.Slot<>(A, 1, 0), new GraphRecipe.Slot<>(B, 1, 1)), Map.of(T, 1L));
         var plan = new GraphPlan<>(T, 2, false, new PlanStep.Batch("P#0", 2), Map.of("P#0", recipe),
-                Map.of(A, 2, B, 2), Map.of(), Map.of(A, 1, B, 2), GraphPlan.Result.MISSING_INPUT, 0, 0);
+                Map.of(A, 2, B, 2), Map.of(), Map.of(A, 1, B, 2), PlanningStatus.refill(false), 0, 0);
         var result = new CapturedCatalog.Result<>(plan, coverage);
         var order = new CapturedBounds.Order<>(T, 2, Map.of(A, 1L), Set.of(), Map.of(), false);
         var budget = new PlanningBudget(0, WORK, MEMORY, () -> false, System::nanoTime);

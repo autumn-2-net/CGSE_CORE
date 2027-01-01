@@ -81,7 +81,7 @@ final class SeedPortfolio<K> implements AutoCloseable {
         if (complete) return true;
         if (!rescheduleTried) {
             rescheduleTried = true;
-            boolean missingSeed = !best.feasible() && best.seeds().keySet().stream().anyMatch(best.missingExact()::containsKey);
+            boolean missingSeed = !best.status().executable() && best.seeds().keySet().stream().anyMatch(best.missingExact()::containsKey);
             if (missingSeed && budget.algorithmEnabled(RESCHEDULE)) {
                 try (var scope = budget.algorithm(RESCHEDULE)) { beginReschedule(); }
             }
@@ -136,7 +136,7 @@ final class SeedPortfolio<K> implements AutoCloseable {
         if (assembling != null) {
             if (!assembling.step()) return false;
             var p = assembling.plan;
-            if (p != null && (!best.feasible() || p.feasible()) && (!p.feasible() || !assembling.initialBeyondLong)) {
+            if (p != null && (!best.status().executable() || p.status().executable()) && (!p.status().executable() || !assembling.initialBeyondLong)) {
                 // Reuse a matching arithmetic fold but still check the bill,
                 // recipe bindings, physical prefixes and any production claim.
                 proposal = p;
@@ -162,14 +162,14 @@ final class SeedPortfolio<K> implements AutoCloseable {
         search = null;
         // Never turn a runnable order into a refill request. Fixed-material
         // search already considers all actual inventory on feasible orders.
-        if (!flexible && !best.feasible() && !best.seeds().isEmpty() && budget.algorithmEnabled(FLEXIBLE)) {
+        if (!flexible && !best.status().executable() && !best.seeds().isEmpty() && budget.algorithmEnabled(FLEXIBLE)) {
             flexible = true;
             if (!sameDomain) {
                 search = searchFor(best);
                 return false;
             }
         }
-        if (!best.feasible() && budget.algorithmEnabled(DIRECT) && compiler.producers(best.target()).size() > 1) {
+        if (!best.status().executable() && budget.algorithmEnabled(DIRECT) && compiler.producers(best.target()).size() > 1) {
             direct = compiler.producers(best.target()).iterator();
             return false;
         }
@@ -180,7 +180,7 @@ final class SeedPortfolio<K> implements AutoCloseable {
     // direct batch is checked in isolation against the actual inventory.
     private boolean directTrade() {
         budget.check();
-        if (best.feasible() || !direct.hasNext()) return finish();
+        if (best.status().executable() || !direct.hasNext()) return finish();
         var recipe = direct.next();
         if (excluded.contains(recipe.id()) || recipe.inputs().containsKey(best.target())) return false;
         long yield = recipe.outputs().getOrDefault(best.target(), 0L);
@@ -256,7 +256,7 @@ final class SeedPortfolio<K> implements AutoCloseable {
     }
 
     static <K> boolean dominates(GraphPlan<K> left, GraphPlan<K> right) {
-        if (right.feasible() && !left.feasible()) return false;
+        if (right.status().executable() && !left.status().executable()) return false;
         for (var e : left.seeds().entrySet()) if (e.getValue() > right.seeds().getOrDefault(e.getKey(), 0L)) return false;
         for (var e : left.missingExact().entrySet()) if (e.getValue().compareTo(right.missingExact().getOrDefault(e.getKey(), BigInteger.ZERO)) > 0) return false;
         // Initial inventory use includes startup loans and paid materials.

@@ -35,12 +35,12 @@ public final class GraphSchedulingTest {
         clock.addAndGet(1_000_000_000L);
         timeout.check();
         clock.addAndGet(10_000_000L);
-        expect(PlanningBudget.Limit.TIMEOUT, timeout::check);
+        expect(PlanningStatus.Stop.TIMEOUT, timeout::check);
         var search = new PlanningBudget(0, 1, 100, () -> false, clock::get);
         search.check();
-        expect(PlanningBudget.Limit.SEARCH_LIMIT, search::check);
+        expect(PlanningStatus.Stop.SEARCH_LIMIT, search::check);
         search.reserve(100);
-        expect(PlanningBudget.Limit.MEMORY_LIMIT, () -> search.reserve(1));
+        expect(PlanningStatus.Stop.MEMORY_LIMIT, () -> search.reserve(1));
         check(search.reservedBytes() == 100, "Failed reservation leaked memory");
         search.release(100);
         check(search.reservedBytes() == 0, "Reservation not released");
@@ -197,7 +197,7 @@ public final class GraphSchedulingTest {
         }
     }
 
-    private static void expect(PlanningBudget.Limit kind, Runnable action) {
+    private static void expect(PlanningStatus.Stop kind, Runnable action) {
         try {
             action.run();
             throw new AssertionError("Expected " + kind);

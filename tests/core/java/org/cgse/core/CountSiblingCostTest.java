@@ -122,13 +122,13 @@ public final class CountSiblingCostTest {
         if (!dear.plan.initialExact().equals(want) ||
                 !cheap.plan.initialExact().equals(Map.of(cheapInput,BigInteger.ONE)) ||
                 !cheap.plan.missingExact().equals(dear.plan.missingExact()) ||
-                !cheap.plan.feasible() || !dear.plan.feasible()) throw new AssertionError("physical costs");
+                !cheap.plan.status().executable() || !dear.plan.status().executable()) throw new AssertionError("physical costs");
         // The existing preference compares initial inventory before peak
         // amounts, so the additional bonus cannot reverse this strict order.
         // trade switches the cheap input to nickel. Incomparable initial
         // inventories preserve the earlier incumbent, whichever it is.
         var winner=trade && !mode.contains("reverse")?dear.plan:cheap.plan;
-        if (result==null || !result.feasible() || !result.patternTimesExact().equals(winner.patternTimesExact()) ||
+        if (result==null || !result.status().executable() || !result.patternTimesExact().equals(winner.patternTimesExact()) ||
                 !result.initialExact().equals(winner.initialExact()))
             throw new AssertionError("lost preferred verified sibling");
         PlanVerifier.verify(result);

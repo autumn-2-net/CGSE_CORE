@@ -45,10 +45,10 @@ public final class CountReachabilityTest {
                 var journal = new CountProof.Journal(4L << 20);
                 budget.proofJournal(journal);
                 var plan = new GraphPlanner<>(compiler).plan("g", 2 * lot, stock, false, false, budget);
-                check(plan.feasible() == possible, "lot delivery disagrees with physical reachability");
-                check(plan.feasible() || plan.result() == GraphPlan.Result.INFEASIBLE || !plan.missingExact().isEmpty(),
+                check(plan.status().executable() == possible, "lot delivery disagrees with physical reachability");
+                check(plan.status().executable() || plan.status().proof() == PlanningStatus.Proof.INFEASIBLE || !plan.missingExact().isEmpty(),
                         "small conserved population exhausted its order");
-                if (plan.feasible() || !plan.missingExact().isEmpty()) {
+                if (plan.status().executable() || !plan.missingExact().isEmpty()) {
                     var paid = new LinkedHashMap<>(stock);
                     plan.missingExact().forEach((key, amount) -> paid.merge(key, amount.longValueExact(), Math::addExact));
                     verifyWord(recipes, paid, goals, plan.steps());
@@ -292,7 +292,7 @@ public final class CountReachabilityTest {
                 while (!search.step()) {}
                 throw new AssertionError("unbounded frontier bypassed the request budget");
             } catch (PlanningBudget.Exhausted stop) {
-                check(stop.limit() == PlanningBudget.Limit.SEARCH_LIMIT && search.result() == null &&
+                check(stop.limit() == PlanningStatus.Stop.SEARCH_LIMIT && search.result() == null &&
                         interrupted.executions().isEmpty(), "a truncated frontier became an absence proof");
             }
         }
@@ -347,7 +347,7 @@ public final class CountReachabilityTest {
             try (var search = new IntegerCountSearch<>(compiler, "P7", 1, stock, Map.of(), Set.of(), Set.of(), false, true, budget, 0)) {
                 while (!search.step()) {}
                 if (order == 1) {
-                    check(search.result() != null && search.result().feasible(), "root proof leaked into replenished stock");
+                    check(search.result() != null && search.result().status().executable(), "root proof leaked into replenished stock");
                     PlanVerifier.verify(search.result());
                 } else {
                     check(search.infeasible() && search.result() == null, "root closure did not reach main count search");
@@ -372,8 +372,8 @@ public final class CountReachabilityTest {
             try (var scheduler = new PlanningScheduler(threads, 4, 127, 1_000_000_000)) {
                 var work = new GraphPlanner<>(compiler).begin("P7", 1, stock, false, true, budget);
                 var result = scheduler.submit(work, budget).get(30, TimeUnit.SECONDS);
-                check(Set.of(GraphPlan.Result.MISSING_INPUT, GraphPlan.Result.MISSING_SEED, GraphPlan.Result.INFEASIBLE).contains(result.result()),
-                        "root closure lost on worker handoff: " + result.result());
+                check(result.status().originalInfeasible(),
+                        "root closure lost on worker handoff: " + result.status());
                 check(budget.reservedBytes() == 0, "scheduled root leaked");
             }
         }

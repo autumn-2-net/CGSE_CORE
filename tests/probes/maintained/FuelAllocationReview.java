@@ -43,8 +43,9 @@ public final class FuelAllocationReview {
             recipes.add(recipe("finish",finish,Map.of("G",1L)));
             Map<String,GraphRecipe<String>> primitive=new LinkedHashMap<>();recipes.forEach(r->primitive.put(r.id(),r));
             var budget=new PlanningBudget(0,1_000_000,64L<<20,()->false,System::nanoTime);
-            try(var model=RecipeCountModel.create(new GraphCompiler<>(recipes),"G",1,stock,seeds,Set.of(),Set.of(),true,budget)) {
-                var work=CountRecoveryFuel.compile(model,recipes,budget);if(work==null)throw new AssertionError("Expected independent accounts");
+            try(var model=RecipeCountModel.create(new GraphCompiler<>(recipes),"G",1,stock,seeds,Set.of(),Set.of(),true,budget);
+                var work=CountRecoveryAllocationTest.compile(model,recipes,budget)) {
+                if(work==null)throw new AssertionError("Expected independent accounts");
                 List<PlanStep> steps=new ArrayList<>();Map<String,GraphRecipe<String>> virtual=new LinkedHashMap<>();
                 for(var r:work.recipes()) {
                     virtual.put(r.id(),r);
@@ -54,7 +55,7 @@ public final class FuelAllocationReview {
                     }
                 }
                 steps.add(new PlanStep.Batch("finish",1));
-                var plan=new GraphPlan<>("G",1,true,new PlanStep.Sequence(steps),virtual,stock,Map.of(),seeds,GraphPlan.Result.FEASIBLE,0,0);
+                var plan=new GraphPlan<>("G",1,true,new PlanStep.Sequence(steps),virtual,stock,Map.of(),seeds,PlanningStatus.funded(),0,0);
                 long[] retained = {0};
                 PlanStep lifted;
                 try (var allocation = work.fixed(plan, b -> retained[0] += b)) {
@@ -65,7 +66,8 @@ public final class FuelAllocationReview {
                 if(sat) {
                     Map<String,java.math.BigInteger> pricedNeed=new HashMap<>();
                     for(var r:routes)pricedNeed.merge(r.fuel,BigInteger.valueOf((long)r.cost*r.count),BigInteger::add);
-                    Map<String,Long> credited=work.pricedStock();
+                    Map<String,Long> credited;
+                    try(var pricing=work.pricing()){while(!pricing.step()){} credited=pricing.stock();}
                     for(var e:pricedNeed.entrySet())if(e.getValue().add(BigInteger.valueOf(seeds.getOrDefault(e.getKey(),0L))).compareTo(BigInteger.valueOf(credited.get(e.getKey())))>0)throw new AssertionError("Optimistic cost bound excluded a valid account allocation");
                 }
                 if(lifted!=null) {
@@ -79,8 +81,8 @@ public final class FuelAllocationReview {
                 budget.release(retained[0]);
                 // Producing an account from outside the factored routes invalidates the view.
                 List<GraphRecipe<String>> altered=new ArrayList<>(recipes);altered.add(recipe("extraFuel",Map.of("A",1L),Map.of(routes.get(0).fuel,1L)));
-                var guarded=CountRecoveryFuel.compile(model,altered,budget);
-                if(guarded!=null && guarded.recipes().stream().noneMatch(r->r.id().equals("return0")))throw new AssertionError("Future fuel treated as initial stock");
+                try(var guarded=CountRecoveryAllocationTest.compile(model,altered,budget)){
+                if(guarded!=null && guarded.recipes().stream().noneMatch(r->r.id().equals("return0")))throw new AssertionError("Future fuel treated as initial stock");}
             }
             if(budget.reservedBytes()!=0)throw new AssertionError("Workspace leak "+budget.reservedBytes());
         }

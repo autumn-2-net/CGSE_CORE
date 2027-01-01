@@ -59,7 +59,7 @@ public final class CountCyclicStockSearchTest {
                 CountFrontierChecks.finish(budget, 1, search::step);
                 if (allowCycle) {
                     var plan = search.result();
-                    check(plan != null && plan.feasible(), "Live stock arm lost with peers disabled");
+                    check(plan != null && plan.status().executable(), "Live stock arm lost with peers disabled");
                     verify(plan, recipes, stock, Set.of());
                 } else check(search.result() == null, "Unavailable producers issued a receipt");
             }
@@ -208,10 +208,10 @@ public final class CountCyclicStockSearchTest {
                 budget.enableMetrics();
                 var plan = new GraphPlanner<>(compiler).plan("goal", 64, stock, preserve, true, budget);
                 if (funded) {
-                    check(plan.feasible(), "A prior shortage poisoned a funded large cycle");
+                    check(plan.status().executable(), "A prior shortage poisoned a funded large cycle");
                     verify(plan, recipes, stock, Set.of());
                 } else {
-                    check(!plan.feasible(), "A damaged large cycle fabricated feed");
+                    check(!plan.status().executable(), "A damaged large cycle fabricated feed");
                     // Every growth consumes one ore and adds exactly one s
                     // token. The original s0 can only be spent without preserve.
                     long needed = preserve ? 64 : 63;
@@ -346,7 +346,7 @@ public final class CountCyclicStockSearchTest {
         }
         check(budget.reservedBytes() == 0, "Proposal retained workspace");
         if (plan != null) {
-            check(plan.feasible() && plan.missingExact().isEmpty(), "Proposal invented missing stock");
+            check(plan.status().executable() && plan.missingExact().isEmpty(), "Proposal invented missing stock");
             for (var seed : seeds.entrySet()) check(plan.seeds().getOrDefault(seed.getKey(), 0L) >= seed.getValue(),
                     "Caller seed contract was dropped");
             for (String id : plan.recipes().keySet()) check(!excluded.contains(id), "Excluded recipe used");

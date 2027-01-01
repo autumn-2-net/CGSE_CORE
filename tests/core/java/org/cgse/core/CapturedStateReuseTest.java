@@ -30,7 +30,7 @@ public final class CapturedStateReuseTest {
                 stock.put("tool:" + (run % 2 * 2), 1L); stock.put("raw", n);
                 if (fullStock) for (int i = 0; i < filler; i++) stock.put("noise-input:" + i, 1L);
                 var b = budget(cap); var result = solve(catalog, stock, n, Map.of(), false, false, b);
-                check(result.plan().feasible(), "Funded state path was cut off: " + b.diagnostics());
+                check(result.plan().status().executable(), "Funded state path was cut off: " + b.diagnostics());
                 verify(result.plan(), stock, n, Map.of(), false); feasible++;
                 check(!result.coverage().complete(), "Opaque state family acquired complete coverage");
                 if (run == 0) check(catalog.stateSupportMetrics().entries() == 0, "One-off capture retained source hints");
@@ -64,21 +64,21 @@ public final class CapturedStateReuseTest {
             var hot = solve(catalog, stock, n, Map.of(), false, false, b);
             check(catalog.stateSupportMetrics().hits() == hits + 1, "Changed stock invalidated stock-independent source selection");
             var cold = solve(new CapturedCatalog<>(sources), stock, n, Map.of(), false, false, budget(40_000_000));
-            check(hot.plan().result() == cold.plan().result(), "Old stock result survived structural reuse");
-            if (stock.size() > 1) { check(hot.plan().feasible(), "Stock/manufactured tool was lost"); verify(hot.plan(), stock, n, Map.of(), false); }
-            else check(hot.plan().result() == GraphPlan.Result.UNKNOWN && !hot.coverage().complete(), "A support miss proved the full domain infeasible");
+            check(hot.plan().status().equals(cold.plan().status()), "Old stock result survived structural reuse");
+            if (stock.size() > 1) { check(hot.plan().status().executable(), "Stock/manufactured tool was lost"); verify(hot.plan(), stock, n, Map.of(), false); }
+            else check(hot.plan().status().unresolved() && !hot.coverage().complete(), "A support miss proved the full domain infeasible");
         }
         for (boolean preserve : List.of(false, true)) for (boolean force : List.of(false, true)) for (long seeds : new long[]{1, 2}) {
             var stock = Map.of("tool:0", 1L, "raw", 8L, "product", 2L, "gold", 2L);
             var required = Map.of("token", seeds); var b = budget(40_000_000);
             var plan = solve(catalog, stock, 8, required, preserve, force, b).plan();
-            check(plan.feasible(), "Changed seed amounts/preservation/force lost feasible request: " + b.diagnostics());
+            check(plan.status().executable(), "Changed seed amounts/preservation/force lost feasible request: " + b.diagnostics());
             verify(plan, stock, 8, required, force);
             check(catalog.stateSupportMetrics().entries() == 2, "Seed amount/force flags duplicated structural scope");
         }
         var changed = new ArrayList<>(sources); changed.set(0, entry("even", List.of(tool(true), ordinary("other-raw")), "part"));
         var replacement = new CapturedCatalog<>(changed); var b = budget(40_000_000);
-        check(!solve(replacement, Map.of("tool:0", 1L, "raw", 7L), 7, Map.of(), false, false, b).plan().feasible(), "Same recipe IDs borrowed obsolete semantics");
+        check(!solve(replacement, Map.of("tool:0", 1L, "raw", 7L), 7, Map.of(), false, false, b).plan().status().executable(), "Same recipe IDs borrowed obsolete semantics");
         check(replacement.stateSupportMetrics().hits() == 0, "Source hint crossed capture identity");
         var ordinary = new CapturedCatalog<>(List.of(entry("plain", List.of(ordinary("raw")), "product")));
         for (int i = 0; i < 3; i++) solve(ordinary, Map.of("raw", 1L), 1, Map.of(), false, false, budget(10000));
@@ -94,12 +94,12 @@ public final class CapturedStateReuseTest {
                 try {
                     while (!work.step()) {}
                     var plan = work.result();
-                    check(plan != null && plan.feasible() && !b.workRejected(), "Lost in-budget state witness");
+                    check(plan != null && plan.status().executable() && !b.workRejected(), "Lost in-budget state witness");
                     check(plan.initial().equals(stock), "Changed billion-order stock");
                     PlanVerifier.verify(plan);
                     PlanVerifier.verifyRuntimeInventory(plan);
                 } catch (PlanningBudget.Exhausted limit) {
-                    check((filler != 0 || cap < 4096) && limit.limit() == PlanningBudget.Limit.SEARCH_LIMIT &&
+                    check((filler != 0 || cap < 4096) && limit.limit() == PlanningStatus.Stop.SEARCH_LIMIT &&
                             b.workRejected() && work.result() == null, "Incomplete state work published a plan");
                 }
             }

@@ -42,13 +42,13 @@ public final class NextTerminalBalanceTest {
                 .graphMode(GraphMode.FULL).conditionalPreviews(preview)) {
             while (!work.step()) {}
             var plan = work.result().plan();
-            check(plan.feasible() == (expected == 0), b.diagnostics());
+            check(plan.status().executable() == (expected == 0), b.diagnostics());
             var bill = plan.missingExact();
             check(bill.keySet().stream().allMatch(Set.of("w", "x", "y", "z")::contains), bill);
             check(bill.values().stream().reduce(BigInteger.ZERO, BigInteger::add).equals(BigInteger.valueOf(expected)),
                     List.of(stock, expected, bill, b.diagnostics()));
             var paid = new GraphPlan<>("T", count, false, plan.steps(), plan.recipes(), plan.initialExact(),
-                    plan.seeds(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                    plan.seeds(), Map.of(), PlanningStatus.funded(), 0, 0);
             paid.initialExact().forEach((key, n) -> check(n.compareTo(BigInteger.valueOf(stock.getOrDefault(key, 0L))
                     .add(bill.getOrDefault(key, BigInteger.ZERO))) <= 0, key));
             PlanVerifier.verifyRuntimeInventory(paid);

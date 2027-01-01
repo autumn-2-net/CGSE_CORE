@@ -21,7 +21,7 @@ public final class CountSupplyBoundsStopTest {
         var b = watch[0] = new PlanningBudget(timeout ? 1 : 0, timeout ? WORK : limit, WORK,
                 0, 64L << 20, () -> false,
                 () -> watch[0] != null && watch[0].searchWork() >= limit ? 2_000_001 : 1);
-        var stop = timeout ? PlanningBudget.Limit.TIMEOUT : PlanningBudget.Limit.SEARCH_LIMIT;
+        var stop = timeout ? PlanningStatus.Stop.TIMEOUT : PlanningStatus.Stop.SEARCH_LIMIT;
         try {
             if (owner) try (var search = new CountSupplySearch<>(compiler, order.target(), 1,
                     order.stock(), Set.of(), false, b, 1L)) {
@@ -34,9 +34,9 @@ public final class CountSupplyBoundsStopTest {
                 }
                 var plan = search.result();
                 if (plan != null) {
-                    if (plan.feasible() == order.shortStock())
+                    if (plan.status().executable() == order.shortStock())
                         throw new AssertionError("premature or unfunded bill");
-                    PlanVerifier.verifyRuntimeInventory(plan.feasible() ? plan : plan.fundedForVerification());
+                    PlanVerifier.verifyRuntimeInventory(plan.status().executable() ? plan : plan.fundedForVerification());
                 }
                 return new Receipt(b.searchWork(), search.blocked(), complete, search.tight());
             }

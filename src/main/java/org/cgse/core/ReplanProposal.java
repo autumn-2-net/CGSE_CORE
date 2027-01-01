@@ -78,10 +78,10 @@ final class ReplanProposal<K> implements AutoCloseable {
                         word, bindings, order.recoverySeeds(), stock, external, graph, budget, started, policy);
             }
             if (!assembly.step()) return false;
-            if (assembly.result().feasible()) result = assembly.result();
+            if (assembly.result().status().executable()) result = assembly.result();
             return true;
         } catch (PlanningBudget.Exhausted limit) {
-            if (limit.limit() != PlanningBudget.Limit.MEMORY_LIMIT) throw limit;
+            if (limit.limit() != PlanningStatus.Stop.MEMORY_LIMIT) throw limit;
             return true;
         } catch (IllegalArgumentException | ArithmeticException stale) {
             PlanRetention.checkStop(stale);

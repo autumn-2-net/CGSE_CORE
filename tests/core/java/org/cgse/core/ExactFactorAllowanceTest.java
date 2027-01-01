@@ -98,7 +98,7 @@ public final class ExactFactorAllowanceTest {
                     factor.advance(() -> { budget.check(); return true; });
                     if (cap < required || !factor.ready()) throw new AssertionError("missing interruption");
                 } catch (PlanningBudget.Exhausted stop) {
-                    if (stop.limit() != PlanningBudget.Limit.SEARCH_LIMIT || cap >= required || factor.ready()) throw stop;
+                    if (stop.limit() != PlanningStatus.Stop.SEARCH_LIMIT || cap >= required || factor.ready()) throw stop;
                 }
             }
             if (budget.reservedBytes() != 0) throw new AssertionError("partial factor");
@@ -141,7 +141,7 @@ public final class ExactFactorAllowanceTest {
                 for (var x : lp.point()) if (!ExactRational.ONE.equals(x)) throw new AssertionError("point");
                 for (var p : lp.optimumDual()) if (!ExactRational.ONE.equals(p)) throw new AssertionError("dual");
             } catch (PlanningBudget.Exhausted stop) {
-                if (enough || stop.limit() != PlanningBudget.Limit.SEARCH_LIMIT || lp.result() != null) throw stop;
+                if (enough || stop.limit() != PlanningStatus.Stop.SEARCH_LIMIT || lp.result() != null) throw stop;
             }
             return budget.searchWork();
         } finally {

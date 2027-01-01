@@ -38,7 +38,7 @@ public final class JitStateRetirementTest implements GraphJobRuntime.Adapter<Str
         }
         var loop = new PlanStep.Repeat(new PlanStep.Sequence(word), 128);
         return new GraphPlan<>("P", 128, true, loop, recipes, Map.of("m0", 3L), Map.of("m0", 3L), Map.of(),
-                GraphPlan.Result.FEASIBLE, 0, 0);
+                PlanningStatus.funded(), 0, 0);
     }
 
     public long capacity(GraphRecipe<String> recipe, long runs) { return 1; }
@@ -82,7 +82,7 @@ public final class JitStateRetirementTest implements GraphJobRuntime.Adapter<Str
                     restored.stateReplanReady(), "state owner retired incorrectly");
             var cp = restored.beginReplan();
             var suffix = new GraphPlan<>(source.target(), cp.remaining(), true, cp.previous().steps(), source.recipes(),
-                    restored.owned(), cp.recoverySeeds(), Map.of(), GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL, 0, 0);
+                    restored.owned(), cp.recoverySeeds(), Map.of(), PlanningStatus.funded(), 0, 0);
             PlanVerifier.verifyRuntimeInventory(suffix);
             var quote = restored.quoteSuffix(cp.epoch(), suffix, Map.of());
             check(quote.wanted().isEmpty() && restored.replaceSuffix(quote, Map.of()), "replacement payment");

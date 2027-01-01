@@ -128,7 +128,7 @@ public final class GraphRuntimeTest {
         var r = recipe("p", Map.of("R", 1L), Map.of("P", 1L));
         var steps = new PlanStep.Sequence(List.of(new PlanStep.Repeat(new PlanStep.Sequence(List.of()), 1_000_000_000_000L),
                 new PlanStep.Repeat(new PlanStep.Sequence(List.of(new PlanStep.Batch("p", 2), new PlanStep.Repeat(new PlanStep.Batch("p", 1), 3))), 2)));
-        var p = new GraphPlan<>("P", 10, false, steps, Map.of("p", r), Map.of("R", 10L), Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+        var p = new GraphPlan<>("P", 10, false, steps, Map.of("p", r), Map.of("R", 10L), Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
         Fake fake = new Fake(p);
         fake.limit = 1;
         for (int tick = 0; tick < 100 && !fake.runtime.finished(); tick++) {
@@ -160,7 +160,7 @@ public final class GraphRuntimeTest {
     private static void fullCatalystAccount() {
         var recipe = recipe("c", Map.of("C", 1L, "R", 1L), Map.of("C", 1L, "P", 1L));
         var p = new GraphPlan<>("P", 1, true, new PlanStep.Sequence(List.of(new PlanStep.Batch("c", 1))),
-                Map.of("c", recipe), Map.of("C", Long.MAX_VALUE, "R", 1L), Map.of("C", 1L), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of("c", recipe), Map.of("C", Long.MAX_VALUE, "R", 1L), Map.of("C", 1L), Map.of(), PlanningStatus.funded(), 0, 0);
         Fake fake = new Fake(p);
         fake.tick(0, 1);
         eq(1L, fake.pushes, "returning catalyst at full long ledger can still dispatch");
@@ -213,7 +213,7 @@ public final class GraphRuntimeTest {
         var p = new GraphPlan<>("C", 8, true, new PlanStep.Sequence(List.of(
                 new PlanStep.Batch("unpack", 4), new PlanStep.Batch("grow", 8))),
                 Map.of("unpack", unpack, "grow", grow), Map.of("block", 4L, "C", 4L),
-                Map.of("C", 4L), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of("C", 4L), Map.of(), PlanningStatus.funded(), 0, 0);
         Fake fake = new Fake(p);
         fake.limit = 1;
         fake.tick(0, 2);
@@ -252,7 +252,7 @@ public final class GraphRuntimeTest {
                 Map.of("R", 9L, "W", Long.MAX_VALUE), true, true, new PlanningBudget(5000, 10000, () -> false))
                 .catalysts(new CatalystPolicy(2, 0));
         while (!work.step()) {}
-        eq(true, work.result().feasible(), "Partial parallel water batch remains feasible");
+        eq(true, work.result().status().executable(), "Partial parallel water batch remains feasible");
         var fake = new Fake(work.result());
         fake.limit = 1;
         fake.tick(0, 2);
@@ -359,7 +359,7 @@ public final class GraphRuntimeTest {
         initial.put("P", 1L);
         for (int i = 0; i < 100; i++) initial.put("R" + i, 1L);
         var plan = new GraphPlan<>("P", 1, false, new PlanStep.Sequence(List.of()), Map.of(), initial,
-                Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
         Fake fake = new Fake(plan);
         for (int i = 0; i < 70; i++) fake.blockedRefunds.add("R" + i);
         fake.runtime.cancel();
@@ -620,7 +620,7 @@ public final class GraphRuntimeTest {
 
     private static GraphPlan<String> plan(List<GraphRecipe<String>> recipes, String key, long amount, Map<String, Long> stock) {
         var plan = new GraphPlanner<>(new GraphCompiler<>(recipes)).plan(key, amount, stock, true, true, new PlanningBudget(5000, 100000, () -> false));
-        eq(true, plan.feasible(), "test plan feasible");
+        eq(true, plan.status().executable(), "test plan feasible");
         return plan;
     }
 

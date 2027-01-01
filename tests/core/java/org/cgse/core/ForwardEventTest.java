@@ -19,7 +19,7 @@ public final class ForwardEventTest {
                 List.of(new Input<>(1, inputs, InputMode.INDIVISIBLE)), List.of(new Amount<>(output, 1)), false, false));
     }
     static void replay(GraphPlan<String> p, Map<String,Long> stock) {
-        check(p.feasible() && p.amount() == 1 && p.target().equals("T") && p.missingExact().isEmpty(), "wrong order");
+        check(p.status().executable() && p.amount() == 1 && p.target().equals("T") && p.missingExact().isEmpty(), "wrong order");
         check(p.initial().equals(stock), "wrong initial balance " + p.initial());
         check(BigInteger.ONE.equals(p.patternTimesExact().get("P#" + CapturedRecipe.MAX_VARIANTS)), "wrong ordinal");
         PlanVerifier.verifyRuntimeInventory(p);
@@ -49,11 +49,11 @@ public final class ForwardEventTest {
                 if (at == At.ROW && !observed) continue;
                 if (live != null) replay(live, stock);
                 long before = b.nodes();
-                var result = done ? w.result() : w.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT));
+                var result = done ? w.result() : w.limited(new PlanningBudget.Exhausted(PlanningStatus.Stop.SEARCH_LIMIT));
                 check(before == b.nodes(), "post-cut work");
-                System.out.println(name + " visible=" + (live == null ? "-" : live.result()) +
-                        " terminal=" + result.plan().result() + " revision=" + snapshot.revision());
-                check(!snapshot.originalInfeasible(), "restricted negative");
+                System.out.println(name + " visible=" + (live == null ? "-" : live.status()) +
+                        " terminal=" + result.plan().status() + " revision=" + snapshot.revision());
+                check(!snapshot.status().originalInfeasible(), "restricted negative");
                 replay(result.plan(), stock);
                 var cert = CapturedProof.verifyAgainst(snapshot.receipt().certificate(1_000_000, 16L << 20),
                         w.proofTarget(1_000_000, 16L << 20), 1_000_000, 16L << 20);

@@ -217,7 +217,7 @@ public final class CountScheduleWordTest {
                 }
                 throw new AssertionError("Reset renewed the request budget");
             } catch (PlanningBudget.Exhausted exhausted) {
-                check(completed > 0 && exhausted.limit() == PlanningBudget.Limit.SEARCH_LIMIT, "Wrong word boundary");
+                check(completed > 0 && exhausted.limit() == PlanningStatus.Stop.SEARCH_LIMIT, "Wrong word boundary");
             }
         }
         check(budget.reservedBytes() == 0, "Interrupted word leaked");

@@ -123,7 +123,7 @@ public final class HistoricalProductionCutsTest {
                  var result = owner.solve(rows, fill(20, ZERO), fill(20, ONE), budget)) {
                 if (result != null && result.cut != null) HistoricalLpStructureTest.verify(result.cut, 20, rows);
             } catch (PlanningBudget.Exhausted stop) {
-                if (stop.limit() != PlanningBudget.Limit.SEARCH_LIMIT) throw stop;
+                if (stop.limit() != PlanningStatus.Stop.SEARCH_LIMIT) throw stop;
             } finally { released(budget); }
         }
         var dense = new ArrayList<ExactLinearProgram.Constraint>();

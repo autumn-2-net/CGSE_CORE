@@ -83,7 +83,7 @@ public final class SeedCapacityContinuationTest {
                 var steps = PlanStep.repeat(choice.body(), choice.runs());
                 var initial = PlanVerifier.initialExact(steps, index(recipes), "G", 2, choice.seeds());
                 var plan = new GraphPlan<>("G", 2, true, steps, index(recipes), initial, choice.seeds(), Map.of(),
-                        GraphPlan.Result.FEASIBLE, budget.nodes(), 0);
+                        PlanningStatus.funded(), budget.nodes(), 0);
                 PlanVerifier.verify(plan);
                 check(SequenceSummary.of(steps, index(recipes)).delta("G").compareTo(BigInteger.TWO) >= 0,
                         "parallel retry lost requested production");
@@ -104,7 +104,7 @@ public final class SeedCapacityContinuationTest {
             for (boolean fallback : new boolean[]{false, true}) {
                 var budget = budget();
                 GraphPlan<String> plan;
-                if (fallback) plan = GraphFallback.plan(compiler, "G", Long.MAX_VALUE, stock, Set.of(), Map.of("S", 5L),
+                if (fallback) plan = GraphPlanner.plan(GraphMode.ACYCLIC, compiler, "G", Long.MAX_VALUE, stock, Set.of(), Map.of("S", 5L),
                         true, true, budget);
                 else {
                     var work = new GraphPlanningWork<>(compiler, "G", Long.MAX_VALUE, stock, Set.of(),
@@ -114,17 +114,17 @@ public final class SeedCapacityContinuationTest {
                         plan = work.result();
                     } finally { work.close(); }
                 }
-                if (fallback && !plan.feasible() && plan.missingExact().isEmpty()) {
+                if (fallback && !plan.status().executable() && plan.missingExact().isEmpty()) {
                     // The strict domain cannot manufacture through this S/T
                     // feedback model. No supplied-target bill is a forced
                     // production witness; FULL checks below remain unchanged.
-                    check(plan.result() == GraphPlan.Result.INCOMPLETE_MODEL && plan.patternTimesExact().isEmpty(),
+                    check(plan.status().model() == PlanningStatus.Model.RESTRICTED && plan.patternTimesExact().isEmpty(),
                             "Restricted no-result became a proof or partial execution word");
                     check(budget.reservedBytes() == 0, "Restricted no-result retained workspace");
                     continue;
                 }
                 if (!fallback) {
-                    check(plan.feasible() != missing, "request lost expected feasibility: " + plan.result());
+                    check(plan.status().executable() != missing, "request lost expected feasibility: " + plan.status());
                     check(plan.missingExact().equals(missing ? Map.of("raw", BigInteger.ONE) : Map.of()),
                             "wide refill changed the one-item raw deficit: " + plan.missingExact());
                 } else {
@@ -177,7 +177,7 @@ public final class SeedCapacityContinuationTest {
 
     private static void funded(GraphPlan<String> plan, Map<String, Long> stock) {
         PlanVerifier.verify(new GraphPlan<>(plan.target(), plan.amount(), plan.preserveSeeds(), plan.steps(), plan.recipes(),
-                plan.initialExact(), plan.seeds(), Map.of(), GraphPlan.Result.FEASIBLE, plan.searchNodes(), plan.planningNanos()));
+                plan.initialExact(), plan.seeds(), Map.of(), PlanningStatus.funded(), plan.searchNodes(), plan.planningNanos()));
         plan.initialExact().forEach((k,v) -> check(v.compareTo(PlanningInventory.exactAmount(stock, k)
                 .add(plan.missingExact().getOrDefault(k, BigInteger.ZERO))) <= 0, "unfunded reservation: " + k));
         check(SequenceSummary.of(plan.steps(), plan.recipes()).delta(plan.target()).compareTo(BigInteger.valueOf(plan.amount())) >= 0,

@@ -79,7 +79,7 @@ final class CountModelReplay {
                 embedded.stock, Map.of(), Set.of(), Set.of(), false, true, budget, System.nanoTime())) {
             while (!search.step()) {}
             var plan = search.result();
-            if (plan != null && plan.feasible()) {
+            if (plan != null && plan.status().executable()) {
                 // Check the execution against the original primitive arcs,
                 // independently of SequenceSummary and the solver verifier.
                 var primitives = new HashMap<String, GraphRecipe<String>>();

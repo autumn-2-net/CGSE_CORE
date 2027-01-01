@@ -63,7 +63,7 @@ public final class CapturedBillPriceTest {
         var bill = Map.of(RAW, initial.get(RAW) - stock.get(RAW));
         var order = new CapturedBounds.Order<>(TARGET, COUNT, stock, Set.of(), Map.of(), false);
         var plan = new GraphPlan<>(TARGET, COUNT, false, new PlanStep.Sequence(word), used, initial,
-                Map.of(), bill, GraphPlan.Result.MISSING_INPUT, 0, 0);
+                Map.of(), bill, PlanningStatus.refill(false), 0, 0);
         var coverage = new CapturedCatalog.Coverage(1, rules.stream().map(r ->
                 new CapturedCatalog.DomainCoverage(r.id(), BigInteger.ONE, BigInteger.ONE, List.of(), true)).toList(), true);
         var answer = new CapturedCatalog.Result<>(plan, coverage);

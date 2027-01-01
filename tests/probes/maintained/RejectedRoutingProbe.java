@@ -28,7 +28,7 @@ public final class RejectedRoutingProbe {
         var plan = new GraphPlan<>("C", 3, false,
                 new PlanStep.Sequence(List.of(new PlanStep.Batch("out", 1), new PlanStep.Batch("main", 1))),
                 Map.of("out", out, "main", main), Map.of("C", BigInteger.ONE, "cfg", BigInteger.ONE), Map.of(),
-                Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of(), PlanningStatus.funded(), 0, 0);
         try (var replay = PlanVerification.delivery(plan, b, true)) {
             while (!replay.step()) {
             }
@@ -66,7 +66,7 @@ public final class RejectedRoutingProbe {
         var bad = new GraphPlan<>("C", 4, false,
                 new PlanStep.Sequence(List.of(new PlanStep.Batch("out", 1), new PlanStep.Batch("main", 1))),
                 Map.of("out", out, "main", main), Map.of("C", BigInteger.TWO, "cfg", BigInteger.ONE), Map.of(),
-                Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of(), PlanningStatus.funded(), 0, 0);
         ((PlanVerification<?>) get(work, "verifying")).close();
         set(work, "candidate", bad);
         set(work, "verifying", PlanVerification.delivery(bad, budget, true));
@@ -76,7 +76,7 @@ public final class RejectedRoutingProbe {
                 throw new AssertionError("rejected gate finished whole request");
         }
         var best = (GraphPlan<?>) get(work, "best");
-        if (best == null || best.feasible() || best.result() != GraphPlan.Result.UNKNOWN
+        if (best == null || best.status().executable() || best.status().unresolved() == false
                 || !best.missingExact().isEmpty())
             throw new AssertionError("missing/unsafe rejected-candidate placeholder");
         if (get(work, "verified") != null)
@@ -93,16 +93,16 @@ public final class RejectedRoutingProbe {
             if (!(boolean) get(work, "allocationAttempted"))
                 throw new AssertionError("allocation skipped after rejection");
             var p = work.result();
-            if (!p.feasible())
+            if (!p.status().executable())
                 throw new AssertionError(
-                        "known alternate witness not recovered " + p.result() + " " + budget.diagnostics());
+                        "known alternate witness not recovered " + p.status() + " " + budget.diagnostics());
             try (var verified = new PlanVerification<>(p, budget)) {
                 while (!verified.step()) {
                 }
                 if (verified.summary().delta("C").compareTo(BigInteger.valueOf(4)) < 0)
                     throw new AssertionError("allocation returned fake force witness");
             }
-            System.out.println("rejected gate recovered " + p.result() + " counts=" + p.patternTimesExact()
+            System.out.println("rejected gate recovered " + p.status() + " counts=" + p.patternTimesExact()
                     + " allocation_tried=" + get(work, "allocationAttempted")
                     + " count_tried=" + get(work, "countAttempted"));
         } finally {
@@ -111,10 +111,10 @@ public final class RejectedRoutingProbe {
         budget = budget();
         work = rejected(budget);
         try {
-            var limited = work.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT));
-            if (limited.feasible() || limited.result() != GraphPlan.Result.SEARCH_LIMIT)
-                throw new AssertionError("placeholder escaped through limited " + limited.result());
-            System.out.println("rejected gate limited=" + limited.result() + " (never feasible)");
+            var limited = work.limited(new PlanningBudget.Exhausted(PlanningStatus.Stop.SEARCH_LIMIT));
+            if (limited.status().executable() || limited.status().stop() != PlanningStatus.Stop.SEARCH_LIMIT)
+                throw new AssertionError("placeholder escaped through limited " + limited.status());
+            System.out.println("rejected gate limited=" + limited.status() + " (never feasible)");
         } finally {
             work.close();
         }

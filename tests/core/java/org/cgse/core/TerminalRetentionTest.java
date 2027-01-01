@@ -28,7 +28,7 @@ public final class TerminalRetentionTest {
             do {
                 done = work.step();
                 paid = channel.latest().plan();
-            } while (!done && (paid == null || paid.feasible() == bill || !paid.patternTimes().containsKey("source")));
+            } while (!done && (paid == null || paid.status().executable() == bill || !paid.patternTimes().containsKey("source")));
             check(paid, stock, bill);
             if (stop.equals("memory")) {
                 held = b.availableBytes();
@@ -54,7 +54,7 @@ public final class TerminalRetentionTest {
     }
 
     private static void check(GraphPlan<String> p, Map<String, Long> stock, boolean bill) {
-        if (p == null || p.feasible() == bill || !p.missing().equals(bill ? Map.of("X", 1L) : Map.of()) ||
+        if (p == null || p.status().executable() == bill || !p.missing().equals(bill ? Map.of("X", 1L) : Map.of()) ||
                 !p.initial().equals(Map.of("S", 1L, "X", 1L)) ||
                 !p.patternTimes().equals(Map.of("finish", 1L, "source", 1L)))
             throw new AssertionError("Lost terminal transfer " + (p == null ? null : p.missing()));

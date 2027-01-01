@@ -142,7 +142,7 @@ public final class CountEquationSlicesTest {
                 while (!search.step()) {}
                 throw new AssertionError("Expected a global work stop");
             } catch (PlanningBudget.Exhausted expected) {
-                check(expected.limit() == PlanningBudget.Limit.SEARCH_LIMIT, "Unexpected resource stop");
+                check(expected.limit() == PlanningStatus.Stop.SEARCH_LIMIT, "Unexpected resource stop");
             }
             check(limited.reservedBytes() == 0, "Request limit leaked");
         }

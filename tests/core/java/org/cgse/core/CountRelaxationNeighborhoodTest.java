@@ -113,7 +113,7 @@ public final class CountRelaxationNeighborhoodTest {
                 while (!LpTurns.visit(budget, search::step)) {}
                 check(search.counts() == null || valid(view, search.counts()), "Invalid tail-budget candidate");
             } catch (PlanningBudget.Exhausted stop) {
-                check(stop.limit() == PlanningBudget.Limit.SEARCH_LIMIT && search.counts() == null, "Invalid terminal claim");
+                check(stop.limit() == PlanningStatus.Stop.SEARCH_LIMIT && search.counts() == null, "Invalid terminal claim");
             }
         }
         check(budget.reservedBytes() == 0, "Tail-budget exit retained the LP");
@@ -129,7 +129,7 @@ public final class CountRelaxationNeighborhoodTest {
                 while (!LpTurns.visit(shared, search::step)) {}
                 throw new AssertionError("Missing shared exhaustion");
             } catch (PlanningBudget.Exhausted stop) {
-                check(stop.limit() == PlanningBudget.Limit.SEARCH_LIMIT && search.counts() == null, "Spurious candidate");
+                check(stop.limit() == PlanningStatus.Stop.SEARCH_LIMIT && search.counts() == null, "Spurious candidate");
             }
         } finally { worker.shutdownNow(); }
         check(shared.reservedBytes() == 0, "Shared-tail exit retained the LP");

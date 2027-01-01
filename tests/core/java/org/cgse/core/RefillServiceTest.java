@@ -71,7 +71,7 @@ public final class RefillServiceTest {
 
     private static Object checked(GraphPlan<String> plan, Map<String, Long> stock) {
         RefillWordPruningTest.literalVerify(plan, stock, Set.of());
-        return List.of(plan.feasible(), plan.missingExact(), plan.patternTimesExact());
+        return List.of(plan.status().executable(), plan.missingExact(), plan.patternTimesExact());
     }
 
     private static Trace refill(PlanningBudget b, ExecutorService worker, boolean stop) throws Exception {

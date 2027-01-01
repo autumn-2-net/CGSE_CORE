@@ -29,7 +29,7 @@ public final class CapturedProofSharingTest {
         var order = new CapturedBounds.Order<>(stages, quantity, stock, Set.of(), Map.of(), true);
         var source = Subject.fixed(compiler, order, false, GraphMode.FULL, true);
         var plan = new GraphPlan<>(stages, quantity, false, program, rows, stock, Map.of(), Map.of(),
-                GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL, 0, 0);
+                PlanningStatus.funded(), 0, 0);
         var result = new CapturedCatalog.Result<>(plan, new CapturedCatalog.Coverage(0, List.of(), false));
         var receipt = new Receipt<>(source, result, CapturedBounds.Facts.empty());
         var target = fixedTarget(compiler, stages, quantity, stock, Set.of(), Map.of(), false, true,

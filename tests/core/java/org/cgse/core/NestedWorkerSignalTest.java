@@ -27,7 +27,7 @@ public final class NestedWorkerSignalTest {
             var query = new FutureTask<Void>(() -> {
                 if (mode.endsWith("Cancel")) throw new CancellationException("request");
                 if (mode.endsWith("Fatal")) throw new Fatal();
-                if (mode.endsWith("Limit")) throw new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT);
+                if (mode.endsWith("Limit")) throw new PlanningBudget.Exhausted(PlanningStatus.Stop.SEARCH_LIMIT);
                 throw new Probe();
             });
             // The task is completed synchronously to avoid timing-dependent tests.
@@ -65,18 +65,18 @@ public final class NestedWorkerSignalTest {
         hook.owner = r;
         try {
             GraphPlan<String> plan;
-            if (report) plan = r.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT));
+            if (report) plan = r.limited(new PlanningBudget.Exhausted(PlanningStatus.Stop.SEARCH_LIMIT));
             else try (var scheduler = new PlanningScheduler(1,1,16,1_000_000)) {
                 plan = scheduler.submit(r,b).get(10,TimeUnit.SECONDS);
             }
             if (!hook.fired) throw new AssertionError("Trigger missed");
             if (mode.endsWith("Cancel") || mode.endsWith("Fatal")) throw new AssertionError("Hard signal was suppressed");
             if (early && !mode.endsWith("Limit")) throw new AssertionError("Pre-payment failure ignored");
-            if (r.fallbackMode() != (report || early) || !plan.feasible() || plan.amount()!=1 ||
+            if (r.fallbackMode() != (report || early) || !plan.status().executable() || plan.amount()!=1 ||
                     !plan.initialExact().equals(Map.of("raw",BigInteger.ONE)))
                 throw new AssertionError("Lost funded witness");
-            if (early && (r.attempts().primary().stoppedBy() != PlanningBudget.Limit.SEARCH_LIMIT ||
-                    r.attempts().primary().fullInfeasibilityProven()))
+            if (early && (r.attempts().primary().status().stop() != PlanningStatus.Stop.SEARCH_LIMIT ||
+                    r.attempts().primary().status().originalInfeasible()))
                 throw new AssertionError("Misclassified admission stop");
             PlanVerifier.verify(plan);
         } catch (Throwable fault) {

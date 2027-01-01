@@ -44,7 +44,7 @@ public final class SourceBoundaryTest {
                         new PlanStep.Batch(z == 0 ? "regular" : "via", 1),
                         new PlanStep.Batch(y == 0 ? "left" : "right", 1), new PlanStep.Batch("goal", 1)));
                 PlanVerifier.verify(new GraphPlan<>("P", 1, false, word, graph.recipes(), STOCK,
-                        Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0));
+                        Map.of(), Map.of(), PlanningStatus.funded(), 0, 0));
             }
         }
     }
@@ -88,7 +88,7 @@ public final class SourceBoundaryTest {
                 var paidWord = new PlanStep.Sequence(List.of(new PlanStep.Batch("skip", 1),
                         new PlanStep.Batch("regular", 1), new PlanStep.Batch("left", 1), new PlanStep.Batch("goal", 1)));
                 PlanVerifier.verify(new GraphPlan<>("P", 1, false, paidWord, open.recipes(), STOCK,
-                        Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0));
+                        Map.of(), Map.of(), PlanningStatus.funded(), 0, 0));
                 try (var available = new SourceExplanation<>(proofs, compiler, "P", Set.of(), Set.of(), open, Map.of(), budget);
                      var extra = new SourceExplanation<>(proofs, compiler, "P", Set.of("Y"), EXCLUDED, graph, Map.of(), budget)) {
                     while (!available.step()) {}
@@ -200,7 +200,7 @@ public final class SourceBoundaryTest {
             }
         }
         var answer = new GraphPlanner<>(compiler).plan("p", 1, stock, true, true, budget);
-        if (!answer.feasible() || !answer.patternTimes().containsKey("good") || answer.patternTimes().containsKey("bad"))
+        if (!answer.status().executable() || !answer.patternTimes().containsKey("good") || answer.patternTimes().containsKey("bad"))
             throw new AssertionError("valid source lost");
         PlanVerifier.verifyRuntimeInventory(answer);
         if (budget.reservedBytes() != 0) throw new AssertionError("source storage");
@@ -250,7 +250,7 @@ public final class SourceBoundaryTest {
             run(paid - 1, false);
             throw new AssertionError("missed cutoff");
         } catch (PlanningBudget.Exhausted stop) {
-            if (stop.limit() != PlanningBudget.Limit.SEARCH_LIMIT) throw stop;
+            if (stop.limit() != PlanningStatus.Stop.SEARCH_LIMIT) throw stop;
         }
         try {
             run(WIDE, true);

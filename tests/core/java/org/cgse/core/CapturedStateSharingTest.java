@@ -108,8 +108,8 @@ public final class CapturedStateSharingTest {
         try (var work = new CapturedCatalog<>(entries).begin("product", n, stock, false, false, budget)) {
             while (!work.step()) {}
             var result = work.result();
-            check(!result.plan().feasible(), "Unexecutable family witness escaped");
-            check(!result.coverage().complete() && result.plan().result() != GraphPlan.Result.INFEASIBLE,
+            check(!result.plan().status().executable(), "Unexecutable family witness escaped");
+            check(!result.coverage().complete() && result.plan().status().proof() != PlanningStatus.Proof.INFEASIBLE,
                     "Positive-only allocation failure became global UNSAT");
         }
         check(budget.reservedBytes() == 0, "Request-level failure leaked"); cases++;
@@ -123,7 +123,7 @@ public final class CapturedStateSharingTest {
         var budget = budget(40_000_000);
         try (var work = new CapturedCatalog<>(entries).begin("product", 1, stock, false, true, budget)) {
             while (!work.step()) {}
-            check(work.result().plan().feasible(), "Shared arm was not connected to request planning");
+            check(work.result().plan().status().executable(), "Shared arm was not connected to request planning");
             replay(work.result().plan(), entries, stock, 1);
         }
         check(budget.reservedBytes() == 0, "Request-level witness leaked");

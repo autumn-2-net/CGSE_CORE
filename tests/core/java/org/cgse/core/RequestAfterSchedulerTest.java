@@ -21,7 +21,7 @@ public final class RequestAfterSchedulerTest {
     static RuntimeException stop(RequestPlanningWork<String> r,boolean advance) {
         try {
             if (advance) r.advance(null);
-            else r.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.MEMORY_LIMIT, "late"));
+            else r.limited(new PlanningBudget.Exhausted(PlanningStatus.Stop.MEMORY_LIMIT, "late"));
         } catch (RuntimeException failure) { return failure; }
         throw new AssertionError("reopened a failed order");
     }
@@ -53,17 +53,17 @@ public final class RequestAfterSchedulerTest {
         } else try(var scheduler=new PlanningScheduler(1,4,1,10_000_000L)) {
             try {
                 var got=scheduler.submit(r,b).get(10,TimeUnit.SECONDS);
-                throw new AssertionError("did not hit terminal limit "+got.result());
+                throw new AssertionError("did not hit terminal limit "+got.status());
             } catch(ExecutionException ex){original=ex.getCause();}
             barrier(scheduler);
         }
         var reports=r.attempts();
         var selected=r.result();
         long work=b.nodes();
-        var outcome=PlanningFailure.result(original);
-        if (outcome==null || reports.primary()==null || reports.primary().fullInfeasibilityProven()!=proof ||
-                proof && (outcome!=GraphPlan.Result.INFEASIBLE || !clock.fired) ||
-                !proof && outcome!=GraphPlan.Result.SEARCH_LIMIT && outcome!=GraphPlan.Result.GRAPH_LIMIT ||
+        var outcome=PlanningFailure.status(original);
+        if (outcome==null || reports.primary()==null || reports.primary().status().originalInfeasible()!=proof ||
+                proof && (outcome.proof() != PlanningStatus.Proof.INFEASIBLE || !clock.fired) ||
+                !proof && outcome.stop() != PlanningStatus.Stop.SEARCH_LIMIT && outcome.stop() != PlanningStatus.Stop.GRAPH_LIMIT ||
                 (reports.fallback()!=null)!=fallback)
             throw new AssertionError("bad first outcome "+mode+" "+outcome+" "+reports+" "+b.diagnostics(),original);
         if(mode.endsWith("Cancel")) b.cancel();
@@ -74,7 +74,7 @@ public final class RequestAfterSchedulerTest {
             throw new AssertionError("ownership or outcome changed");
         if(mode.endsWith("Cancel") || mode.endsWith("Host")) {
             if(!(late instanceof CancellationException)) throw new AssertionError("explicit cancel not honored",late);
-        } else if(outcome!=PlanningFailure.result(late) || late!=original)
+        } else if(outcome!=PlanningFailure.status(late) || late!=original)
             throw new AssertionError("scheduler disposal overwrote the original terminal outcome",late);
     }
     public static void main(String[] args) throws Exception {

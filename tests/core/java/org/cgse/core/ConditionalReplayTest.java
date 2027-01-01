@@ -38,7 +38,7 @@ public final class ConditionalReplayTest {
             var finish = make("finish", Map.of("C",1L), Map.of("A",1L,"T",1L));
             var c = new GraphCompiler<>(List.of(split,join,finish));
             held = new GraphPlan<>("T",1,false,new PlanStep.Batch("finish",1),Map.of("finish",finish),
-                    finish.inputs(),Map.of(),finish.inputs(),GraphPlan.Result.MISSING_INPUT,0,0);
+                    finish.inputs(),Map.of(),finish.inputs(),PlanningStatus.refill(false),0,0);
             PlanVerifier.verify(held.fundedForVerification());
             try (var work = new CountPayments<>(c,held,stock,Set.of(),Set.of(),true,false,b).publishTo(published::add)) {
                 steps = complete(b, stop, work::step);
@@ -51,7 +51,7 @@ public final class ConditionalReplayTest {
             bindings.put("cheap",cheap);
             bindings.put("costly",costly);
             held = new GraphPlan<>("T",1,true,new PlanStep.Batch("costly",1),bindings,
-                    costly.inputs(),Map.of("A",1L),Map.of("R",2L),GraphPlan.Result.MISSING_INPUT,0,0);
+                    costly.inputs(),Map.of("A",1L),Map.of("R",2L),PlanningStatus.refill(false),0,0);
             PlanVerifier.verify(held.fundedForVerification());
             try (var work = RefillReschedulingTest.reopen(new GraphCompiler<>(List.copyOf(bindings.values())), held, stock, Set.of(), b)) {
                 steps = complete(b, stop, work::step);
@@ -79,7 +79,7 @@ public final class ConditionalReplayTest {
                 var retained = new HashSet<Map<String, Long>>();
                 for (var p : OpeningLifecycle.options(receipt)) {
                     checkInvoice(p, stock);
-                    if (p.feasible() || p.amount() != 1 || !"T".equals(p.target()) || !cuts.contains(p.missing()) ||
+                    if (p.status().executable() || p.amount() != 1 || !"T".equals(p.target()) || !cuts.contains(p.missing()) ||
                             SequenceSummary.of(p.steps(), p.recipes()).delta("T").signum() <= 0)
                         throw new AssertionError("mispriced purchase " + p.missing());
                     retained.add(p.missing());
@@ -90,7 +90,7 @@ public final class ConditionalReplayTest {
             if (!previous.contains(answer.missing()) || stop < 0 &&
                     (!previous.equals(cuts) || !answer.missing().equals(Map.of("ore", 1L))))
                 throw new AssertionError("missing a choice or wrong raw primary " + answer.missing());
-        } else if (answer.feasible() || !answer.missing().equals(Map.of("R", 1L)) &&
+        } else if (answer.status().executable() || !answer.missing().equals(Map.of("R", 1L)) &&
                 !(stop >= 0 && answer.missing().equals(held.missing()))) throw new AssertionError("wrong primary");
         checkInvoice(answer, stock);
         return steps;

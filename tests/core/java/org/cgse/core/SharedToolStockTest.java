@@ -25,12 +25,12 @@ public final class SharedToolStockTest {
             while (!task.step()) {}
             var plan = task.result();
             if (available == 0) {
-                if (plan.feasible() || !BigInteger.ONE.equals(plan.missingExact().get("tool")))
+                if (plan.status().executable() || !BigInteger.ONE.equals(plan.missingExact().get("tool")))
                     throw new AssertionError("Borrowed an unfunded tool or billed optional copies " + plan.missingExact());
                 PlanVerifier.verify(plan.fundedForVerification());
             } else {
                 long copies = Math.min(n, Math.min(available, parallelism));
-                if (!plan.feasible() || !plan.initial().equals(Map.of("in", n, "tool", copies))
+                if (!plan.status().executable() || !plan.initial().equals(Map.of("in", n, "tool", copies))
                         || !plan.seeds().equals(Map.of("tool", 1L)))
                     throw new AssertionError(stock + " lanes=" + parallelism + " " + plan.initialExact() + " " + plan.seeds());
                 PlanVerifier.verifyRuntimeInventory(plan);

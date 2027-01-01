@@ -88,10 +88,10 @@ public final class CountExchangeReleaseTest {
                         if (!mode.equals("control")) throw new AssertionError("expected stop");
                         while (!search.step()) {}
                         PlanVerifier.verify(search.result());
-                        accepted = search.result() != null && search.result().feasible() && !search.infeasible();
+                        accepted = search.result() != null && search.result().status().executable() && !search.infeasible();
                     }
                 } catch (PlanningBudget.Exhausted limit) {
-                    if (!mode.equals("work") || limit.limit() != PlanningBudget.Limit.SEARCH_LIMIT ||
+                    if (!mode.equals("work") || limit.limit() != PlanningStatus.Stop.SEARCH_LIMIT ||
                             b.searchWork() <= WORK) throw limit;
                     accepted = true;
                 } catch (CancellationException ex) {

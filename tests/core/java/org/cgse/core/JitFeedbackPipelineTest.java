@@ -75,7 +75,7 @@ public final class JitFeedbackPipelineTest {
             steps = new PlanStep.Sequence(order == Order.DAG_FIRST ? List.of(line, ring) : List.of(ring, line));
         }
         var plan = new GraphPlan<>("out", order == Order.RING ? RUNS : 2 * RUNS, true, steps, recipes, initial,
-                seeds, Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                seeds, Map.of(), PlanningStatus.funded(), 0, 0);
         var providers = new LinkedHashMap<String, Provider>();
         for (String id : recipes.keySet()) providers.put(id, new Provider(id, DELAY));
         boolean mixed = input == Input.MIXED;

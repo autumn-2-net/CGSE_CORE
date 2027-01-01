@@ -50,13 +50,13 @@ public final class LcgPropagationBenchmark {
                 boolean impossible;
                 long before = bean.getThreadAllocatedBytes(thread), started = System.nanoTime();
                 if (engine.equals("pb")) {
-                    try (var search = new CountCdcl(model.rows, model.low, model.high, budget, 262144)) {
+                    try (var search = new CountCdcl(model.rows, model.low, model.high, budget)) {
                         while (!search.step()) {}
                         point = search.counts();
                         impossible = search.infeasible();
                     }
                 } else {
-                    try (var search = new CountLcg(model.rows, model.low, model.high, budget, 262144)) {
+                    try (var search = new CountLcg(model.rows, model.low, model.high, budget)) {
                         while (!search.step()) {}
                         point = search.counts();
                         impossible = search.infeasible();

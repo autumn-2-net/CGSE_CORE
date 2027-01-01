@@ -225,7 +225,7 @@ public final class CountCyclicReachabilityTest {
         if (plan != null) {
             PlanVerifier.verify(plan);
             PlanVerifier.verifyRuntimeInventory(plan);
-            check(plan.feasible() && plan.missingExact().isEmpty(), "Positive proposal contained invented missing stock");
+            check(plan.status().executable() && plan.missingExact().isEmpty(), "Positive proposal contained invented missing stock");
             for (var seed : seeds.entrySet()) check(plan.seeds().getOrDefault(seed.getKey(), 0L) >= seed.getValue(),
                     "Caller seed contract was dropped");
             for (String id : excluded) check(!used(plan.steps(), id), "Excluded source entered an execution word");

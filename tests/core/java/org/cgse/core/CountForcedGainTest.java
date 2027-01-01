@@ -18,8 +18,7 @@ public final class CountForcedGainTest {
             for (boolean preserve : new boolean[]{false, true}) {
                 var budget = budget();
                 var plan = new GraphPlanner<>(compiler).plan("A", 1, Map.of("A", 1L), preserve, true, budget);
-                check(!plan.feasible() && Set.of(GraphPlan.Result.MISSING_INPUT, GraphPlan.Result.MISSING_SEED,
-                        GraphPlan.Result.INFEASIBLE).contains(plan.result()), "neutral turnover exhausted search: " + plan.result());
+                check(!plan.status().executable() && plan.status().originalInfeasible(), "neutral turnover exhausted search: " + plan.status());
                 check(plan.patternTimesExact().getOrDefault("ab", BigInteger.ZERO).signum() == 0,
                         "preview retained an unproductive complete turnover");
                 check(budget.reservedBytes() == 0, "neutral request leaked");
@@ -27,14 +26,14 @@ public final class CountForcedGainTest {
 
                 budget = budget();
                 var funded = new GraphPlanner<>(compiler).plan("A", 1, Map.of("B", 1L), preserve, true, budget);
-                check(funded.feasible(), "linear funded exit was pruned");
+                check(funded.status().executable(), "linear funded exit was pruned");
                 PlanVerifier.verify(funded);
                 check(budget.reservedBytes() == 0, "funded request leaked");
                 cases++;
             }
             var budget = budget();
             var stocked = new GraphPlanner<>(compiler).plan("A", 1, Map.of("A", 1L), false, false, budget);
-            check(stocked.feasible() && stocked.patternTimesExact().isEmpty(), "unforced stock delivery was tightened");
+            check(stocked.status().executable() && stocked.patternTimesExact().isEmpty(), "unforced stock delivery was tightened");
             check(budget.reservedBytes() == 0, "unforced request leaked");
             cases++;
         }
@@ -45,7 +44,7 @@ public final class CountForcedGainTest {
         var budget = budget();
         var plan = new GraphPlanner<>(new GraphCompiler<>(startup)).plan("C", 3,
                 Map.of("A", 1L, "B", 3L, "C", 1L), false, true, budget);
-        check(plan.feasible(), "positive startup gain was strengthened to the entire requested amount");
+        check(plan.status().executable(), "positive startup gain was strengthened to the entire requested amount");
         PlanVerifier.verify(plan);
         check(budget.reservedBytes() == 0, "startup request leaked");
         modelScopes();

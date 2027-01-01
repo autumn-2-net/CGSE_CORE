@@ -49,7 +49,7 @@ public final class SourceRootReceiptTest {
                 boolean upfront = search.infeasible();
                 while (!search.step()) {}
                 if (conditional || supplied || changed) {
-                    if (upfront || search.infeasible() || search.result()==null || !search.result().feasible())
+                    if (upfront || search.infeasible() || search.result()==null || !search.result().status().executable())
                         throw new AssertionError("invalid negative transfer");
                     PlanVerifier.verify(search.result());
                 } else if (!search.infeasible() || search.result()!=null) throw new AssertionError("closed all sources lost");
@@ -73,7 +73,7 @@ public final class SourceRootReceiptTest {
         var choices = Map.of("plate", full.producers("plate").indexOf(funded));
         var graph = full.compile("plate", choices, Set.of(), b);
         PlanVerifier.verifyRuntimeInventory(new GraphPlan<>("plate", 1, false, new PlanStep.Batch("B", 1),
-                graph.recipes(), stock, Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0));
+                graph.recipes(), stock, Map.of(), Map.of(), PlanningStatus.funded(), 0, 0));
         var reduced = RecipeCountModel.forProofs(subset, "plate", 1, stock, Map.of(), Set.of(), Set.of(), true, b);
         try (var proofs = new OrderProofs<>(reduced, b);
              var why = new SourceExplanation<>(proofs, full, "plate", Set.of(), Set.of(), graph, choices, b)) {

@@ -1,5 +1,6 @@
 package org.gtlcore.gtlcore.integration.ae2.graph;
 
+import org.cgse.core.PlanningStatus;
 import org.gtlcore.gtlcore.integration.ae2.InventorySnapshot;
 
 import appeng.api.config.FuzzyMode;
@@ -109,7 +110,7 @@ final class GraphFuzzySnapshotTest {
                     }
                     check(found.equals(List.of(paper, book)), "late discovery of a second family lost its key");
                 } catch (PlanningBudget.Exhausted failure) {
-                    check(limit == 511 && failure.limit() == PlanningBudget.Limit.MEMORY_LIMIT &&
+                    check(limit == 511 && failure.limit() == PlanningStatus.Stop.MEMORY_LIMIT &&
                             budget.reservedBytes() == 416, "wrong partial reservation");
                 } finally {
                     families.release(budget::release);

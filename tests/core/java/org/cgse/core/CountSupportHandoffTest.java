@@ -35,7 +35,7 @@ public final class CountSupportHandoffTest {
         try {
             while (!w.step()) {
                 var incumbent = w.latest().plan();
-                if (offered || incumbent == null || !incumbent.feasible()) continue;
+                if (offered || incumbent == null || !incumbent.status().executable()) continue;
                 // A projection and a support search can finish in either
                 // order. Inject pressure only on an admitted physical word.
                 check(incumbent, stock);
@@ -63,9 +63,9 @@ public final class CountSupportHandoffTest {
     private static void check(GraphPlan<String> plan, Map<String, Long> stock) {
         // Each recipe gains exactly one T. Initial T=1, hence both
         // productive routes must run once, with no borrowed material.
-        if (!plan.feasible() || !plan.patternTimes().equals(Map.of("grow", 1L, "plain", 1L)) ||
+        if (!plan.status().executable() || !plan.patternTimes().equals(Map.of("grow", 1L, "plain", 1L)) ||
                 !plan.initial().equals(stock) || !plan.missingExact().isEmpty())
-            throw new AssertionError("Lost funded support " + plan.result() + " " + plan.patternTimes());
+            throw new AssertionError("Lost funded support " + plan.status() + " " + plan.patternTimes());
         PlanVerifier.verify(plan);
         PlanVerifier.verifyRuntimeInventory(plan);
     }

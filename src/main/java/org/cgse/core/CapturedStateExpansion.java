@@ -101,7 +101,7 @@ final class CapturedStateExpansion<K> implements AutoCloseable {
             }
             return done;
         } catch (PlanningBudget.Exhausted limit) {
-            if (limit.limit() != PlanningBudget.Limit.MEMORY_LIMIT) throw limit;
+            if (limit.limit() != PlanningStatus.Stop.MEMORY_LIMIT) throw limit;
             return decline("memory_limit");
         } catch (ArithmeticException overflow) {
             return decline("arithmetic_limit");
@@ -138,7 +138,7 @@ final class CapturedStateExpansion<K> implements AutoCloseable {
                 var proposed = planning.result().plan();
                 planning.close(); planning = null;
                 finite.finish(); finite = null;
-                if (proposed.feasible()) { acceptVerified(proposed); return; }
+                if (proposed.status().executable()) { acceptVerified(proposed); return; }
             }
             if (finite == null && forward == null) decline("finite_result");
         }

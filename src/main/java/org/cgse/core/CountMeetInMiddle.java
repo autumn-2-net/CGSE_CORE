@@ -124,6 +124,7 @@ final class CountMeetInMiddle implements CountContinuation.WithProof {
     private BigInteger[] goalLow, goalHigh, sum, decoded, counts;
     private Projection projection;
     private Enumeration enumeratingLeft, enumeratingRight;
+    private boolean preparingRanges;
     private ScalarTable scalar;
     private CountResidueJoin residueJoin;
     private CountSubsetLattice subsetLattice;
@@ -216,6 +217,10 @@ final class CountMeetInMiddle implements CountContinuation.WithProof {
         if (complete) return true;
         budget.checkpoint();
         if (projection != null) return projection.step();
+        if (preparingRanges) {
+            if (enumeratingLeft.prepareRanges() && enumeratingRight.prepareRanges()) preparingRanges = false;
+            return false;
+        }
         charge();
         if (phase != 3) {
             if (alternatives != null) return stepAlternatives();
@@ -749,6 +754,7 @@ final class CountMeetInMiddle implements CountContinuation.WithProof {
         Arrays.fill(sum, BigInteger.ZERO);
         enumeratingLeft = new Enumeration(0, split, split, domains.size());
         enumeratingRight = new Enumeration(split, domains.size(), 0, split);
+        preparingRanges = true;
         phase = 1;
         return false;
     }
@@ -1032,10 +1038,17 @@ final class CountMeetInMiddle implements CountContinuation.WithProof {
         long[] compactValues;
         int depth, code;
         boolean ready, done;
+        final int otherStart, otherEnd;
+        int rangeRow, variable, dimension, option;
+        BigInteger minimum = BigInteger.ZERO, maximum = BigInteger.ZERO, bits;
+        boolean rangesReady, smallDomains;
 
         Enumeration(int start, int end, int otherStart, int otherEnd) {
             this.start = start;
-            size = end - start;
+            this.otherStart = otherStart;
+            this.otherEnd = otherEnd;
+            variable = otherStart;
+            rangeRow = size = end - start;
             next = new int[size + 1];
             chosen = new int[size];
             strides = new int[size];
@@ -1047,35 +1060,11 @@ final class CountMeetInMiddle implements CountContinuation.WithProof {
             reachable = new BigInteger[size + 1][values.length];
             Arrays.fill(low[size], BigInteger.ZERO);
             Arrays.fill(high[size], BigInteger.ZERO);
-            for (int i = otherStart; i < otherEnd; i++) addRange(i, low[size], high[size]);
-            for (int i = size - 1; i >= 0; i--) {
-                low[i] = low[i + 1].clone();
-                high[i] = high[i + 1].clone();
-                addRange(start + i, low[i], high[i]);
-            }
-            if (equalities && domains.stream().allMatch(domain -> domain.size <= 16)) {
-                for (int d = 0; d < values.length; d++) {
-                    if (packedCovers && d == 0) continue;
-                    BigInteger width = high[0][d].subtract(low[0][d]);
-                    if (width.compareTo(BigInteger.valueOf(32768)) > 0) continue;
-                    long bytes = (size + 1L) * (64 + (width.longValueExact() + 8) / 8);
-                    if (!budget.tryReserve(bytes)) continue;
-                    memory += bytes;
-                    BigInteger set = BigInteger.ONE;
-                    for (int i = otherStart; i < otherEnd; i++) set = extend(set, i, d);
-                    reachable[size][d] = set;
-                    for (int i = size - 1; i >= 0; i--) reachable[i][d] = extend(reachable[i + 1][d], start + i, d);
-                }
-            }
             if (compactCoefficients != null) {
                 compactLow = new long[size + 1][values.length];
                 compactHigh = new long[size + 1][values.length];
                 compactPrefixes = new long[size + 1][values.length];
                 compactValues = compactPrefixes[0];
-                for (int i = 0; i <= size; i++) for (int d = 0; d < values.length; d++) {
-                    compactLow[i][d] = low[i][d].longValueExact();
-                    compactHigh[i][d] = high[i][d].longValueExact();
-                }
             } else compactLow = compactHigh = compactPrefixes = null;
             int stride = 1;
             for (int i = 0; i < size; i++) {
@@ -1084,17 +1073,74 @@ final class CountMeetInMiddle implements CountContinuation.WithProof {
             }
         }
 
-        void addRange(int i, BigInteger[] lower, BigInteger[] upper) {
-            for (int d = 0; d < values.length; d++) {
-                BigInteger a = BigInteger.ZERO, b = BigInteger.ZERO;
-                for (var option : coefficients[i]) {
-                    charge();
-                    a = a.min(option[d]);
-                    b = b.max(option[d]);
+        // Only publish a dimension once all choices have contributed.
+        // A partially computed bound must never reject a prefix.
+        boolean prepareRanges() {
+            while (!rangesReady && rangeRow >= 0) {
+                if (rangeRow < size && values.length > 0 && low[rangeRow][0] == null) {
+                    System.arraycopy(low[rangeRow + 1], 0, low[rangeRow], 0, values.length);
+                    System.arraycopy(high[rangeRow + 1], 0, high[rangeRow], 0, values.length);
                 }
-                lower[d] = lower[d].add(a);
-                upper[d] = upper[d].add(b);
+                int end = rangeRow == size ? otherEnd : start + rangeRow + 1;
+                while (variable < end) {
+                    while (dimension < values.length) {
+                        while (option < coefficients[variable].length) {
+                            charge();
+                            var term = coefficients[variable][option++][dimension];
+                            minimum = minimum.min(term);
+                            maximum = maximum.max(term);
+                            if (budget.yieldRequested()) return false;
+                        }
+                        low[rangeRow][dimension] = low[rangeRow][dimension].add(minimum);
+                        high[rangeRow][dimension] = high[rangeRow][dimension].add(maximum);
+                        minimum = maximum = BigInteger.ZERO;
+                        option = 0;
+                        dimension++;
+                    }
+                    dimension = 0;
+                    variable++;
+                }
+                if (compactLow != null) {
+                    for (int d = 0; d < values.length; d++) {
+                        compactLow[rangeRow][d] = low[rangeRow][d].longValueExact();
+                        compactHigh[rangeRow][d] = high[rangeRow][d].longValueExact();
+                    }
+                }
+                variable = start + --rangeRow;
             }
+            if (!rangesReady) {
+                rangesReady = true;
+                smallDomains = equalities && domains.stream().allMatch(domain -> domain.size <= 16);
+            }
+            if (!smallDomains) return true;
+            while (dimension < values.length) {
+                if (bits == null) {
+                    BigInteger width = high[0][dimension].subtract(low[0][dimension]);
+                    if (packedCovers && dimension == 0 || width.compareTo(BigInteger.valueOf(32768)) > 0) {
+                        dimension++;
+                        continue;
+                    }
+                    long bytes = (size + 1L) * (64 + (width.longValueExact() + 8) / 8);
+                    if (!budget.tryReserve(bytes)) { dimension++; continue; }
+                    memory += bytes;
+                    variable = otherStart;
+                    bits = BigInteger.ONE;
+                    rangeRow = size;
+                }
+                while (variable < otherEnd) {
+                    bits = extend(bits, variable++, dimension);
+                    if (budget.yieldRequested()) return false;
+                }
+                reachable[size][dimension] = bits;
+                while (rangeRow > 0) {
+                    int r = --rangeRow;
+                    reachable[r][dimension] = extend(reachable[r + 1][dimension], start + r, dimension);
+                    if (budget.yieldRequested()) return false;
+                }
+                bits = null;
+                dimension++;
+            }
+            return true;
         }
 
         /** Exact one-row suffix sums; their intersection remains an overapproximation. */

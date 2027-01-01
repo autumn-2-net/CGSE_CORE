@@ -41,7 +41,7 @@ public final class CapturedStateCohortTest {
             while (!task.step()) {} plan = task.result();
             check(task.outcome().status() == CapturedStatePlanning.Status.VERIFIED, "Lost replacement beside surplus supply: " + task.outcome());
         } else plan = new CapturedCatalog<>(entries).plan("out", amount, stock, false, false, budget).plan();
-        check(plan != null && plan.feasible(), "Disjoint stock blocked a funded witness: " + budget.diagnostics());
+        check(plan != null && plan.status().executable(), "Disjoint stock blocked a funded witness: " + budget.diagnostics());
         replay(plan, entries, stock, amount);
         // The 2*n-1 shared entities furnish one whole slot, the B-only
         // stock a second. The remaining A slot needs one forged entity.
@@ -61,9 +61,9 @@ public final class CapturedStateCohortTest {
                 var result = catalog.plan("out", 4, stock, true, true, budget); var plan = result.plan();
                 // Without metal, A can take a1+s1 only if its slot is mixed.
                 // Disjoint C entities cannot repair an indivisible A/B cohort.
-                check(plan.feasible() == (funded || mixed), "Stale union, cross-family supply or lost mixed witness");
-                if (plan.feasible()) replay(plan, entries, stock, 4);
-                else check(plan.result() != GraphPlan.Result.INFEASIBLE && !result.coverage().complete(), "Auxiliary failure became canonical UNSAT");
+                check(plan.status().executable() == (funded || mixed), "Stale union, cross-family supply or lost mixed witness");
+                if (plan.status().executable()) replay(plan, entries, stock, 4);
+                else check(plan.status().proof() != PlanningStatus.Proof.INFEASIBLE && !result.coverage().complete(), "Auxiliary failure became canonical UNSAT");
                 check(budget.reservedBytes() == 0, "Warm cohort feedback escaped the request"); requests++;
             }
         }

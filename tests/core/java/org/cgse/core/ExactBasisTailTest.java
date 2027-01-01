@@ -62,7 +62,7 @@ public final class ExactBasisTailTest {
                 }
             }
         } catch (PlanningBudget.Exhausted stop) {
-            if (optimal || interrupt || stop.limit() != PlanningBudget.Limit.SEARCH_LIMIT) throw stop;
+            if (optimal || interrupt || stop.limit() != PlanningStatus.Stop.SEARCH_LIMIT) throw stop;
         } catch (CancellationException stop) {
             if (!interrupt || !cancelled.get()) throw stop;
         }

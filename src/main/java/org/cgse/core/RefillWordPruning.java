@@ -165,7 +165,7 @@ final class RefillWordPruning<K> implements AutoCloseable {
                 // The accepted child and its verifier remain owned throughout.
                 // Factoring proves the same complete dispatch trace, so its
                 // checked fold is valid under this exact supply/binding tuple.
-                factored = GraphPlan.ownedRefill(result, periods.result(), result.recipes(), result.initialExact(), result.missingExact(), result.result(), budget.nodes());
+                factored = GraphPlan.ownedRefill(result, periods.result(), result.recipes(), result.initialExact(), result.missingExact(), result.status(), budget.nodes());
                 periodPruning = new RefillWordPruning<>(factored, stock, external, forceCraft, ignoreTargetStock, budget,
                         blockPruning.verification.summary())
                         .startupCatalog(startupRecipes, startupExcluded).graphMode(graphMode);
@@ -185,7 +185,7 @@ final class RefillWordPruning<K> implements AutoCloseable {
             } while (budget.continueTurn());
             return false;
         } catch (PlanningBudget.Exhausted limit) {
-            if (limit.limit() != PlanningBudget.Limit.MEMORY_LIMIT) throw limit;
+            if (limit.limit() != PlanningStatus.Stop.MEMORY_LIMIT) throw limit;
             budget.failureDetail(failure); return finish();
         }
     }
@@ -331,7 +331,7 @@ final class RefillWordPruning<K> implements AutoCloseable {
                 } else {
                     entries = null;
                     candidate = GraphPlan.ownedRefill(original, FrozenPlanSteps.owned(steps), original.recipes(), required, missing,
-                            missing.isEmpty() ? GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL : original.result(), budget.nodes());
+                            missing.isEmpty() ? PlanningStatus.funded() : original.status(), budget.nodes());
                     verification = verify(candidate); phase = Phase.VERIFY;
                 }
             }
@@ -455,7 +455,7 @@ final class RefillWordPruning<K> implements AutoCloseable {
     }
     private PlanVerification<K> verify(GraphPlan<K> plan) {
         var funded = GraphPlan.ownedRefill(plan, plan.steps(), plan.recipes(), plan.initialExact(), Map.of(),
-                GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL, budget.nodes());
+                PlanningStatus.funded(), budget.nodes());
         return lastUnitSummary == null ? PlanVerification.refill(funded, budget) :
                 PlanVerification.refillFolded(funded, budget, lastUnit, lastUnitSummary);
     }
@@ -495,7 +495,7 @@ final class RefillWordPruning<K> implements AutoCloseable {
     }
     private boolean pruneBlocks(PlanStep word) {
         regrouped = GraphPlan.ownedRefill(result, word, result.recipes(), result.initialExact(), result.missingExact(),
-                result.result(), budget.nodes());
+                result.status(), budget.nodes());
         // Exact grouping preserves every batch boundary and its order. The
         // owning verifier stays charged until this child closes.
         var known = verification != null && result == candidate ? verification.summary() : summary;

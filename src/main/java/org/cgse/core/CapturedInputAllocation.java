@@ -6,6 +6,7 @@ package org.cgse.core;
 import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -32,8 +33,12 @@ final class CapturedInputAllocation<K> implements AutoCloseable {
     private final List<ExactLinearProgram.Constraint> rows = new ArrayList<>();
     private final Map<K, Map<Integer, BigInteger>> resources = new LinkedHashMap<>();
     private Map<Integer, BigInteger> slotTerms = new LinkedHashMap<>();
-    private CountLcg search;
+    private AlgorithmRequests.Handle<BigInteger[]> search;
     private CountSlotSupply supply;
+    private Iterator<Map.Entry<K, Map<Integer, BigInteger>>> resourceRows;
+    private List<Map<Integer, BigInteger>> slots;
+    private BigInteger[] point;
+    private int recovered;
     private int slot, candidate;
     private long memory;
     private boolean built, done, split;
@@ -86,23 +91,29 @@ final class CapturedInputAllocation<K> implements AutoCloseable {
             binding = null;
             return done = !repricing;
         }
-        if (recovery != null) {
+        if (point != null) {
+            restoreSlots();
+        } else if (recovery != null) {
             if (recovery.step()) {
                 results = recovery.results(); recovery.close(); recovery = null; done = true;
             }
         } else if (search != null) {
             budget.phase(PlanningBudget.Phase.SOLVE);
             if (!search.step()) return false;
-            var counts = search.counts();
+            var counts = search.result();
             recover(counts);
         } else if (!built) {
-            budget.compilationCheck();
+            if (resourceRows == null) budget.compilationCheck();
             if (slot < recipe.inputs().size()) buildSlot();
             else {
-                for (var e : resources.entrySet()) {
+                if (resourceRows == null) resourceRows = resources.entrySet().iterator();
+                while (resourceRows.hasNext()) {
                     budget.compilationCheck();
+                    var e = resourceRows.next();
                     rows.add(new ExactLinearProgram.Constraint(e.getValue(), available.apply(e.getKey())));
+                    if (budget.yieldRequested()) return false;
                 }
+                resourceRows = null;
                 // Each slot removes one degree of freedom. Fixed payments
                 // plus at most one binary choice have no batch distribution
                 // to recover: preserve the integer search's original tie.
@@ -125,25 +136,37 @@ final class CapturedInputAllocation<K> implements AutoCloseable {
             var bounds = upper.toArray(BigInteger[]::new);
             BigInteger[] low = new BigInteger[variables.size()];
             Arrays.fill(low, BigInteger.ZERO);
-            search = CountLcg.proposal(rows, low, bounds, budget, false);
+            search = CountRequests.proposal(rows, low, bounds, budget, false);
         }
         return done;
     }
 
     private void recover(BigInteger[] counts) {
-        if (counts != null) {
-            if (!reserve(256L * recipe.inputs().size() + 128L * counts.length)) { done = true; return; }
-            var slots = new ArrayList<Map<Integer, BigInteger>>();
-            for (int i = 0; i < recipe.inputs().size(); i++) {
-                budget.compilationCheck(); slots.add(new LinkedHashMap<>());
-            }
-            for (int i = 0; i < counts.length; i++) {
-                budget.compilationCheck(); var variable = variables.get(i);
-                slots.get(variable.slot()).put(variable.candidate(), counts[i]);
-            }
-            if (search != null) { search.close(); search = null; }
-            recovery = new CapturedAllocationRecovery<>(recipe, domain, BigInteger.valueOf(firings), slots, budget);
-        } else done = true;
+        if (counts == null || !reserve(256L * recipe.inputs().size() + 128L * counts.length)) {
+            done = true;
+            return;
+        }
+        point = counts;
+        slots = new ArrayList<>();
+        if (!budget.yieldRequested()) restoreSlots();
+    }
+
+    private void restoreSlots() {
+        while (slots.size() < recipe.inputs().size()) {
+            budget.compilationCheck();
+            slots.add(new LinkedHashMap<>());
+            if (budget.yieldRequested()) return;
+        }
+        while (recovered < point.length) {
+            budget.compilationCheck();
+            var variable = variables.get(recovered);
+            slots.get(variable.slot()).put(variable.candidate(), point[recovered++]);
+            if (budget.yieldRequested()) return;
+        }
+        if (search != null) { search.close(); search = null; }
+        recovery = new CapturedAllocationRecovery<>(recipe, domain, BigInteger.valueOf(firings), slots, budget);
+        point = null;
+        slots = null;
     }
 
     private void buildSlot() {
@@ -201,6 +224,9 @@ final class CapturedInputAllocation<K> implements AutoCloseable {
         search = null;
         if (recovery != null) recovery.close();
         recovery = null;
+        resourceRows = null;
+        point = null;
+        slots = null;
         budget.release(memory);
         memory = 0;
         done = true;

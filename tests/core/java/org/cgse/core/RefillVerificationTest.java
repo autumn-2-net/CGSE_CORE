@@ -18,7 +18,7 @@ public final class RefillVerificationTest {
         return MissingMaterialExpansionTest.recipe(id, in, out);
     }
     private static <K> GraphPlan<K> funded(GraphPlan<K> plan, Map<K, BigInteger> initial) {
-        return GraphPlan.ownedRefill(plan, plan.steps(), plan.recipes(), initial, Map.of(), GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL, 0);
+        return GraphPlan.ownedRefill(plan, plan.steps(), plan.recipes(), initial, Map.of(), PlanningStatus.funded(), 0);
     }
     private static void randomWords() {
         var random = new Random(19102093);
@@ -58,7 +58,7 @@ public final class RefillVerificationTest {
         rejects(funded(literal, Map.of("untouched", BigInteger.ONE)));
         rejects(funded(literal, Map.of("A", BigInteger.ONE)));
         var empty = new GraphPlan<>("G", 1, true, new PlanStep.Sequence(List.of()), Map.<String, GraphRecipe<String>>of(),
-                Map.of("G", 2L), Map.of("G", 1L), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of("G", 2L), Map.of("G", 1L), Map.of(), PlanningStatus.funded(), 0, 0);
         compare(empty); rejects(funded(empty, Map.of("G", BigInteger.ONE)));
         var b = MissingMaterialExpansionTest.budget(1000);
         try { PlanVerification.refill(literal, b); throw new AssertionError("Accepted an unfunded preview"); }
@@ -69,7 +69,7 @@ public final class RefillVerificationTest {
         var r = recipe("r", Map.of("raw", 1L), Map.of("G", 1L));
         PlanStep huge = new PlanStep.Repeat(new PlanStep.Batch("r", Long.MAX_VALUE), Long.MAX_VALUE);
         var amount = BigInteger.valueOf(Long.MAX_VALUE).pow(2);
-        var plan = new GraphPlan<>("G", 1, false, huge, Map.of("r", r), Map.of("raw", amount), Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+        var plan = new GraphPlan<>("G", 1, false, huge, Map.of("r", r), Map.of("raw", amount), Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
         compare(plan);
         var b = MissingMaterialExpansionTest.budget(1000);
         try (var work = PlanVerification.refill(plan, b)) {
@@ -79,7 +79,7 @@ public final class RefillVerificationTest {
         var shared = new PlanStep.Sequence(List.of(new PlanStep.Batch("r", 1)));
         var parts = new ArrayList<PlanStep>(); for (int i = 0; i < 512; i++) parts.add(shared);
         PlanStep deep = new PlanStep.Sequence(parts); for (int i = 0; i < 2048; i++) deep = new PlanStep.Sequence(List.of(deep));
-        plan = new GraphPlan<>("G", 512, false, deep, Map.of("r", r), Map.of("raw", 512L), Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+        plan = new GraphPlan<>("G", 512, false, deep, Map.of("r", r), Map.of("raw", 512L), Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
         compare(plan);
     }
     private static void conditionalMetadata() {
@@ -119,7 +119,7 @@ public final class RefillVerificationTest {
                             catch (IllegalStateException e) { checks++; }
                         } else check(work.patternCounts().equals(counts), "Lost requested metadata");
                     } catch (PlanningBudget.Exhausted stop) {
-                        check(slack < 0 && stop.limit() == PlanningBudget.Limit.SEARCH_LIMIT, "Wrong replay limit");
+                        check(slack < 0 && stop.limit() == PlanningStatus.Stop.SEARCH_LIMIT, "Wrong replay limit");
                         try { work.summary(); throw new AssertionError("Incomplete replay was accepted"); }
                         catch (IllegalStateException expectedStop) { checks++; }
                     }
@@ -132,7 +132,7 @@ public final class RefillVerificationTest {
         var tool = new GraphRecipe<>("use", "physical", List.of(new GraphRecipe.Slot<>("raw", 1L),
                 new GraphRecipe.Slot<>("tool", 1L, 0, true, true)), Map.of("tool", 1L, "G", 1L));
         var plan = new GraphPlan<>("G", 2, true, new PlanStep.Batch("use", 2), Map.of("use", tool),
-                Map.of("raw", 2L, "tool", 1L), Map.of("tool", 1L), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of("raw", 2L, "tool", 1L), Map.of("tool", 1L), Map.of(), PlanningStatus.funded(), 0, 0);
         compare(plan);
         var b = MissingMaterialExpansionTest.budget(100_000);
         try (var full = new PlanVerification<>(plan, b)) {
@@ -146,7 +146,7 @@ public final class RefillVerificationTest {
         // Net gain below the order retains the ordinary gross-production path.
         var r = recipe("grow", Map.of("G", 1L, "raw", 1L), Map.of("G", 2L));
         plan = new GraphPlan<>("G", 2, false, new PlanStep.Batch("grow", 1), Map.of("grow", r),
-                Map.of("G", 1L, "raw", 1L), Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of("G", 1L, "raw", 1L), Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
         try (var full = new PlanVerification<>(plan, b)) {
             while (!full.step()) {}
             check(full.summary().delta("G").equals(BigInteger.ONE) && full.physicalProduced("G").equals(BigInteger.TWO), "Lost startup production distinction");

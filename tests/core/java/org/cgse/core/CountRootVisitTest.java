@@ -152,7 +152,7 @@ public final class CountRootVisitTest {
                 Set.of(), Set.of(), false, true, budget, 0)) {
             while (!search.step()) {}
             var plan = search.result();
-            if (plan == null || !plan.feasible() || !plan.initial().equals(stock)) throw new AssertionError("Lost the join");
+            if (plan == null || !plan.status().executable() || !plan.initial().equals(stock)) throw new AssertionError("Lost the join");
             PlanVerifier.verify(plan);
         }
         if (budget.reservedBytes() != 0) throw new AssertionError("Leaked physical workspace");

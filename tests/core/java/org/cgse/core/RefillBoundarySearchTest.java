@@ -18,9 +18,9 @@ public final class RefillBoundarySearchTest {
         var result = improve(recipes, original, stock);
         check(result.missingExact().equals(Map.of("ore", BigInteger.ONE)), "existing seed enables base-only purchase");
         verify(result, stock);
-        var fallback = GraphFallback.plan(new GraphCompiler<>(recipes), "g", 1, stock, Set.of(), Map.of(), false, true,
+        var fallback = GraphPlanner.plan(GraphMode.ACYCLIC, new GraphCompiler<>(recipes), "g", 1, stock, Set.of(), Map.of(), false, true,
                 new PlanningBudget(0, 8_000_000, 128L << 20, () -> false, System::nanoTime));
-        check(fallback.result() == GraphPlan.Result.INCOMPLETE_MODEL && !fallback.patternTimes().containsKey("ab"),
+        check(fallback.status().model() == PlanningStatus.Model.RESTRICTED && !fallback.patternTimes().containsKey("ab"),
                 "ACYCLIC executed physical self-feedback or asserted a full proof");
         if (fallback.missingExact().isEmpty()) {
             check(fallback.patternTimesExact().isEmpty(), "Restricted no-result published a partial word");
@@ -38,7 +38,7 @@ public final class RefillBoundarySearchTest {
         var oldMissing = original.missingExact();
         check(result.alternatives().stream().anyMatch(p -> p.missingExact().equals(oldMissing)), "retain old verified tradeoff");
         result = improve(recipes, original, Map.of("a", 1L, "ore", 1L));
-        check(result.feasible() && result.missingExact().isEmpty(), "a cycle alone cannot establish a shortage"); verify(result, Map.of("a", 1L, "ore", 1L));
+        check(result.status().executable() && result.missingExact().isEmpty(), "a cycle alone cannot establish a shortage"); verify(result, Map.of("a", 1L, "ore", 1L));
 
         var tools = List.of(r("ab", Map.of("a", 1L, "ore", 1L, "tool", 1L), Map.of("a", 1L, "b", 1L, "tool", 1L)),
                 recipes.get(1), recipes.get(2));
@@ -51,7 +51,7 @@ public final class RefillBoundarySearchTest {
         original = suffix(loop, Map.of("a", BigInteger.ONE, "b", BigInteger.ONE));
         result = improve(loop, original, Map.of("fuel", 10L));
         verify(result, Map.of("fuel", 10L));
-        check(!result.feasible(), "unseeded cycle cannot manufacture free input");
+        check(!result.status().executable(), "unseeded cycle cannot manufacture free input");
         check(result.missingExact().size() <= 2 &&
                 (result.missingExact().containsKey("a") ^ result.missingExact().containsKey("b")), "one cycle anchor, not every cyclic port");
 
@@ -81,7 +81,7 @@ public final class RefillBoundarySearchTest {
             if (reverse) Collections.reverse(recipes);
             var original = new GraphPlan<String>("g", 1, false, new PlanStep.Batch("finish", 1), Map.of("finish", finish),
                     Map.of("a", BigInteger.TEN, "b", BigInteger.TEN), Map.of(),
-                    Map.of("a", BigInteger.valueOf(9), "b", BigInteger.valueOf(9)), GraphPlan.Result.MISSING_INPUT, 0, 0);
+                    Map.of("a", BigInteger.valueOf(9), "b", BigInteger.valueOf(9)), PlanningStatus.refill(false), 0, 0);
             var stock = Map.of("a", 1L, "b", 1L);
             var result = improve(recipes, original, stock);
             var expected = damaged ? Map.of("b", BigInteger.valueOf(9), "ore", BigInteger.valueOf(9)) :
@@ -103,7 +103,7 @@ public final class RefillBoundarySearchTest {
             var initial = Map.of("A", BigInteger.TEN);
             var original = new GraphPlan<>("g", 1, false, new PlanStep.Batch("finish", 1),
                     Map.of("finish", values.get(2)), initial, Map.of(), Map.of("A", BigInteger.valueOf(9)),
-                    GraphPlan.Result.MISSING_INPUT, 0, 0);
+                    PlanningStatus.refill(false), 0, 0);
             var compiler = new GraphCompiler<>(recipes);
             var b = new PlanningBudget(0, 1_000_000, 8L << 20, () -> false, System::nanoTime);
             try (var search = new CountPayments<>(compiler, original, Map.of("A", 1L),
@@ -133,11 +133,11 @@ public final class RefillBoundarySearchTest {
     private static GraphPlan<String> suffix(List<GraphRecipe<String>> recipes, Map<String, BigInteger> initial) {
         var finish = recipes.get(recipes.size() - 1);
         return new GraphPlan<>("g", 1, false, new PlanStep.Batch(finish.id(), 1), Map.of(finish.id(), finish),
-                initial, Map.of(), initial, GraphPlan.Result.INCOMPLETE_MODEL, 0, 0);
+                initial, Map.of(), initial, PlanningStatus.refill(false).in(PlanningStatus.Model.INCOMPLETE), 0, 0);
     }
     private static void verify(GraphPlan<String> plan, Map<String, Long> stock) {
         var funded = new GraphPlan<>(plan.target(), plan.amount(), plan.preserveSeeds(), plan.steps(), plan.recipes(),
-                plan.initialExact(), plan.seeds(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                plan.initialExact(), plan.seeds(), Map.of(), PlanningStatus.funded(), 0, 0);
         PlanVerifier.verify(funded);
         for (var need : plan.initialExact().entrySet()) check(need.getValue().compareTo(BigInteger.valueOf(stock.getOrDefault(need.getKey(), 0L))
                 .add(plan.missingExact().getOrDefault(need.getKey(), BigInteger.ZERO))) <= 0, "unfunded prefix " + need);

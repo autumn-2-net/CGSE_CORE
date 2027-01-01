@@ -28,6 +28,22 @@ final class PlanChannel<K> implements PlanningSnapshot.Source<K> {
     private final Object token;
     private Object author;
     private boolean retired;
+    // Non-null only during the synchronized owner hand-off. A simultaneous
+    // change of incumbent and lifecycle is one publication, never two.
+    private PlanningStatus settling;
+    private PlanningStatus.Model input;
+
+    synchronized void input(PlanningStatus.Model model) {
+        if (head.revision() != 0) throw new IllegalStateException("Input already published");
+        input = model;
+        head = new PlanningSnapshot<>(0, head.requestedAmount(), null, head.status().in(model), null, null);
+    }
+
+    synchronized void abort(Throwable failure) {
+        var reason = failure instanceof java.util.concurrent.CancellationException ?
+                PlanningStatus.Stop.CANCELLED : PlanningStatus.Stop.FAILED;
+        finish(head.status().withRun(reason));
+    }
     private CapturedProof.Subject<K> capture;
     // A host may retain the read-only channel well beyond job disposal.
     // Provenance must not keep workers, memory accounts or a clock alive.
@@ -67,7 +83,8 @@ final class PlanChannel<K> implements PlanningSnapshot.Source<K> {
         this.clock = clock;
         tracing = budget != null && budget.tracingAlgorithms() ? new TraceLink(budget) : null;
         token = tracing != null ? tracing : new Object();
-        head = new PlanningSnapshot<>(0, amount, null, false);
+        head = new PlanningSnapshot<>(0, amount, null,
+                PlanningStatus.unresolved(PlanningStatus.Model.UNASSESSED).withRun(PlanningStatus.Stop.NONE), null, null);
     }
 
     @Override
@@ -89,9 +106,9 @@ final class PlanChannel<K> implements PlanningSnapshot.Source<K> {
 
     private void relay() {
         var plan = head.plan();
-        if (scope == Scope.DELIVERY_ONLY && (plan == null || !plan.feasible())) return;
+        if (scope == Scope.DELIVERY_ONLY && (plan == null || !plan.status().executable())) return;
         boolean exact = scope == Scope.EXACT;
-        boolean proof = exact && head.originalInfeasible() && head.requestedAmount() == parent.head.requestedAmount();
+        boolean proof = exact && head.status().originalInfeasible() && head.requestedAmount() == parent.head.requestedAmount();
         var receipt = head.receipt();
         if (!exact && receipt != null && (receipt.mode() != GraphMode.ACYCLIC || !receipt.claims().isEmpty()))
             receipt = null;
@@ -117,15 +134,8 @@ final class PlanChannel<K> implements PlanningSnapshot.Source<K> {
         GraphPlan<K> original = plan;
         if (!plan.alternatives().isEmpty()) plan = plan.withAlternatives(List.of());
         var snapshot = head;
-        if (completeDomain) {
-            // A new word has no proof of its own. An existing proof against
-            // original stock applies to every bill for this exact request.
-            var status = plan.feasible() ? PlanRetention.interruptedStatus(plan)
-                    : snapshot.originalInfeasible() && plan.amount() == snapshot.requestedAmount()
-                            ? plan.result() : GraphPlan.Result.INCOMPLETE_MODEL;
-            if (status != plan.result())
-                plan = plan.reportedInDomain(status, plan.searchNodes(), plan.planningNanos());
-        }
+        if (completeDomain && !plan.status().executable() && !snapshot.status().originalInfeasible())
+            plan = plan.withStatus(plan.status().conditional());
         var old = snapshot.plan();
         if (chosen && old != null && !old.alternatives().isEmpty() &&
                 PlanRetention.sameWitness(old, plan))
@@ -155,16 +165,47 @@ final class PlanChannel<K> implements PlanningSnapshot.Source<K> {
 
     /** Join the owner's final judgement with any stronger physical evidence.
      * The terminal API and the last event return the same immutable plan. */
-    synchronized GraphPlan<K> settle(GraphPlan<K> plan) {
-        select(plan);
-        retired = true;
-        var paid = head.plan();
-        return paid != null ? paid : plan;
+    synchronized GraphPlan<K> settle(GraphPlan<K> plan, PlanningStatus.Stop stop, PlanningStatus.Model model) {
+        if (!retired) {
+            // The solver owns the exit, even if a different worker supplied the word.
+            if (stop == null) stop = plan.status().stop();
+            if (stop == PlanningStatus.Stop.NONE) stop = PlanningStatus.Stop.COMPLETED;
+            settling = plan.status().in(model).withRun(stop);
+            try {
+                if (plan != head.plan()) select(plan);
+                finish(settling);
+            } finally {
+                settling = null;
+            }
+        }
+        return head.plan() != null ? head.plan() : plan.withStatus(head.status());
     }
 
-    /** Close incoming edges even when cancelled. The owner can still attach
-     * display metadata to an already accepted final program. */
-    synchronized void retire() { retired = true; }
+    synchronized void finish(PlanningStatus terminal) {
+        retired = true;
+        var old = head;
+        var word = old.plan();
+        var state = word == null ? terminal : word.status().in(terminal.model()).withRun(terminal.stop());
+        if (old.status().originalInfeasible() || terminal.originalInfeasible()) state = state.proven();
+        if (state.equals(old.status())) return;
+        if (word != null) word = stamped(word, state);
+        head = new PlanningSnapshot<>(old.revision() + 1, old.requestedAmount(), word, state,
+                old.receipt(), old.originalReceipt());
+    }
+
+    synchronized void retire() {
+        if (head.status().run() == PlanningStatus.Run.RUNNING)
+            finish(head.status().withRun(PlanningStatus.Stop.CLOSED));
+    }
+
+    private GraphPlan<K> stamped(GraphPlan<K> word, PlanningStatus state) {
+        var answer = word.withStatus(state);
+        if (word != answer && tracing != null) {
+            var budget = tracing.get();
+            if (budget != null) budget.inherit(answer, word);
+        }
+        return answer;
+    }
 
     private void commit(GraphPlan<K> candidate, boolean proof, boolean exact, Object source, boolean selected) {
         commit(candidate, proof, exact, source, selected, null, null, System.nanoTime(), tracing);
@@ -182,10 +223,10 @@ final class PlanChannel<K> implements PlanningSnapshot.Source<K> {
     private synchronized void commit(GraphPlan<K> candidate, boolean proof, boolean exact, Object source, boolean selected,
                                      CapturedProof.Receipt<K> offered, CapturedProof.Receipt<K> original,
                                      long checked, WeakReference<PlanningBudget> issuer) {
-        if (retired && source != token) return;
+        if (retired) return;
         var old = head;
         var previous = old.plan();
-        boolean blocked = proof || old.originalInfeasible();
+        boolean blocked = proof || old.status().originalInfeasible();
         var next = previous;
         boolean adopted = false;
         if (candidate != null && candidate != previous) {
@@ -195,23 +236,15 @@ final class PlanChannel<K> implements PlanningSnapshot.Source<K> {
             // A smaller order may supply a delivery. Its bill or negative
             // conclusion says nothing about fulfilling the original request.
             boolean replace = selected && (source == token || source == author);
-            if ((!partial || candidate.feasible()) &&
+            if ((!partial || candidate.status().executable()) &&
                     (replace ? retain(candidate) == candidate :
                             PlanRetention.interrupted(previous, candidate) == candidate)) {
                 // Quantity and seed optimality have different subjects.
                 // An exact smaller order proves its own seed bounds only.
                 if (!exact) next = candidate.restrictedArchive();
-                else if (partial && (!selected || source != token))
-                    next = candidate.reportedInDomain(GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL,
-                            candidate.searchNodes(), candidate.planningNanos());
+                else if (partial) next = candidate.withStatus(candidate.status().partial());
                 else next = candidate;
                 next = PlanRetention.join(next, previous);
-                // A restricted update can add checked siblings after this
-                // owner confirmed the primary. Keep the owner's status on
-                // that word only. The incoming archive cannot supply a proof.
-                if (old.originalInfeasible() && next.conditionalPreview() &&
-                        PlanRetention.sameWitness(next, previous) && !previous.conditionalPreview())
-                    next = next.reportedInDomain(previous.result(), next.searchNodes(), next.planningNanos());
                 adopted = true;
             } else if (exact && !partial && previous != null) {
                 // A second worker can contribute a bound without taking over
@@ -228,11 +261,11 @@ final class PlanChannel<K> implements PlanningSnapshot.Source<K> {
                 offered.mode() == capture.mode() && offered.amount() == old.requestedAmount()) offered = null;
         if (offered != null && offered.matches(next)) receipt = retainCertificate(receipt, offered);
         if (capture != null && next != null && next.amount() == old.requestedAmount() &&
-                (receipt == null || original != null && offered != receipt && !next.feasible()))
+                (receipt == null || original != null && offered != receipt && !next.status().executable()))
             receipt = retainCertificate(receipt, CapturedProof.Receipt.live(capture, next, shortage));
-        if (previous == next && old.originalInfeasible() == blocked &&
+        if (previous == next && old.status().originalInfeasible() == blocked &&
                 receipt == old.receipt() && shortage == old.originalReceipt()) return;
-        if (blocked && next != null && next.feasible() && next.amount() == old.requestedAmount())
+        if (blocked && next != null && next.status().executable() && next.amount() == old.requestedAmount())
             throw new Conflict();
         if (adopted) author = source;
         // The root may outlive a solve account. Preserve which independent
@@ -246,21 +279,38 @@ final class PlanChannel<K> implements PlanningSnapshot.Source<K> {
             if (budget.sourceOf(next) == null && PlanRetention.sameWitness(previous, next)) budget.inherit(next, previous);
             if (budget.sourceOf(next) == null) budget.attribute(next, budget.currentAlgorithmName());
         }
-        var publication = new PlanningSnapshot<>(old.revision() + 1, old.requestedAmount(), next, blocked, receipt, shortage);
+        var state = next == null ? old.status() : next.status().conditional();
+        if (next != null && next.amount() < old.requestedAmount()) state = state.partial();
+        if (settling != null) state = state.in(settling.model()).withRun(settling.stop());
+        else {
+            if (input != null) state = state.in(input);
+            state = state.withRun(PlanningStatus.Stop.NONE);
+        }
+        if (blocked) state = state.proven();
+        if (state.equals(old.status()) && receipt == old.receipt() && shortage == old.originalReceipt()
+                && next != null && next.samePublication(previous) && (source != token ||
+                next.searchNodes() == previous.searchNodes() && next.planningNanos() == previous.planningNanos())) return;
+        if (next != null) next = stamped(next, state);
+        var publication = new PlanningSnapshot<>(old.revision() + 1, old.requestedAmount(), next, state, receipt, shortage);
         if (changed) {
             verifiedAt = checked;
-            if (clock != null) clock.publish(verifiedAt, next.feasible());
+            if (clock != null) clock.publish(verifiedAt, next.status().executable());
         }
         head = publication;
-        if (parent != null) relay();
-        else if (budget != null) budget.publication(channelId(), head, changed, !old.originalInfeasible() && blocked);
+        if (parent != null) {
+            // A child's lifecycle and cost belong only to that child. Avoid
+            // waking a parent just to stamp the same receipt a second time.
+            if (settling == null || next == null || !next.samePublication(previous) ||
+                    receipt != old.receipt() || shortage != old.originalReceipt() ||
+                    blocked != old.status().originalInfeasible()) relay();
+        } else if (budget != null) budget.publication(channelId(), head, changed, !old.status().originalInfeasible() && blocked);
     }
 
     GraphPlan<K> retain(GraphPlan<K> terminal) {
         var paid = head.plan();
         if (paid == null) return terminal;
-        if (!PlanRetention.usable(terminal) || paid.feasible() &&
-                (!terminal.feasible() || terminal.amount() < paid.amount())) return paid;
+        if (!PlanRetention.usable(terminal) || paid.status().executable() &&
+                (!terminal.status().executable() || terminal.amount() < paid.amount())) return paid;
         return terminal;
     }
 

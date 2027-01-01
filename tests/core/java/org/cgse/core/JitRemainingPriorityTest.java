@@ -43,7 +43,7 @@ public final class JitRemainingPriorityTest implements GraphJobRuntime.Adapter<S
             total += sizes[i];
         }
         return new GraphPlan<>("out", total, false, new PlanStep.Sequence(steps), rules, stock,
-                Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
     }
 
     private static GraphJobRuntime<String> start(GraphPlan<String> plan) {
@@ -58,7 +58,7 @@ public final class JitRemainingPriorityTest implements GraphJobRuntime.Adapter<S
                 job.committedRuns().equals(Map.of("r0", 9999L, "r0end", 9999L)), "warmup");
         var saved = job.snapshot();
         var suffix = new GraphPlan<>("out", 101, false, saved.pendingSteps(), plan.recipes(),
-                Map.of("raw0", 1L, "raw1", 100L), Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of("raw0", 1L, "raw1", 100L), Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
         var graph = plan.executionGraph();
         var projected = graph.project(saved.pendingSteps(), suffix.patternTimesExact(), plan.recipes(), job::held, false);
         check(projected.network().starts() == graph.network.starts() &&
@@ -133,7 +133,7 @@ public final class JitRemainingPriorityTest implements GraphJobRuntime.Adapter<S
         var word = new PlanStep.Sequence(List.of(new PlanStep.Batch("source", 1), new PlanStep.Batch("short", 1),
                 new PlanStep.Batch("long", 1), new PlanStep.Batch("final", 1)));
         var fork = new GraphPlan<>("out", 2, false, word, rules, Map.of(), Map.of(), Map.of(),
-                GraphPlan.Result.FEASIBLE, 0, 0);
+                PlanningStatus.funded(), 0, 0);
         var restored = fork.executionGraph().project(word, fork.patternTimesExact(), rules, k -> 0, false);
         check(restored.network() == null && restored.stages().get(0).priority() == 3, "lost long arm");
     }

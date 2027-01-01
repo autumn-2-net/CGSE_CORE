@@ -188,9 +188,9 @@ public final class GraphDomainCompilationTest {
                     check(plan.patternTimesExact().equals(Map.of("source", java.math.BigInteger.ONE, "target", java.math.BigInteger.ONE)),
                             "Primary ACYCLIC lost the ordinary coproduct escape word");
                     check(plan.missingExact().equals(Map.of("raw", java.math.BigInteger.ONE)), "Coproduct escape did not retain the exact raw bill");
-                    check(plan.result() == GraphPlan.Result.INCOMPLETE_MODEL && plan.conditionalPreview(), "Restricted raw-source witness lost its conditional scope");
+                    check(plan.status().model() == PlanningStatus.Model.RESTRICTED && plan.status().conditionalPreview(), "Restricted raw-source witness lost its conditional scope");
                     PlanVerifier.verify(new GraphPlan<>(plan.target(), plan.amount(), plan.preserveSeeds(), plan.steps(), plan.recipes(),
-                            plan.initialExact(), plan.seeds(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0));
+                            plan.initialExact(), plan.seeds(), Map.of(), PlanningStatus.funded(), 0, 0));
                 } finally { work.close(); }
                 check(budget.reservedBytes() == 0, "Coproduct escape primary workspace leaked");
             }

@@ -11,9 +11,9 @@ import java.util.concurrent.CancellationException;
 public final class SeedTerminalChainReceiptTest {
     private static void check(GraphPlan<String> p) {
         PlanVerifier.verify(p.fundedForVerification());
-        if (p.feasible() || !p.missingExact().equals(Map.of("R", BigInteger.ONE)) ||
+        if (p.status().executable() || !p.missingExact().equals(Map.of("R", BigInteger.ONE)) ||
                 !p.seeds().equals(Map.of("S",8L)) || !p.patternTimes().equals(Map.of("make",1L,"finish",1L)))
-            throw new AssertionError("Not the same terminal charge " + p.result() + " " + p.missingExact() + " " + p.seeds());
+            throw new AssertionError("Not the same terminal charge " + p.status() + " " + p.missingExact() + " " + p.seeds());
     }
 
     private static void run(boolean force, boolean full, boolean cancel) {
@@ -30,7 +30,7 @@ public final class SeedTerminalChainReceiptTest {
             while (!(done = work.step())) {
                 var issued = work.latest().plan();
                 if (issued == null) continue;
-                PlanVerifier.verify(issued.feasible() ? issued : issued.fundedForVerification());
+                PlanVerifier.verify(issued.status().executable() ? issued : issued.fundedForVerification());
                 var proof = issued.seedOptimality();
                 if (proof == null || !proof.cardinalityProven()) continue;
                 check(issued);
@@ -50,7 +50,7 @@ public final class SeedTerminalChainReceiptTest {
             long before = b.nodes();
             GraphPlan<String> received;
             try {
-                received = done ? work.result() : work.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT));
+                received = done ? work.result() : work.limited(new PlanningBudget.Exhausted(PlanningStatus.Stop.SEARCH_LIMIT));
             } catch(CancellationException expectedCancellation) {
                 if (!cancel) throw expectedCancellation;
                 return;

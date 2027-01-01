@@ -39,7 +39,7 @@ public final class JitSharedReadTest {
         var steps = new PlanStep.Sequence(List.of(reverse ? b : a, reverse ? a : b, new PlanStep.Batch("finish", 1)));
         var recipes = Map.of("a", read("a"), "b", read("b"), "finish", move("finish", "tool", "out"));
         var plan = new GraphPlan<>("out", 17, false, steps, recipes,
-                Map.of("rawa", 8L, "rawb", 8L, "tool", 1L), Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of("rawa", 8L, "rawb", 8L, "tool", 1L), Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
         var sim = new JitMachineSimulation(plan, Backend.JIT_GRAPH, Map.of(
                 "a", new Provider("a", 1, 1, n -> 10, 100), "b", new Provider("b", 10), "finish", new Provider("finish", 1)));
         var trace = sim.traceDispatches();
@@ -60,7 +60,7 @@ public final class JitSharedReadTest {
         var recipes = Map.of("a", read("a"), "b", read("b"), "take", move("take", "tool", "spent"),
                 "renew", move("renew", "spent", "tool"), "finish", move("finish", "tool", "out"));
         var plan = new GraphPlan<>("out", 7, false, steps, recipes, Map.of("rawa", 4L, "rawb", 2L, "tool", 1L),
-                Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
         var sim = new JitMachineSimulation(plan, Backend.JIT_GRAPH, Map.of(
                 "a", new Provider("a", 1, 4, n -> 5, 0), "b", new Provider("b", 1, 4, n -> 5, 0),
                 "take", new Provider("take", 1, 1, n -> 7, 40), "renew", new Provider("renew", 18),
@@ -84,7 +84,7 @@ public final class JitSharedReadTest {
         var pay = new PlanStep.Batch("pay", 1);
         var steps = new PlanStep.Sequence(List.of(pay, new PlanStep.Batch("a", 1), pay));
         var plan = new GraphPlan<>("out", 3, false, steps, Map.of("pay", move("pay", "tool", "out"), "a", read("a")),
-                Map.of("rawa", 1L, "tool", 2L), Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of("rawa", 1L, "tool", 2L), Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
         var sim = new JitMachineSimulation(plan, Backend.JIT_GRAPH, Map.of(
                 "pay", new Provider("pay", 2, 2, n -> 5, 0), "a", new Provider("a", 1, 1, n -> 5, 20)));
         var trace = sim.traceDispatches();
@@ -101,7 +101,7 @@ public final class JitSharedReadTest {
                 new PlanStep.Batch("a", 1), new PlanStep.Batch("finish", 1)));
         var plan = new GraphPlan<>("out", 3, false, steps, Map.of("use", use, "a", read("a"),
                 "finish", move("finish", "tool", "out")), Map.of("rawa", 1L, "tool", 1L), Map.of(), Map.of(),
-                GraphPlan.Result.FEASIBLE, 0, 0);
+                PlanningStatus.funded(), 0, 0);
         var sim = new JitMachineSimulation(plan, Backend.JIT_GRAPH, Map.of(
                 "use", new Provider("use", 1, 1, n -> 17, 20), "a", new Provider("a", 5), "finish", new Provider("finish", 1)));
         var trace = sim.traceDispatches();

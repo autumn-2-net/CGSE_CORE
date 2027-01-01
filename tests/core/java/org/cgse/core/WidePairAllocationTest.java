@@ -39,8 +39,8 @@ public final class WidePairAllocationTest {
         stock.put("a", a);
         stock.put("b", b);
         var plan = new GraphPlanner<>(new GraphCompiler<>(recipes)).plan("goal", 1, stock, false, true, budget);
-        if (!plan.feasible() || !plan.missingExact().isEmpty())
-            throw new AssertionError(plan.result() + " " + budget.diagnostics());
+        if (!plan.status().executable() || !plan.missingExact().isEmpty())
+            throw new AssertionError(plan.status() + " " + budget.diagnostics());
         var runs = plan.patternTimes();
         long x = runs.getOrDefault("aleft", 0L), y = runs.getOrDefault("bleft", 0L);
         if (x < 0 || x > a || y < 0 || y > b || x * wa + y * wb != left ||

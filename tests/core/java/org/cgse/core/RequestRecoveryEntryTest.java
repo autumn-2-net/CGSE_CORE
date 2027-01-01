@@ -32,16 +32,16 @@ public final class RequestRecoveryEntryTest {
         check(next.searchWork() == 1 && next.compilationWork() == 0, "Fresh counters");
         clock.addAndGet(19_000_000L); next.check();
         clock.addAndGet(1_000_000L);
-        expectLimit(next::check, PlanningBudget.Limit.TIMEOUT);
+        expectLimit(next::check, PlanningStatus.Stop.TIMEOUT);
         var work = old.independentSolve(() -> false);
         for (int i = 0; i < 100; i++) work.check();
-        expectLimit(work::check, PlanningBudget.Limit.SEARCH_LIMIT);
+        expectLimit(work::check, PlanningStatus.Stop.SEARCH_LIMIT);
         var compilation = old.independentSolve(() -> false);
         for (int i = 0; i < 80; i++) compilation.compilationCheck();
-        expectLimit(compilation::compilationCheck, PlanningBudget.Limit.SEARCH_LIMIT);
+        expectLimit(compilation::compilationCheck, PlanningStatus.Stop.SEARCH_LIMIT);
         var memory = old.independentSolve(() -> false);
         memory.reserve(4096);
-        expectLimit(() -> memory.reserve(1), PlanningBudget.Limit.MEMORY_LIMIT);
+        expectLimit(() -> memory.reserve(1), PlanningStatus.Stop.MEMORY_LIMIT);
         memory.release(4096);
         try { old.independentSolve(() -> true).check(); throw new AssertionError("Player cancellation lost"); }
         catch (CancellationException expected) { checks++; }
@@ -65,7 +65,7 @@ public final class RequestRecoveryEntryTest {
                     check(!done || request.latest().plan() != null, "no checked recovery bill");
                 }
             }
-                var plan = request.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT));
+                var plan = request.limited(new PlanningBudget.Exhausted(PlanningStatus.Stop.SEARCH_LIMIT));
                 check(request.fallbackMode() && !plan.missingExact().isEmpty(), "Expected a restricted supply preview");
                 review = request.activeBudget();
                 check(review != budget && review.searchWork() > 0, "Preview lost its actual account");
@@ -103,7 +103,7 @@ public final class RequestRecoveryEntryTest {
                 boolean held = memory;
 
                 public boolean advance(PlanningScheduler.Slice slice) {
-                    if (cause.equals("graph")) throw new PlanningBudget.Exhausted(PlanningBudget.Limit.GRAPH_LIMIT);
+                    if (cause.equals("graph")) throw new PlanningBudget.Exhausted(PlanningStatus.Stop.GRAPH_LIMIT);
                     try { return request.advance(slice); }
                     finally { if (request.activeBudget() != budget) release(); }
                 }
@@ -121,7 +121,7 @@ public final class RequestRecoveryEntryTest {
                     }
                 }
             }, budget).get(45, TimeUnit.SECONDS);
-            check(plan.feasible() && plan.patternTimes().size() == 540, cause + ": fresh solve failed");
+            check(plan.status().executable() && plan.patternTimes().size() == 540, cause + ": fresh solve failed");
             PlanVerifier.verify(plan);
             check(request.fallbackMode(), cause + ": no ACYCLIC result");
         }
@@ -130,12 +130,12 @@ public final class RequestRecoveryEntryTest {
         check(second.searchWork() <= WORK && second.compilationWork() <= WORK, cause + ": wrong caps");
         check(budget.reservedBytes() == 0 && second.reservedBytes() == 0, cause + ": leaked memory");
         var expected = switch (cause) {
-            case "memory" -> PlanningBudget.Limit.MEMORY_LIMIT;
-            case "graph" -> PlanningBudget.Limit.GRAPH_LIMIT;
-            case "time" -> PlanningBudget.Limit.TIMEOUT;
-            default -> PlanningBudget.Limit.SEARCH_LIMIT;
+            case "memory" -> PlanningStatus.Stop.MEMORY_LIMIT;
+            case "graph" -> PlanningStatus.Stop.GRAPH_LIMIT;
+            case "time" -> PlanningStatus.Stop.TIMEOUT;
+            default -> PlanningStatus.Stop.SEARCH_LIMIT;
         };
-        check(request.attempts().primary().stoppedBy() == expected &&
+        check(request.attempts().primary().status().stop() == expected &&
                 request.attempts().fallback().mode() == GraphMode.ACYCLIC, "wrong handoff " + request.attempts());
     }
 
@@ -147,8 +147,8 @@ public final class RequestRecoveryEntryTest {
                 scheduler.submit(work, budget).get(10, TimeUnit.SECONDS);
                 throw new AssertionError("no pattern produced the requested target");
             } catch (ExecutionException stopped) {
-                check(PlanningFailure.result(stopped) == GraphPlan.Result.UNKNOWN &&
-                        work.attempts().fallback() != null && !work.latest().originalInfeasible(), "unknown " + work.attempts());
+                check(PlanningFailure.status(stopped).unresolved() &&
+                        work.attempts().fallback() != null && !work.latest().status().originalInfeasible(), "unknown " + work.attempts());
             }
         }
         check(work.activeBudget().reservedBytes() == 0 && budget.reservedBytes() == 0, "No-pattern leak");
@@ -166,7 +166,7 @@ public final class RequestRecoveryEntryTest {
             PlanVerifier.verify(paid.fundedForVerification());
             PlanVerifier.verifyRuntimeInventory(paid.fundedForVerification());
         }
-        check(b.reservedBytes() == 0 && request.activeBudget() == b && request.latest().originalInfeasible() &&
+        check(b.reservedBytes() == 0 && request.activeBudget() == b && request.latest().status().originalInfeasible() &&
                 request.attempts().fallback() == null, "Valid preview or proof started a second solve");
     }
 
@@ -206,9 +206,9 @@ public final class RequestRecoveryEntryTest {
                         "Recovery inferred a seed or lost an explicit final reserve");
                 check(plan.missing().equals(explicitReserve ? Map.of("A", 1L) : Map.of()),
                         "Ordinary material requirements changed");
-                check(plan.feasible() != explicitReserve, "Ordinary reserve bill became executable");
+                check(plan.status().executable() != explicitReserve, "Ordinary reserve bill became executable");
                 PlanVerifier.verify(new GraphPlan<>(plan.target(), plan.amount(), plan.preserveSeeds(), plan.steps(),
-                        plan.recipes(), plan.initialExact(), plan.seeds(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0));
+                        plan.recipes(), plan.initialExact(), plan.seeds(), Map.of(), PlanningStatus.funded(), 0, 0));
                 var second = request.activeBudget();
                 check(second != budget && request.attempts().fallback().mode() == GraphMode.ACYCLIC, "Recovery used wrong graph mode");
                 check(budget.reservedBytes() == 0 && second.reservedBytes() == 0, "Ordinary recovery leaked workspace");
@@ -226,7 +226,7 @@ public final class RequestRecoveryEntryTest {
                 List.of(new GraphRecipe.Slot<>("k" + i, 1)), Map.of("k" + (i + 1), 1L)));
         return result;
     }
-    private static void expectLimit(Runnable action, PlanningBudget.Limit expected) {
+    private static void expectLimit(Runnable action, PlanningStatus.Stop expected) {
         try { action.run(); throw new AssertionError("Expected " + expected); }
         catch (PlanningBudget.Exhausted e) { check(e.limit() == expected, "Wrong limit " + e.limit()); }
     }

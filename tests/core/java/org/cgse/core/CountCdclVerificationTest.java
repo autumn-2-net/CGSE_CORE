@@ -69,7 +69,7 @@ public final class CountCdclVerificationTest {
             run(cost - 1, midpoint, Action.NONE);
             throw new AssertionError("Unpaid final coefficient");
         } catch (PlanningBudget.Exhausted stop) {
-            if (stop.limit() != PlanningBudget.Limit.SEARCH_LIMIT) throw stop;
+            if (stop.limit() != PlanningStatus.Stop.SEARCH_LIMIT) throw stop;
         }
         System.out.println("CDCL verification suspension, late exclusions, cancellation and exact budget");
     }

@@ -296,7 +296,7 @@ public final class JitScaleTest {
             PlanStep steps = new PlanStep.Sequence(word);
             if (s.repeat) steps = new PlanStep.Repeat(steps, s.runs);
             plan = new GraphPlan<>("out", total, false, steps, recipes, initial,
-                    Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                    Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
         }
 
         private String key(int depth, int lane) { return "k" + depth + "_" + lane; }

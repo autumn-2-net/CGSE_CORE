@@ -27,12 +27,12 @@ public final class AnytimeHandoffTest {
     static void checkPlan(PlanningSnapshot<String> s,Kind k,boolean bounded) {
         boolean ok = k == Kind.WORD;
         require(s.requestedAmount()==(ok?100:k==Kind.PORTION?8:1),"quantity changed");
-        if (s.originalInfeasible()) require(!ok && !bounded,"proof leaked");
+        if (s.status().originalInfeasible()) require(!ok && !bounded,"proof leaked");
         var p=s.plan();
         if (p == null) return;
         require(p.target().equals("C") && p.preserveSeeds()==ok, "identity");
-        require(!bounded || p.seedOptimality()==null && p.result()!=GraphPlan.Result.FEASIBLE,"restricted optimum");
-        var paid = p.feasible() ? p : p.fundedForVerification();
+        require(!bounded || p.seedOptimality()==null && !p.status().originalInfeasible() && p.refillOptimality() == null,"restricted optimum");
+        var paid = p.status().executable() ? p : p.fundedForVerification();
         PlanVerifier.verify(paid);
         PlanVerifier.verifyRuntimeInventory(paid);
         if (ok) {
@@ -47,14 +47,14 @@ public final class AnytimeHandoffTest {
             long debt = Math.max(0,used-stock);
             require(p.patternTimes().equals(Map.of("make",p.amount())) && p.initial().equals(Map.of("R",used)), "word");
             require(p.missing().equals(debt==0?Map.of():Map.of("R",debt)), "debt");
-            require(p.feasible()==(debt==0), "status");
+            require(p.status().executable()==(debt==0), "status");
             if(debt!=0) require(p.amount()==s.requestedAmount(),"partial debt");
         }
     }
     private static RuntimeException signal(Signal s) {
         return switch(s) {
-            case LIMIT -> new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT);
-            case MEMORY -> new PlanningBudget.Exhausted(PlanningBudget.Limit.MEMORY_LIMIT);
+            case LIMIT -> new PlanningBudget.Exhausted(PlanningStatus.Stop.SEARCH_LIMIT);
+            case MEMORY -> new PlanningBudget.Exhausted(PlanningStatus.Stop.MEMORY_LIMIT);
             case REPORT -> new IllegalStateException("report");
             case CANCEL -> new CancellationException("control");
             case WRAP_CANCEL -> new CompletionException(new IllegalStateException("stage", new CancellationException("nested")));
@@ -64,10 +64,10 @@ public final class AnytimeHandoffTest {
     }
     private static boolean cut(Kind k, PlanningSnapshot<String> s) {
         return switch(k) {
-            case WORD -> s.plan()!=null && s.plan().feasible();
-            case PROOF -> s.originalInfeasible() && s.plan()==null;
-            case BILL -> s.plan()!=null && !s.plan().feasible();
-            case PORTION -> s.plan()!=null && s.plan().feasible() && s.plan().amount()<s.requestedAmount();
+            case WORD -> s.plan()!=null && s.plan().status().executable();
+            case PROOF -> s.status().originalInfeasible() && s.plan()==null;
+            case BILL -> s.plan()!=null && !s.plan().status().executable();
+            case PORTION -> s.plan()!=null && s.plan().status().executable() && s.plan().amount()<s.requestedAmount();
         };
     }
     private static void run(Kind kind, Signal failure, boolean bounded) {
@@ -99,7 +99,7 @@ public final class AnytimeHandoffTest {
         var first=r.latest();
         var last=first;
         try {
-            require(last.revision()==0 && last.plan()==null && !last.originalInfeasible(),"new");
+            require(last.revision()==0 && last.plan()==null && !last.status().originalInfeasible(),"new");
             while (true) {
                 boolean done;
                 try { gate.entered=false; done=r.advance(null); }
@@ -112,8 +112,8 @@ public final class AnytimeHandoffTest {
                     if (gate.injected && failure==Signal.FATAL && e.getMessage().equals("fatal control")) return;
                     throw e;
                 } catch(PlanningFailure terminal) {
-                    require(gate.injected && kind==Kind.PROOF && terminal.result()==GraphPlan.Result.INFEASIBLE &&
-                            r.latest().originalInfeasible() && r.attempts().primary().fullInfeasibilityProven(),key+" "+terminal);
+                    require(gate.injected && kind==Kind.PROOF && terminal.status().proof() == PlanningStatus.Proof.INFEASIBLE &&
+                            r.latest().status().originalInfeasible() && r.attempts().primary().status().originalInfeasible(),key+" "+terminal);
                     return;
                 }
                 long work=b.nodes(), bytes=b.reservedBytes();
@@ -121,9 +121,9 @@ public final class AnytimeHandoffTest {
                 require(r.latest()==event && work==b.nodes() && bytes==b.reservedBytes(),"destructive read");
                 if(event!=last) {
                     checkPlan(event,kind,bounded);
-                    require(event.revision()>last.revision() && (!last.originalInfeasible()||event.originalInfeasible()), "revision");
-                    if(last.plan()!=null && last.plan().feasible())
-                        require(event.plan().feasible() && event.plan().amount()>=last.plan().amount(),"regressed");
+                    require(event.revision()>last.revision() && (!last.status().originalInfeasible()||event.status().originalInfeasible()), "revision");
+                    if(last.plan()!=null && last.plan().status().executable())
+                        require(event.plan().status().executable() && event.plan().amount()>=last.plan().amount(),"regressed");
                     last=event;
                 }
                 if(done) break;
@@ -133,7 +133,7 @@ public final class AnytimeHandoffTest {
             require(!gate.injected || failure!=Signal.CANCEL && failure!=Signal.WRAP_CANCEL && failure!=Signal.FATAL,key+" swallowed signal");
             if (gate.injected) {
                 require(!r.fallbackMode() && r.attempts().fallback()==null,key+" restarted");
-                require(r.result().amount()==gate.paid.plan().amount()&&r.result().feasible()==gate.paid.plan().feasible(),key+" downgraded");
+                require(r.result().amount()==gate.paid.plan().amount()&&r.result().status().executable()==gate.paid.plan().status().executable(),key+" downgraded");
             }
         } finally {
             r.close();

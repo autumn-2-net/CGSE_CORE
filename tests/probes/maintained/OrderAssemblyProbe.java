@@ -18,7 +18,7 @@ public final class OrderAssemblyProbe {
 
     private static void verify(GraphPlan<String> plan, Map<String, GraphRecipe<String>> byId,
                                Map<String, Long> stock, long target) {
-        if (plan == null || !plan.feasible() || !plan.missingExact().isEmpty() || !plan.target().equals("C")
+        if (plan == null || !plan.status().executable() || !plan.missingExact().isEmpty() || !plan.target().equals("C")
                 || plan.amount() != target || !plan.patternTimes().equals(Map.of("grow", 1L, "back", 1L)))
             throw new AssertionError("Expected one of each firing");
         PlanVerifier.verify(plan);

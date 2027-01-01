@@ -58,7 +58,7 @@ public final class CountDemandFairnessTest {
             plan = search.result();
         }
         check(budget.reservedBytes() == 0, "Fairness search retained request workspace");
-        if (plan != null) check(plan.feasible() && plan.missingExact().isEmpty(), "Published an unchecked purchase");
+        if (plan != null) check(plan.status().executable() && plan.missingExact().isEmpty(), "Published an unchecked purchase");
         return plan;
     }
 

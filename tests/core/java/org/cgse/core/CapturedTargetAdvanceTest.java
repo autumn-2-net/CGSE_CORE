@@ -41,7 +41,7 @@ public final class CapturedTargetAdvanceTest {
             var request = work.proofTarget(WORK, RAM);
             while (!work.step()) {}
             var plan = work.result().plan();
-            check(!plan.feasible() && BigInteger.ONE.equals(plan.missingExact().get(T)), plan.missingExact());
+            check(!plan.status().executable() && BigInteger.ONE.equals(plan.missingExact().get(T)), plan.missingExact());
             check(plan.missingExact().size() == (stock.isEmpty() ? 2 : 1), plan.missingExact());
             check(plan.refillOptimality() == null && plan.seedOptimality() == null, "loan optimized");
             var summary = SequenceSummary.of(plan.steps(), plan.recipes());
@@ -59,7 +59,7 @@ public final class CapturedTargetAdvanceTest {
         var grow = new GraphRecipe<>("gain", "gain", List.of(new GraphRecipe.Slot<>(new String(T), 1)), Map.of(T, 2L));
         var bill = new GraphPlan<>(new String(T), requested, false, new PlanStep.Batch("gain", 1),
                 Map.of("gain", grow), Map.of(T, borrowed), Map.of(), Map.of(new String(T), borrowed),
-                GraphPlan.Result.MISSING_INPUT, 0, 0);
+                PlanningStatus.refill(false), 0, 0);
         var b = account();
         try (var check = PlanVerification.delivery(bill.fundedForVerification(), b, true)) {
             while (!check.step()) {}
@@ -68,7 +68,7 @@ public final class CapturedTargetAdvanceTest {
         check(bill.targetAdvanceVerified() == accepted, bill.initialExact());
         check(bill.withAlternatives(List.of()).targetAdvanceVerified() == accepted, "lost immutable receipt");
         var other = GraphPlan.ownedRefill(bill, new PlanStep.Batch("gain", 2), bill.recipes(),
-                bill.initialExact(), bill.missingExact(), bill.result(), 0);
+                bill.initialExact(), bill.missingExact(), bill.status(), 0);
         check(!other.targetAdvanceVerified(), "different word borrowed the receipt");
         check(b.reservedBytes() == 0, "replay leaked");
     }

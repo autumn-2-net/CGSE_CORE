@@ -131,7 +131,7 @@ final class CapturedStateSupport<K> implements AutoCloseable {
             }
             return done;
         } catch (PlanningBudget.Exhausted limit) {
-            if (limit.limit() != PlanningBudget.Limit.MEMORY_LIMIT) throw limit;
+            if (limit.limit() != PlanningStatus.Stop.MEMORY_LIMIT) throw limit;
             return decline("memory_limit");
         } catch (ArithmeticException overflow) {
             if (!recover) throw overflow;

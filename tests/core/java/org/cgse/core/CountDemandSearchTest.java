@@ -81,7 +81,7 @@ public final class CountDemandSearchTest {
             while (!planner.step()) {}
             full = planner.result();
         } finally { planner.close(); }
-        check(full.feasible() && full.missingExact().isEmpty() && full.seeds().getOrDefault("k0", 0L) >= 1,
+        check(full.status().executable() && full.missingExact().isEmpty() && full.seeds().getOrDefault("k0", 0L) >= 1,
                 "Main planner lost the funded wide-ring delivery or its required seed");
         verify(full, fullStock, Set.of());
         check(fullBudget.reservedBytes() == 0, "Main planner retained the completed scout");
@@ -113,7 +113,7 @@ public final class CountDemandSearchTest {
             plan = search.result();
         }
         check(budget.reservedBytes() == 0, "Count proposal or schedule leaked memory");
-        if (plan != null) check(plan.feasible() && plan.missingExact().isEmpty(), "Published an unchecked purchase");
+        if (plan != null) check(plan.status().executable() && plan.missingExact().isEmpty(), "Published an unchecked purchase");
         return plan;
     }
 

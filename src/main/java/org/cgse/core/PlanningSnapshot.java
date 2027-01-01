@@ -9,7 +9,7 @@ package org.cgse.core;
  * Revisions are local to the owner. Zero denotes no evidence yet.
  *
  * <p>A plan is a checked execution, possibly conditional on its displayed
- * shortfall. A reduced amount covers only that amount. The proof bit refers
+ * shortfall. A reduced amount covers only that amount. The proof component refers
  * exclusively to the original inventory and requested amount. It can coexist
  * with a refill or a smaller delivery. Neither a stop nor a bill proves it.
  * Optimality is described by the plan itself.
@@ -23,10 +23,14 @@ package org.cgse.core;
  * Both are optional. Neither holds a continuation or a budget.
  */
 public record PlanningSnapshot<K>(long revision, long requestedAmount, GraphPlan<K> plan,
-                                  boolean originalInfeasible, CapturedProof.Receipt<K> receipt,
+                                  PlanningStatus status, CapturedProof.Receipt<K> receipt,
                                   CapturedProof.Receipt<K> originalReceipt) {
-    public PlanningSnapshot(long revision, long requestedAmount, GraphPlan<K> plan, boolean originalInfeasible) {
-        this(revision, requestedAmount, plan, originalInfeasible, null, null);
+    public PlanningSnapshot {
+        java.util.Objects.requireNonNull(status);
+        if (requestedAmount <= 0 || revision < 0 || (plan == null) != (status.plan() == PlanningStatus.Plan.NONE)
+                || plan != null && (!status.equals(plan.status()) || plan.amount() > requestedAmount
+                || (plan.amount() < requestedAmount) != (status.plan() == PlanningStatus.Plan.PARTIAL)))
+            throw new IllegalArgumentException("Inconsistent planning snapshot");
     }
 
     /**

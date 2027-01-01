@@ -26,7 +26,7 @@ public final class JitAvailabilityTest {
         Host(int count) {
             var recipe = new GraphRecipe<>("P", "P", List.of(new GraphRecipe.Slot<>("raw", 1)), Map.of("out", 1L));
             var plan = new GraphPlan<>("out", count, false, new PlanStep.Batch("P", count), Map.of("P", recipe),
-                    Map.of("raw", (long) count), Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                    Map.of("raw", (long) count), Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
             PlanVerifier.verify(plan);
             job = new GraphJobRuntime<>(plan, plan.initial(), Map.of(), Map.of(), Backend.JIT_GRAPH);
         }

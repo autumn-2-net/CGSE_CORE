@@ -73,7 +73,7 @@ public final class NextCatalystShortageTest {
         try (var w = catalog.begin("T", 7, stock, false, true, budget).graphMode(GraphMode.FULL).conditionalPreviews(true)) {
             while (!w.step()) {}
             var plan = w.result().plan();
-            if (plan.feasible() != expected.isEmpty() || !plan.missingExact().equals(expected))
+            if (plan.status().executable() != expected.isEmpty() || !plan.missingExact().equals(expected))
                 throw new AssertionError("Expected " + expected + ", got " + plan.missingExact());
             var initial = PlanVerifier.initialExact(plan.steps(), plan.recipes(), "T", 7, plan.seeds());
             if (!initial.equals(plan.initialExact())) throw new AssertionError("Inconsistent initial stock");
@@ -83,7 +83,7 @@ public final class NextCatalystShortageTest {
                 if (entry.getValue().compareTo(available) > 0) throw new AssertionError("Unexpected loan of " + key);
             }
             var funded = new GraphPlan<>("T", 7, false, plan.steps(), plan.recipes(), initial,
-                    plan.seeds(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                    plan.seeds(), Map.of(), PlanningStatus.funded(), 0, 0);
             PlanVerifier.verify(funded);
             PlanVerifier.verifyRuntimeInventory(funded);
         }

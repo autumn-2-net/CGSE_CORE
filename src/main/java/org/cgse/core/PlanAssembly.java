@@ -218,7 +218,7 @@ final class PlanAssembly<K> implements AutoCloseable {
             }
             case FREEZE -> {
                 result = new GraphPlan<>(target, amount, preserve, steps, recipes, initial, seeds, missing,
-                        missing.isEmpty() ? GraphPlan.Result.FEASIBLE : missingSeed ? GraphPlan.Result.MISSING_SEED : GraphPlan.Result.MISSING_INPUT,
+                        missing.isEmpty() ? PlanningStatus.funded() : missingSeed ? PlanningStatus.refill(true) : PlanningStatus.refill(false),
                         budget.nodes(), System.nanoTime() - started);
                 if (counting != null) result.retainCounts(counting);
                 else result.retainBatches(computation, recipes);

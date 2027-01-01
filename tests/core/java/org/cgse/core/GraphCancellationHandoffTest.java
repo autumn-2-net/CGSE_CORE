@@ -17,7 +17,7 @@ public final class GraphCancellationHandoffTest implements GraphJobRuntime.Adapt
     GraphCancellationHandoffTest(GraphJobRuntime.Backend backend, long grant) {
         var recipe = new GraphRecipe<>("make", "make", List.of(new GraphRecipe.Slot<>("R", 1L)), Map.of("P", 1L));
         var plan = new GraphPlan<>("P", 2L, false, new PlanStep.Batch("make", 2L), Map.of("make", recipe),
-                Map.of("R", 2L), Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of("R", 2L), Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
         this.job = new GraphJobRuntime<>(plan, plan.initial(), Map.of(), Map.of(), backend);
         this.grant = grant;
     }

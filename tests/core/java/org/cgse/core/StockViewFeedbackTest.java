@@ -113,7 +113,7 @@ public final class StockViewFeedbackTest {
                     var other = new GraphPlanningWork<>(compiler, "C", 1, Map.of("ore", 1L), false, true, budget);
                     try {
                         while (!other.step()) {}
-                        check(other.result().feasible(), "View-local rejection escaped into a global conflict");
+                        check(other.result().status().executable(), "View-local rejection escaped into a global conflict");
                     } finally { other.close(); }
                     return;
                 }
@@ -153,7 +153,7 @@ public final class StockViewFeedbackTest {
         var main = recipe("make", Map.of("A", 2L, "B", 3L), Map.of("A", 1L, "C", 3L));
         var plan = new GraphPlan<>("C", 3, false,
                 new PlanStep.Sequence(List.of(new PlanStep.Batch("seed", 1), new PlanStep.Batch("make", 1))),
-                Map.of("seed", first, "make", main), Map.of("A", 1L, "B", 3L, "C", 1L), Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of("seed", first, "make", main), Map.of("A", 1L, "B", 3L, "C", 1L), Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
         // One indivisible make already produces the entire order. No smaller
         // output submultiset can preserve its positive gain.
         production(plan, ForceCraftProof.Outcome.PROVED);
@@ -162,7 +162,7 @@ public final class StockViewFeedbackTest {
         var growOnce = new PlanStep.Batch("grow", 1);
         // Two grows gain two. Under the two-output cap only one grow fits.
         production(new GraphPlan<>("C", 3, false, new PlanStep.Sequence(List.of(growOnce, growOnce)),
-                Map.of("grow", grow), Map.of("C", 1L), Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0),
+                Map.of("grow", grow), Map.of("C", 1L), Map.of(), Map.of(), PlanningStatus.funded(), 0, 0),
                 ForceCraftProof.Outcome.PROVED);
 
         // Each make produces one C. Two makes match the required net gain
@@ -172,7 +172,7 @@ public final class StockViewFeedbackTest {
         var catalyst = recipe("make", Map.of("A", 1L, "B", 1L), Map.of("A", 1L, "C", 1L));
         // Without A in stock every productive subsequence must first spend C.
         production(new GraphPlan<>("C", 3, false, word, Map.of("seed", first, "make", catalyst),
-                Map.of("B", 3L, "C", 1L), Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0),
+                Map.of("B", 3L, "C", 1L), Map.of(), Map.of(), PlanningStatus.funded(), 0, 0),
                 ForceCraftProof.Outcome.PROVED);
 
         var consumable = recipe("make", Map.of("A", 1L, "B", 1L), Map.of("C", 1L));
@@ -180,9 +180,9 @@ public final class StockViewFeedbackTest {
         // A physical counterexample: omit the seed and the third make. The
         // resulting word still gains two C and uses exactly two production runs.
         PlanVerifier.verify(new GraphPlan<>("C", 3, false, new PlanStep.Batch("make", 2),
-                Map.of("make", consumable), stock, Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0));
+                Map.of("make", consumable), stock, Map.of(), Map.of(), PlanningStatus.funded(), 0, 0));
         production(new GraphPlan<>("C", 3, false, word, Map.of("seed", first, "make", consumable),
-                stock, Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0),
+                stock, Map.of(), Map.of(), PlanningStatus.funded(), 0, 0),
                 ForceCraftProof.Outcome.RELAXATION_INCONCLUSIVE);
     }
 
@@ -205,7 +205,7 @@ public final class StockViewFeedbackTest {
                         check(!proof.proved() && proof.feedback() == CandidateFeedback.INCONCLUSIVE,
                                 "Incomplete proof reported a conclusion");
                     } catch (PlanningBudget.Exhausted stop) {
-                        check(stop.limit() == PlanningBudget.Limit.SEARCH_LIMIT && !proof.proved(), "Wrong proof scope");
+                        check(stop.limit() == PlanningStatus.Stop.SEARCH_LIMIT && !proof.proved(), "Wrong proof scope");
                     }
                 }
                 check(interrupted.reservedBytes() == 0, "Interrupted proof leaked");
@@ -286,7 +286,7 @@ public final class StockViewFeedbackTest {
             var work = new GraphPlanningWork<>(compiler(), "C", 1, Map.of("ore", 1L), false, true, budget);
             try {
                 while (!work.step()) {}
-                check(work.result().feasible(), "Metrics changed solve behavior");
+                check(work.result().status().executable(), "Metrics changed solve behavior");
             } finally { work.close(); }
             var metrics = budget.candidates();
             if (enabled) {
@@ -319,7 +319,7 @@ public final class StockViewFeedbackTest {
                     Set.of(), Map.of(), Set.of(), true, true, CatalystPolicy.MINIMAL, budget, 0)) {
                 while (!views.step()) {}
                 var plan = views.result();
-                check(plan != null && plan.feasible(), "No funded candidate before the request limit");
+                check(plan != null && plan.status().executable(), "No funded candidate before the request limit");
                 verify(plan, budget);
                 PlanVerifier.verifyRuntimeInventory(plan);
                 for (var need : plan.initialExact().entrySet())
@@ -374,7 +374,7 @@ public final class StockViewFeedbackTest {
             if (pressure) check(occupied > 0 && failure[0] == null, "Missed the pressure boundary");
             budget.release(occupied);
             occupied = 0;
-            check(work.result().feasible(), "Stock continuation failed outside full-count admission: " + budget.diagnostics());
+            check(work.result().status().executable(), "Stock continuation failed outside full-count admission: " + budget.diagnostics());
             verify(work.result(), budget);
             var counts = budget.candidates().origins().values();
             check(counts.stream().mapToLong(PlanningBudget.CandidateCounts::accepted).sum() == 1 &&
@@ -415,7 +415,7 @@ public final class StockViewFeedbackTest {
                 var work = new GraphPlanningWork<>(compiler, "C", 1, Map.of("ore", 1L), false, true, budget);
                 try {
                     while (!work.step()) {}
-                    return work.result().feasible();
+                    return work.result().status().executable();
                 } finally { work.close(); }
             });
             for (var future : pool.invokeAll(jobs)) check(future.get(), "Concurrent request failed");

@@ -17,7 +17,7 @@ public final class GraphPlan<K> {
     private final Map<String, GraphRecipe<K>> recipes;
     private final Map<K, BigInteger> initial, missing;
     private final Map<K, Long> seeds;
-    private final Result result;
+    private final PlanningStatus status;
     private final SeedOptimality seedOptimality;
     private final RefillOptimality refillOptimality;
     private volatile boolean netProductionVerified;
@@ -126,7 +126,7 @@ public final class GraphPlan<K> {
      * Optional explanation for a displayed deficit, or null if the key is not missing.
      * Coverage is always the input catalog of this planning view, including for
      * conditional previews. A terminal boundary never proves that the host has
-     * no omitted producer. UNASSESSED is a valid result after diagnostic limits.
+     * no omitted producer. UNASSESSED is a valid status after diagnostic limits.
      */
     public MissingBoundary missingBoundary(K key) {
         return missing.containsKey(key) ? new MissingBoundary(missingSources.getOrDefault(key, defaultMissingSource),
@@ -172,19 +172,19 @@ public final class GraphPlan<K> {
     }
 
     private GraphPlan(GraphPlan<K> original, SeedOptimality proof) {
-        this(original, proof, original.result, original.searchNodes, original.planningNanos);
+        this(original, proof, original.status, original.searchNodes, original.planningNanos);
     }
 
-    private GraphPlan(GraphPlan<K> original, SeedOptimality proof, Result status, long work, long nanos) {
+    private GraphPlan(GraphPlan<K> original, SeedOptimality proof, PlanningStatus status, long work, long nanos) {
         this(original, proof, original.refillOptimality, status, work, nanos);
     }
 
-    private GraphPlan(GraphPlan<K> original, SeedOptimality proof, RefillOptimality refill, Result status,
+    private GraphPlan(GraphPlan<K> original, SeedOptimality proof, RefillOptimality refill, PlanningStatus status,
                       long work, long nanos) {
         refillOptimality = refill;
         target = original.target; amount = original.amount; preserveSeeds = original.preserveSeeds;
         steps = original.steps; recipes = original.recipes; initial = original.initial;
-        seeds = original.seeds; missing = original.missing; result = status;
+        seeds = original.seeds; missing = original.missing; this.status = java.util.Objects.requireNonNull(status);
         searchNodes = work; planningNanos = nanos;
         seedOptimality = proof; alternatives = original.alternatives;
         alternativesLimited = original.alternativesLimited;
@@ -218,8 +218,22 @@ public final class GraphPlan<K> {
         return seeds;
     }
 
-    public Result result() {
-        return result;
+    public PlanningStatus status() {
+        return status;
+    }
+
+    // A status-only copy is common at the channel boundary. Compare references
+    // to already paid immutable metadata without walking a recipe or bill.
+    boolean samePublication(GraphPlan<K> prior) {
+        return PlanRetention.sameArchive(this, prior) && alternativesLimited == prior.alternativesLimited
+                && alternativesCompared == prior.alternativesCompared && refillCycles == prior.refillCycles
+                && missingSources == prior.missingSources && defaultMissingSource == prior.defaultMissingSource
+                && java.util.Objects.equals(seedOptimality, prior.seedOptimality)
+                && java.util.Objects.equals(refillOptimality, prior.refillOptimality);
+    }
+
+    GraphPlan<K> withStatus(PlanningStatus value) {
+        return status.equals(value) ? this : reportedInDomain(value, searchNodes, planningNanos);
     }
 
     /** Number of distinct purchased keys, and nondominance under componentwise
@@ -236,7 +250,7 @@ public final class GraphPlan<K> {
                     proof.quantitiesParetoProven() || refillOptimality.quantitiesParetoProven());
             if (proof.equals(refillOptimality)) return this;
         }
-        return new GraphPlan<>(this, seedOptimality, proof, result, searchNodes, planningNanos);
+        return new GraphPlan<>(this, seedOptimality, proof, status, searchNodes, planningNanos);
     }
 
     /** Other material/operation objectives may remain unproven even when this is certified. */
@@ -300,7 +314,7 @@ public final class GraphPlan<K> {
     /** Shallow immutable copy of one checked word, without full-domain conclusions. */
     GraphPlan<K> restrictedChoice() {
         return ownedRefill(this, steps, recipes, initial, missing,
-                feasible() ? Result.FEASIBLE_NOT_PROVEN_OPTIMAL : Result.INCOMPLETE_MODEL, searchNodes)
+                status.conditional().in(PlanningStatus.Model.RESTRICTED), searchNodes)
                 .initializeSources(this);
     }
 
@@ -339,28 +353,9 @@ public final class GraphPlan<K> {
         return planningNanos;
     }
 
-    public enum Result {
-        FEASIBLE,
-        FEASIBLE_NOT_PROVEN_OPTIMAL,
-        MISSING_INPUT,
-        MISSING_SEED,
-        TIMEOUT,
-        SEARCH_LIMIT,
-        MEMORY_LIMIT,
-        GRAPH_LIMIT,
-        QUEUE_LIMIT,
-        UNKNOWN,
-        /** Captured alternatives are incomplete; a restricted failure is not a full-model proof. */
-        INCOMPLETE_MODEL,
-        UNSUPPORTED_PATTERN_SEMANTICS,
-        AMOUNT_LIMIT,
-        /** The captured order is impossible; no verified refill program is available. */
-        INFEASIBLE
-    }
-
     public GraphPlan(K target, long amount, boolean preserveSeeds, PlanStep steps,
                      Map<String, GraphRecipe<K>> recipes, Map<K, ? extends Number> initial,
-                     Map<K, Long> seeds, Map<K, ? extends Number> missing, Result result,
+                     Map<K, Long> seeds, Map<K, ? extends Number> missing, PlanningStatus status,
                      long searchNodes, long planningNanos) {
         if (amount <= 0) throw new IllegalArgumentException("Non-positive request");
         this.target = target;
@@ -373,21 +368,17 @@ public final class GraphPlan<K> {
         this.initial = ExactAmounts.copy(initial, receipt);
         this.seeds = GraphRecipe.amounts(seeds, receipt);
         this.missing = ExactAmounts.copy(missing, receipt);
-        this.result = result;
+        this.status = java.util.Objects.requireNonNull(status);
         this.seedOptimality = null;
         this.refillOptimality = null;
         this.searchNodes = searchNodes;
         this.planningNanos = planningNanos;
     }
 
-    public boolean feasible() {
-        return result == Result.FEASIBLE || result == Result.FEASIBLE_NOT_PROVEN_OPTIMAL;
-    }
-
     /** Hypothetical supply for a private physical check. Keep the exact
      * immutable bindings, but do not publish this as an executable order. */
     GraphPlan<K> fundedForVerification() {
-        return ownedRefill(this, steps, recipes, initial, Map.of(), Result.FEASIBLE, searchNodes);
+        return ownedRefill(this, steps, recipes, initial, Map.of(), PlanningStatus.funded(), searchNodes);
     }
 
     /** Transfer validated private refill builders. Callers must never mutate
@@ -395,8 +386,8 @@ public final class GraphPlan<K> {
      * amount validation. Metadata proofs from the old word are not inherited. */
     static <K> GraphPlan<K> ownedRefill(GraphPlan<K> original, PlanStep steps,
                                       Map<String, GraphRecipe<K>> recipes, Map<K, BigInteger> initial,
-                                      Map<K, BigInteger> missing, Result result, long searchNodes) {
-        return new GraphPlan<>(original, steps, recipes, initial, missing, result, searchNodes, original.planningNanos);
+                                      Map<K, BigInteger> missing, PlanningStatus status, long searchNodes) {
+        return new GraphPlan<>(original, steps, recipes, initial, missing, status, searchNodes, original.planningNanos);
     }
 
     /** Same word and bindings after a fresh stock, seed, startup and force
@@ -405,25 +396,25 @@ public final class GraphPlan<K> {
     GraphPlan<K> replayed(PlanVerification<K> verification, long work, long nanos) {
         if (!verification.verified(this)) throw new IllegalStateException("Missing replay verification");
         var copy = new GraphPlan<>(this, steps, recipes, initial, Map.of(),
-                Result.FEASIBLE_NOT_PROVEN_OPTIMAL, work, nanos);
+                PlanningStatus.funded(), work, nanos);
         copy.netProductionVerified = verification.verifiedDelta(target).compareTo(BigInteger.valueOf(amount)) >= 0;
         return copy;
     }
 
     /** Publish the same validated physical word with request-level statistics.
-     * The caller owns the result scope, alternatives and optimality claim. */
-    GraphPlan<K> reported(Result result, long work, long nanos) {
-        return new GraphPlan<>(this, steps, recipes, initial, missing, result, work, nanos).initializeSources(this);
+     * The caller owns the status scope, alternatives and optimality claim. */
+    GraphPlan<K> reported(PlanningStatus status, long work, long nanos) {
+        return new GraphPlan<>(this, steps, recipes, initial, missing, status, work, nanos).initializeSources(this);
     }
 
     /** Only the status and counters change. A narrower domain must use
      *  reported/restrictedChoice and establish its own proof and alternative scope. */
-    GraphPlan<K> reportedInDomain(Result status, long work, long nanos) {
+    GraphPlan<K> reportedInDomain(PlanningStatus status, long work, long nanos) {
         return new GraphPlan<>(this, seedOptimality, status, work, nanos);
     }
 
     private GraphPlan(GraphPlan<K> original, PlanStep steps, Map<String, GraphRecipe<K>> recipes,
-                      Map<K, BigInteger> initial, Map<K, BigInteger> missing, Result result, long searchNodes, long nanos) {
+                      Map<K, BigInteger> initial, Map<K, BigInteger> missing, PlanningStatus status, long searchNodes, long nanos) {
         this.target = original.target;
         this.amount = original.amount;
         this.preserveSeeds = original.preserveSeeds;
@@ -433,12 +424,12 @@ public final class GraphPlan<K> {
         this.seeds = original.seeds;
         this.alternativesLimited = original.alternativesLimited;
         this.missing = missing == original.missing ? missing : ReceiptAmounts.freeze(missing);
-        this.result = result;
+        this.status = java.util.Objects.requireNonNull(status);
         this.seedOptimality = null;
         this.refillOptimality = null;
         this.searchNodes = searchNodes;
         this.planningNanos = nanos;
-        // Only a pure result/deficit annotation keeps the physical proof.
+        // Only a pure status/deficit annotation keeps the physical proof.
         // A changed word, bindings or funded prefix must be checked anew.
         boolean sameProgram = steps == original.steps && recipes == original.recipes && initial == original.initial;
         this.netProductionVerified = sameProgram && original.netProductionVerified;
@@ -500,15 +491,6 @@ public final class GraphPlan<K> {
 
     void markNetProductionVerified() { netProductionVerified = true; }
     boolean netProductionVerified() { return netProductionVerified; }
-
-    /**
-     * Verified execution after supplying this plan's deficits, without a proof
-     * that omitted alternatives cannot fulfill the original order. Never a
-     * currently executable plan or a necessary/minimal-material certificate.
-     */
-    public boolean conditionalPreview() {
-        return result == Result.INCOMPLETE_MODEL && !missing.isEmpty();
-    }
 
     public Map<String, Long> patternTimes() {
         return ExactAmounts.longView(patternTimesExact());

@@ -28,26 +28,26 @@ public final class CapturedStockReuseTest {
         var sources = sources(1); var catalog = new CapturedCatalog<>(sources);
         warm(catalog, stock(10, 1, 7), Map.of());
         var hot = solve(catalog, stock(10, 1, 7), Set.of(), 7, Map.of(), false, false, 10_000);
-        check(hot.projected && !hot.fullStock && hot.plan.feasible(), "Warm request did not use fresh projected stock");
+        check(hot.projected && !hot.fullStock && hot.plan.status().executable(), "Warm request did not use fresh projected stock");
         var changed = stock(20, 1, 7);
         var retry = solve(catalog, changed, Set.of(), 7, Map.of(), false, false, 200_000);
-        check(retry.projected && retry.fullStock && retry.plan.feasible(), "New worn key was pruned instead of retried with full stock");
+        check(retry.projected && retry.fullStock && retry.plan.status().executable(), "New worn key was pruned instead of retried with full stock");
         var retained = solve(catalog, changed, Set.of(), 7, Map.of(), false, false, 10_000);
-        check(retained.projected && !retained.fullStock && retained.plan.feasible(), "Verified new worn state was not retained as a hint");
+        check(retained.projected && !retained.fullStock && retained.plan.status().executable(), "Verified new worn state was not retained as a hint");
         for (var absent : List.of(stock(0, 0, 7), stock(10, 1, 6), stock(2, 1, 7))) {
             var run = solve(catalog, absent, Set.of(), 7, Map.of(), false, false, 200_000);
-            check(run.projected && run.fullStock && !run.plan.feasible() && run.plan.result() != GraphPlan.Result.INFEASIBLE,
+            check(run.projected && run.fullStock && !run.plan.status().executable() && run.plan.status().proof() != PlanningStatus.Proof.INFEASIBLE,
                     "Removed stock/insufficient durability became an old witness or a global proof");
         }
         var made = stock(0, 0, 7); made.put("metal", 1L);
         var run = solve(catalog, made, Set.of(), 7, Map.of(), false, false, 200_000);
-        check(run.projected && run.plan.feasible() && run.plan.recipes().values().stream().anyMatch(r -> r.binding().equals("forge")),
+        check(run.projected && run.plan.status().executable() && run.plan.recipes().values().stream().anyMatch(r -> r.binding().equals("forge")),
                 "Declared manufacturing inputs were omitted from projected inventory");
         // A different immutable capture may reuse recipe IDs, never the old hint.
         var different = new ArrayList<>(sources); different.set(0, use(1, "other-raw"));
         var next = new CapturedCatalog<>(different);
         var wrong = solve(next, stock(10, 1, 7), Set.of(), 7, Map.of(), false, false, 200_000);
-        check(!wrong.plan.feasible() && !wrong.projected && next.stateSupportMetrics().hits() == 0, "Stock hint crossed source semantics");
+        check(!wrong.plan.status().executable() && !wrong.projected && next.stateSupportMetrics().hits() == 0, "Stock hint crossed source semantics");
     }
 
     private static void quantitiesAndScopes() {
@@ -60,7 +60,7 @@ public final class CapturedStockReuseTest {
                 var before = catalog.stateSupportMetrics();
                 long retained = catalog.retainedCacheBytes();
                 var run = solve(catalog, stock, Set.of(), 8, Map.of("token", seed), preserve, force, 60_000);
-                check(run.projected && run.plan.feasible(), "Changed amount/seed/preservation/force lost projected witness: " + run.budget.diagnostics());
+                check(run.projected && run.plan.status().executable(), "Changed amount/seed/preservation/force lost projected witness: " + run.budget.diagnostics());
                 var after = catalog.stateSupportMetrics();
                 check(after.hits() == before.hits() + 1 && after.misses() == before.misses() &&
                         after.entries() == before.entries() && catalog.retainedCacheBytes() == retained &&
@@ -73,11 +73,11 @@ public final class CapturedStockReuseTest {
             }
             var emitted = stock(20, 1, 0);
             var run = solve(catalog, emitted, Set.of("raw"), 7, Map.of(), false, false, 200_000);
-            check(run.plan.feasible(), "External ordinary input was lost");
+            check(run.plan.status().executable(), "External ordinary input was lost");
             run = solve(catalog, emitted, Set.of("raw"), 7, Map.of(), false, false, 60_000);
-            check(run.projected && run.plan.feasible(), "External input was pruned by stock hints");
+            check(run.projected && run.plan.status().executable(), "External input was pruned by stock hints");
             run = solve(catalog, emitted, Set.of(), 7, Map.of(), false, false, 200_000);
-            check(!run.plan.feasible() && run.fullStock, "Old external availability survived the next request");
+            check(!run.plan.status().executable() && run.fullStock, "Old external availability survived the next request");
         }
     }
 
@@ -85,14 +85,14 @@ public final class CapturedStockReuseTest {
         var catalog = new CapturedCatalog<>(sources(2)); warm(catalog, stock(10, 2, 7), Map.of());
         var mixed = stock(10, 1, 7); mixed.put("tool:12", 1L);
         var run = solve(catalog, mixed, Set.of(), 7, Map.of(), false, false, 200_000);
-        check(run.projected && run.fullStock && run.plan.feasible(), "Unknown second entity was lost after a projected ownership failure");
+        check(run.projected && run.fullStock && run.plan.status().executable(), "Unknown second entity was lost after a projected ownership failure");
         check(run.plan.recipes().values().stream().filter(r -> r.binding().equals("use"))
                 .allMatch(r -> r.slots().stream().filter(s -> s.inputSlot() == 0).mapToLong(GraphRecipe.Slot::amount).sum() == 2),
                 "Changed simultaneous source demand");
         run = solve(catalog, mixed, Set.of(), 7, Map.of(), false, false, 60_000);
-        check(run.projected && !run.fullStock && run.plan.feasible(), "Verified mixed physical entities did not become reusable keys");
+        check(run.projected && !run.fullStock && run.plan.status().executable(), "Verified mixed physical entities did not become reusable keys");
         run = solve(catalog, stock(10, 1, 7), Set.of(), 7, Map.of(), false, false, 200_000);
-        check(!run.plan.feasible() && run.fullStock, "Old two-tool quantity allowed one entity in two simultaneous slots");
+        check(!run.plan.status().executable() && run.fullStock, "Old two-tool quantity allowed one entity in two simultaneous slots");
     }
 
     private static void interruption() {
@@ -108,14 +108,14 @@ public final class CapturedStockReuseTest {
         }
         for (long cap : new long[]{512, 1024, 2048, 4096, 10_000}) {
             var run = solve(catalog, stock(30, 1, 7), Set.of(), 7, Map.of(), false, false, cap);
-            check(run.plan.result() != GraphPlan.Result.INFEASIBLE && run.budget.searchWork() <= cap + 1,
+            check(run.plan.status().proof() != PlanningStatus.Proof.INFEASIBLE && run.budget.searchWork() <= cap + 1,
                     "Stock retry renewed the search budget or exported a private miss");
         }
         var b = budget(60_000); check(b.tryCacheCharge(PlanningBudget.CACHE_PREPARATION_WORK), "Cannot fill retention account");
         var run = solve(catalog, stock(10, 1, 7), Set.of(), 7, Map.of(), false, false, b);
-        check(run.plan.feasible() && run.projected, "Optional retention limit blocked existing stock hints");
+        check(run.plan.status().executable() && run.projected, "Optional retention limit blocked existing stock hints");
         run = solve(catalog, stock(31, 1, 7), Set.of(), 7, Map.of(), false, false, budget(60_000));
-        check(run.plan.feasible(), "Interrupted request corrupted later physical discovery");
+        check(run.plan.status().executable(), "Interrupted request corrupted later physical discovery");
     }
 
     private static void concurrent() throws Exception {
@@ -128,7 +128,7 @@ public final class CapturedStockReuseTest {
                 jobs.add(() -> {
                     for (int i = 0; i < 8; i++) {
                         long n = 1 + i; var run = solve(catalog, stock(10 + w, 1, n), Set.of(), n, Map.of(), false, false, 200_000);
-                        check(run.plan.feasible(), "Concurrent stock requests mixed state or amounts");
+                        check(run.plan.status().executable(), "Concurrent stock requests mixed state or amounts");
                     }
                     return null;
                 });
@@ -139,7 +139,7 @@ public final class CapturedStockReuseTest {
     }
 
     private static void warm(CapturedCatalog<String> catalog, Map<String, Long> stock, Map<String, Long> seeds) {
-        for (int i = 0; i < 2; i++) check(solve(catalog, stock, Set.of(), 7, seeds, false, false, 40_000_000).plan.feasible(), "Cannot establish verified baseline");
+        for (int i = 0; i < 2; i++) check(solve(catalog, stock, Set.of(), 7, seeds, false, false, 40_000_000).plan.status().executable(), "Cannot establish verified baseline");
     }
     private static Run solve(CapturedCatalog<String> catalog, Map<String, Long> stock, Set<String> external, long n,
                              Map<String, Long> seeds, boolean preserve, boolean force, long cap) {
@@ -160,7 +160,7 @@ public final class CapturedStockReuseTest {
             check(!work.result().coverage().complete() && !b.failureDetail().startsWith("PROVEN_INFEASIBLE"), "State hint exported complete coverage/proof");
         }
         check(b.reservedBytes() == 0, "Stock reuse leaked workspace"); PlanningCostTraceTest.conserved(b);
-        if (plan.feasible()) verify(plan, stock, external, n, seeds, force);
+        if (plan.status().executable()) verify(plan, stock, external, n, seeds, force);
         return new Run(plan, projected, full, b);
     }
 

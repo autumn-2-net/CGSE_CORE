@@ -15,7 +15,7 @@ public final class RefillChargeTransferTest {
         var stock = paid ? make.inputs() : Map.of("A",1L);
         var p = new GraphPlan<>("T",1,true,new PlanStep.Batch("make",1),Map.of("make",make),
                 make.inputs(),Map.of("A",1L),paid ? Map.of() : Map.of("R",1L),
-                paid ? GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL : GraphPlan.Result.MISSING_INPUT,0,0);
+                paid ? PlanningStatus.funded() : PlanningStatus.refill(false),0,0);
         PlanVerifier.verify(p.fundedForVerification());
         var b = new PlanningBudget(0,1_000_000,64L<<20,()->false,System::nanoTime);
         long sibling = 97;
@@ -28,11 +28,11 @@ public final class RefillChargeTransferTest {
             }
             while (!expansion.step()) {}
             var answer = expansion.result();
-            if (answer.feasible()!=paid || !answer.missing().equals(p.missing())) throw new AssertionError("bill");
+            if (answer.status().executable()!=paid || !answer.missing().equals(p.missing())) throw new AssertionError("bill");
             PlanVerifier.verify(answer.fundedForVerification());
             charge=expansion.takeResultCharge();
             if (expansion.takeResultCharge()!=0) throw new AssertionError("charge transferred twice");
-            System.out.println(mode+" work="+b.nodes()+" result="+answer.result()+" charge="+charge+" live="+b.reservedBytes());
+            System.out.println(mode+" work="+b.nodes()+" result="+answer.status()+" charge="+charge+" live="+b.reservedBytes());
         }
         if (b.reservedBytes()!=charge+sibling) throw new AssertionError("borrowed memory transferred");
         b.release(charge);

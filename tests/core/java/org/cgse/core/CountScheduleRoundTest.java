@@ -42,7 +42,7 @@ public final class CountScheduleRoundTest {
             if (q > stock.getOrDefault(key, 0L)) throw new AssertionError("Unpaid prefix " + key);
         });
         var plan = new GraphPlan<>("T", target, false, word, recipes, need, Map.of(), Map.of(),
-                GraphPlan.Result.FEASIBLE, 0, 0);
+                PlanningStatus.funded(), 0, 0);
         PlanVerifier.verify(plan);
         PlanVerifier.verifyRuntimeInventory(plan);
         if (!plan.patternTimes().equals(counts)) throw new AssertionError("Lost physical execution counts");

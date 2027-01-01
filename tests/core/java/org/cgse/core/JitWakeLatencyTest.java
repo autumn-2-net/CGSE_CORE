@@ -123,7 +123,7 @@ public final class JitWakeLatencyTest {
             var steps = new ArrayList<PlanStep>();
             recipes.keySet().forEach(id -> steps.add(new PlanStep.Batch(id, 1)));
             var plan = new GraphPlan<>("product", amount, false, new PlanStep.Sequence(steps), recipes,
-                    initial, Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                    initial, Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
             runtime = new GraphJobRuntime<>(plan, initial, Map.of(), Map.of(), backend);
         }
 

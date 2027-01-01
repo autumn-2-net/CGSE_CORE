@@ -85,33 +85,33 @@ public final class GraphFixtureRegression {
                 throw new AssertionError("Wrong publication scope");
             if (receipt.plan() != null && receipt.plan() != plan)
                 throw new AssertionError("Returned a different plan from the final publication");
-            if (receipt.plan() == null && (plan.feasible() || !plan.missingExact().isEmpty()))
+            if (receipt.plan() == null && (plan.status().executable() || !plan.missingExact().isEmpty()))
                 throw new AssertionError("Lost the verified witness publication");
-            if (plan.result() == GraphPlan.Result.INFEASIBLE && !receipt.originalInfeasible())
+            if (plan.status().proof() == PlanningStatus.Proof.INFEASIBLE && !receipt.status().originalInfeasible())
                 throw new AssertionError("Lost the original proof publication");
         }
-        boolean blocked = plan.result() == GraphPlan.Result.INFEASIBLE ||
-                receipt != null && receipt.originalInfeasible();
-        if (blocked && (plan.feasible() || expected.equals("SAT")))
-            throw new AssertionError("Contradictory original proof " + plan.result());
+        boolean blocked = plan.status().proof() == PlanningStatus.Proof.INFEASIBLE ||
+                receipt != null && receipt.status().originalInfeasible();
+        if (blocked && (plan.status().executable() || expected.equals("SAT")))
+            throw new AssertionError("Contradictory original proof " + plan.status());
         if (!Set.of("SAT", "UNSAT", "UNKNOWN").contains(expected))
             throw new AssertionError("Invalid oracle " + expected);
         if (!target.equals(plan.target()) || plan.amount() != amount || plan.preserveSeeds() != preserve)
             throw new AssertionError("Result belongs to a different request");
         boolean manufactured = true;
-        if (plan.feasible() || !plan.missingExact().isEmpty() ||
-                plan.result() == GraphPlan.Result.MISSING_INPUT || plan.result() == GraphPlan.Result.MISSING_SEED)
+        if (plan.status().executable() || !plan.missingExact().isEmpty() ||
+                plan.status().preview())
             manufactured = checkWitness(plan, target, amount, force, stock, external, primitives);
         for (var option : plan.alternatives()) {
             if (!target.equals(option.target()) || option.amount() != amount || option.preserveSeeds() != preserve)
                 throw new AssertionError("Alternative belongs to a different request");
             if (!option.alternatives().isEmpty()) throw new AssertionError("Recursive choice");
             manufactured &= checkWitness(option, target, amount, force, stock, external, primitives);
-            if (option.feasible() && !plan.feasible()) throw new AssertionError("Lost funded alternative");
+            if (option.status().executable() && !plan.status().executable()) throw new AssertionError("Lost funded alternative");
         }
-        if (plan.feasible() && expected.equals("UNSAT")) throw new AssertionError("Unexpected original witness");
+        if (plan.status().executable() && expected.equals("UNSAT")) throw new AssertionError("Unexpected original witness");
         if (!manufactured) return "force_pending";
-        if (plan.feasible()) return "";
+        if (plan.status().executable()) return "";
         if (!blocked) return "open";
         return expected.equals("UNKNOWN") ? negativeEvidence(target, amount, stock, external, primitives.values()) : "";
     }
@@ -131,11 +131,10 @@ public final class GraphFixtureRegression {
     private static boolean checkWitness(GraphPlan<String> plan, String target, long amount, boolean force,
                                      Map<String, Long> stock, Set<String> external,
                                      Map<String, GraphRecipe<String>> primitives) {
-        if (plan.feasible() != plan.missingExact().isEmpty())
-            throw new AssertionError("Incorrect scope of funded result " + plan.result());
-        if (!plan.feasible() && !plan.conditionalPreview() && plan.result() != GraphPlan.Result.MISSING_INPUT &&
-                plan.result() != GraphPlan.Result.MISSING_SEED)
-            throw new AssertionError("Unverified shortage status " + plan.result());
+        if (plan.status().executable() != plan.missingExact().isEmpty())
+            throw new AssertionError("Incorrect scope of funded result " + plan.status());
+        if (!plan.status().executable() && !plan.status().preview())
+            throw new AssertionError("Unverified shortage status " + plan.status());
         for (var e : plan.recipes().entrySet())
             if (!e.getValue().equals(primitives.get(e.getKey())))
                 throw new AssertionError("Changed binding " + e.getKey());
@@ -296,12 +295,12 @@ public final class GraphFixtureRegression {
                 }
                 if (unresolved(evidence)) {
                     unresolved++;
-                    System.out.println(name + "\tUNRESOLVED\t" + plan.result() + "\twork=" + budget.nodes() +
+                    System.out.println(name + "\tUNRESOLVED\t" + plan.status() + "\twork=" + budget.nodes() +
                             detail(evidence));
                     continue;
                 }
                 passed++;
-                System.out.println(name + "\t" + plan.result() + "\tms=" + (System.nanoTime() - start) / 1e6 + "\twork=" + budget.nodes() +
+                System.out.println(name + "\t" + plan.status() + "\tms=" + (System.nanoTime() - start) / 1e6 + "\twork=" + budget.nodes() +
                         detail(evidence));
             }
             if (input.read() != -1) throw new AssertionError("Trailing fixture bytes");

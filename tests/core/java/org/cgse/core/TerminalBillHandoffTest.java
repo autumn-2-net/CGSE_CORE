@@ -23,7 +23,7 @@ public final class TerminalBillHandoffTest {
             }
             throw new AssertionError("Expected an exhausted account");
         } catch (PlanningBudget.Exhausted stop) {
-            if (stop.limit() != (memory ? PlanningBudget.Limit.MEMORY_LIMIT : PlanningBudget.Limit.SEARCH_LIMIT))
+            if (stop.limit() != (memory ? PlanningStatus.Stop.MEMORY_LIMIT : PlanningStatus.Stop.SEARCH_LIMIT))
                 throw stop;
             return stop;
         }
@@ -63,7 +63,7 @@ public final class TerminalBillHandoffTest {
 
     private static void verify(GraphPlan<String> p, boolean funded) {
         var bill = funded ? Map.of() : Map.of("feed", BigInteger.ONE);
-        if (p == null || p.feasible() != funded || p.amount() != LOTS || !p.target().equals("T") ||
+        if (p == null || p.status().executable() != funded || p.amount() != LOTS || !p.target().equals("T") ||
                 !p.missingExact().equals(bill) || !p.initialExact().equals(Map.of("feed", BigInteger.valueOf(5L * LOTS))))
             throw new AssertionError("Expected exactly five feed per item");
         PlanVerifier.verify(p.fundedForVerification());
@@ -106,7 +106,7 @@ public final class TerminalBillHandoffTest {
             }
             var first = work.latest();
             verify(first.plan(), funded);
-            if (first.originalInfeasible() == funded) throw new AssertionError("Wrong inventory proof");
+            if (first.status().originalInfeasible() == funded) throw new AssertionError("Wrong inventory proof");
             if (advance && work.step()) throw new AssertionError("Missing continuation after receipt");
             var plan = cut(work, b, memory);
             verify(plan, funded);

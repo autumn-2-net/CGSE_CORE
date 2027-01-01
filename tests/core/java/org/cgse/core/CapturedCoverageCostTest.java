@@ -35,7 +35,7 @@ public final class CapturedCoverageCostTest {
             }
             var admitted = work.latest();
             var before = Marks.of(budget);
-            if (!admitted.plan().feasible() || admitted.originalInfeasible() ||
+            if (!admitted.plan().status().executable() || admitted.status().originalInfeasible() ||
                     !admitted.plan().initialExact().equals(Map.of("raw1", BigInteger.ONE)) ||
                     !admitted.plan().recipes().containsKey("finish#1")) throw new AssertionError(admitted);
             PlanVerifier.verify(admitted.plan());
@@ -64,7 +64,7 @@ public final class CapturedCoverageCostTest {
                 }
             }
             var end = Marks.of(budget);
-            if (work.latest().plan() != answer.plan() || !answer.plan().feasible() ||
+            if (work.latest().plan() != answer.plan() || !answer.plan().status().executable() ||
                     answer.coverage().complete() || answer.coverage().domains().size() != 1 ||
                     !answer.coverage().domains().get(0).additional().equals(List.of(BigInteger.ONE)))
                 throw new AssertionError(answer);

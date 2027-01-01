@@ -17,8 +17,8 @@ public final class RefillPublicationRetentionTest {
     private static GraphPlan<String> plan(GraphRecipe<String> r, boolean missing) {
         var quantity = Map.of(r.id(), 1L);
         return new GraphPlan<>("T", 1, false, new PlanStep.Batch(r.id(), 1), Map.of(r.id(), r),
-                quantity, Map.of(), missing ? quantity : Map.of(), missing ? GraphPlan.Result.MISSING_INPUT
-                : GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL, 0, 0);
+                quantity, Map.of(), missing ? quantity : Map.of(), missing ? PlanningStatus.refill(false)
+                : PlanningStatus.funded(), 0, 0);
     }
 
     private static RefillWitnessCheck<String> checker(GraphCompiler<String> compiler, PlanningBudget budget) {
@@ -58,14 +58,14 @@ public final class RefillPublicationRetentionTest {
                     if (n > 1000) throw new AssertionError("no progress");
                 }
             } catch (PlanningBudget.Exhausted limit) {
-                if (mode.equals("timeout") ? limit.limit() != PlanningBudget.Limit.TIMEOUT
-                        : limit.limit() != PlanningBudget.Limit.SEARCH_LIMIT) throw limit;
+                if (mode.equals("timeout") ? limit.limit() != PlanningStatus.Stop.TIMEOUT
+                        : limit.limit() != PlanningStatus.Stop.SEARCH_LIMIT) throw limit;
             }
             var actual = publication.result();
             boolean valid = !mode.equals("partial") && !mode.equals("foreign");
             System.out.println(mode + " verifiedAt=" + at + " work=" + budget.nodes() +
-                    " turns=" + n + " observed=" + actual.result());
-            if (actual.feasible() != valid || valid && actual.steps() != funded.steps())
+                    " turns=" + n + " observed=" + actual.status());
+            if (actual.status().executable() != valid || valid && actual.steps() != funded.steps())
                 throw new AssertionError("funded handoff: " + mode + " " + actual.missingExact());
             if (valid) PlanVerifier.verify(actual);
             else if (actual.steps() != old.steps()) throw new AssertionError("lost old witness");

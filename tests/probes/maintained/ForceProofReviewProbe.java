@@ -35,7 +35,7 @@ public final class ForceProofReviewProbe {
             steps.add(new PlanStep.Batch(rs.get(i).id(), ns[i]));
         }
         return new GraphPlan<>("C", amount, !seeds.isEmpty(), new PlanStep.Sequence(steps), recipes, initial, seeds,
-                Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of(), PlanningStatus.funded(), 0, 0);
     }
     static PlanVerification<String> verify(GraphPlan<String> p) {
         var v = new PlanVerification<>(p, budget());

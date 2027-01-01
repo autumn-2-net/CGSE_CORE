@@ -55,10 +55,10 @@ public final class SupplyScheduleTest {
             var solver = new GraphPlanner<>(new GraphCompiler<>(rows));
             var plan = solver.plan(T, target, inventory, false, true, budget);
             if (shortByOne) {
-                if (plan.feasible()) throw new AssertionError("overcommitted the shared input");
-            } else if (!plan.feasible()) throw new AssertionError("lost supply " + budget.diagnostics());
-            if (plan.feasible() || !plan.missingExact().isEmpty()) {
-                PlanVerifier.verify(plan.feasible() ? plan : plan.fundedForVerification());
+                if (plan.status().executable()) throw new AssertionError("overcommitted the shared input");
+            } else if (!plan.status().executable()) throw new AssertionError("lost supply " + budget.diagnostics());
+            if (plan.status().executable() || !plan.missingExact().isEmpty()) {
+                PlanVerifier.verify(plan.status().executable() ? plan : plan.fundedForVerification());
                 var paid = new LinkedHashMap<>(inventory);
                 plan.missingExact().forEach((k, x) -> paid.merge(k, x.longValueExact(), Math::addExact));
                 long start = paid.get(T);
@@ -66,7 +66,7 @@ public final class SupplyScheduleTest {
                 if (paid.get(T) - start < target) throw new AssertionError("used opening target");
             }
         } catch (PlanningBudget.Exhausted limit) {
-            if (!shortByOne || limit.limit() != PlanningBudget.Limit.SEARCH_LIMIT) throw limit;
+            if (!shortByOne || limit.limit() != PlanningStatus.Stop.SEARCH_LIMIT) throw limit;
         } finally {
             if (budget.reservedBytes() != 0) throw new AssertionError("ledger leak " + budget.reservedBytes());
         }

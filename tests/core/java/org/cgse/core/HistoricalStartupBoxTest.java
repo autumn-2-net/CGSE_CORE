@@ -107,7 +107,7 @@ public final class HistoricalStartupBoxTest {
                 separate(m, selected, tiny);
                 throw new AssertionError("search limit swallowed");
             } catch (PlanningBudget.Exhausted expected) {
-                check(expected.limit() == PlanningBudget.Limit.SEARCH_LIMIT, "wrong work boundary");
+                check(expected.limit() == PlanningStatus.Stop.SEARCH_LIMIT, "wrong work boundary");
             }
             var pressure = budget(1000);
             pressure.reserve(pressure.availableBytes() - 1500);

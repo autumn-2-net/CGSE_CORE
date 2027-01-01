@@ -86,7 +86,7 @@ public final class StateScheduleRepairTest {
                 check(actual.equals(counts), "Order repair changed the proposal counts"); witnesses++; emitted++;
             } while (emitted <= blocked.length && work.reject("r" + blocked[emitted - 1]));
         } catch (PlanningBudget.Exhausted limited) {
-            if (limit >= 50_000 || limited.limit() != PlanningBudget.Limit.SEARCH_LIMIT || emitted == 0) throw limited;
+            if (limit >= 50_000 || limited.limit() != PlanningStatus.Stop.SEARCH_LIMIT || emitted == 0) throw limited;
             check(budget.workRejected() && budget.searchWork() > limit, "Order repair stopped before global denial");
         }
         check(emitted > 0, "Lost a known small material witness");

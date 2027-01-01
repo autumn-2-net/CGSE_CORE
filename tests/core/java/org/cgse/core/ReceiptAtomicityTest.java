@@ -97,7 +97,7 @@ public final class ReceiptAtomicityTest implements GraphJobRuntime.Adapter<Recei
         var outputs = order == Order.SUBSTITUTE ? Map.of(goal, 1L, spent, 1L) : Map.of(goal, yield);
         var recipe = new GraphRecipe<>("M", "M", List.of(new GraphRecipe.Slot<>(raw, 1, 0)), outputs);
         var plan = new GraphPlan<>(goal, amount, false, new PlanStep.Batch("M", runs),
-                Map.of("M", recipe), stock, Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of("M", recipe), stock, Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
         PlanVerifier.verify(plan);
         job = new GraphJobRuntime<>(plan, held, supply, Map.of(), backend);
         for (long tick = 0; tick < 10 && pushed < runs; tick++) job.tick(this, tick, 1);

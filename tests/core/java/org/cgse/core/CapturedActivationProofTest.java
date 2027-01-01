@@ -42,7 +42,7 @@ public final class CapturedActivationProofTest {
     // continuation or the search's account. Replay every visible version,
     // during the next steps and again after releasing all search state.
     private static void replayVersion(PlanningSnapshot<String> event, Target input) {
-        if (event.originalInfeasible()) {
+        if (event.status().originalInfeasible()) {
             var receipt = event.originalReceipt();
             check(receipt != null, event);
             var claim = receipt.certificate(WORK, BYTES);
@@ -134,7 +134,7 @@ public final class CapturedActivationProofTest {
             }
             long ticks = budget.serviceTicks();
             for (var future : checks) future.get(10, java.util.concurrent.TimeUnit.SECONDS);
-            check(history.stream().anyMatch(p -> p.plan() == null && p.originalInfeasible()), history);
+            check(history.stream().anyMatch(p -> p.plan() == null && p.status().originalInfeasible()), history);
             check(history.stream().anyMatch(p -> p.plan() != null && p.receipt().claims().contains(REFILL_PARETO)), history);
             for (var event : history) replayVersion(event, input);
             check(budget.serviceTicks() == ticks && budget.reservedBytes() == 0, "replay billed to search");
@@ -147,18 +147,18 @@ public final class CapturedActivationProofTest {
         // Need three fills before the first growth (or before the fourth
         // delivery without growth), and four withdrawals of C/D. Stock
         // supplies five exclusive or shared tokens. No individual slot short.
-        for (var limit : List.of(PlanningBudget.Limit.SEARCH_LIMIT, PlanningBudget.Limit.MEMORY_LIMIT)) {
+        for (var limit : List.of(PlanningStatus.Stop.SEARCH_LIMIT, PlanningStatus.Stop.MEMORY_LIMIT)) {
             observe(limit, false);
             observe(limit, true);
         }
         observe(null, false);
     }
 
-    private static void observe(PlanningBudget.Limit stop, boolean funded) throws IOException {
+    private static void observe(PlanningStatus.Stop stop, boolean funded) throws IOException {
         var budget = new PlanningBudget(0, WORK, WORK, 8192, BYTES, () -> false, System::nanoTime);
         try (var work = model().begin("T", 4, STOCK, false, true, budget)) {
             var target = work.proofTarget(WORK, BYTES);
-            while (!work.latest().originalInfeasible()) check(!work.step(), budget.diagnostics());
+            while (!work.latest().status().originalInfeasible()) check(!work.step(), budget.diagnostics());
             var early = work.certificate(WORK, BYTES);
             var replay = verifyAgainst(early, target, WORK, BYTES);
             check(replay.anchored() && replay.evidence() == VERIFIED && replay.checked().equals(Set.of(ORIGINAL_INFEASIBLE))
@@ -167,8 +167,8 @@ public final class CapturedActivationProofTest {
             if (stop != null) {
                 if (funded) while (work.latest().plan() == null) check(!work.step(), budget.diagnostics());
                 var cut = work.limited(new PlanningBudget.Exhausted(stop)).plan();
-                check(cut.result() == (funded ? GraphPlan.Result.MISSING_INPUT : GraphPlan.Result.INFEASIBLE),
-                        stop + " / " + cut.result());
+                check(cut.status().preview() == funded,
+                        stop + " / " + cut.status());
                 check(cut.missingExact().isEmpty() != funded, cut.missingExact());
                 NextBindingSessionTest.evidence(work, GraphMode.FULL, true, false);
                 return;

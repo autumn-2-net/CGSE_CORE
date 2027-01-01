@@ -38,7 +38,7 @@ public final class RefillSupplyStartupTest {
         var indexed = new LinkedHashMap<String, GraphRecipe<String>>();
         catalog.forEach(r -> indexed.put(r.id(), r));
         return new GraphPlan<>("T", 1, preserve, new PlanStep.Batch("finish", 1), indexed,
-                Map.of("A", 3L, "X", 1L), Map.of(), Map.of("X", 1L), GraphPlan.Result.MISSING_INPUT, 0, 0);
+                Map.of("A", 3L, "X", 1L), Map.of(), Map.of("X", 1L), PlanningStatus.refill(false), 0, 0);
     }
 
     private static void verify(int order, long held, boolean preserve) {
@@ -58,7 +58,7 @@ public final class RefillSupplyStartupTest {
             if (preserve) check(remaining.getOrDefault("A", BigInteger.ZERO)
                     .add(remaining.getOrDefault("X", BigInteger.ZERO)).signum() > 0, "prefix consumed every restart form");
         }
-        if (!preserve || held > 4) check(result.feasible(), "safe funded prefix was rejected");
+        if (!preserve || held > 4) check(result.status().executable(), "safe funded prefix was rejected");
         if (!preserve) check(replay(result, stock).getOrDefault("A", BigInteger.ZERO).signum() == 0,
                 "ordinary mode silently preserved stock");
     }

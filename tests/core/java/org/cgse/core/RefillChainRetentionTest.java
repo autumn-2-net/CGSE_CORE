@@ -16,7 +16,7 @@ public final class RefillChainRetentionTest {
 
     private static GraphPlan<String> missing(GraphRecipe<String> rule, Map<String, Long> bill) {
         var p = new GraphPlan<>("T", 1, false, new PlanStep.Batch(rule.id(), 1), Map.of(rule.id(), rule),
-                rule.inputs(), Map.of(), bill, GraphPlan.Result.MISSING_INPUT, 0, 0);
+                rule.inputs(), Map.of(), bill, PlanningStatus.refill(false), 0, 0);
         PlanVerifier.verify(p.fundedForVerification());
         return p;
     }
@@ -36,14 +36,14 @@ public final class RefillChainRetentionTest {
             try {
                 while (rebasing.busy()) rebasing.step();
             } catch (PlanningBudget.Exhausted limit) {
-                if (limit.limit() != PlanningBudget.Limit.MEMORY_LIMIT) throw limit;
+                if (limit.limit() != PlanningStatus.Stop.MEMORY_LIMIT) throw limit;
             }
             var actual = rebasing.result();
-            System.out.println(mode + " bytes=" + b.reservedBytes() + " observed=" + (actual == null ? "-" : actual.result()));
+            System.out.println(mode + " bytes=" + b.reservedBytes() + " observed=" + (actual == null ? "-" : actual.status()));
             if (mode.equals("short")) {
                 if (actual != null) throw new AssertionError("partially rebased bill escaped");
             } else {
-                if (actual == null || actual.steps() != before.steps() || actual.feasible() == gap ||
+                if (actual == null || actual.steps() != before.steps() || actual.status().executable() == gap ||
                         !actual.missing().equals(gap ? Map.of("X", 1L) : Map.of()) || !actual.alternatives().isEmpty())
                     throw new AssertionError("lost completed stock correction or unrebased option escaped");
                 PlanVerifier.verify(actual.fundedForVerification());
@@ -89,7 +89,7 @@ public final class RefillChainRetentionTest {
         rules.put(direct.id(), direct);
         rules.put(original.id(), original);
         var start = new GraphPlan<>("T", 1, true, new PlanStep.Batch(original.id(), 1), rules,
-                original.inputs(), Map.of("A", 1L), Map.of("R", 2L), GraphPlan.Result.MISSING_INPUT, 0, 0);
+                original.inputs(), Map.of("A", 1L), Map.of("R", 2L), PlanningStatus.refill(false), 0, 0);
         PlanVerifier.verify(start.fundedForVerification());
         var b = budget();
         try (var work = RefillReschedulingTest.reopen(new GraphCompiler<>(List.copyOf(rules.values())), start, direct.inputs(), Set.of(), b)) {
@@ -102,9 +102,9 @@ public final class RefillChainRetentionTest {
         boolean done;
         do {
             done = step.getAsBoolean();
-        } while (!done && (result.get() == null || !result.get().feasible()));
+        } while (!done && (result.get() == null || !result.get().status().executable()));
         var paid = result.get();
-        if (paid == null || !paid.feasible() || !paid.missingExact().isEmpty())
+        if (paid == null || !paid.status().executable() || !paid.missingExact().isEmpty())
             throw new AssertionError("lost funded recovery " + mode);
         b.cancel();
         if (!done) {
@@ -112,7 +112,7 @@ public final class RefillChainRetentionTest {
             catch (CancellationException expected) { }
         }
         var retained = result.get();
-        if (retained == null || !retained.feasible() || !retained.missingExact().isEmpty())
+        if (retained == null || !retained.status().executable() || !retained.missingExact().isEmpty())
             throw new AssertionError("lost retained recovery " + mode);
         PlanVerifier.verify(retained);
     }

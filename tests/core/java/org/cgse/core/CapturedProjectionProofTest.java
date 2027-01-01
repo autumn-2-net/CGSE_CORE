@@ -56,7 +56,7 @@ public final class CapturedProjectionProofTest {
                 }
             }
         } catch (PlanningBudget.Exhausted stop) {
-            check(stop.limit() == PlanningBudget.Limit.SEARCH_LIMIT, stop);
+            check(stop.limit() == PlanningStatus.Stop.SEARCH_LIMIT, stop);
         }
         check(b.reservedBytes() == 0, "workspace leak");
         checked(input, proof.latest());
@@ -105,17 +105,17 @@ public final class CapturedProjectionProofTest {
         check(b.reservedBytes() == 0, "live workspace retained");
         if (shortfall) {
             if (disabled.contains("capture.projection")) {
-                check(!snap.plan().feasible() && !snap.plan().missingExact().isEmpty(), snap);
-                check(receipt.evidence().projections().isEmpty() && !snap.originalInfeasible(), receipt);
+                check(!snap.plan().status().executable() && !snap.plan().missingExact().isEmpty(), snap);
+                check(receipt.evidence().projections().isEmpty() && !snap.status().originalInfeasible(), receipt);
                 return;
             }
-            check(!snap.plan().feasible() && snap.originalInfeasible() && snap.originalReceipt() != null, snap);
+            check(!snap.plan().status().executable() && snap.status().originalInfeasible() && snap.originalReceipt() != null, snap);
             var shortage = snap.originalReceipt().certificate(WORK, BYTES);
             checked(anchor, shortage);
             check(shortage.witness() == null && shortage.evidence().conditional() == null &&
                     shortage.evidence().claims().equals(Set.of(ORIGINAL_INFEASIBLE)), shortage);
             check(receipt.evidence().claims().equals(ALL), receipt);
-        } else check(snap.plan().feasible() && !snap.originalInfeasible(), snap);
+        } else check(snap.plan().status().executable() && !snap.status().originalInfeasible(), snap);
     }
 
     private static void handoff(Target input, Certificate credit) {
@@ -126,7 +126,7 @@ public final class CapturedProjectionProofTest {
         try (var proof = new CapturedProofWork(input, credit, account, WORK, BYTES)) {
             while (!proof.latest().evidence().claims().contains(ORIGINAL_INFEASIBLE))
                 check(!proof.step(), "missed the first stock discharge");
-            first = proof.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.MEMORY_LIMIT));
+            first = proof.limited(new PlanningBudget.Exhausted(PlanningStatus.Stop.MEMORY_LIMIT));
         }
         checked(input, first);
         check(first.evidence().claims().equals(Set.of(ORIGINAL_INFEASIBLE, REFILL_TYPES)), first);

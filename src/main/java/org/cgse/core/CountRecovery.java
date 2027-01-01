@@ -146,7 +146,7 @@ final class CountRecovery<K> implements AutoCloseable {
                     budget.note("count_recovery_entries", "original_prefix_verified; stocked_phase_returns");
                 }
             }
-            return search.result() != null && search.result().feasible() ? afterFixed() : next();
+            return search.result() != null && search.result().status().executable() ? afterFixed() : next();
         }
         if (allocation != null) {
             try (var costs = budget.trace(PlanningCostTrace.Stage.RESTORE)) {
@@ -170,7 +170,7 @@ final class CountRecovery<K> implements AutoCloseable {
         // still needs the priced winner as the input to its allocation.
         if (!done && (fuel != null || search.confirmedPlan() == null)) return false;
         var plan = search.result();
-        if (plan == null || !plan.feasible()) {
+        if (plan == null || !plan.status().executable()) {
             if (search.terminalLimit() != null && budget.workRejected()) throw search.terminalLimit();
             return next();
         }

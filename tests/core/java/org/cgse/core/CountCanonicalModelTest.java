@@ -287,7 +287,7 @@ public final class CountCanonicalModelTest {
                 if (model == null || budget.searchWork() != required || required > cap)
                     throw new AssertionError("Canonicalization did not use its measured request cost");
             } catch (PlanningBudget.Exhausted stop) {
-                if (stop.limit() != PlanningBudget.Limit.SEARCH_LIMIT || cap >= required) throw stop;
+                if (stop.limit() != PlanningStatus.Stop.SEARCH_LIMIT || cap >= required) throw stop;
             }
             if (budget.reservedBytes() != 0) throw new AssertionError("Budget-boundary leak");
         }

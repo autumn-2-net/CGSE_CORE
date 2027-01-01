@@ -39,7 +39,7 @@ public final class JitRestoredPoolWakeTest {
         var word = new PlanStep.Sequence(List.of(new PlanStep.Batch("a", count), new PlanStep.Batch("b", count),
                 new PlanStep.Batch("end", 1)));
         var plan = new GraphPlan<>("out", 1, false, word, rules, Map.of("raw", 2L * count),
-                Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
         PlanVerifier.verify(plan);
         PlanVerifier.verifyRuntimeInventory(plan);
 

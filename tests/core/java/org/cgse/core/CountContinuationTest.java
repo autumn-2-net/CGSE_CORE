@@ -289,7 +289,7 @@ public final class CountContinuationTest {
             try {
                 while (!search.step()) {}
             } catch (PlanningBudget.Exhausted expected) {
-                check(expected.limit() == PlanningBudget.Limit.MEMORY_LIMIT, "Wrong memory outcome");
+                check(expected.limit() == PlanningStatus.Stop.MEMORY_LIMIT, "Wrong memory outcome");
             } finally { search.close(); search.close(); }
             check(budget.reservedBytes() == 0, "Limited frontier leaked");
         }

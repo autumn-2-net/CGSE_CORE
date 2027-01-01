@@ -21,7 +21,7 @@ public class HistoricalQuantityStagingTest {
             GraphPlan<String> p;
             try { while(!w.step()){} p=w.result(); } finally { w.close(); }
             if(b.reservedBytes()!=0)throw new AssertionError("quantity request leaked workspace");
-            if(p.feasible()==missing)throw new AssertionError("Incorrect result "+p.result());
+            if(p.status().executable()==missing)throw new AssertionError("Incorrect result "+p.status());
             if(missing){if(!p.missingExact().equals(Map.of("R",java.math.BigInteger.ONE)))throw new AssertionError("Incorrect exact one-unit deficit");}
             else{PlanVerifier.verify(p);PlanVerifier.verifyRuntimeInventory(p);}
         }
@@ -29,7 +29,7 @@ public class HistoricalQuantityStagingTest {
         var b=budget();var w=new GraphPlanningWork<>(new GraphCompiler<>(many),"P",1000000,Map.of("R",2000000L),true,true,b);
         try {
             while(!w.step()){}
-            if(!w.result().feasible())throw new AssertionError("Late affordable alternative was lost: "+w.result().result());
+            if(!w.result().status().executable())throw new AssertionError("Late affordable alternative was lost: "+w.result().status());
             PlanVerifier.verify(w.result());PlanVerifier.verifyRuntimeInventory(w.result());
         } finally { w.close(); }
         if(b.reservedBytes()!=0)throw new AssertionError("late alternative leaked workspace");

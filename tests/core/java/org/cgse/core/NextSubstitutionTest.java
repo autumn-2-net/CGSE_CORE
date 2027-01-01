@@ -114,11 +114,11 @@ public final class NextSubstitutionTest {
             while (!work.step()) {}
             var plan = work.result().plan();
             String detail = label + " deficit=" + deficit + " tagged=" + tagged + " peak=" + b.peakBytes();
-            if (plan.feasible() != (deficit == 0) || plan.conditionalPreview() != (deficit > 0 && !proven) ||
+            if (plan.status().executable() != (deficit == 0) || plan.status().conditionalPreview() != (deficit > 0 && !proven) ||
                     work.originalProofComplete() != proven || work.coverage().complete())
                 throw new AssertionError(detail + " " + b.diagnostics());
             NextBindingSessionTest.evidence(work, GraphMode.FULL, proven, pareto);
-            if (plan.feasible()) PlanVerifier.verify(plan);
+            if (plan.status().executable()) PlanVerifier.verify(plan);
             var cost = PlanVerifier.initialExact(plan.steps(), plan.recipes(), "T", 1, plan.seeds());
             var actual = new HashMap<String, BigInteger>();
             cost.forEach((k, value) -> {

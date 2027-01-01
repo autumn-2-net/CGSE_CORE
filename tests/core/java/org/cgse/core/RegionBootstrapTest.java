@@ -103,7 +103,7 @@ public final class RegionBootstrapTest {
             var budget = new PlanningBudget(0, 4_000_000, 128L << 20, () -> false, System::nanoTime);
             var compiler = new GraphCompiler<>(List.copyOf(ring.bindings.values()));
             var plan = new GraphPlanner<>(compiler).plan("P", count, Map.of(), true, true, budget);
-            if (plan.feasible() || !plan.initialExact().equals(plan.missingExact()) ||
+            if (plan.status().executable() || !plan.initialExact().equals(plan.missingExact()) ||
                     plan.missing().size() != 1 || !plan.missing().containsValue(1L) ||
                     plan.missing().keySet().stream().anyMatch(k -> !k.startsWith("S")))
                 throw new AssertionError("wrong ring bill " + plan.missing());

@@ -77,7 +77,7 @@ public final class CountCyclicContinuationTest {
         } catch (CancellationException stop) {
             if (!exit.equals("cancel")) throw stop;
         } catch (PlanningBudget.Exhausted stop) {
-            if (!exit.equals("ceiling") || stop.limit() != PlanningBudget.Limit.SEARCH_LIMIT || !budget.workRejected())
+            if (!exit.equals("ceiling") || stop.limit() != PlanningStatus.Stop.SEARCH_LIMIT || !budget.workRejected())
                 throw stop;
         }
         check(search.result() == null, "Published an unchecked candidate after " + exit);
@@ -130,7 +130,7 @@ public final class CountCyclicContinuationTest {
     }
 
     private static void verify(GraphPlan<String> plan, Map<String, Long> stock) {
-        check(plan.feasible() && plan.missingExact().isEmpty(), "Unfunded candidate escaped");
+        check(plan.status().executable() && plan.missingExact().isEmpty(), "Unfunded candidate escaped");
         var values = new HashMap<String, BigInteger>();
         stock.forEach((key, value) -> values.put(key, BigInteger.valueOf(value)));
         execute(plan.steps(), plan.recipes(), values);

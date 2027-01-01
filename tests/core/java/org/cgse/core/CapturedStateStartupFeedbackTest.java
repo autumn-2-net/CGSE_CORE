@@ -70,7 +70,7 @@ public final class CapturedStateStartupFeedbackTest {
                         List.of(new CapturedRecipe.Amount<>("G", 1)), false, false))));
         if (reverse) Collections.reverse(entries);
         var plan = new GraphPlan<>("G", 1, true, new PlanStep.Sequence(List.of(new PlanStep.Batch("finish", 1))),
-                Map.of("finish", finish), Map.of("tool:50", 1L), Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of("finish", finish), Map.of("tool:50", 1L), Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
         PlanVerifier.verify(plan);
         String state = "tool:50";
         for (int i = 0; i < 29; i++) state = family.nominalAfterOne(state);
@@ -114,7 +114,7 @@ public final class CapturedStateStartupFeedbackTest {
             recipes.put(id, new GraphRecipe<>(id, "B", slots, outputs)); word.add(new PlanStep.Batch(id, 1));
         }
         var plan = new GraphPlan<>("G", 25, preserve, new PlanStep.Sequence(word), recipes,
-                Map.of("tool:50", (long) width), Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of("tool:50", (long) width), Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
         PlanVerifier.verify(plan);
         // Independent exact state witness, not a property inferred from guard
         // acceptance: a nominal-use capacity may be a conservative lower bound.

@@ -33,7 +33,7 @@ public final class PlanningMigrationTest {
                 @Override public void close() { work.close(); }
             };
             var result = pool.submit(guard, budget).get(30, TimeUnit.SECONDS);
-            if (!result.plan().feasible() || !result.plan().initialExact().equals(Map.of("iron", BigInteger.valueOf(6))))
+            if (!result.plan().status().executable() || !result.plan().initialExact().equals(Map.of("iron", BigInteger.valueOf(6))))
                 throw new AssertionError("incorrect stock at quantum one");
             if (budget.reservedBytes() != 0) throw new AssertionError("captured owner leaked");
         }
@@ -60,7 +60,7 @@ public final class PlanningMigrationTest {
                 }
                 var plan = search.result();
                 // 5 + 5 + 3 is the only funded solution.
-                if (plan == null || !plan.feasible() || !plan.initialExact().equals(Map.of("iron", BigInteger.valueOf(8))))
+                if (plan == null || !plan.status().executable() || !plan.initialExact().equals(Map.of("iron", BigInteger.valueOf(8))))
                     throw new AssertionError("lost series, migrated=" + migrate);
             }
             if (b.reservedBytes() != 0) throw new AssertionError("series leaked");
@@ -130,7 +130,7 @@ public final class PlanningMigrationTest {
                     if (hot ? worker.submit(() -> search.step()).get(30, TimeUnit.SECONDS) : search.step()) break;
                 }
                 var plan = search.result();
-                if (plan == null || !plan.feasible() || !plan.patternTimesExact().equals(Map.of(
+                if (plan == null || !plan.status().executable() || !plan.patternTimesExact().equals(Map.of(
                         "a", BigInteger.valueOf(q + 1), "b", BigInteger.valueOf(q * 100), "end", BigInteger.valueOf(q))) ||
                         !b.diagnostics().contains("count_demand_lower") || b.diagnostics().contains("count_demand_projection"))
                     throw new AssertionError("lost exact lower after migration: " + b.diagnostics());

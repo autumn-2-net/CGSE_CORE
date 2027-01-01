@@ -16,7 +16,7 @@ final class PlanRetention {
 
     /** Use only when the bill is known to have no indexed producer. */
     static <K> GraphPlan<K> terminalResult(GraphPlan<K> plan) {
-        return plan.feasible() || plan.missingExact().isEmpty() ? plan :
+        return plan.status().executable() || plan.missingExact().isEmpty() ? plan :
                 plan.withMissingSources(GraphPlan.MissingSource.TERMINAL_UNDER_CURRENT_COVERAGE, java.util.Map.of());
     }
 
@@ -25,10 +25,7 @@ final class PlanRetention {
     }
 
     static boolean preview(GraphPlan<?> plan) {
-        return plan != null && !plan.missingExact().isEmpty() && switch (plan.result()) {
-            case MISSING_INPUT, MISSING_SEED, INCOMPLETE_MODEL -> true;
-            default -> false;
-        };
+        return plan != null && !plan.missingExact().isEmpty() && plan.status().preview();
     }
 
     /** The same immutable physical word, binding identity, stock and shortage.
@@ -46,23 +43,13 @@ final class PlanRetention {
     }
 
     static boolean usable(GraphPlan<?> plan) {
-        return plan != null && (plan.feasible() || preview(plan));
-    }
-
-    /** Preserve completed certificates and the witness itself. Interrupting
-     * the owner before it completed its objective does not prove optimality.
-     * Domain restriction is a separate check, even for completed results. */
-    static GraphPlan.Result interruptedStatus(GraphPlan<?> answer) {
-        if (answer.result() != GraphPlan.Result.FEASIBLE) return answer.result();
-        var proof = answer.seedOptimality();
-        return proof != null && proof.cardinalityProven() && proof.quantitiesParetoProven()
-                ? answer.result() : GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL;
+        return plan != null && (plan.status().executable() || preview(plan));
     }
 
     /** A cut during a secondary probe cannot improve the order by lowering its funded amount. */
     static <K> GraphPlan<K> interrupted(GraphPlan<K> saved, GraphPlan<K> probe) {
         if (!usable(saved)) return probe;
-        if (probe != null && probe.feasible() && (!saved.feasible() || probe.amount() > saved.amount()))
+        if (probe != null && probe.status().executable() && (!saved.status().executable() || probe.amount() > saved.amount()))
             return probe;
         return saved;
     }
@@ -99,7 +86,7 @@ final class PlanRetention {
         var prior = right.seedOptimality();
         return next != null && next.lowerTypeBound() > (prior == null ? 0 : prior.lowerTypeBound()) &&
                 (prior == null || sameSeedObjective(next, prior)) &&
-                left.conditionalPreview() == right.conditionalPreview() && sameWitness(left, right);
+                left.status().conditionalPreview() == right.status().conditionalPreview() && sameWitness(left, right);
     }
 
     /** Compare certificates, never transplant them to a different word.
@@ -117,7 +104,7 @@ final class PlanRetention {
      * No replay, map traversal, or new search is permitted after the cut. */
     static <K> GraphPlan<K> interruptedRefill(GraphPlan<K> saved, GraphPlan<K> current, PlanningBudget budget) {
         if (!preview(current)) return saved;
-        if (saved == current || saved.feasible()) return saved;
+        if (saved == current || saved.status().executable()) return saved;
         // Archive coverage cannot be inferred from list length. The owner
         // joins compatible siblings separately, after selecting the leader.
         if (sameWitness(saved, current) && strongerSeedEvidence(current, saved)) return current;
@@ -141,7 +128,7 @@ final class PlanRetention {
                 if (strongerSeedEvidence(saved, current)) return saved;
             }
         }
-        return saved.conditionalPreview() && !current.conditionalPreview() ? current : saved;
+        return saved.status().conditionalPreview() && !current.status().conditionalPreview() ? current : saved;
     }
 
     /** An arbitrary Work returning a graph-shaped object has no verified publication contract. */
@@ -151,18 +138,23 @@ final class PlanRetention {
         // Only a channel owned by this exact continuation can authorize
         // retention across cleanup. A foreign Work must not substitute
         // another request's snapshot, even if it exposes the same API.
-        PlanningSnapshot<?> snapshot;
-        if (owner instanceof GraphPlanningWork<?> graph) snapshot = graph.latest();
-        else if (owner instanceof RequestPlanningWork<?> request) snapshot = request.latest();
-        else if (owner instanceof CatalystPlanningWork<?> seeds) snapshot = seeds.latest();
-        else if (owner instanceof CapturedCatalog<?>.Work capture) snapshot = capture.latest();
-        else return false;
+        var channel = channel(owner);
+        if (channel == null) return false;
+        var snapshot = channel.latest();
         return snapshot.plan() == plan ||
-                plan.result() == GraphPlan.Result.INFEASIBLE && snapshot.originalInfeasible();
+                plan.status().proof() == PlanningStatus.Proof.INFEASIBLE && snapshot.status().originalInfeasible();
+    }
+
+    private static PlanChannel<?> channel(PlanningScheduler.Work<?> owner) {
+        if (owner instanceof GraphPlanningWork<?> graph) return (PlanChannel<?>) graph.updates();
+        if (owner instanceof RequestPlanningWork<?> request) return (PlanChannel<?>) request.updates();
+        if (owner instanceof CatalystPlanningWork<?> seeds) return (PlanChannel<?>) seeds.updates();
+        if (owner instanceof CapturedCatalog<?>.Work capture) return (PlanChannel<?>) capture.updates();
+        return null;
     }
 
     static boolean conclusive(GraphPlan<?> plan) {
-        return usable(plan) || plan != null && plan.result() == GraphPlan.Result.INFEASIBLE;
+        return usable(plan) || plan != null && plan.status().proof() == PlanningStatus.Proof.INFEASIBLE;
     }
 
     /** Direct callers drive exactly the resumable operation used by the scheduler. */
@@ -175,9 +167,6 @@ final class PlanRetention {
                 value = work.result();
             } catch (PlanningBudget.Exhausted limit) {
                 value = work.limited(limit);
-                // Native direct callers historically receive the exception
-                // when admission failed without any publishable evidence.
-                if (work instanceof GraphPlanningWork<?> && !published(work, value)) throw limit;
             }
         } catch (RuntimeException | Error failure) {
             failed = failure;
@@ -194,7 +183,19 @@ final class PlanRetention {
         try {
             work.close();
         } catch (Throwable cleanup) {
-            return cleanupFailure(work, budget, value, failure, cleanup);
+            failure = cleanupFailure(work, budget, value, failure, cleanup);
+        }
+        var channel = channel(work);
+        if (channel != null) {
+            var root = cause(failure);
+            if (severity(root) > 0) channel.abort(root);
+            else if (budget.explicitlyCancelled()) channel.abort(new CancellationException());
+            else if (failure != null) {
+                var state = PlanningFailure.status(failure);
+                if (state == null) channel.abort(root);
+                else if (channel.latest().status().stop() == PlanningStatus.Stop.CLOSED)
+                    channel.finish(state.in(channel.latest().status().model()));
+            }
         }
         return failure;
     }

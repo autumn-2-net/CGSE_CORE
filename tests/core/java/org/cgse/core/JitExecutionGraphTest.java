@@ -48,7 +48,7 @@ public final class JitExecutionGraphTest {
             try (var scheduler = new PlanningScheduler(1, 2, 1024, 2_000_000)) {
                 plan = scheduler.submit(request, budget).get(20, TimeUnit.SECONDS);
             }
-            check(plan.feasible() && plan.patternTimesExact().size() == 5, "missing solved bindings");
+            check(plan.status().executable() && plan.patternTimesExact().size() == 5, "missing solved bindings");
             var probe = budget(8192);
             JitIndexBuildTest.prepare(plan, probe);
             check((probe.cachePreparationWork() == 0) == (cache != 0), "unexpected cache handoff");
@@ -84,7 +84,7 @@ public final class JitExecutionGraphTest {
 
     private static GraphPlan<String> plan(PlanStep steps, Map<String, GraphRecipe<String>> recipes, Map<String, Long> initial) {
         return new GraphPlan<>("out", 1, false, steps, recipes, initial, Map.of(), Map.of(),
-                GraphPlan.Result.FEASIBLE, 0, 0);
+                PlanningStatus.funded(), 0, 0);
     }
 
     private static JitExecutionGraph.Projection<String> projection(GraphPlan<String> p) {

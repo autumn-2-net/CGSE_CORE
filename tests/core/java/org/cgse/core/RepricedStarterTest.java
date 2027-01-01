@@ -41,10 +41,10 @@ public final class RepricedStarterTest {
                 mode.startsWith("raw") ? Set.of("source", "grow") : Set.of("source");
         var primary = new GraphPlan<>("T", 1, preserve, new PlanStep.Batch("safe", 1),
                 Map.of("safe", SAFE), Map.of("X", 1L), Map.<String,Long>of(),
-                Map.of("X", 1L), GraphPlan.Result.MISSING_INPUT, 0, 0);
+                Map.of("X", 1L), PlanningStatus.refill(false), 0, 0);
         var option = new GraphPlan<>("T", 1, preserve, new PlanStep.Batch("spend", 1),
                 Map.of("spend", SPEND), Map.of("A", 1L, "T", 1L), Map.<String,Long>of(),
-                Map.of("T", 1L), GraphPlan.Result.MISSING_INPUT, 0, 0);
+                Map.of("T", 1L), PlanningStatus.refill(false), 0, 0);
         var b = new PlanningBudget(0, 100_000, 8L << 20, () -> false, System::nanoTime);
         var compiler = new GraphCompiler<>(ALL);
         for (var p : List.of(primary, option)) {
@@ -69,9 +69,9 @@ public final class RepricedStarterTest {
         }
         if (b.reservedBytes() != 0) throw new AssertionError("Leaked memory");
         if (preserve && !finalLoss.isEmpty()) {
-            if (result.feasible() || !result.missing().equals(Map.of("X", 1L)) ||
+            if (result.status().executable() || !result.missing().equals(Map.of("X", 1L)) ||
                     !result.alternatives().isEmpty()) throw new AssertionError("Spent A despite lost starter");
-        } else if (!result.feasible() || !result.recipes().containsKey("spend"))
+        } else if (!result.status().executable() || !result.recipes().containsKey("spend"))
             throw new AssertionError("Lost permitted spend");
     }
 

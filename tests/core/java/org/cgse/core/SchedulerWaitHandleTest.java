@@ -83,7 +83,7 @@ public final class SchedulerWaitHandleTest {
                     throw new AssertionError("No completed owner barrier: " + mode);
                 if (!count && !request) return graph.result()!=null;
                 var plan = request ? main.result() : counts.result();
-                if (plan==null || !plan.feasible() || count && counts.infeasible()) return false;
+                if (plan==null || !plan.status().executable() || count && counts.infeasible()) return false;
                 PlanVerifier.verify(plan);
                 PlanVerifier.verifyRuntimeInventory(plan);
                 if (count) return plan.amount() == 1 && plan.target().equals("plate") && plan.initial().getOrDefault("blank", 0L) == 1;

@@ -71,8 +71,8 @@ public final class PackedOrders {
             }
             for (var change : trace.changes()) {
                 row(changes, ordinal, name, change.revision(), change.algorithm(), change.instance(), change.elapsedNanos(),
-                        change.searchWork(), change.compilationWork(), change.amount(), change.deliverable(),
-                        change.originalInfeasible(), change.result(), change.channelId(), change.improved(),
+                        change.searchWork(), change.compilationWork(), change.amount(), change.status().executable(),
+                        change.status().originalInfeasible(), change.status(), change.channelId(), change.improved(),
                         change.newOriginalProof());
             }
         }
@@ -148,7 +148,7 @@ public final class PackedOrders {
                         throw ex;
                     }
                 }
-                status = plan == null ? "EMPTY" : plan.result().name();
+                status = plan == null ? "EMPTY" : plan.status().toString();
             } catch (PlanningBudget.Exhausted ex) {
                 status = ex.limit().name();
             }
@@ -160,13 +160,13 @@ public final class PackedOrders {
         if (scheduler == null) budget.closeMemory();
         if (profile != null) profile.write(ordinal, name, budget, elapsed, channel);
         if (plan == null && snapshot != null) plan = snapshot.plan();
-        boolean proof = snapshot != null && snapshot.originalInfeasible();
+        boolean proof = snapshot != null && snapshot.status().originalInfeasible();
         String bill = "-";
         String decision = proof ? "UNSAT" : "UNKNOWN";
         if (plan != null) {
             String evidence = GraphFixtureRegression.review(plan, snapshot, "UNKNOWN", target, amount,
                     false, true, stock, external, primitives);
-            if (plan.feasible() && !GraphFixtureRegression.unresolved(evidence)) decision = "SAT";
+            if (plan.status().executable() && !GraphFixtureRegression.unresolved(evidence)) decision = "SAT";
             if (!plan.missingExact().isEmpty()) bill = new TreeMap<>(plan.missingExact()).toString();
         }
         String pricing = "";

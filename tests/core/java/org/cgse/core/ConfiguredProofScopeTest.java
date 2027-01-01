@@ -49,18 +49,18 @@ public final class ConfiguredProofScopeTest {
         try {
             while (!work.step()) {}
             var plan = work.result();
-            if (preview && !plan.conditionalPreview() && !plan.feasible())
+            if (preview && !plan.status().conditionalPreview() && !plan.status().executable())
                 throw new AssertionError("Expected a conditional bill or a funded witness");
             if (!preview && !plan.missingExact().isEmpty())
                 throw new AssertionError("Unrequested refill " + plan.missingExact());
             if (plain) {
-                if (!work.originalProofComplete() || plan.result() != GraphPlan.Result.INFEASIBLE)
+                if (!work.originalProofComplete() || plan.status().proof() != PlanningStatus.Proof.INFEASIBLE)
                     throw new AssertionError("Lost ordinary terminal lower bound");
             } else {
-                if (work.originalProofComplete() || plan.result() == GraphPlan.Result.INFEASIBLE)
+                if (work.originalProofComplete() || plan.status().proof() == PlanningStatus.Proof.INFEASIBLE)
                     throw new AssertionError("Physical one-push witness contradicted: " + b.diagnostics());
-                if (funded && !plan.feasible()) throw new AssertionError("Lost funded configuration");
-                if (plan.feasible()) {
+                if (funded && !plan.status().executable()) throw new AssertionError("Lost funded configuration");
+                if (plan.status().executable()) {
                     PlanVerifier.verify(plan);
                     if (plan.initial().getOrDefault("card", 0L) < amount) throw new AssertionError("Weakened dispatch reserve");
                 }

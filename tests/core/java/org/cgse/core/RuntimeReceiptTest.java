@@ -99,7 +99,7 @@ public final class RuntimeReceiptTest implements GraphJobRuntime.Adapter<Runtime
         boolean pre = sample || point.equals("stamp") || provider;
         var r = new GraphRecipe<>("make","make",List.of(new GraphRecipe.Slot<>(sample ? target : ore,1)),Map.of(target, sample ? 2L : 1L));
         var plan = new GraphPlan<>(target,1,sample,new PlanStep.Batch("make",1),Map.of("make",r),Map.of(sample ? target : ore, 1L),
-                sample ? Map.of(target,1L) : Map.of(),Map.of(),GraphPlan.Result.FEASIBLE,0,0);
+                sample ? Map.of(target,1L) : Map.of(),Map.of(),PlanningStatus.funded(),0,0);
         PlanVerifier.verify(plan);
         PlanVerifier.verifyRuntimeInventory(plan);
         job = new GraphJobRuntime<>(plan,plan.initial(),Map.of(),Map.of(),
@@ -157,7 +157,7 @@ public final class RuntimeReceiptTest implements GraphJobRuntime.Adapter<Runtime
     private static void inFlight(boolean reload, boolean hard) {
         var recipe = new GraphRecipe<>("r", "r", List.of(new GraphRecipe.Slot<>("ore", 1)), Map.of("part", 1L));
         var plan = new GraphPlan<>("part", 2, false, new PlanStep.Batch("r", 2), Map.of("r", recipe),
-                Map.of("ore", 2L), Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of("ore", 2L), Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
         PlanVerifier.verify(plan);
         class Machine implements GraphJobRuntime.Adapter<String> {
             GraphJobRuntime<String> runtime = new GraphJobRuntime<>(plan, plan.initial(), Map.of(), Map.of(),

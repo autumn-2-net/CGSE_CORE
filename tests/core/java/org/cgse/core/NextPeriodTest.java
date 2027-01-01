@@ -27,7 +27,7 @@ public final class NextPeriodTest {
         check(b.reservedBytes() == 0, "Fixed schedule leaked");
         b = budget();
         var plan = new GraphPlanner<>(new GraphCompiler<>(f.recipes())).plan("target", 1, f.stock(), false, true, b);
-        check(plan != null && plan.feasible() && plan.missingExact().isEmpty(), "FULL did not produce a plan");
+        check(plan != null && plan.status().executable() && plan.missingExact().isEmpty(), "FULL did not produce a plan");
         PlanVerifier.verify(plan);
         var initial = new LinkedHashMap<String, Long>();
         plan.initialExact().forEach((key, count) -> {

@@ -70,7 +70,7 @@ public final class ChargeComparisonProbe {
             });
             row.add("patterns", patterns);
             if (plan instanceof AeGraphPlan p) {
-                row.addProperty("result", p.graph().result().name());
+                row.addProperty("result", p.graph().status().toString());
                 row.addProperty("exact_counts", p.graph().patternTimesExact().toString());
                 row.addProperty("exact_missing", p.graph().missingExact().toString());
             }

@@ -45,7 +45,7 @@ public final class GraphCoreTest {
                 while (!work.step()) {}
                 var plan = work.result();
                 // A raw-target shopping leaf is not a forced manufacturing word.
-                eq(GraphPlan.Result.UNKNOWN, plan.result(), "Absent source cannot certify new target production");
+                eq(PlanningStatus.unresolved(PlanningStatus.Model.COMPLETE), plan.status(), "Absent source cannot certify new target production");
                 eq(Map.of(), plan.missing(), "Missing target stock must not masquerade as forced manufacturing");
                 eq(Map.of(), plan.initial(), "Stored target cannot fund a new forced manufacture");
                 eq(Map.of(), plan.patternTimes(), "Missing target must not invent a recipe");
@@ -56,7 +56,7 @@ public final class GraphCoreTest {
                 var delivery = new GraphPlanningWork<>(new GraphCompiler<String>(List.of()), "target", amount,
                         Map.of("target", amount), true, false, deliveryBudget);
                 while (!delivery.step()) {}
-                eq(true, delivery.result().feasible(), "Non-force delivery can use existing target stock");
+                eq(true, delivery.result().status().executable(), "Non-force delivery can use existing target stock");
                 eq(Map.of(), delivery.result().patternTimes(), "Stock delivery invented a recipe");
                 PlanVerifier.verify(delivery.result());
                 delivery.close();
@@ -68,13 +68,13 @@ public final class GraphCoreTest {
         var funded = new GraphPlanningWork<>(compiler, "target", 10, Map.of("target", 50L, "raw", 10L),
                 true, true, new PlanningBudget(0, 10000, () -> false));
         while (!funded.step()) {}
-        eq(true, funded.result().feasible(), "Available source still crafts the request");
+        eq(true, funded.result().status().executable(), "Available source still crafts the request");
         eq(10L, funded.result().patternTimes().get("make"), "Existing target stock does not reduce a fresh order");
         PlanVerifier.verify(funded.result()); funded.close();
         var emitted = new GraphPlanningWork<>(new GraphCompiler<String>(List.of()), "target", 10, Map.of(),
                 Set.of("target"), true, false, new PlanningBudget(0, 10000, () -> false));
         while (!emitted.step()) {}
-        eq(true, emitted.result().feasible(), "External target supply is still executable without a pattern");
+        eq(true, emitted.result().status().executable(), "External target supply is still executable without a pattern");
         PlanVerifier.verify(emitted.result()); emitted.close();
     }
 
@@ -191,7 +191,7 @@ public final class GraphCoreTest {
         var adaptive = new CatalystPlanningWork<>(new CatalystPolicy(16, 10), budget,
                 policy -> new GraphPlanningWork<>(compiler, "C", 100, Map.of("C", 1L, "R", 105L), true, true, budget).catalysts(policy));
         while (!adaptive.step()) {}
-        eq(true, adaptive.result().feasible(), "Unfundable upper cap does not reject the original order");
+        eq(true, adaptive.result().status().executable(), "Unfundable upper cap does not reject the original order");
         eq(6L, adaptive.result().seeds().get("C"), "Five affordable extras are retained instead of falling all the way back to one seed");
         eq(105L, adaptive.result().patternTimes().get("grow"), "Partial acceleration spends only available material");
         PlanVerifier.verify(adaptive.result());
@@ -201,7 +201,7 @@ public final class GraphCoreTest {
         var work = new GraphPlanningWork<>(new GraphCompiler<>(recipes), target, amount, stock, true, true,
                 new PlanningBudget(5000, 1000000, () -> false)).catalysts(policy);
         while (!work.step()) {}
-        eq(true, work.result().feasible(), "Configured catalyst plan feasible");
+        eq(true, work.result().status().executable(), "Configured catalyst plan feasible");
         PlanVerifier.verify(work.result());
         return work.result();
     }
@@ -223,7 +223,7 @@ public final class GraphCoreTest {
             steps.add(new PlanStep.Batch(r.id(), 1));
         }
         var deep = new GraphPlan<>("K15000", 1, false, new PlanStep.Sequence(steps), recipes, Map.of("K0", 1L),
-                Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
         eq(java.math.BigInteger.valueOf(15001), PlanNodeCost.count(deep), "Node charging does not recurse or expand ancestors");
         for (int depth : new int[] { 8, 16, 24 }) {
             var diamondRecipes = new LinkedHashMap<String, GraphRecipe<String>>();
@@ -241,7 +241,7 @@ public final class GraphCoreTest {
                 }
             }
             var diamond = new GraphPlan<>("L" + depth + "B0", 1, false, new PlanStep.Sequence(diamondSteps),
-                    diamondRecipes, Map.of(), Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                    diamondRecipes, Map.of(), Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
             // 56 input templates in the narrowing cone + 16 per full extra layer,
             // one root, and 14 (depth 8) or 16 terminal occurrences. These match
             // the node component of real-server MAX_FAST bytes: 71 / 201 / 329.
@@ -269,7 +269,7 @@ public final class GraphCoreTest {
         var down = recipe("down", Map.of("X", 1L), Map.of("P", 1L));
         var overflowing = new GraphPlan<>("P", 1, false,
                 new PlanStep.Sequence(List.of(new PlanStep.Batch("up", 1), new PlanStep.Batch("down", 1))),
-                Map.of("up", up, "down", down), Map.of("R", 1L, "X", Long.MAX_VALUE), Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of("up", up, "down", down), Map.of("R", 1L, "X", Long.MAX_VALUE), Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
         GraphLongBoundaryTest.execute(overflowing);
     }
 
@@ -334,8 +334,8 @@ public final class GraphCoreTest {
                 }
             }
             var plan = raw(recipes, "P", wanted, stock, true, true);
-            eq(reachable, plan.feasible(), "DAG fast propagation agrees with exhaustive inventory search");
-            if (plan.feasible()) {
+            eq(reachable, plan.status().executable(), "DAG fast propagation agrees with exhaustive inventory search");
+            if (plan.status().executable()) {
                 interpret(plan, 100);
                 for (var input : plan.initial().entrySet())
                     check(input.getValue() <= stock.getOrDefault(input.getKey(), 0L), "DAG witness does not invent stock");
@@ -350,9 +350,9 @@ public final class GraphCoreTest {
         eq(1L, p.seeds().get("A"), "C01 seed");
         p = plan(growth, "A", 100, Map.of("A", 1L, "R", 100L), false, false);
         eq(99L, p.patternTimes().get("grow"), "C02");
-        check(!raw(growth, "A", 100, Map.of("R", 100L), true, false).feasible(), "C03 no seed");
+        check(!raw(growth, "A", 100, Map.of("R", 100L), true, false).status().executable(), "C03 no seed");
         var two = List.of(recipe("grow", Map.of("A", 2L, "R", 1L), Map.of("A", 3L)));
-        check(!raw(two, "A", 10, Map.of("A", 1L, "R", 10L), true, false).feasible(), "C04");
+        check(!raw(two, "A", 10, Map.of("A", 1L, "R", 10L), true, false).status().executable(), "C04");
         p = plan(two, "A", 10, Map.of("A", 2L, "R", 10L), true, false);
         eq(10L, p.patternTimes().get("grow"), "C05");
         p = plan(List.of(recipe("return", Map.of("C", 1L, "R", 1L), Map.of("C", 1L, "P", 1L))),
@@ -368,7 +368,7 @@ public final class GraphCoreTest {
                 "P", 100, Map.of("A", 101L), false, true);
         eq(101L, p.initial().get("A"), "C09 negative delta");
         check(!raw(List.of(recipe("a", Map.of("A", 1L), Map.of("B", 2L)),
-                recipe("b", Map.of("B", 1L), Map.of("A", 2L))), "A", 10, Map.of(), true, true).feasible(), "C10 phantom flow");
+                recipe("b", Map.of("B", 1L), Map.of("A", 2L))), "A", 10, Map.of(), true, true).status().executable(), "C10 phantom flow");
         var seeded = new ArrayList<>(growth);
         seeded.add(recipe("seed", Map.of("ore", 1L), Map.of("A", 1L)));
         p = plan(seeded, "A", 10, Map.of("ore", 1L, "R", 10L), true, false);
@@ -428,7 +428,7 @@ public final class GraphCoreTest {
         interpret(p, 20);
         var unknown = raw(List.of(recipe("x", Map.of("X", 1L), Map.of("A", 1L)),
                 recipe("y", Map.of("Y", 1L), Map.of("A", 1L))), "A", 10, Map.of("X", 1L, "Y", 1L), true, true);
-        eq(GraphPlan.Result.MISSING_INPUT, unknown.result(), "Combined integer supply upper bound proves 2 < 10");
+        eq(PlanningStatus.refill(false), unknown.status(), "Combined integer supply upper bound proves 2 < 10");
         check(!unknown.missing().isEmpty(), "Quantity proof yields a verified funded preview");
     }
 
@@ -447,7 +447,7 @@ public final class GraphCoreTest {
                         while (!work.step()) {}
                         var p = work.result();
                         String context = "Water loop amount=" + amount + " returned=" + returned + " lanes=" + lanes;
-                        check(p.feasible(), context + " remains feasible: " + p.result());
+                        check(p.status().executable(), context + " remains feasible: " + p.status());
                         PlanVerifier.verify(p);
                         eq(amount, p.initial().get("R"), context + " exact raw demand");
                         eq(amount, p.patternTimes().get("wet"), context + " no overproduction upstream");
@@ -465,7 +465,7 @@ public final class GraphCoreTest {
         var loop = List.of(recipe("wet", Map.of("R", 1L, "W", 1000L), Map.of("I", 1L)),
                 recipe("finish", Map.of("I", 1L), Map.of("P", 1L, "W", 1000L)));
         p = raw(loop, "P", 97, Map.of("R", 97L), true, true);
-        check(!p.feasible(), "Future byproduct water cannot fund an unseeded loop");
+        check(!p.status().executable(), "Future byproduct water cannot fund an unseeded loop");
         p = plan(loop, "P", 97, Map.of("R", 97L, "W", 1000L), true, true);
         eq(1000L, p.initial().get("W"), "One real bucket can start a conserved-water loop");
         interpret(p, 194);
@@ -477,7 +477,7 @@ public final class GraphCoreTest {
                         true, false, new PlanningBudget(5000, 10000, () -> false)).catalysts(CatalystPolicy.MINIMAL);
                 while (!work.step()) {}
                 p = work.result();
-                check(p.feasible(), "Existing intermediates and a full water cell permit replanning: " + p.result());
+                check(p.status().executable(), "Existing intermediates and a full water cell permit replanning: " + p.status());
                 PlanVerifier.verify(p);
                 eq(9L - intermediate, p.patternTimes().getOrDefault("wet", 0L), "Replan does not repeat completed upstream work");
                 eq(9L, p.patternTimes().get("finish"), "Replan finishes all remaining intermediates");
@@ -492,21 +492,21 @@ public final class GraphCoreTest {
                 new PlanningBudget(0, 10000, () -> false));
         while (!work.step()) {}
         var p = work.result();
-        check(p.feasible() && p.missing().isEmpty(), "External supply is a permitted requirement");
+        check(p.status().executable() && p.missing().isEmpty(), "External supply is a permitted requirement");
         eq(200L, p.initial().get("R"), "External quantity is finite and exact");
         PlanVerifier.verify(p);
         work = new GraphPlanner<>(new GraphCompiler<String>(List.of())).begin("R", Long.MAX_VALUE, Map.of(), Set.of("R"),
                 true, false, new PlanningBudget(0, 10000, () -> false));
         while (!work.step()) {}
         p = work.result();
-        check(p.feasible(), "Exact Long.MAX_VALUE external request is legal, not infinity");
+        check(p.status().executable(), "Exact Long.MAX_VALUE external request is legal, not infinity");
         eq(Long.MAX_VALUE, p.initial().get("R"), "External maximum stays exact");
         compiler = new GraphCompiler<>(List.of(recipe("cycle", Map.of("C", 1L, "F", 1L), Map.of("C", 1L, "P", 1L))));
         work = new GraphPlanner<>(compiler).begin("P", 100, Map.of("F", 100L), Set.of("C"), true, true,
                 new PlanningBudget(0, 10000, () -> false));
         while (!work.step()) {}
         p = work.result();
-        check(p.feasible(), "Externally supplied seed permits waiting for its real arrival");
+        check(p.status().executable(), "Externally supplied seed permits waiting for its real arrival");
         eq(1L, p.initial().get("C"), "Do not invent stock to widen catalyst batches");
         var runtime = new GraphJobRuntime<>(p, Map.of("F", 100L), Map.of("C", 1L));
         check(runtime.owned().getOrDefault("C", 0L) == 0, "External requirement is not held material");
@@ -520,7 +520,7 @@ public final class GraphCoreTest {
                 Map.of("C", 1L), true, false, new PlanningBudget(0, 10000, () -> false));
         while (!work.step()) {}
         var p = work.result();
-        check(p.feasible(), "Replanned partial recovery can start from I");
+        check(p.status().executable(), "Replanned partial recovery can start from I");
         eq(Map.of("C", 1L), p.seeds(), "Original C recovery obligation is retained");
         interpret(p, 10);
         catalog = new GraphCompiler<>(List.of(recipe("p", Map.of("R", 1L), Map.of("P", 1L)),
@@ -529,7 +529,7 @@ public final class GraphCoreTest {
                 true, false, new PlanningBudget(0, 10000, () -> false));
         while (!work.step()) {}
         p = work.result();
-        check(p.feasible(), "Recovery goal outside the target dependency component is included");
+        check(p.status().executable(), "Recovery goal outside the target dependency component is included");
         eq(1L, p.patternTimes().get("restore"), "Disconnected recovery steps cannot be omitted");
         interpret(p, 10);
     }
@@ -624,8 +624,8 @@ public final class GraphCoreTest {
             // and is the only net input, so this also witnesses seed preservation.
             long needB = recipes.get(1).inputs().get("B");
             if (recipes.get(0).outputs().get("B") >= needB && (stock.get("A") > 0 || stock.get("B") >= needB))
-                check(plan.result() != GraphPlan.Result.INFEASIBLE, "Contradicted funded cycle at trial " + trial);
-            if (!plan.feasible()) continue; // bounded search is intentionally incomplete
+                check(plan.status().proof() != PlanningStatus.Proof.INFEASIBLE, "Contradicted funded cycle at trial " + trial);
+            if (!plan.status().executable()) continue; // bounded search is intentionally incomplete
             feasible++;
             interpret(plan, 200);
             for (var entry : plan.initial().entrySet()) check(entry.getValue() <= stock.getOrDefault(entry.getKey(), 0L), "BFS no invented material");
@@ -696,7 +696,7 @@ public final class GraphCoreTest {
     private static GraphPlan<String> plan(List<GraphRecipe<String>> recipes, String target, long amount,
                                           Map<String, Long> stock, boolean preserve, boolean force) {
         GraphPlan<String> plan = raw(recipes, target, amount, stock, preserve, force);
-        check(plan.feasible(), "feasible " + target + ": " + plan.result() + " " + plan.missing());
+        check(plan.status().executable(), "feasible " + target + ": " + plan.status() + " " + plan.missing());
         PlanVerifier.verify(plan);
         return plan;
     }

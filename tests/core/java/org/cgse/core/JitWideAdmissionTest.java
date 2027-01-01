@@ -45,7 +45,7 @@ public final class JitWideAdmissionTest implements GraphJobRuntime.Adapter<JitWi
         var b = new GraphRecipe<>("b", "to", to, fresh);
         var body = new PlanStep.Sequence(List.of(new PlanStep.Batch("a", 1), new PlanStep.Batch("b", 1)));
         var plan = new GraphPlan<>(product, 32, true, new PlanStep.Repeat(body, 32), Map.of("a", a, "b", b),
-                seeds, seeds, Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                seeds, seeds, Map.of(), PlanningStatus.funded(), 0, 0);
         check(plan, seeds, false);
         check(plan, seeds, true);
     }

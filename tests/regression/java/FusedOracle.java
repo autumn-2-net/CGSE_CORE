@@ -91,7 +91,7 @@ public final class FusedOracle {
             var budget=budget();GraphPlan<String> plan;
             try(var s=new IntegerCountSearch<>(new GraphCompiler<>(recipes),"G",goal,stock,Map.of(),Set.of(),Set.of(),false,true,budget,System.nanoTime())){
                 while(!s.step()){ }plan=s.result();if(s.infeasible()&&oracle)throw new AssertionError("False recovery proof "+sample);
-                if(plan!=null&&plan.feasible()){
+                if(plan!=null&&plan.status().executable()){
                     if(!oracle)throw new AssertionError("False recovery acceptance "+sample);
                     var inventory=new HashMap<>(stock);
                     // The tiny oracle independently replays every original leaf.

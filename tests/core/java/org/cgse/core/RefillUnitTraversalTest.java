@@ -143,7 +143,7 @@ public final class RefillUnitTraversalTest {
             var b = budget(limit, 8L << 20);
             try (var work = new RefillWordPruning<>(p, Map.of(), Set.of(), true, false, b)) {
                 try { while (!work.step()) {} throw new AssertionError("Expected request limit"); }
-                catch (PlanningBudget.Exhausted e) { check(e.limit() == PlanningBudget.Limit.SEARCH_LIMIT, "Unexpected limit"); }
+                catch (PlanningBudget.Exhausted e) { check(e.limit() == PlanningStatus.Stop.SEARCH_LIMIT, "Unexpected limit"); }
                 RefillWordPruningTest.literalVerify(work.result(), Map.of(), Set.of());
             }
             check(b.reservedBytes() == 0, "Global cutoff leaked");
@@ -181,7 +181,7 @@ public final class RefillUnitTraversalTest {
     }
 
     private static GraphPlan<String> funded(GraphPlan<String> p) {
-        return GraphPlan.ownedRefill(p, p.steps(), p.recipes(), p.initialExact(), Map.of(), GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL, 0);
+        return GraphPlan.ownedRefill(p, p.steps(), p.recipes(), p.initialExact(), Map.of(), PlanningStatus.funded(), 0);
     }
     private static PlanningBudget budget(long work, long bytes) { return new PlanningBudget(0, work, bytes, () -> false, System::nanoTime); }
     private static void check(boolean condition, String why) { checks++; if (!condition) throw new AssertionError(why); }

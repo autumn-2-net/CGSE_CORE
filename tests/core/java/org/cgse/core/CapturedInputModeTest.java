@@ -132,13 +132,13 @@ public final class CapturedInputModeTest {
             }
             check(budget.reservedBytes() == 0, "allocation ownership");
             var solved = catalog(mixed).plan("out", 1, stock, false, true, budget());
-            check(solved.plan().feasible(), "explicit mixed order not solved: " + copies + "/" + solved.plan().result());
+            check(solved.plan().status().executable(), "explicit mixed order not solved: " + copies + "/" + solved.plan().status());
             PlanVerifier.verify(solved.plan());
             var whole = catalog(recipe(copies, 2, INDIVISIBLE, true)).plan("out", 1, stock, false, true, budget());
-            check(!whole.plan().feasible(), "indivisible capture reused mixed witness");
+            check(!whole.plan().status().executable(), "indivisible capture reused mixed witness");
             var legacy = catalog(recipe(copies, 2, LEGACY, false)).plan("out", 1, stock, false, true, budget());
-            check(!legacy.plan().feasible(), "legacy >9 unexpectedly mixed");
-            check(catalog(mixed).plan("out", 1, stock, false, true, budget()).plan().feasible(), "changed-mode failure poisoned next mixed request");
+            check(!legacy.plan().status().executable(), "legacy >9 unexpectedly mixed");
+            check(catalog(mixed).plan("out", 1, stock, false, true, budget()).plan().status().executable(), "changed-mode failure poisoned next mixed request");
         }
     }
 
@@ -161,7 +161,7 @@ public final class CapturedInputModeTest {
         }
         check(budget.reservedBytes() == 0, "read arc ownership");
         var solved = catalog(recipe).plan("out", 1, Map.of("a", 8L, "b", 18L), false, true, budget());
-        check(solved.plan().feasible(), "canonical mixed read-arc route unavailable");
+        check(solved.plan().status().executable(), "canonical mixed read-arc route unavailable");
         PlanVerifier.verify(solved.plan());
     }
 
@@ -171,7 +171,7 @@ public final class CapturedInputModeTest {
                 new CapturedRecipe.Input<>(2, choices, INDIVISIBLE)), List.of(new CapturedRecipe.Amount<>("out", 1)), true, false);
         var stock = Map.of("k0", 5L, "k1", 7L);
         var result = catalog(captured).plan("out", 1, stock, false, true, budget());
-        check(result.plan().feasible(), "independent per-slot semantics did not compose");
+        check(result.plan().status().executable(), "independent per-slot semantics did not compose");
         PlanVerifier.verify(result.plan());
         for (var recipe : result.plan().recipes().values())
             check(recipe.slots().stream().filter(slot -> slot.inputSlot() == 1).count() == 1, "indivisible slot was mixed");
@@ -182,7 +182,7 @@ public final class CapturedInputModeTest {
         }
         check(budget.reservedBytes() == 0, "multi-slot domain ownership");
         var conflict = catalog(captured).plan("out", 1, Map.of("k0", 5L, "k1", 5L), false, true, budget());
-        check(!conflict.plan().feasible(), "shared material counted separately for each slot");
+        check(!conflict.plan().status().executable(), "shared material counted separately for each slot");
     }
 
     private static void flowAndLargeBatchRecovery() {
@@ -194,7 +194,7 @@ public final class CapturedInputModeTest {
                 new CapturedCatalog.Entry<>("supply", "supply", supply)));
         var budget = budget();
         var result = catalog.plan("out", 1, Map.of("raw", 1L, "k1", 500L), false, true, budget);
-        check(result.plan().feasible() && result.plan().patternTimes().containsKey("r#501"), "long mixed flow did not restore required ordinal");
+        check(result.plan().status().executable() && result.plan().patternTimes().containsKey("r#501"), "long mixed flow did not restore required ordinal");
         check(!result.coverage().complete(), "flow fell back to full enumeration");
         PlanVerifier.verify(result.plan());
         check(budget.reservedBytes() == 0, "flow ownership");
@@ -219,7 +219,7 @@ public final class CapturedInputModeTest {
         for (long cap : new long[]{4096, 10000, 20000}) {
             var lowMemory = new PlanningBudget(0, WORK, cap, () -> false, System::nanoTime);
             try { large.domain(lowMemory); throw new AssertionError("unadmitted long cardinality workspace"); }
-            catch (PlanningBudget.Exhausted limit) { check(limit.limit() == PlanningBudget.Limit.MEMORY_LIMIT, "wrong long-domain limit"); }
+            catch (PlanningBudget.Exhausted limit) { check(limit.limit() == PlanningStatus.Stop.MEMORY_LIMIT, "wrong long-domain limit"); }
             check(lowMemory.reservedBytes() == 0 && lowMemory.compilationWork() == 1,
                     "long binomial allocated before workspace admission");
         }
@@ -331,7 +331,7 @@ public final class CapturedInputModeTest {
             var stock = new LinkedHashMap<String, Long>();
             for (var slot : resolved.slots()) stock.merge(slot.key(), slot.amount(), Math::addExact);
             var plan = new GraphPlan<>("out", 1, false, new PlanStep.Batch(graph.id(), 1), Map.of(graph.id(), graph),
-                    stock, Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                    stock, Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
             PlanVerifier.verify(plan);
             var coverage = new CapturedCatalog.Coverage(1, List.of(new CapturedCatalog.DomainCoverage("r", BigInteger.ZERO,
                     domain.size(), List.of(ordinal), true)), false);

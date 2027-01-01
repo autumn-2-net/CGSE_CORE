@@ -56,12 +56,12 @@ public final class CountWitnessCacheFaultTest {
             catch (ErrorMarker | CancellationException termination) { hard = termination; }
             System.out.println(mode + " state=" + branch.state + " fired=" + clock.fired + " hard=" + hard +
                     " work=" + b.nodes() + " " + b.diagnostics());
-            if (!clock.fired || branch.plan == null || !branch.plan.feasible())
+            if (!clock.fired || branch.plan == null || !branch.plan.status().executable())
                 throw new AssertionError("Failed to reach verified witness cache");
             if (hard instanceof CancellationException != mode.equals("cancel") ||
                     hard instanceof ErrorMarker != mode.equals("fatal")) throw new AssertionError("Swallowed cancellation or fatal failure");
             if (hard == null) {
-                if (branch.state!=IntegerCountBranch.State.FOUND || !branch.plan.feasible())
+                if (branch.state!=IntegerCountBranch.State.FOUND || !branch.plan.status().executable())
                     throw new AssertionError("Optional reuse lost the checked witness");
                 PlanVerifier.verify(branch.plan);
                 PlanVerifier.verifyRuntimeInventory(branch.plan);

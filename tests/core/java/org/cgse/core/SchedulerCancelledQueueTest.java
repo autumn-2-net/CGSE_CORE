@@ -105,7 +105,7 @@ public final class SchedulerCancelledQueueTest {
             Object answer = primary.get(5, TimeUnit.SECONDS);
             if (graph) {
                 var plan = (GraphPlan<?>) answer;
-                check(plan.feasible() && plan.patternTimes().equals(Map.of("make", 1L)), "known solution lost");
+                check(plan.status().executable() && plan.patternTimes().equals(Map.of("make", 1L)), "known solution lost");
                 PlanVerifier.verify(plan);
             } else check(answer.equals(7), "owner result lost");
             if (other != null) check(other.get(5, TimeUnit.SECONDS) == 7, "ready work dropped");

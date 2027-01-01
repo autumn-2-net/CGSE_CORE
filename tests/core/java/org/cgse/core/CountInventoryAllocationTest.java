@@ -45,7 +45,7 @@ public final class CountInventoryAllocationTest {
     }
 
     private void verify(GraphPlan<String> plan) {
-        if (plan == null || plan.feasible() != shortfall.isEmpty() || !plan.missingExact().equals(shortfall))
+        if (plan == null || plan.status().executable() != shortfall.isEmpty() || !plan.missingExact().equals(shortfall))
             throw new AssertionError("Expected " + shortfall + ", got " + (plan == null ? null : plan.missingExact()));
         var index = new HashMap<String, GraphRecipe<String>>();
         recipes.forEach(r -> index.put(r.id(), r));

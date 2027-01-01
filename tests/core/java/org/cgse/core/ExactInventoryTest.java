@@ -22,23 +22,23 @@ public final class ExactInventoryTest {
         for (boolean fallback : new boolean[]{false, true}) {
             var complete = solve(compiler, exact, fallback);
             funded(complete, exact);
-            check(complete.feasible(), "finite wide stock completes");
+            check(complete.status().executable(), "finite wide stock completes");
             check(complete.initialExact().get("raw").equals(MAX.multiply(BigInteger.TWO)), "full physical input");
             var missing = solve(compiler, shortage, fallback);
-            check(!missing.feasible() && missing.missingExact().equals(Map.of("raw", BigInteger.ONE)), "exact one-item deficit");
+            check(!missing.status().executable() && missing.missingExact().equals(Map.of("raw", BigInteger.ONE)), "exact one-item deficit");
         }
         var chain = new GraphCompiler<>(List.of(
                 new GraphRecipe<>("ore", "ore", List.of(new GraphRecipe.Slot<>("ore", 6)), Map.of("raw", 1L)), recipe));
         var ore = PlanningInventory.exactSnapshot(Map.of("ore", MAX.multiply(BigInteger.valueOf(12))));
         var plan = solve(chain, ore, false);
-        check(plan.feasible(), "DAG with wide demand and finite stock"); funded(plan, ore);
+        check(plan.status().executable(), "DAG with wide demand and finite stock"); funded(plan, ore);
         var captured = new CapturedRecipe<String>(List.of(new CapturedRecipe.Input<>(1,
                 List.of(new CapturedRecipe.Candidate<>(new CapturedRecipe.Amount<>("raw", 2), null, false)))),
                 List.of(new CapturedRecipe.Amount<>("target", 1)), true, false);
         var catalog = new CapturedCatalog<>(List.of(new CapturedCatalog.Entry<>("make", "make", captured)), true);
         try (var work = catalog.begin("target", Long.MAX_VALUE, exact, false, true, budget())) {
             while (!work.step()) {}
-            check(work.result().plan().feasible(), "captured domain preserves wide stock"); funded(work.result().plan(), exact);
+            check(work.result().plan().status().executable(), "captured domain preserves wide stock"); funded(work.result().plan(), exact);
             var proof = work.certificate(1_000_000, 32L << 20);
             var path = java.nio.file.Path.of("build/test-artifacts/exact-inventory/wide.cgd");
             java.nio.file.Files.createDirectories(path.getParent());
@@ -53,7 +53,7 @@ public final class ExactInventoryTest {
         try {
             var work = reused;
             while (!work.step()) {}
-            check(!work.result().feasible() && work.result().missingExact().get("raw").equals(BigInteger.ONE), "reuse revalidates uncapped stock");
+            check(!work.result().status().executable() && work.result().missingExact().get("raw").equals(BigInteger.ONE), "reuse revalidates uncapped stock");
         } finally { reused.close(); }
         // Existing target stock is not newly manufactured output.
         var targetStock = PlanningInventory.exactSnapshot(Map.of("target", MAX.multiply(BigInteger.TEN)));
@@ -61,13 +61,13 @@ public final class ExactInventoryTest {
         try {
             var work = forced;
             while (!work.step()) {}
-            check(!work.result().feasible(), "wide finished goods cannot satisfy forced production");
+            check(!work.result().status().executable(), "wide finished goods cannot satisfy forced production");
         } finally { forced.close(); }
         System.out.println("ExactInventoryTest PASS: wide DAG, finite deficit, fallback, captured input, reuse and production");
     }
 
     private static GraphPlan<String> solve(GraphCompiler<String> compiler, Map<String, Long> stock, boolean fallback) {
-        if (fallback) return GraphFallback.plan(compiler, "target", Long.MAX_VALUE, stock, Set.of(), Map.of(), false, true, budget());
+        if (fallback) return GraphPlanner.plan(GraphMode.ACYCLIC, compiler, "target", Long.MAX_VALUE, stock, Set.of(), Map.of(), false, true, budget());
         var work = new GraphPlanningWork<>(compiler, "target", Long.MAX_VALUE, stock, false, true, budget());
         try {
             while (!work.step()) {}

@@ -13,7 +13,7 @@ public final class NormalizedArchiveTest {
     private static final Map<String, Long> CURRENT = Map.of("T", 1L);
 
     private static void checked(GraphPlan<String> p, Map<String, Long> stock) {
-        if (p.feasible() || p.seedOptimality() != null || !p.alternatives().isEmpty())
+        if (p.status().executable() || p.seedOptimality() != null || !p.alternatives().isEmpty())
             throw new AssertionError("Promoted an unproven option");
         var b = new PlanningBudget(0, 65_536, 8L << 20, () -> false, System::nanoTime);
         var replay = new RefillWitnessCheck<>(new GraphCompiler<>(RECIPES), stock, Set.of(), Map.of(), Set.of(), true, b);
@@ -29,7 +29,7 @@ public final class NormalizedArchiveTest {
     private static GraphPlan<String> option(GraphRecipe<String> r, Map<String, Long> stock) {
         var p = new GraphPlan<>("T", 1, false, new PlanStep.Batch(r.id(), 1), Map.of(r.id(), r),
                 r.inputs(), Map.of(), stock.isEmpty() ? r.inputs() : Map.of(r.id(),1L),
-                r.id().equals("Y") ? GraphPlan.Result.INCOMPLETE_MODEL : GraphPlan.Result.MISSING_INPUT, 0, 0);
+                r.id().equals("Y") ? PlanningStatus.unresolved(PlanningStatus.Model.INCOMPLETE) : PlanningStatus.refill(false), 0, 0);
         checked(p, stock);
         return p;
     }
@@ -49,7 +49,7 @@ public final class NormalizedArchiveTest {
         rows.add(result.withAlternatives(List.of()));
         for (var row : rows) {
             String id = row.recipes().keySet().iterator().next();
-            if (!choices.add(id) || !row.netProductionVerified() || !row.conditionalPreview()
+            if (!choices.add(id) || !row.netProductionVerified() || !row.status().conditionalPreview()
                     || row.refillOptimality() != null || !row.missing().equals(Map.of(id, 1L))
                     || old.stream().noneMatch(p -> p.steps() == row.steps()))
                 throw new AssertionError("Duplicate, stale price, proof or word " + row.missing());
@@ -74,7 +74,7 @@ public final class NormalizedArchiveTest {
                 try {
                     while (book.busy()) book.step();
                 } catch (PlanningBudget.Exhausted ex) {
-                    if (ex.limit() != PlanningBudget.Limit.MEMORY_LIMIT || pressure == 0) throw ex;
+                    if (ex.limit() != PlanningStatus.Stop.MEMORY_LIMIT || pressure == 0) throw ex;
                     published = inspect(book.result(), old);
                     before |= published.isEmpty();
                     after |= !published.isEmpty();

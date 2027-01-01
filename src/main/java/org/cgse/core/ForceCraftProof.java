@@ -27,7 +27,7 @@ final class ForceCraftProof<K> implements AutoCloseable {
     private Iterator<Map.Entry<String, BigInteger>> patterns;
     private Iterator<Map.Entry<K, Map<Integer, BigInteger>>> balances;
     private Iterator<Map.Entry<K, Long>> inputs;
-    private CountQuickSolve counterexample;
+    private AlgorithmRequests.Handle<Boolean> counterexample;
     private CountBounds propagating;
     private BigInteger[] low, high;
     private long memory, terms;
@@ -81,7 +81,7 @@ final class ForceCraftProof<K> implements AutoCloseable {
                         if (!counterexample.step()) return false;
                         // This relaxation can only refute a smaller submultiset
                         // of the checked word. No counts leave this proof.
-                        return finish(counterexample.infeasible() ? Outcome.PROVED : Outcome.RELAXATION_INCONCLUSIVE);
+                        return finish(Boolean.TRUE.equals(counterexample.result()) ? Outcome.PROVED : Outcome.RELAXATION_INCONCLUSIVE);
                     }
                     default -> throw new IllegalStateException();
                 }
@@ -177,7 +177,7 @@ final class ForceCraftProof<K> implements AutoCloseable {
         if (index == recipes.size()) {
             if (added) propagate();
             else {
-                counterexample = new CountQuickSolve(rows, low, high, budget, false, false);
+                counterexample = CountRequests.excludesCounterexample(rows, low, high, budget);
                 phase = Phase.COUNTEREXAMPLE;
             }
             return;

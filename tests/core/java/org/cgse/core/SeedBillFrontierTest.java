@@ -27,7 +27,7 @@ public final class SeedBillFrontierTest {
             var recipe = catalog.get(batch.recipe());
             if (recipe == null || plan.recipes().get(batch.recipe()) != recipe || batch.recipe().equals("excluded"))
                 throw new AssertionError("Foreign recipe");
-            if (plan.feasible() || plan.missing().size() != 1 || !plan.initial().equals(recipe.inputs()))
+            if (plan.status().executable() || plan.missing().size() != 1 || !plan.initial().equals(recipe.inputs()))
                 throw new AssertionError("Wrong inventory");
             var raw = plan.missing().keySet().iterator().next();
             if (!seen.add(raw) || plan.missing().get(raw) != 1L) throw new AssertionError("Dominated bill");
@@ -59,7 +59,7 @@ public final class SeedBillFrontierTest {
         var compiler = new GraphCompiler<>(order);
         var old = catalog.get("raw0");
         var initial = new GraphPlan<>("goal", 1, true, new PlanStep.Batch(old.id(), 1),
-                Map.of(old.id(), old), old.inputs(), TOOL, Map.of("raw0", 1L), GraphPlan.Result.MISSING_INPUT, 0, 0);
+                Map.of(old.id(), old), old.inputs(), TOOL, Map.of("raw0", 1L), PlanningStatus.refill(false), 0, 0);
         var b = new PlanningBudget(0, 2_000_000, 32L << 20, () -> false, System::nanoTime);
         try (var search = new SeedPortfolio<>(compiler, initial, TOOL, TOOL, Set.of(), Set.of("excluded"), true, b)) {
             boolean complete;
@@ -92,7 +92,7 @@ public final class SeedBillFrontierTest {
         var steps = new PlanStep.Sequence(List.of(new PlanStep.Batch("make", 1), new PlanStep.Batch("back", 1)));
         var loan = Map.of("A", 1L);
         var initial = new GraphPlan<>("T", 1, true, steps, Map.of("make", make, "back", back), loan, loan, loan,
-                GraphPlan.Result.MISSING_INPUT, 0, 0);
+                PlanningStatus.refill(false), 0, 0);
         var b = new PlanningBudget(0, 100_000, 1L << 20, () -> false, System::nanoTime);
         try (var search = new SeedOptimization<>(compiler, initial, Map.of(), Map.of(), Set.of(), Set.of(), true, b)) {
             while (!search.step()) {}

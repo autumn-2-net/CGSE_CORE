@@ -93,7 +93,7 @@ public final class CountEqualityAdmissionTest {
                 CountFrontierChecks.finish(search, budget, 1);
                 throw new AssertionError("Expected a hard search limit");
             } catch (PlanningBudget.Exhausted expected) {
-                check(expected.limit() == PlanningBudget.Limit.SEARCH_LIMIT &&
+                check(expected.limit() == PlanningStatus.Stop.SEARCH_LIMIT &&
                         search.counts() == null && !search.infeasible(), "Exhaustion changed proof scope");
             }
         }

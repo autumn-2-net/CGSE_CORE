@@ -33,7 +33,7 @@ public final class ConservationCacheTest {
             calls++;
             if (mode.contains("cancel")) throw new CancellationException("cancel on cache insertion");
             if (mode.contains("error")) throw new LinkageError("fatal cache insertion");
-            if (mode.contains("limit")) throw new PlanningBudget.Exhausted(PlanningBudget.Limit.MEMORY_LIMIT);
+            if (mode.contains("limit")) throw new PlanningBudget.Exhausted(PlanningStatus.Stop.MEMORY_LIMIT);
             if (mode.contains("fault")) throw new IllegalStateException("cache insert fault");
             return false;
         }
@@ -59,7 +59,7 @@ public final class ConservationCacheTest {
                 var work = new GraphPlanningWork<>(c, t, 3, stock, Set.of(), Map.of(), false, true, budget).missingPreview(false);
                 try {
                     while (!work.step()) {}
-                    if (work.result().result() != GraphPlan.Result.INFEASIBLE || !work.originalProofComplete())
+                    if (work.result().status().proof() != PlanningStatus.Proof.INFEASIBLE || !work.originalProofComplete())
                         throw new AssertionError("lost certificate on optional insertion");
                 } finally { work.close(); }
             } else {

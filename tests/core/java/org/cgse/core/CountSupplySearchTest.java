@@ -34,7 +34,7 @@ public final class CountSupplySearchTest {
                     var budget = budget(MEMORY, new AtomicBoolean());
                     var request = new GraphPlanner<>(compiler).plan("G", 9, stock, preserve, true, budget);
                     check(request.missingExact().equals(expected) &&
-                            (request.feasible() || request.result() == GraphPlan.Result.MISSING_INPUT), "Public preview");
+                            (request.status().executable() || request.status().plan() == PlanningStatus.Plan.REFILL), "Public preview");
                     verify(request, stock, Set.of());
                     check(budget.reservedBytes() == 0, "Public owner leaked memory");
                 }
@@ -87,9 +87,9 @@ public final class CountSupplySearchTest {
                 // the first verified bill. It must fit the original request.
                 var attempts = request.attempts();
                 var paid = request.costs();
-                check(plan.result() == GraphPlan.Result.MISSING_INPUT && attempts.fallback() == null &&
-                        attempts.primary().fullInfeasibilityProven(), "Lost original shortage proof " + attempts);
-                check(attempts.primary().refill() == plan.result() && paid.fallback() == null &&
+                check(plan.status().plan() == PlanningStatus.Plan.REFILL && attempts.fallback() == null &&
+                        attempts.primary().status().originalInfeasible(), "Lost original shortage proof " + attempts);
+                check(attempts.primary().status().plan() == plan.status().plan() && paid.fallback() == null &&
                         paid.totalSearchWork() == budget.searchWork() && paid.totalCompilationWork() == budget.compilationWork(),
                         "Verified bill did not use just the primary account " + attempts);
                 check(budget.reservedBytes() == 0 && compiler.cacheMetrics().activeSearches() == 0, "Leaked request");

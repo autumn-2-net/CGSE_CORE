@@ -157,7 +157,7 @@ public final class InterfaceContinuationTest {
                         funded = true;
                     }
                 } catch (PlanningBudget.Exhausted limit) {
-                    check(limit.limit() == PlanningBudget.Limit.MEMORY_LIMIT, "Unexpected pressure limit");
+                    check(limit.limit() == PlanningStatus.Stop.MEMORY_LIMIT, "Unexpected pressure limit");
                 }
             }
             check(budget.reservedBytes() == 0, "Memory pressure leaked conditional state: " + memory);

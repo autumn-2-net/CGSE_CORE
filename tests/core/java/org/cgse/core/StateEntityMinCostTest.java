@@ -143,7 +143,7 @@ public final class StateEntityMinCostTest {
                 try (var turn = queue.select().begin()) { completed = work.step(); }
             } while (!completed);
         } catch (PlanningBudget.Exhausted stop) {
-            if (stop.limit() != PlanningBudget.Limit.SEARCH_LIMIT || limit != 4_096) throw stop;
+            if (stop.limit() != PlanningStatus.Stop.SEARCH_LIMIT || limit != 4_096) throw stop;
         }
         check(budget.reservedBytes() == 0, "Cost workspace leaked at " + limit);
         for (int i = 0; i < size; i++) {

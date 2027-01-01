@@ -45,7 +45,7 @@ final class CountNetwork implements CountContinuation.WithProof {
     private final ExactLinearProgram.Constraint resource;
     private Pricing pricing;
     private BigInteger[] certifiedLow, certifiedHigh;
-    private CountLcg repair;
+    private AlgorithmRequests.Handle<BigInteger[]> repair;
     private long augmentations;
     private boolean initialized, pushing, complete, infeasible;
     private BigInteger[] costs;
@@ -131,7 +131,7 @@ final class CountNetwork implements CountContinuation.WithProof {
                 work += charges.add(budget, started);
             }
             // These domains may be a strict subset. Only export a witness.
-            counts = repair.counts();
+            counts = repair.result();
             return finish(counts == null ? "other_constraints" : "verified_resource_repair");
         }
         budget.checkpoint();
@@ -850,7 +850,7 @@ final class CountNetwork implements CountContinuation.WithProof {
             }
             restricted.add(new ExactLinearProgram.Constraint(opposite, row.upper().negate()));
         }
-        repair = CountLcg.proposal(restricted, faceLow, faceHigh, budget, false);
+        repair = budget.requests.request(CountRequests.lcg(restricted, faceLow, faceHigh, budget, false));
         return false;
     }
 

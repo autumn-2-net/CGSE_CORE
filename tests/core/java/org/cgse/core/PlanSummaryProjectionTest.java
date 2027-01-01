@@ -18,7 +18,7 @@ public final class PlanSummaryProjectionTest {
             steps.add(new PlanStep.Batch(id, 1));
         }
         var plan = new GraphPlan<>("product", 100, false, new PlanStep.Sequence(steps), recipes,
-                Map.of("tool0", 1L, "raw", 100L), Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of("tool0", 1L, "raw", 100L), Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
         check(PlanSummary.entries(plan, Map.of()).size() == 103, "Reproducer lost the intermediate states");
         var projected = PlanSummary.entries(plan, Map.of(), recipe -> Map.of("product", 1L));
         check(projected.size() == 3, "Intermediate tools leaked into the confirmation");
@@ -33,7 +33,7 @@ public final class PlanSummaryProjectionTest {
         BigInteger huge = BigInteger.ONE.shiftLeft(90);
         var wide = new GraphPlan<>("product", 1, false, PlanStep.batch("use0", huge),
                 recipes, Map.of("tool0", huge.add(BigInteger.TEN)), Map.of(),
-                Map.of("tool0", huge), GraphPlan.Result.MISSING_INPUT, 0, 0);
+                Map.of("tool0", huge), PlanningStatus.refill(false), 0, 0);
         var rows = PlanSummary.entries(wide, Map.of("tool0", BigInteger.valueOf(3)), r -> Map.of("product", 1L));
         var first = rows.get(0);
         check(first.stored().equals(BigInteger.valueOf(7)) && first.missing().equals(huge), "Projected stock was clipped");

@@ -55,7 +55,7 @@ public final class CapturedSupportArchiveTest {
                 var gap = value.subtract(BigInteger.valueOf(STOCK.getOrDefault(key, 0L)));
                 if (gap.signum() > 0) priced.put(key, gap);
             });
-            check(!option.feasible() && priced.equals(option.missingExact()) && !priced.containsKey("P"), priced);
+            check(!option.status().executable() && priced.equals(option.missingExact()) && !priced.containsKey("P"), priced);
             PlanVerifier.verifyRuntimeInventory(option.fundedForVerification());
             bills.add(option.missing());
         }
@@ -94,7 +94,7 @@ public final class CapturedSupportArchiveTest {
                     check(first && !done, "missing the two live proposals");
                     second = new Cut(b.searchWork(), b.compilationWork());
                     if (exit == Exit.HANDOFF) {
-                        work.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.MEMORY_LIMIT));
+                        work.limited(new PlanningBudget.Exhausted(PlanningStatus.Stop.MEMORY_LIMIT));
                         break;
                     }
                     if (exit == Exit.CANCEL) b.cancel();
@@ -102,15 +102,15 @@ public final class CapturedSupportArchiveTest {
                 }
                 if (second != null && exit == Exit.COMPLETE) {
                     verify(plan);
-                    if (live.originalInfeasible() && live.receipt().claims().contains(CapturedProof.Claim.REFILL_TYPES))
-                        check(!plan.conditionalPreview(), "a checked bound became conditional");
+                    if (live.status().originalInfeasible() && live.receipt().claims().contains(CapturedProof.Claim.REFILL_TYPES))
+                        check(!plan.status().conditionalPreview(), "a checked bound became conditional");
                 }
                 if (done) break;
             }
             check(second != null && exit != Exit.CANCEL, exit);
             check(clock.fired == clock.armed, "missed injected exit");
             if (exit == Exit.SEARCH || exit == Exit.COMPILE)
-                check(b.lastObservedLimit() == PlanningBudget.Limit.SEARCH_LIMIT, "missed work cutoff");
+                check(b.lastObservedLimit() == PlanningStatus.Stop.SEARCH_LIMIT, "missed work cutoff");
             if (exit == Exit.HANDOFF || exit == Exit.DEADLINE || exit == Exit.FAULT)
                 check(b.searchWork() == second.search() && b.compilationWork() == second.compile(), "post-cut work");
             if (exit == Exit.SEARCH) check(b.remainingWork() == 0, "unused search budget");
@@ -123,7 +123,7 @@ public final class CapturedSupportArchiveTest {
             check(replay.anchored() && replay.coverage() == VERIFIED && replay.conditional() == VERIFIED &&
                     replay.evidence() == VERIFIED, replay);
             boolean proved = complete && exit == Exit.COMPLETE;
-            check(work.latest().originalInfeasible() == proved && work.originalProofComplete() == proved &&
+            check(work.latest().status().originalInfeasible() == proved && work.originalProofComplete() == proved &&
                     replay.checked().contains(CapturedProof.Claim.ORIGINAL_INFEASIBLE) == proved, replay);
             System.out.println(complete + " preserve=" + preserve + " " + exit + " second=" + second +
                     " final=" + b.searchWork() + "/" + b.compilationWork() + " claims=" + replay.checked());

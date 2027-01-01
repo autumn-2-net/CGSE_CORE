@@ -33,16 +33,16 @@ public final class NextReachableProgressTest {
                             throw new AssertionError("Partial forward publication");
                     }
                     var result = trial.result();
-                    if (pass == 2 || result == null || !result.feasible()) throw new AssertionError("Retained candidate");
+                    if (pass == 2 || result == null || !result.status().executable()) throw new AssertionError("Retained candidate");
                     PlanVerifier.verify(result);
                     PlanVerifier.verifyRuntimeInventory(result);
                     if (pass == 0) required = b.searchWork();
                     else if (b.remainingWork() != 0) throw new AssertionError("Exact boundary not exercised");
                 } catch (PlanningBudget.Exhausted expected) {
-                    if (pass != 2 || expected.limit() != PlanningBudget.Limit.SEARCH_LIMIT || trial.result() != null) throw expected;
+                    if (pass != 2 || expected.limit() != PlanningStatus.Stop.SEARCH_LIMIT || trial.result() != null) throw expected;
                 }
                 // Preservation still needs the original owner's startup check.
-                if (owner.latest().plan() != null || owner.latest().originalInfeasible())
+                if (owner.latest().plan() != null || owner.latest().status().originalInfeasible())
                     throw new AssertionError("Unverified startup escaped");
             }
             if (b.reservedBytes() != 0) throw new AssertionError("Retained workspace");
@@ -152,14 +152,14 @@ public final class NextReachableProgressTest {
             var plan = trial.result();
             System.out.println(shape + " plan=" + (plan != null) + " work=" + b.searchWork() +
                     " compile=" + b.compilationWork() + " peak=" + b.peakBytes());
-            if (owner.latest().originalInfeasible() || (owner.latest().plan() == null) != (plan == null))
+            if (owner.latest().status().originalInfeasible() || (owner.latest().plan() == null) != (plan == null))
                 throw new AssertionError("Inconsistent publication " + shape);
             if (plan != null) {
                 PlanVerifier.verify(plan);
                 PlanVerifier.verifyRuntimeInventory(plan);
                 if (!owner.latest().plan().patternTimesExact().equals(plan.patternTimesExact()))
                     throw new AssertionError("Published different counts");
-                if (!plan.feasible() || !plan.missingExact().isEmpty() || !plan.target().equals("T") || plan.amount() != target)
+                if (!plan.status().executable() || !plan.missingExact().isEmpty() || !plan.target().equals("T") || plan.amount() != target)
                     throw new AssertionError("Unfunded or partial plan");
                 var summary = HistoricalFixtures.summary(plan.steps(), plan.recipes());
                 summary.need().forEach((key, units) -> {

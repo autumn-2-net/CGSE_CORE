@@ -22,7 +22,7 @@ public final class CountForceReplayTest {
     }
 
     private static void check(GraphPlan<String> plan) {
-        if (plan == null || !plan.feasible() || plan.amount() != 2 || !plan.target().equals("T") ||
+        if (plan == null || !plan.status().executable() || plan.amount() != 2 || !plan.target().equals("T") ||
                 plan.netProductionVerified() || !plan.missingExact().isEmpty() ||
                 !plan.patternTimesExact().equals(Map.of("grow", BigInteger.ONE)) ||
                 !plan.initialExact().equals(Map.of("T", BigInteger.ONE, "ore", BigInteger.ONE)))
@@ -59,7 +59,7 @@ public final class CountForceReplayTest {
                 } else while (!search.step()) {}
                 budget.checkpoint();
             } catch (PlanningBudget.Exhausted stopped) {
-                if (cut == 0 || stopped.limit() != PlanningBudget.Limit.TIMEOUT) throw stopped;
+                if (cut == 0 || stopped.limit() != PlanningStatus.Stop.TIMEOUT) throw stopped;
             }
             if (search.infeasible()) throw new AssertionError("false impossibility");
             if (expectWitness) {

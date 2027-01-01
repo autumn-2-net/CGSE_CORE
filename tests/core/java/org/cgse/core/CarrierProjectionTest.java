@@ -75,7 +75,7 @@ public final class CarrierProjectionTest {
                 if (update.revision() != version) {
                     version = update.revision();
                     var plan = update.plan();
-                    if (funded || plan != null && plan.feasible()) {
+                    if (funded || plan != null && plan.status().executable()) {
                         replay(plan);
                         funded = true;
                     }
@@ -97,7 +97,7 @@ public final class CarrierProjectionTest {
     }
 
     private void replay(GraphPlan<String> plan) {
-        check(plan != null && plan.feasible() && plan.missingExact().isEmpty(), "lost payment");
+        check(plan != null && plan.status().executable() && plan.missingExact().isEmpty(), "lost payment");
         var local = new HashMap<>(plan.initial());
         local.forEach((key, n) -> check(n <= stock.getOrDefault(key, 0L), "overdraft"));
         var cursor = new PlanCursor(plan.steps());

@@ -65,7 +65,7 @@ public final class CyclicAssemblyTurnTest {
                 }
             } else {
                 while (!trial.step()) {}
-                check(trial.result() != null && trial.result().feasible());
+                check(trial.result() != null && trial.result().status().executable());
                 replay(trial.result(), 80);
             }
         }
@@ -100,7 +100,7 @@ public final class CyclicAssemblyTurnTest {
                 var plan = scheduler.submit(request, budget).get(30, TimeUnit.SECONDS);
                 var options = new ArrayList<>(plan.alternatives());
                 options.add(plan);
-                check(!plan.feasible());
+                check(!plan.status().executable());
                 for (var option : options) replay(option, 79);
                 check(options.stream().anyMatch(p -> p.missingExact().equals(Map.of("R", BigInteger.ONE))));
             } finally {

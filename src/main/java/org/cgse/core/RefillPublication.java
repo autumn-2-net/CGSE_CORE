@@ -77,7 +77,7 @@ final class RefillPublication<K> implements AutoCloseable {
     static <K> GraphPlan<K> combine(GraphPlan<K> preferred, GraphPlan<K> other, PlanningBudget budget) {
         // A publication may add a proof or report memory pressure
         // without changing the paid archive. Preserve both facts.
-        boolean shared = preferred.conditionalPreview() == other.conditionalPreview() &&
+        boolean shared = preferred.status().conditionalPreview() == other.status().conditionalPreview() &&
                 PlanRetention.sameWitness(preferred, other);
         if (shared) preferred = PlanRetention.join(preferred, other);
         try {
@@ -117,9 +117,9 @@ final class RefillPublication<K> implements AutoCloseable {
     private static boolean covers(GraphPlan<?> a, GraphPlan<?> b, PlanningBudget budget) {
         // Pending unions cannot transfer proofs across representatives.
         if (RefillFrontier.provesMore(a, b) || RefillFrontier.provesMore(b, a) ||
-                a.conditionalPreview() && !b.conditionalPreview()) return false;
+                a.status().conditionalPreview() && !b.status().conditionalPreview()) return false;
         if (PlanRetention.sameWitness(a, b)) return true;
-        if (a.feasible() != b.feasible()) return false;
+        if (a.status().executable() != b.status().executable()) return false;
         try {
             if (ReceiptAmounts.distinct(a.missingExact(), b.missingExact()) ||
                     ReceiptAmounts.distinct(a.initialExact(), b.initialExact()) ||
@@ -188,7 +188,7 @@ final class RefillPublication<K> implements AutoCloseable {
     GraphPlan<K> reviewedPrefix(GraphPlan<K> approved) {
         if (cursor == 0 || check == null || !PlanRetention.sameWitness(proposal, approved)) return null;
         var prefix = result();
-        if (prefix.feasible() || cursor == pending.size()) return prefix;
+        if (prefix.status().executable() || cursor == pending.size()) return prefix;
         var options = ReceiptOptions.copy(prefix.alternatives());
         int start = Math.max(cursor, oldEnd);
         if (start < pending.size() && PlanRetention.sameArchive(proposal, approved))
@@ -215,7 +215,7 @@ final class RefillPublication<K> implements AutoCloseable {
         var next = current;
         if (!retained.target().equals(next.target()) || retained.amount() != next.amount()
                 || retained.preserveSeeds() != next.preserveSeeds()
-                || !next.feasible() && next.missingExact().isEmpty()) {
+                || !next.status().executable() && next.missingExact().isEmpty()) {
             current = null; cursor++;
             return false;
         }
@@ -231,7 +231,7 @@ final class RefillPublication<K> implements AutoCloseable {
             }
         }
         // A fully checked funded word wins before cleanup or another slice.
-        if (next.feasible() && !frontier.primary().feasible()) {
+        if (next.status().executable() && !frontier.primary().status().executable()) {
             publishFunded(next);
             if (verify) check.reset();
             return true;
@@ -259,7 +259,7 @@ final class RefillPublication<K> implements AutoCloseable {
 
     GraphPlan<K> result() {
         var prefix = frontier.result();
-        if (prefix.feasible() || cursor == pending.size() && !comparing) return prefix;
+        if (prefix.status().executable() || cursor == pending.size() && !comparing) return prefix;
         if (committed != null) prefix = committed;
         if (!retainedVerified || oldStart == oldEnd || check == null) return prefix;
         // Submission advances the input cursor, but an already approved

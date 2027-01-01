@@ -45,10 +45,10 @@ public final class CapturedStateExpansionTest {
         try (var work = new CapturedCatalog<>(entries).begin("product", n, stock, Set.of(), seeds, preserve, force, budget)) {
             while (!work.step()) {}
             plan = work.result().plan();
-            check(plan.feasible(), "Lost a constructive physical cycle: " + n + "; " + budget.diagnostics());
+            check(plan.status().executable(), "Lost a constructive physical cycle: " + n + "; " + budget.diagnostics());
             check(!work.result().coverage().complete(), "Finite expansion certified whole state domain");
             check(work.latest().plan() != null && work.latest().plan().patternTimesExact().equals(plan.patternTimesExact())
-                    && !work.latest().originalInfeasible(), "Verified state cycle missing from publication");
+                    && !work.latest().status().originalInfeasible(), "Verified state cycle missing from publication");
             try { work.certificate(100_000, 1L << 20); throw new AssertionError("Exported dynamic algebra as finite proof"); }
             catch (UnsupportedOperationException expected) { checks++; }
         }
@@ -85,7 +85,7 @@ public final class CapturedStateExpansionTest {
             var budget = budget(40_000_000, 64L << 20);
             try (var work = catalog.begin("product", 1, stock, false, false, budget)) {
                 while (!work.step()) {}
-                check(work.result().plan().feasible() == stock.containsKey("tool:A:0"), "Cross-request state domain became stock / stale failure");
+                check(work.result().plan().status().executable() == stock.containsKey("tool:A:0"), "Cross-request state domain became stock / stale failure");
                 check(!work.result().coverage().complete(), "Request mutated canonical coverage");
             }
             check(budget.reservedBytes() == 0, "Repeated request leaked");
@@ -96,8 +96,8 @@ public final class CapturedStateExpansionTest {
         var budget = budget(40_000_000, 64L << 20); budget.enableMetrics();
         try (var work = new CapturedCatalog<>(entries).begin("product", 7, stock, Set.of(), seeds, false, false, budget)) {
             while (!work.step()) {}
-            check(!work.result().plan().feasible(), "Invented tool, material or exact seed");
-            check(work.result().plan().result() != GraphPlan.Result.INFEASIBLE && !work.result().coverage().complete(), "Restricted domain proved global infeasibility");
+            check(!work.result().plan().status().executable(), "Invented tool, material or exact seed");
+            check(work.result().plan().status().proof() != PlanningStatus.Proof.INFEASIBLE && !work.result().coverage().complete(), "Restricted domain proved global infeasibility");
         }
         check(budget.reservedBytes() == 0, "Unfunded expansion leaked");
     }
@@ -144,7 +144,7 @@ public final class CapturedStateExpansionTest {
         try (var expansion = CapturedStateExpansion.create(infinite, Set.of("tool:A:0"), "product", 1, Map.of("tool:A:0", 1L), Set.of(), Map.of(), false, false, budget)) {
             while (!expansion.step()) {}
             var plan = expansion.result();
-            check(plan != null && plan.feasible() && plan.initial().equals(Map.of("tool:A:0", 1L)), "Lost funded open-domain witness");
+            check(plan != null && plan.status().executable() && plan.initial().equals(Map.of("tool:A:0", 1L)), "Lost funded open-domain witness");
             PlanVerifier.verify(plan); PlanVerifier.verifyRuntimeInventory(plan);
             var summary = SequenceSummary.of(plan.steps(), plan.recipes());
             check(summary.delta("product").equals(BigInteger.ONE) && summary.delta("tool:A:0").equals(BigInteger.ONE.negate()) &&
@@ -198,7 +198,7 @@ public final class CapturedStateExpansionTest {
                     peakAt = visits;
                 }
             }
-            check(work.latest().plan() != null && work.latest().plan().feasible(), "Missing verified delivery");
+            check(work.latest().plan() != null && work.latest().plan().status().executable(), "Missing verified delivery");
         }
         check(baseline.reservedBytes() == 0 && peak > 0 && peakAt > 0, "Expected a pending physical search");
         var budget = budget(40_000_000, 64L << 20);

@@ -105,7 +105,7 @@ public final class CapturedOptionDeadlineTest {
             var gap = need.subtract(BigInteger.valueOf(stock.getOrDefault(key, 0L)));
             if (gap.signum() > 0) debt.put(key, gap);
         });
-        if (word.feasible() || debt.isEmpty() || debt.containsKey("P") || !debt.equals(word.missingExact()))
+        if (word.status().executable() || debt.isEmpty() || debt.containsKey("P") || !debt.equals(word.missingExact()))
             throw new AssertionError("wrong original-stock debt " + debt + " != " + word.missingExact());
         if (unassessed) for (var key : debt.keySet())
             if (word.missingBoundary(key).source() != GraphPlan.MissingSource.UNASSESSED)
@@ -146,8 +146,8 @@ public final class CapturedOptionDeadlineTest {
                 while (!work.step()) {}
                 plan = work.result().plan();
             } catch (PlanningBudget.Exhausted stop) {
-                if (!clock.fired || stop.limit() != (!clock.pressure ? PlanningBudget.Limit.TIMEOUT :
-                        PlanningBudget.Limit.MEMORY_LIMIT)) throw stop;
+                if (!clock.fired || stop.limit() != (!clock.pressure ? PlanningStatus.Stop.TIMEOUT :
+                        PlanningStatus.Stop.MEMORY_LIMIT)) throw stop;
                 plan = work.limited(stop).plan();
             } catch (RuntimeException | Fatal error) {
                 Throwable cause = error;
@@ -159,7 +159,7 @@ public final class CapturedOptionDeadlineTest {
             }
             if (!id.equals("control") && !clock.fired) throw new AssertionError("fault not delivered: " + id);
             if (id.equals("cancel") || id.equals("fatal")) throw new AssertionError("Hard signal suppressed");
-            if (plan.feasible()) throw new AssertionError("insufficient B+C");
+            if (plan.status().executable()) throw new AssertionError("insufficient B+C");
             if (preserve || id.startsWith("unpaid")) {
                 if (!plan.missingExact().isEmpty()) throw new AssertionError("escaped before validation");
                 return;
@@ -174,7 +174,7 @@ public final class CapturedOptionDeadlineTest {
                 bills.add(plan.missingExact());
                 for (var option : plan.alternatives()) {
                     verifyBill(option, stock, pressure);
-                    if (!work.originalProofComplete() && (!option.conditionalPreview() || option.refillOptimality() != null))
+                    if (!work.originalProofComplete() && (!option.status().conditionalPreview() || option.refillOptimality() != null))
                         throw new AssertionError("support option acquired global authority");
                     if (!bills.add(option.missingExact())) throw new AssertionError("duplicate bill");
                 }
@@ -193,7 +193,7 @@ public final class CapturedOptionDeadlineTest {
                         !replay.checked().contains(CapturedProof.Claim.REFILL_TYPES) ||
                         optimum.quantitiesParetoProven() && !replay.checked().contains(CapturedProof.Claim.REFILL_PARETO)))
                     throw new AssertionError("unverified refill objective " + replay);
-            } else if (!plan.conditionalPreview() || plan.refillOptimality() != null)
+            } else if (!plan.status().conditionalPreview() || plan.refillOptimality() != null)
                 throw new AssertionError("unchecked support acquired global authority");
             if (work.limited(new PlanningBudget.Exhausted()).plan() != plan || !work.step() || work.result().plan() != plan)
                 throw new AssertionError("Changed receipt after result");

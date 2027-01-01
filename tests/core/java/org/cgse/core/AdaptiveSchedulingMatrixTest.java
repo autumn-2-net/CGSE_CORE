@@ -31,7 +31,7 @@ public final class AdaptiveSchedulingMatrixTest {
                 new PlanStep.Batch("return", 1), new PlanStep.Batch("consume", 1)));
         return new GraphPlan<>("P", amount, true, new PlanStep.Repeat(body, amount), recipes,
                 amounts("A", 1L, "raw", (long) amount), amounts("A", 1L), Map.of(),
-                GraphPlan.Result.FEASIBLE, 0, 0);
+                PlanningStatus.funded(), 0, 0);
     }
 
     static void check(boolean pass, String error) { if (!pass) throw new AssertionError(error); }

@@ -31,7 +31,7 @@ public final class WorkLedgerServiceTest {
             debit(budget, build, 64);
             throw new AssertionError("Expected rejected primitive");
         } catch (PlanningBudget.Exhausted limit) {
-            if (limit.limit() != PlanningBudget.Limit.SEARCH_LIMIT) throw limit;
+            if (limit.limit() != PlanningStatus.Stop.SEARCH_LIMIT) throw limit;
         }
     }
 

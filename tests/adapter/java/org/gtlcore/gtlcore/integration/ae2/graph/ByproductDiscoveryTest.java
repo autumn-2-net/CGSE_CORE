@@ -78,7 +78,7 @@ final class ByproductDiscoveryTest {
         for (long amount : new long[] { 1, Integer.MAX_VALUE, Long.MAX_VALUE }) {
             var planner = new GraphPlanner<>(new GraphCompiler<>(captured));
             var plan = planner.plan(side, amount, Map.of(raw, amount), true, true, budget());
-            check(plan.feasible() && plan.patternTimesExact().get(recipe.id()).equals(BigInteger.valueOf(amount)), "long secondary plan");
+            check(plan.status().executable() && plan.patternTimesExact().get(recipe.id()).equals(BigInteger.valueOf(amount)), "long secondary plan");
             check(plan.initialExact().get(raw).equals(BigInteger.valueOf(amount)), "whole recipe inputs accounted");
             var verification = new PlanVerification<>(plan, budget());
             while (!verification.step()) {}
@@ -87,7 +87,7 @@ final class ByproductDiscoveryTest {
         var combined = new ArrayList<>(captured);
         combined.add(finish);
         var plan = new GraphPlanner<>(new GraphCompiler<>(combined)).plan(target, 100, Map.of(raw, 100L), true, true, budget());
-        check(plan.feasible() && plan.patternTimesExact().get(recipe.id()).equals(BigInteger.valueOf(100)), "joint requirements do not double recipe runs");
+        check(plan.status().executable() && plan.patternTimesExact().get(recipe.id()).equals(BigInteger.valueOf(100)), "joint requirements do not double recipe runs");
 
         var tag = new CompoundTag();
         tag.putString("variant", "one");
@@ -113,7 +113,7 @@ final class ByproductDiscoveryTest {
         var seedRecipe = new GraphRecipe<AEKey>("seed", "seed", List.of(new GraphRecipe.Slot<>(main, 1)), Map.of(main, 1L, target, 1L));
         var proof = new GraphPlan.SeedOptimality(1, 1, true, true, true, true);
         var seedPlan = new GraphPlan<>(target, 1, true, new PlanStep.Batch("seed", 1), Map.of("seed", seedRecipe),
-                Map.of(main, 1L), Map.of(main, 1L), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0).withSeedOptimality(proof);
+                Map.of(main, 1L), Map.of(main, 1L), Map.of(), PlanningStatus.funded(), 0, 0).withSeedOptimality(proof);
         var runtime = new GraphJobRuntime<>(seedPlan, seedPlan.initial(), Map.of());
         var saved = GraphJobCodec.write(runtime.snapshot());
         check(GraphJobCodec.read(saved).plan().seedOptimality().equals(proof), "seed proof survives task save/reload");
@@ -121,7 +121,7 @@ final class ByproductDiscoveryTest {
         check(!GraphJobCodec.read(saved).plan().seedOptimality().baseMaterialTradeoff(), "old scope metadata defaults to fixed materials");
         saved.remove("seedOptimality");
         check(GraphJobCodec.read(saved).plan().seedOptimality() == null, "old task remains readable without proof metadata");
-        var failure = new java.util.concurrent.CompletionException(new GraphPlanningFailure(GraphPlan.Result.INFEASIBLE, "checked"));
+        var failure = new java.util.concurrent.CompletionException(new GraphPlanningFailure(PlanningStatus.infeasible(), "checked"));
         check(GraphPlanningFailure.messageKey(failure).endsWith(".infeasible"), "proven infeasibility has its own message");
         check(GraphPlanningFailure.messageKey(new IllegalStateException("unexpected")) == null, "unexpected crashes retain original error path");
         check(GraphPlanningFailure.messageKey(new java.util.concurrent.CompletionException(new GraphSnapshotChanged("changed")))
@@ -134,7 +134,7 @@ final class ByproductDiscoveryTest {
                 "changed recipe multiplicity accepted");
         check(!CapturedPatternCatalog.sameMembers(List.of(a), List.of(new GtlPatternCatalog.Signature(a.values(), 1))),
                 "priority change must refresh the ranking, even with equal physical capability");
-        check(GraphPlanningFailure.messageKey(new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT)).endsWith(".search_limit"), "budget stop is not mislabeled infeasible");
+        check(GraphPlanningFailure.messageKey(new PlanningBudget.Exhausted(PlanningStatus.Stop.SEARCH_LIMIT)).endsWith(".search_limit"), "budget stop is not mislabeled infeasible");
         System.out.println("Byproduct sources: joint accounting, long quantities, duplicate sources, NBT and proof display passed");
     }
 

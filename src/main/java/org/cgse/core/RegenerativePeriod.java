@@ -285,7 +285,7 @@ final class RegenerativePeriod<K> implements AutoCloseable {
                 case ASSEMBLE -> {
                     if (!assembly.step()) return false;
                     var plan = assembly.plan;
-                    if (plan == null || !plan.feasible() && (!preview || plan.missingExact().size() != 1 ||
+                    if (plan == null || !plan.status().executable() && (!preview || plan.missingExact().size() != 1 ||
                             !plan.missingExact().containsValue(BigInteger.ONE))) return true;
                     check = new RefillWitnessCheck<>(compiler, stock, external, Map.of(), Set.of(), true, budget);
                     check.fromAssembly(assembly);

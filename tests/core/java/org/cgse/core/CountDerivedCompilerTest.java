@@ -80,7 +80,7 @@ public final class CountDerivedCompilerTest {
             } catch (CancellationException expected) {
                 check(reason.equals("cancel"), "Wrong cancellation");
             } catch (PlanningBudget.Exhausted expected) {
-                check(reason.equals("work") && expected.limit() == PlanningBudget.Limit.SEARCH_LIMIT,
+                check(reason.equals("work") && expected.limit() == PlanningStatus.Stop.SEARCH_LIMIT,
                         "Unexpected compiler limit");
             } finally { b.release(held); }
         }

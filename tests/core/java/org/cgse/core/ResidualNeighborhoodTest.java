@@ -53,7 +53,7 @@ public final class ResidualNeighborhoodTest {
         var failed = new GraphPlan<>("T", 3, false, new PlanStep.Sequence(List.of(new PlanStep.Batch("single-a", 3),
                 new PlanStep.Batch("single-b", 3), new PlanStep.Batch("consume", 3))),
                 Map.of("consume", consume, "single-a", a, "single-b", b), stock, Map.of(), Map.of("ore", 3L),
-                GraphPlan.Result.MISSING_INPUT, 0, 0);
+                PlanningStatus.refill(false), 0, 0);
         return new Fixture(new GraphCompiler<>(catalog), selected, failed, stock);
     }
 
@@ -73,7 +73,7 @@ public final class ResidualNeighborhoodTest {
             SupportRelayTest.publish(search, null, f.selected, f.failed);
             for (int turn = 0; turn < 8 && search.result() == null && search.beginTurn(); turn++) while (!search.step()) {}
             var result = search.result();
-            check(result != null && result.feasible(), "Missing residual witness: " + order + "/" + chain + " " + budget.diagnostics());
+            check(result != null && result.status().executable(), "Missing residual witness: " + order + "/" + chain + " " + budget.diagnostics());
             check(result.patternTimes().containsKey("joint"), "The unoffered common source never entered the model");
             check(!chain || result.patternTimes().keySet().containsAll(Set.of("bridge", "upstream")), "Boundary did not expand upstream");
             try (var verification = new PlanVerification<>(result, budget)) {
@@ -110,7 +110,7 @@ public final class ResidualNeighborhoodTest {
             var search = new GraphPlanningWork<>(f.compiler, "T", 3, f.stock, false, true, budget);
             try {
                 while (!search.step()) {}
-                check(search.result().feasible() && search.result().patternTimes().containsKey("joint"),
+                check(search.result().status().executable() && search.result().patternTimes().containsKey("joint"),
                         "Large residual route failed through the complete planner: " + chain + " " + budget.diagnostics());
             } finally { search.close(); }
             check(budget.reservedBytes() == 0, "Outer residual planner leaked");
@@ -122,7 +122,7 @@ public final class ResidualNeighborhoodTest {
                 recipe("y", Map.of("Y", 1L), Map.of("A", 1L))));
         var budget = new PlanningBudget(0, 100_000, 64L << 20, () -> false, System::nanoTime);
         var result = new GraphPlanner<>(compiler).plan("A", 5, Map.of("X", 3L, "Y", 2L), true, true, budget);
-        check(result.feasible() && result.patternTimes().equals(Map.of("x", 3L, "y", 2L)),
+        check(result.status().executable() && result.patternTimes().equals(Map.of("x", 3L, "y", 2L)),
                 "An unadmitted residual frontier blocked the original low-budget split: " + budget.diagnostics());
         check(budget.reservedBytes() == 0, "Low-budget split leaked");
     }

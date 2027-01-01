@@ -104,11 +104,11 @@ public final class QuantityBoundaryTest {
                 false, false, b).missingPreview(false);
         try {
             while (!owner.step()) {}
-            var result = owner.result().result();
+            var result = owner.result().status();
             if (shortByOne) {
-                if (result != GraphPlan.Result.SEARCH_LIMIT || owner.originalProofComplete())
+                if (result.stop() != PlanningStatus.Stop.SEARCH_LIMIT || owner.originalProofComplete())
                     throw new AssertionError("Unpaid proof " + result);
-            } else if (result != GraphPlan.Result.INFEASIBLE || !owner.originalProofComplete())
+            } else if (result.proof() != PlanningStatus.Proof.INFEASIBLE || !owner.originalProofComplete())
                 throw new AssertionError("Lost proof at " + units + ": " + result);
             return b.searchWork();
         } finally {

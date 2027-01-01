@@ -57,15 +57,15 @@ public final class NextRefillBatchMixtureTest {
                 b, () -> false, report -> { throw new AssertionError("Unexpected fallback " + report); }).graphMode(mode);
         try {
             var plan = scheduler.submit(request, b).get(20, TimeUnit.SECONDS);
-            if (held == raw ? !plan.feasible() : !plan.missing().equals(Map.of("raw", raw - held)) ||
-                    !(mode == GraphMode.FULL ? plan.result() == GraphPlan.Result.MISSING_INPUT : plan.conditionalPreview()))
-                throw new AssertionError(order + " " + mode + " " + plan.result() + " " + plan.missing());
+            if (held == raw ? !plan.status().executable() : !plan.missing().equals(Map.of("raw", raw - held)) ||
+                    !(mode == GraphMode.FULL ? plan.status().plan() == PlanningStatus.Plan.REFILL : plan.status().conditionalPreview()))
+                throw new AssertionError(order + " " + mode + " " + plan.status() + " " + plan.missing());
             var times = plan.patternTimes();
             if (times.getOrDefault("A", 0L) != bulk || times.getOrDefault("B", 0L) != 1 ||
                     times.getOrDefault("C", 0L) != 1 || times.getOrDefault("finish", 0L) != (intermediate ? 1 : 0))
                 throw new AssertionError("Unexpected mixture " + times);
             var funded = new GraphPlan<>("G", plan.amount(), false, plan.steps(), plan.recipes(), plan.initialExact(),
-                    plan.seeds(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                    plan.seeds(), Map.of(), PlanningStatus.funded(), 0, 0);
             PlanVerifier.verify(funded);
             PlanVerifier.verifyRuntimeInventory(funded);
         } finally { request.close(); }
@@ -194,7 +194,7 @@ public final class NextRefillBatchMixtureTest {
                     throw new AssertionError("Sparse cover " + demand);
                     if (!large && b.peakBytes() > 64L << 10) throw new AssertionError("Dense residue table");
             } catch (PlanningBudget.Exhausted stop) {
-                if (!large || !tight || stop.limit() != PlanningBudget.Limit.SEARCH_LIMIT ||
+                if (!large || !tight || stop.limit() != PlanningStatus.Stop.SEARCH_LIMIT ||
                         b.remainingWork() != 0 || !b.workRejected()) throw stop;
             }
                 if (b.reservedBytes() != 0) throw new AssertionError("Sparse cover leaked");

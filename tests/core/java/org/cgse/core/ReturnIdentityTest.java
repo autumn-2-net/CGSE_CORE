@@ -14,7 +14,7 @@ public final class ReturnIdentityTest {
     private static GraphPlan<String> word(GraphRecipe<String> r, String seed) {
         return new GraphPlan<>("T", 1L, true, new PlanStep.Batch(r.id(), 1), Map.of(r.id(), r),
                 Map.of("A", 1L, "B", 1L, "R", 1L), Map.of(seed, 1L), Map.of("R", 1L),
-                GraphPlan.Result.MISSING_INPUT, 0, 0);
+                PlanningStatus.refill(false), 0, 0);
     }
     private static void run(String mode) {
         var stock=Map.of("A",1L,"B",1L);

@@ -49,7 +49,7 @@ public record AlgorithmMetrics(long searchTicks, long compilationTicks, long ref
     public record Adoption(long channelId, long revision, boolean improved, boolean newOriginalProof,
                            String algorithm, long instance, long elapsedNanos,
                            long searchWork, long compilationWork, long amount,
-                           boolean deliverable, boolean originalInfeasible, GraphPlan.Result result) {}
+                           PlanningStatus status) {}
 
     public long unassignedSearchTicks() {
         return searchTicks - algorithms.values().stream().mapToLong(Usage::searchTicks).sum();

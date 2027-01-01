@@ -21,7 +21,7 @@ public final class ReplayBoundaryTest {
         }
         Map<String, Long> stock = Map.of("R", 1L);
         var plan = new GraphPlan<>("G", 1, preserve, new PlanStep.Sequence(steps), recipes, stock, Map.of(), Map.of(),
-                GraphPlan.Result.FEASIBLE, 0, 0);
+                PlanningStatus.funded(), 0, 0);
         RefillWordPruningTest.literalVerify(plan, stock, Set.of());
         var b = new PlanningBudget(0, limit, 4_000_000, 8192, 64L << 20, () -> false, System::nanoTime);
         var c = new GraphCompiler<>(List.copyOf(recipes.values()));
@@ -32,18 +32,18 @@ public final class ReplayBoundaryTest {
                 boolean done = owner.step();
                 var issued = owner.latest().plan();
                 if (paid < 0 && issued != null) {
-                    if (!issued.feasible() || issued.steps() != plan.steps())
-                        throw new AssertionError("wrong first proposal " + issued.result());
+                    if (!issued.status().executable() || issued.steps() != plan.steps())
+                        throw new AssertionError("wrong first proposal " + issued.status());
                     paid = b.searchWork();
                 }
                 if (done) break;
             } while (true);
             var answer = owner.result();
             if (success != (paid >= 0)) throw new AssertionError("incorrect publication boundary " + paid);
-            if (answer.feasible() != success || !success && answer.result() != GraphPlan.Result.SEARCH_LIMIT)
-                throw new AssertionError("replay handoff " + answer.result());
+            if (answer.status().executable() != success || !success && answer.status().stop() != PlanningStatus.Stop.SEARCH_LIMIT)
+                throw new AssertionError("replay handoff " + answer.status());
             if (success) {
-                if (answer.steps() != plan.steps() || answer.result() != GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL)
+                if (answer.steps() != plan.steps() || answer.status().plan() != PlanningStatus.Plan.FUNDED)
                     throw new AssertionError("wrong witness or certificate");
                 PlanVerifier.verify(answer);
             }

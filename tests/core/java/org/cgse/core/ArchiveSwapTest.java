@@ -15,7 +15,7 @@ public final class ArchiveSwapTest {
         String id = key + quantity;
         var r = new GraphRecipe<>(id, id, List.of(new GraphRecipe.Slot<>(key, quantity)), Map.of("T", 1L));
         var p = new GraphPlan<>("T", 1, false, new PlanStep.Batch(id, 1), Map.of(id, r),
-                r.inputs(), Map.of(), r.inputs(), GraphPlan.Result.INCOMPLETE_MODEL, 0, 0);
+                r.inputs(), Map.of(), r.inputs(), PlanningStatus.refill(false).in(PlanningStatus.Model.INCOMPLETE), 0, 0);
         PlanVerifier.verify(p.fundedForVerification());
         return p;
     }
@@ -27,7 +27,7 @@ public final class ArchiveSwapTest {
         for (var item : flat) {
             PlanVerifier.verify(item.fundedForVerification());
             var key = item.missingExact().keySet().iterator().next();
-            if (!seen.add(key) || !item.conditionalPreview() || !item.alternatives().isEmpty())
+            if (!seen.add(key) || !item.status().conditionalPreview() || !item.alternatives().isEmpty())
                 throw new AssertionError("Duplicated, nested or upgraded option " + key);
         }
         if (!seen.equals(expected)) throw new AssertionError("Got " + seen + " expected " + expected);
@@ -41,7 +41,7 @@ public final class ArchiveSwapTest {
         var old = x.withAlternatives(List.of(y));
         var promoted = switch (mode) {
             case "reselect" -> y;
-            case "copy" -> y.reportedInDomain(y.result(), 1, 1);
+            case "copy" -> y.reportedInDomain(y.status(), 1, 1);
             case "previous" -> x;
             case "adding" -> z;
             case "merge" -> z.withAlternatives(List.of(buy("W")));

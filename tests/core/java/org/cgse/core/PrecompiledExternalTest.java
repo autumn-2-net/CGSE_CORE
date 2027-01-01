@@ -32,11 +32,11 @@ public final class PrecompiledExternalTest {
         try (var s = new PlanningScheduler(1, 2, 2048, 2_000_000)) {
             try {
                 var p = s.submit(w, b).get(10, TimeUnit.SECONDS);
-                if (force && (p.feasible() || !before.equals(inv))) ++bad;
-                if (!force && (!p.feasible() || !p.patternTimes().isEmpty())) ++bad;
+                if (force && (p.status().executable() || !before.equals(inv))) ++bad;
+                if (!force && (!p.status().executable() || !p.patternTimes().isEmpty())) ++bad;
             } catch (ExecutionException x) {
-                var reason = PlanningFailure.result(x);
-                if (!force || !before.equals(inv) || reason == GraphPlan.Result.INFEASIBLE) ++bad;
+                var reason = PlanningFailure.status(x);
+                if (!force || !before.equals(inv) || reason.proof() == PlanningStatus.Proof.INFEASIBLE) ++bad;
             }
         }
         if (b.reservedBytes()!=0) throw new AssertionError("leak");

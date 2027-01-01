@@ -149,23 +149,20 @@ public final class ConfigurableBudgetTest {
                 primary, () -> false, report -> {});
     }
 
-    @SuppressWarnings("deprecation")
     private static void fallbackLimits() {
-        // Legacy fallback settings are API compatibility only. Recovery must
-        // receive the primary configuration with fresh independent counters.
-        for (var legacy : List.of(new RequestPlanningWork.FallbackLimits(0, 1, 1),
-                new RequestPlanningWork.FallbackLimits(1, 10_000, 1L << 20))) {
-            var primary = budget(100_000, 100_000, 0);
-            primary.charge(100_000);
-            var request = request(primary).fallbackLimits(legacy);
+        // Each domain has an independent account with the same full allowance.
+        for (var work : List.of(100_000L, 200_000L)) {
+            var primary = budget(work, work, 0);
+            primary.charge(work);
+            var request = request(primary);
             primary.cacheScan();
             check(request.cacheCosts().fallback() == null, "Synthetic fallback cache");
             try {
-                var plan = request.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT));
-                check(request.fallbackMode() && plan.feasible() && plan.patternTimes().size() == 5,
+                var plan = request.limited(new PlanningBudget.Exhausted(PlanningStatus.Stop.SEARCH_LIMIT));
+                check(request.fallbackMode() && plan.status().executable() && plan.patternTimes().size() == 5,
                         "Fresh primary-configured recovery failed an ordinary chain");
                 PlanVerifier.verify(plan);
-                check(primary.searchWork() == 100_000 && primary.compilationWork() == 0
+                check(primary.searchWork() == work && primary.compilationWork() == 0
                                 && primary.cachePreparationWork() == 0,
                         "Recovery spent or refunded primary work");
                 var caches = request.cacheCosts();
@@ -173,31 +170,26 @@ public final class ConfigurableBudgetTest {
                         caches.fallback().accessWork() > 0 && caches.fallback().preparationWork() == 0 &&
                         caches.fallback().managementWork() == caches.fallback().accessWork(),
                         "Merged primary and recovery cache service " + caches);
-                try { request.fallbackLimits(legacy); throw new AssertionError("Running request limits changed"); }
+                try { request.graphMode(GraphMode.FULL); throw new AssertionError("Running request domain changed"); }
                 catch (IllegalStateException expected) {}
             } finally { request.close(); }
         }
         // The same tiny primary configuration must fail independently in both
-        // phases; an ignored legacy cap must not enlarge recovery.
+        // phases. A switch must not enlarge the allowance.
         var primary = budget(1, 1, 0);
-        var request = request(primary).fallbackLimits(new RequestPlanningWork.FallbackLimits(0, 100_000, 16L << 20));
+        var request = request(primary);
         try {
-            var cause = new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT);
+            var cause = new PlanningBudget.Exhausted(PlanningStatus.Stop.SEARCH_LIMIT);
             try { request.limited(cause); throw new AssertionError("Recovery enlarged primary caps"); }
             catch (PlanningBudget.Exhausted failure) { check(failure == cause, "Recovery replaced primary failure"); }
             check(request.costs().fallback() != null, "Failed recovery was not accounted");
         } finally { request.close(); }
-        for (long[] limits : List.of(new long[]{-1, 1, 1}, new long[]{Long.MAX_VALUE, 1, 1},
-                new long[]{0, 0, 1}, new long[]{0, 1, 0})) {
-            try { new RequestPlanningWork.FallbackLimits(limits[0], limits[1], limits[2]); throw new AssertionError("Invalid fallback cap"); }
-            catch (IllegalArgumentException expected) {}
-        }
     }
 
     private static void expectLimit(Runnable operation, String detail) {
         try { operation.run(); throw new AssertionError("Expected work limit"); }
         catch (PlanningBudget.Exhausted limit) {
-            check(limit.limit() == PlanningBudget.Limit.SEARCH_LIMIT && limit.getMessage().contains(detail), "Wrong limit: " + limit);
+            check(limit.limit() == PlanningStatus.Stop.SEARCH_LIMIT && limit.getMessage().contains(detail), "Wrong limit: " + limit);
         }
     }
 

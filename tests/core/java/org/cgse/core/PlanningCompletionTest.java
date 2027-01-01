@@ -25,7 +25,7 @@ public final class PlanningCompletionTest {
         try (var scheduler = new PlanningScheduler(1, 2, 1, 1_000_000)) {
             var work = new PlanningScheduler.Work<Integer>() {
                 public boolean advance(PlanningScheduler.Slice slice) {
-                    if (mode == 1 || mode == 3) throw new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT);
+                    if (mode == 1 || mode == 3) throw new PlanningBudget.Exhausted(PlanningStatus.Stop.SEARCH_LIMIT);
                     if (mode == 2) throw new IllegalArgumentException("expected failure");
                     return true;
                 }

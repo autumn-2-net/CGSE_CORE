@@ -25,7 +25,7 @@ public final class JitFlightWindowTest implements GraphJobRuntime.Adapter<String
                 Map.of("primary", 1L, "bonus", 1L));
         long total = WINDOW + 1;
         var plan = new GraphPlan<>("primary", total, false, new PlanStep.Batch("p", total),
-                Map.of("p", recipe), Map.of("raw", total), Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of("p", recipe), Map.of("raw", total), Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
         var job = new GraphJobRuntime<>(plan, plan.initial(), Map.of(), Map.of(), backend);
         if (job.tick(this, 0, WINDOW, () -> 0L) != WINDOW) throw new AssertionError("Window not filled");
         var saved = job.snapshot();

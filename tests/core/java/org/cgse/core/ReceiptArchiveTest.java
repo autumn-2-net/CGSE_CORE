@@ -12,7 +12,7 @@ public final class ReceiptArchiveTest {
         var recipe = new GraphRecipe<>(id, id, List.of(new GraphRecipe.Slot<>(id, 1)), Map.of("end", 1L));
         var plan = new GraphPlan<>("end", 1, false, new PlanStep.Batch(id, 1),
                 Map.of(id, recipe), recipe.inputs(), Map.of(), recipe.inputs(),
-                GraphPlan.Result.MISSING_INPUT, 1, 0);
+                PlanningStatus.refill(false).proven(), 1, 0);
         PlanVerifier.verify(plan.fundedForVerification());
         return plan.withRefillOptimality(new GraphPlan.RefillOptimality(true, true));
     }
@@ -23,7 +23,7 @@ public final class ReceiptArchiveTest {
                 new GraphRecipe.Slot<>(right, y)), Map.of("end", 1L));
         var plan = new GraphPlan<>("end", 1, false, new PlanStep.Batch(id, 1),
                 Map.of(id, recipe), recipe.inputs(), Map.of(), recipe.inputs(),
-                GraphPlan.Result.MISSING_INPUT, 1, 0);
+                PlanningStatus.refill(false).proven(), 1, 0);
         PlanVerifier.verify(plan.fundedForVerification());
         return plan;
     }
@@ -141,11 +141,11 @@ public final class ReceiptArchiveTest {
             bundle = bundle.overlay(replay, b);
         var copies = bundle.stream().filter(p -> p.steps() == shared.steps()).toList();
         if (bundle.size() != 6 || copies.size() != 3 || !copies.contains(shared) ||
-                copies.stream().filter(GraphPlan::conditionalPreview).count() != 2 ||
+                copies.stream().filter(value -> value.status().conditionalPreview()).count() != 2 ||
                 copies.stream().filter(p -> p.refillOptimality() == null).count() != 1 ||
                 b.reservedBytes() != 0)
             throw new AssertionError("Mixed receipt exposures " + bundle.stream().map(p ->
-                    p.steps() + "/" + p.result() + "/" + p.refillOptimality()).toList());
+                    p.steps() + "/" + p.status() + "/" + p.refillOptimality()).toList());
     }
 
     public static void main(String[] args) {
@@ -190,7 +190,7 @@ public final class ReceiptArchiveTest {
                     throw new AssertionError("Unstable checked prefix");
                 for (int j = 0; j < paid.size(); j++) {
                     var option = visible.alternatives().get(j);
-                    if (option.refillOptimality() != null || !option.conditionalPreview()
+                    if (option.refillOptimality() != null || !option.status().conditionalPreview()
                             || !PlanRetention.sameWitness(option, paid.get(j))
                             || paid.get(j).refillOptimality() == null)
                         throw new AssertionError("Scope or identity leaked");

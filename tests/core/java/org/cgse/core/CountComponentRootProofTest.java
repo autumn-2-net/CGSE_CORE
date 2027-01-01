@@ -59,7 +59,7 @@ public final class CountComponentRootProofTest {
             try {
                 while (!work.step()) {}
                 var plan = work.result();
-                if (!plan.feasible()) throw new AssertionError("Guard contaminated feasible root: " + plan.result());
+                if (!plan.status().executable()) throw new AssertionError("Guard contaminated feasible root: " + plan.status());
                 PlanVerifier.verify(plan);
                 PlanVerifier.verifyRuntimeInventory(plan);
             } finally { work.close(); }

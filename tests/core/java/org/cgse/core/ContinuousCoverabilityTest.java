@@ -28,7 +28,7 @@ public final class ContinuousCoverabilityTest {
                             probe.result() != ContinuousCoverability.Result.UNKNOWN))
                         throw new AssertionError("Unexpected " + probe.result() + " at " + limit);
                 } catch (PlanningBudget.Exhausted exhausted) {
-                    if (exhausted.limit() != PlanningBudget.Limit.SEARCH_LIMIT || limit == 100_000)
+                    if (exhausted.limit() != PlanningStatus.Stop.SEARCH_LIMIT || limit == 100_000)
                         throw exhausted;
                 } finally {
                     if (b.reservedBytes() != 0)

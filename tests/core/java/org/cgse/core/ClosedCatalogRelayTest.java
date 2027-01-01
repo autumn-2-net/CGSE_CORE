@@ -50,7 +50,7 @@ public final class ClosedCatalogRelayTest {
                 if (stage != Stage.FINISHED && request.latest().plan() != null) break;
             }
             var paid = request.latest();
-            check(paid.plan() != null && paid.plan().feasible(), "no old order receipt");
+            check(paid.plan() != null && paid.plan().status().executable(), "no old order receipt");
             check(paid.plan().initial().getOrDefault("raw", 0L) == 1, "unexpected original binding");
             check((request.result() != null) == (stage == Stage.FINISHED), "wrong timing");
             PlanVerifier.verifyRuntimeInventory(paid.plan());

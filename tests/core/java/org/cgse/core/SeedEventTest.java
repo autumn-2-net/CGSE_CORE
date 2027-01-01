@@ -19,8 +19,8 @@ public final class SeedEventTest {
     private static void replay(GraphPlan<String> p, boolean bill, long held) {
         check(p != null && p.target().equals("T") && p.amount() == 1 && p.preserveSeeds(), "wrong order");
         check(p.seeds().equals(Map.of("S", held)) && p.initial().equals(Map.of("S", held, "R", 1L)), "wrong loan");
-        check(p.feasible() != bill && p.missing().equals(bill ? Map.of("R", 1L) : Map.of()), "wrong bill");
-        PlanVerifier.verifyRuntimeInventory(p.feasible() ? p : p.fundedForVerification());
+        check(p.status().executable() != bill && p.missing().equals(bill ? Map.of("R", 1L) : Map.of()), "wrong bill");
+        PlanVerifier.verifyRuntimeInventory(p.status().executable() ? p : p.fundedForVerification());
     }
 
     private static void verify(Order order, GraphPlan<String> plan) {
@@ -36,7 +36,7 @@ public final class SeedEventTest {
     }
 
     private static List<GraphPlan<String>> run(Order order, boolean force, GraphPlan<String> stop,
-                                                PlanningBudget.Limit reason) {
+                                                PlanningStatus.Stop reason) {
         var first = make("first", 8, "T");
         var rows = switch (order) {
             case DIRECT -> List.of(first, make("smaller", 4, "T"));
@@ -93,8 +93,8 @@ public final class SeedEventTest {
             var changes = run(order, force, null, null);
             check(!changes.isEmpty(), "no verified prefix for " + order);
             for (var event : changes) {
-                run(order, force, event, PlanningBudget.Limit.SEARCH_LIMIT);
-                run(order, force, event, PlanningBudget.Limit.MEMORY_LIMIT);
+                run(order, force, event, PlanningStatus.Stop.SEARCH_LIMIT);
+                run(order, force, event, PlanningStatus.Stop.MEMORY_LIMIT);
             }
         }
     }

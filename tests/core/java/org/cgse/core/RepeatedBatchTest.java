@@ -72,17 +72,17 @@ public final class RepeatedBatchTest {
         var size = MAX.multiply(MAX).add(BigInteger.ONE);
         PlanStep word = new PlanStep.Sequence(List.of(PlanStep.batch("a", size)));
         var bill = Map.of("raw", size.multiply(BigInteger.valueOf(13)));
-        var plan = new GraphPlan<>("mid", 1, false, word, recipes, bill, Map.of(), bill, GraphPlan.Result.MISSING_INPUT, 0, 0);
+        var plan = new GraphPlan<>("mid", 1, false, word, recipes, bill, Map.of(), bill, PlanningStatus.refill(false), 0, 0);
         var other = new GraphRecipe<>("a", a.binding(), List.of(new GraphRecipe.Slot<>("raw", 14)), a.outputs());
         var changed = new GraphPlan<>("mid", 1, false, word, Map.of("a", other),
-                bill, Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                bill, Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
         try (var check = new PlanVerification<>(plan.fundedForVerification(), budget())) {
             check(check.checkedFold(plan) == null, "Incomplete fold escaped");
             while (!check.step()) {}
             var copy = plan.withSeedOptimality(new GraphPlan.SeedOptimality(0, 0, true, true, true));
             check(check.checkedFold(copy) == check.summary(), "Lost unchanged seed search bindings");
             check(check.checkedFold(changed) == null, "Same name with different quantities reused");
-            check(!plan.feasible() && !copy.feasible() && copy.missingExact().equals(bill), "Published hypothetical stock");
+            check(!plan.status().executable() && !copy.status().executable() && copy.missingExact().equals(bill), "Published hypothetical stock");
         }
         try (var reject = new PlanVerification<>(changed, budget())) {
             while (!reject.step()) {}

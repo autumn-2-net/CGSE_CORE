@@ -79,7 +79,7 @@ public final class CatalystRefillKeyTest {
     }
 
     private static void replay(GraphPlan<Key> p, Key goal, Key raw) {
-        if (!goal.equals(p.target()) || p.amount() != 1 || p.feasible() ||
+        if (!goal.equals(p.target()) || p.amount() != 1 || p.status().executable() ||
                 !p.missingExact().equals(Map.of(raw, BigInteger.ONE)))
             throw new AssertionError("wrong order");
         PlanVerifier.verify(p.fundedForVerification());

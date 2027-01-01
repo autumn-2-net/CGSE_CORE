@@ -181,7 +181,7 @@ public final class CountRefinementFamilyTest {
                             try (var candidate = new AllocationSearch.Candidate<>(word, index(model.recipes), TARGET, test.amount,
                                     test.stock, test.seeds, Set.of(), true, true, false, budget, System.nanoTime()).productionContract(test.seeds)) {
                                 while (!candidate.step()) {}
-                                if (candidate.plan != null && candidate.plan.feasible()) {
+                                if (candidate.plan != null && candidate.plan.status().executable()) {
                                     result = candidate.plan;
                                     break;
                                 }
@@ -201,9 +201,9 @@ public final class CountRefinementFamilyTest {
     }
 
     private static void checkResult(Case test, GraphPlan<String> plan, boolean expected, Oracle oracle, String path) {
-        boolean found = plan != null && plan.feasible();
+        boolean found = plan != null && plan.status().executable();
         if (expected) check(found, test.id + " " + path + " lost an independently witnessed feasible input; result=" +
-                (plan == null ? "UNKNOWN" : plan.result()));
+                (plan == null ? "UNKNOWN" : plan.status()));
         if (oracle.status == Reachable.NO) check(!found, test.id + " " + path + " contradicted complete finite-state exploration");
         if (found) { verify(test, plan); witnesses++; }
         // MISSING_* and UNKNOWN are not independent infeasibility evidence.
@@ -274,7 +274,7 @@ public final class CountRefinementFamilyTest {
                             try (var candidate = new AllocationSearch.Candidate<>(word, index(model.recipes), TARGET, 1,
                                     test.stock, Map.of(), Set.of(), true, true, false, budget, System.nanoTime())) {
                                 while (!candidate.step()) {}
-                                if (candidate.plan != null && candidate.plan.feasible()) { plan = candidate.plan; break; }
+                                if (candidate.plan != null && candidate.plan.status().executable()) { plan = candidate.plan; break; }
                             }
                         }
                         if (!work.reject()) break;
@@ -313,10 +313,10 @@ public final class CountRefinementFamilyTest {
         for (long cap : new long[]{1, 16, 512}) {
             var direct = refined(test, compiler, cap);
             var main = mainline(test, compiler, true, cap);
-            check(main == null || main.result() != GraphPlan.Result.INFEASIBLE,
+            check(main == null || main.status().proof() != PlanningStatus.Proof.INFEASIBLE,
                     "A tiny budget promoted a known feasible input to INFEASIBLE");
-            if (direct != null && direct.feasible()) verify(test, direct);
-            if (main != null && main.feasible()) verify(test, main);
+            if (direct != null && direct.status().executable()) verify(test, direct);
+            if (main != null && main.status().executable()) verify(test, main);
             // A tiny budget can decline this known feasible input. No such
             // decline is counted as a closed oracle or infeasibility proof.
         }

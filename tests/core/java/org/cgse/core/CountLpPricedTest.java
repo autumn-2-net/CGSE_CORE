@@ -247,7 +247,7 @@ public final class CountLpPricedTest {
             while (!search.step()) {}
             throw new AssertionError("Expected a shared limit before all candidates");
         } catch (PlanningBudget.Exhausted expected) {
-            check(expected.limit() == PlanningBudget.Limit.SEARCH_LIMIT, "Wrong interruption");
+            check(expected.limit() == PlanningStatus.Stop.SEARCH_LIMIT, "Wrong interruption");
         }
         check(budget.reservedBytes() == 0, "Priced work stop leaked");
     }

@@ -102,7 +102,7 @@ public final class SchedulerCleanupSeverityTest {
                 if (secondary==closeFatal && actual!=closeFatal || secondary==closeCancel && actual!=closeCancel)
                     throw new AssertionError("A refusal masked a hard stop",actual);
                 Throwable refused=options.stream().filter(x -> x instanceof PlanningBudget.Exhausted e &&
-                        e.limit()==PlanningBudget.Limit.QUEUE_LIMIT).findFirst().orElseThrow(AssertionError::new);
+                        e.limit()==PlanningStatus.Stop.QUEUE_LIMIT).findFirst().orElseThrow(AssertionError::new);
                 if (secondary==closeFault && actual!=refused || !options.contains(secondary))
                     throw new AssertionError("Lost original refusal or close cause",actual);
             } else {

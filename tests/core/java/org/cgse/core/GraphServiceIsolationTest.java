@@ -22,7 +22,7 @@ public final class GraphServiceIsolationTest {
         return new GraphRecipe<>(raw, raw, List.of(new GraphRecipe.Slot<>(raw, 1)), Map.of("product", 1L));
     }
 
-    private record Outcome(GraphPlan.Result result, Map<String, BigInteger> patternTimes,
+    private record Outcome(PlanningStatus result, Map<String, BigInteger> patternTimes,
                            Map<String, BigInteger> missing, long work) {}
 
     private static Outcome run(long amount, Map<String, Long> stock, Set<String> disabled, boolean trace) {
@@ -33,17 +33,17 @@ public final class GraphServiceIsolationTest {
         var work = new GraphPlanningWork<>(compiler, "product", amount, stock, false, true, budget);
         try {
             while (!work.step()) {
-                if (work.latest().originalInfeasible()) throw new AssertionError("False proof during search");
+                if (work.latest().status().originalInfeasible()) throw new AssertionError("False proof during search");
             }
             var plan = work.result();
-            if (plan != work.latest().plan() || work.latest().originalInfeasible())
-                throw new AssertionError("Unstable terminal event " + plan.result());
-            if (!plan.feasible() && !plan.conditionalPreview() && plan.result() != GraphPlan.Result.UNKNOWN)
-                throw new AssertionError("Failed search classified as " + plan.result() + " " + disabled);
-            if (!plan.feasible() && (amount == 1 || disabled.isEmpty()))
+            if (plan != work.latest().plan() || work.latest().status().originalInfeasible())
+                throw new AssertionError("Unstable terminal event " + plan.status());
+            if (!plan.status().executable() && !plan.status().conditionalPreview() && plan.status().unresolved() == false)
+                throw new AssertionError("Failed search classified as " + plan.status() + " " + disabled);
+            if (!plan.status().executable() && (amount == 1 || disabled.isEmpty()))
                 throw new AssertionError("Missing trivial or baseline solution");
-            if (!plan.feasible() && !plan.conditionalPreview())
-                return new Outcome(plan.result(), Map.of(), Map.of(), budget.nodes());
+            if (!plan.status().executable() && !plan.status().conditionalPreview())
+                return new Outcome(plan.status(), Map.of(), Map.of(), budget.nodes());
             var funded = plan.fundedForVerification();
             PlanVerifier.verify(funded);
             PlanVerifier.verifyRuntimeInventory(funded);
@@ -56,11 +56,11 @@ public final class GraphServiceIsolationTest {
                 made = made.add(runs);
             }
             if (made.compareTo(BigInteger.valueOf(amount)) < 0) throw new AssertionError("Under-delivery");
-            if (trace && plan.feasible()) {
+            if (trace && plan.status().executable()) {
                 String id = budget.sourceOf(plan);
                 if (id == null || disabled.contains(id)) throw new AssertionError("Wrong producer " + id);
             }
-            return new Outcome(plan.result(), plan.patternTimesExact(), plan.missingExact(), budget.nodes());
+            return new Outcome(plan.status(), plan.patternTimesExact(), plan.missingExact(), budget.nodes());
         } finally {
             work.close();
             if (budget.reservedBytes() != 0) throw new AssertionError("Unreleased service");

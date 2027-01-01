@@ -103,7 +103,7 @@ public final class GraphBenchmark {
 
     private static GraphPlan<String> run(GraphCompiler<String> compiler, String target, long count, Map<String, Long> stock) {
         var plan = new GraphPlanner<>(compiler).plan(target, count, stock, true, true, new PlanningBudget(10000, 1000000, () -> false));
-        if (!plan.feasible()) throw new AssertionError(plan.result() + " " + plan.missing());
+        if (!plan.status().executable()) throw new AssertionError(plan.status() + " " + plan.missing());
         blackhole = plan;
         return plan;
     }

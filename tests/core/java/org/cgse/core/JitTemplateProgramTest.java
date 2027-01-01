@@ -86,7 +86,7 @@ public final class JitTemplateProgramTest {
         }
         var stock = Map.of("c", 81L, "a", 1L, "b", 1380L);
         var plan = new GraphPlan<>("c", 920, true, new PlanStep.Repeat(new PlanStep.Sequence(parts), 46), recipes,
-                stock, Map.of("c", 1L, "a", 1L), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                stock, Map.of("c", 1L, "a", 1L), Map.of(), PlanningStatus.funded(), 0, 0);
         var scheduler = new JitGraphScheduler<>(plan, null);
         if (!scheduler.requestTemplate(Runnable::run) || scheduler.poll(0).runs() != 460 ||
                 scheduler.limit(81, stock::get) != 80) throw new AssertionError("Artificially narrowed a folded period");
@@ -110,7 +110,7 @@ public final class JitTemplateProgramTest {
         var body = new PlanStep.Sequence(List.of(new PlanStep.Batch("r", 1), new PlanStep.Batch("g", 1),
                 new PlanStep.Batch("r", 1), new PlanStep.Batch("g2", 1)));
         var plan = new GraphPlan<>("out", 40, true, new PlanStep.Repeat(body, 20), recipes,
-                Map.of("a", 12L), Map.of("a", 12L), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of("a", 12L), Map.of("a", 12L), Map.of(), PlanningStatus.funded(), 0, 0);
         var scheduler = new JitGraphScheduler<>(plan, null);
         if (!scheduler.requestTemplate(Runnable::run) || !scheduler.poll(0).recipe().equals("r"))
             throw new AssertionError("No template");

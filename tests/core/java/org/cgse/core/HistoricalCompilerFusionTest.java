@@ -52,7 +52,7 @@ public final class HistoricalCompilerFusionTest {
         var clock = new java.util.concurrent.atomic.AtomicLong();
         var timeout = new PlanningBudget(1,100,1000,()->false,clock::get);
         timeout.start(); clock.set(1_000_000);
-        try {timeout.compilationCheck();throw new AssertionError("compile timeout missing");}catch(PlanningBudget.Exhausted e){require(e.limit()==PlanningBudget.Limit.TIMEOUT,"timeout type");}
+        try {timeout.compilationCheck();throw new AssertionError("compile timeout missing");}catch(PlanningBudget.Exhausted e){require(e.limit()==PlanningStatus.Stop.TIMEOUT,"timeout type");}
         var cancelled=budget(100);cancelled.cancel();
         try{cancelled.compilationCheck();throw new AssertionError("compile cancellation missing");}catch(CancellationException expected){}
         System.out.println("independent compiler/search caps, fractional parallel accounting, shared cancellation/timeout and overflow passed");
@@ -100,10 +100,10 @@ public final class HistoricalCompilerFusionTest {
         try(var pool=new GraphSupportNeighborhood<>(c,"T",2,stock,Set.of(),Map.of(),Set.of(),false,true,b,System.nanoTime())) {
             for(int i=0;i<2;i++) {
                 var g=compile(c,"T",Map.of("T",i),Set.of(),stock.keySet(),b);
-                var missing=preview(g,stock,b);require(!missing.feasible(),"single support should be short");SupportRelayTest.publish(pool, null, g,missing);
+                var missing=preview(g,stock,b);require(!missing.status().executable(),"single support should be short");SupportRelayTest.publish(pool, null, g,missing);
             }
             for(int turn=0;turn<8 && pool.result()==null && pool.beginTurn();turn++)while(!pool.step()){}
-            require(pool.result()!=null && pool.result().feasible(),"cross-view counts did not combine A and B");
+            require(pool.result()!=null && pool.result().status().executable(),"cross-view counts did not combine A and B");
             PlanVerifier.verify(pool.result());PlanVerifier.verifyRuntimeInventory(pool.result());
             require(pool.result().patternTimesExact().size()==2,"joint support missing");
         }

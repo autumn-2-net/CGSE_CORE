@@ -32,7 +32,7 @@ public final class GraphReplanExternalRetirementTest implements GraphJobRuntime.
         if (y) inputs.add(slot("Y", 1L));
         var recipe = new GraphRecipe<>(id, id, inputs, byproduct ? Map.of("P", 1L, "X", 1L) : Map.of("P", 1L));
         return new GraphPlan<>("P", 1L, false, new PlanStep.Batch(id, 1L), Map.of(id, recipe),
-                recipe.inputs(), Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                recipe.inputs(), Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
     }
     public long capacity(GraphRecipe<String> r, long requested) { return requested; }
     public GraphJobRuntime.Outcome push(GraphRecipe<String> r, long runs, Map<String, Long> inputs) {
@@ -65,7 +65,7 @@ public final class GraphReplanExternalRetirementTest implements GraphJobRuntime.
             var last = new GraphRecipe<>("old", "old", List.of(slot("X", 2L)), Map.of("P", 1L));
             var word = new PlanStep.Sequence(List.of(new PlanStep.Batch("first", 1), new PlanStep.Batch("old", 1)));
             var old = new GraphPlan<>("P", 1L, false, word, Map.of("first", first, "old", last),
-                    Map.of("Y", 1L, "X", 1L), Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                    Map.of("Y", 1L, "X", 1L), Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
             job = new GraphJobRuntime<>(old, Map.of("Y", 1L), Map.of("X", 1L), Map.of(), backend);
             check(job.tick(this, 0, 1, () -> 0L) == 1 && prefix == 1 && job.inFlight("X") == 1, "prefix custody");
         } else {

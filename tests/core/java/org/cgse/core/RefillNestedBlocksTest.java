@@ -97,8 +97,8 @@ public final class RefillNestedBlocksTest {
   var external=Set.of("feed","innerFeed");original=RefillWordPruningTest.literalPlan(new ArrayList<>(f.plan.recipes().values()),f.plan.steps(),f.plan.seeds(),f.stock,external);b=budget();
   var supplied=reduce(original,f.stock,external,true,b,SequenceSummary.of(original.steps(),original.recipes()));
   check(!supplied.missingExact().containsKey("feed")&&!supplied.missingExact().containsKey("innerFeed"),"Invented external shortage");check(b.reservedBytes()==0,"External lease");
-  original=new GraphPlan<>(f.plan.target(),f.plan.amount(),f.plan.preserveSeeds(),f.plan.steps(),f.plan.recipes(),f.plan.initialExact(),f.plan.seeds(),f.plan.missingExact(),GraphPlan.Result.INCOMPLETE_MODEL,0,0);b=budget();
-  check(reduce(original,f.stock,Set.of(),true,b,SequenceSummary.of(original.steps(),original.recipes())).result()==GraphPlan.Result.INCOMPLETE_MODEL,"Promoted incomplete coverage");check(b.reservedBytes()==0,"Conditional lease");
+  original=new GraphPlan<>(f.plan.target(),f.plan.amount(),f.plan.preserveSeeds(),f.plan.steps(),f.plan.recipes(),f.plan.initialExact(),f.plan.seeds(),f.plan.missingExact(),PlanningStatus.refill(false).in(PlanningStatus.Model.INCOMPLETE),0,0);b=budget();
+  check(reduce(original,f.stock,Set.of(),true,b,SequenceSummary.of(original.steps(),original.recipes())).status().model() == PlanningStatus.Model.INCOMPLETE,"Promoted incomplete coverage");check(b.reservedBytes()==0,"Conditional lease");
  }
  private static void exactTraces() {
   var random=new Random(2026101906L);
@@ -145,7 +145,7 @@ public final class RefillNestedBlocksTest {
   result.missingExact().forEach((k,n)->check(n.compareTo(original.missingExact().getOrDefault(k,BigInteger.ZERO))<=0,"Increased shortage"));
   check(result.seeds().equals(original.seeds())&&result.recipes().equals(original.recipes()),"Changed binding/seeds");
  }
- private static PlanVerification<String> owner(GraphPlan<String> p,PlanningBudget b) {return PlanVerification.refill(GraphPlan.ownedRefill(p,p.steps(),p.recipes(),p.initialExact(),Map.of(),GraphPlan.Result.FEASIBLE,0),b);}
+ private static PlanVerification<String> owner(GraphPlan<String> p,PlanningBudget b) {return PlanVerification.refill(GraphPlan.ownedRefill(p,p.steps(),p.recipes(),p.initialExact(),Map.of(),PlanningStatus.funded(),0),b);}
  private static PlanningBudget budget(){return MissingMaterialExpansionTest.budget(100000);}
  private static void check(boolean condition,String why){checks++;if(!condition)throw new AssertionError(why);}
 }

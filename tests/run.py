@@ -21,8 +21,9 @@ def boundary_costs(log, expected, limits, *, require_clocks=False):
     """Separate validation, coverage and historical cost, including mixed batches."""
     seen, errors, misses, costs = set(), [], [], {}
     outcomes = {}
-    positive = {'FEASIBLE', 'FEASIBLE_NOT_PROVEN_OPTIMAL'}
-    negative = {'MISSING_INPUT', 'MISSING_SEED', 'INFEASIBLE'}
+    # The third column is the original-stock proof. A bill is never a negative proof.
+    positive = {'FEASIBLE'}
+    negative = {'INFEASIBLE'}
     for line in log.splitlines():
         fields = line.split('\t')
         if len(fields) < 2 or fields[0] not in expected:

@@ -35,7 +35,7 @@ public final class ShipmentArchiveTest {
     }
 
     private static boolean verify(GraphPlan<String> plan, Map<String, Long> stock) {
-        var paid = plan.feasible() ? plan : plan.fundedForVerification();
+        var paid = plan.status().executable() ? plan : plan.fundedForVerification();
         PlanVerifier.verify(paid);
         PlanVerifier.verifyRuntimeInventory(paid);
         for (var e : plan.initialExact().entrySet()) {
@@ -63,20 +63,20 @@ public final class ShipmentArchiveTest {
                 var snapshot = work.latest();
                 if (revision == snapshot.revision()) continue;
                 revision = snapshot.revision();
-                if (funded && snapshot.originalInfeasible()) throw new AssertionError("False stock proof");
+                if (funded && snapshot.status().originalInfeasible()) throw new AssertionError("False stock proof");
                 var plan = snapshot.plan();
                 if (plan == null) {
                     if (seen) throw new AssertionError("Publication lost");
                     continue;
                 }
-                if (!preview && !plan.feasible()) throw new AssertionError("Unexpected preview");
+                if (!preview && !plan.status().executable()) throw new AssertionError("Unexpected preview");
                 boolean has = verify(plan, stock);
                 for (var other : plan.alternatives()) has |= verify(other, stock);
-                if (seen && !has && !plan.feasible()) throw new AssertionError("Paid unit dropped by a local trial");
+                if (seen && !has && !plan.status().executable()) throw new AssertionError("Paid unit dropped by a local trial");
                 seen |= has;
             } while (!done);
             var plan = work.result();
-            if (funded != plan.feasible()) throw new AssertionError(plan.result());
+            if (funded != plan.status().executable()) throw new AssertionError(plan.status());
             if (!funded && preview && !seen) throw new AssertionError("Unit purchase not recovered");
         } finally {
             work.close();

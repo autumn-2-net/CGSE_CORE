@@ -10,17 +10,17 @@ import java.util.Objects;
 /** A completed planning outcome, distinct from a crashed planner or host localization. */
 public class PlanningFailure extends RuntimeException {
 
-    private final GraphPlan.Result result;
+    private final PlanningStatus status;
     private final String detail;
 
-    public PlanningFailure(GraphPlan.Result result, String detail) {
-        super("Graph crafting: " + result + (detail.isEmpty() ? "" : " (" + detail + ")"));
-        this.result = Objects.requireNonNull(result);
+    public PlanningFailure(PlanningStatus status, String detail) {
+        super("Graph crafting: " + status + (detail.isEmpty() ? "" : " (" + detail + ")"));
+        this.status = Objects.requireNonNull(status);
         this.detail = detail;
     }
 
-    public GraphPlan.Result result() {
-        return result;
+    public PlanningStatus status() {
+        return status;
     }
 
     public String detail() {
@@ -28,12 +28,13 @@ public class PlanningFailure extends RuntimeException {
     }
 
     /** Structured outcome for a cause chain; null leaves unexpected errors on the host error path. */
-    public static GraphPlan.Result result(Throwable error) {
+    public static PlanningStatus status(Throwable error) {
+        if (PlanRetention.severity(PlanRetention.cause(error)) != 0) return null;
         var seen = Collections.newSetFromMap(new IdentityHashMap<Throwable, Boolean>());
         while (error != null && seen.add(error)) {
-            if (error instanceof PlanningFailure failure) return failure.result();
+            if (error instanceof PlanningFailure failure) return failure.status();
             if (error instanceof PlanningBudget.Exhausted exhausted)
-                return GraphPlan.Result.valueOf(exhausted.limit().name());
+                return PlanningStatus.stopped(exhausted.limit());
             error = error.getCause();
         }
         return null;

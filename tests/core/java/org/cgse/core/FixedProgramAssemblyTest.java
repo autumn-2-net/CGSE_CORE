@@ -65,7 +65,7 @@ public final class FixedProgramAssemblyTest {
             while (!candidate.step()) {}
             if (!candidate.step()) throw new AssertionError("Candidate was reopened");
             for (var plan : List.of(assembly.result(), candidate.plan)) {
-                if (!plan.initialExact().equals(expect) || !plan.missingExact().equals(debt) || plan.feasible())
+                if (!plan.initialExact().equals(expect) || !plan.missingExact().equals(debt) || plan.status().executable())
                     throw new AssertionError("Wrong fixed-program payment " + plan.initialExact() + " " + plan.missingExact());
                 var funded = plan.fundedForVerification();
                 PlanVerifier.verify(funded);
@@ -98,7 +98,7 @@ public final class FixedProgramAssemblyTest {
     }
 
     private static void exact(GraphPlan<String> plan, PlanStep word) {
-        if (plan == null || !plan.feasible() || plan.steps() != word ||
+        if (plan == null || !plan.status().executable() || plan.steps() != word ||
                 !plan.patternTimesExact().equals(PlanCountComputation.of(word)))
             throw new AssertionError("assembly changed fixed program");
         PlanVerifier.verify(plan);

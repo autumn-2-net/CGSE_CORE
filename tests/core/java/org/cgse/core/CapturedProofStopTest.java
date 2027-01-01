@@ -53,13 +53,13 @@ public final class CapturedProofStopTest {
             else if (stop != Stop.NONE) b.cancel();
             try {
                 if (stop == Stop.CANCEL_DURING_HANDOFF)
-                    work.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT));
+                    work.limited(new PlanningBudget.Exhausted(PlanningStatus.Stop.SEARCH_LIMIT));
                 else check(work.step(), "Last transition");
                 check(stop == Stop.NONE, "Ignored " + stop + " and returned " + work.latest().evidence().claims());
             } catch (CancellationException cancelled) {
                 check(stop == Stop.CANCEL || stop == Stop.CANCEL_DURING_HANDOFF, cancelled);
             } catch (PlanningBudget.Exhausted timeout) {
-                check(stop == Stop.TIMEOUT && timeout.limit() == PlanningBudget.Limit.TIMEOUT, timeout);
+                check(stop == Stop.TIMEOUT && timeout.limit() == PlanningStatus.Stop.TIMEOUT, timeout);
                 check(work.limited(timeout) == prefix, "Time handoff lost proof");
             }
             check(b.searchWork() == charged && b.reservedBytes() == 0, "Account changed or still held");

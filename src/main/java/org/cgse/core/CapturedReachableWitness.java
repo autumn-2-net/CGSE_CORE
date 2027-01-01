@@ -117,7 +117,7 @@ final class CapturedReachableWitness<K> implements AutoCloseable {
             } else choose();
             return done;
         } catch (PlanningBudget.Exhausted failure) {
-            if (failure.limit() != PlanningBudget.Limit.MEMORY_LIMIT) throw failure;
+            if (failure.limit() != PlanningStatus.Stop.MEMORY_LIMIT) throw failure;
             return stop("workspace_declined");
         } catch (ArithmeticException overflow) {
             return stop("unrepresentable_candidate");
@@ -950,7 +950,7 @@ final class CapturedReachableWitness<K> implements AutoCloseable {
 
     private void acceptWitness() {
         result = assembly.plan; done = true;
-        if (publisher != null && !preserve && result.feasible()) publisher.witness(result, false);
+        if (publisher != null && !preserve && result.status().executable()) publisher.witness(result, false);
         finishObservation(PlanningBudget.CandidateOutcome.ACCEPTED);
         budget.note("candidate_reachable", "verified_execution; variants=" + variants.size() + "; batches=" + steps.size() +
                 "; work=" + cost.work());

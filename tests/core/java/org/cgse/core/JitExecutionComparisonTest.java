@@ -57,7 +57,7 @@ public final class JitExecutionComparisonTest {
             default -> new PlanStep.Repeat(body, 128);
         };
         return new GraphPlan<>("out", 128, true, steps, recipes, Map.of("k0", 128L),
-                Map.of("k0", 128L), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of("k0", 128L), Map.of(), PlanningStatus.funded(), 0, 0);
     }
 
     private static GraphPlan<String> branches(int count) {
@@ -69,7 +69,7 @@ public final class JitExecutionComparisonTest {
             steps.add(new PlanStep.Batch(id, 1));
         }
         return new GraphPlan<>("out", count, false, new PlanStep.Sequence(steps), recipes, Map.of("raw", (long) count),
-                Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
     }
 
     private static long run(GraphPlan<String> order, String name, Mode mode, long capacity, boolean outage) {

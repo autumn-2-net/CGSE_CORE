@@ -79,8 +79,8 @@ public final class RepairSchedulingProbe {
         } catch (CancellationException stop) {
             if (cancelAt <= 0 || polls.get() <= cancelAt) throw stop;
         } catch (PlanningBudget.Exhausted stop) {
-            if (stop.limit() != PlanningBudget.Limit.SEARCH_LIMIT &&
-                    stop.limit() != PlanningBudget.Limit.MEMORY_LIMIT) throw stop;
+            if (stop.limit() != PlanningStatus.Stop.SEARCH_LIMIT &&
+                    stop.limit() != PlanningStatus.Stop.MEMORY_LIMIT) throw stop;
         } finally {
             if (budget.reservedBytes() != 0) throw new AssertionError("Repair leak");
         }

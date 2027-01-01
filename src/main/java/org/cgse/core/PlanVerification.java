@@ -132,7 +132,7 @@ public final class PlanVerification<K> implements AutoCloseable {
     private PlanVerification(GraphPlan<K> plan, PlanningBudget budget, AllocationSearch.Candidate<K> assembled,
                              Output requested, Map<PlanStep, SequenceSummary<K>> completed) {
         try (var costs = budget.trace(PlanningCostTrace.Stage.VERIFY)) {
-            if (!plan.feasible() || !plan.missingExact().isEmpty()) throw new IllegalArgumentException("Unverified plan");
+            if (!plan.status().executable() || !plan.missingExact().isEmpty()) throw new IllegalArgumentException("Unverified plan");
             this.plan = plan;
             this.budget = budget;
             boolean sameAssembly = assembled != null && assembled.proposed == plan && assembled.summary != null &&

@@ -66,29 +66,34 @@ public final class CorpusEvidenceTest {
         var stock = Map.of("ore", 1L);
         var word = new PlanStep.Batch("ore", 2);
         var bill = new GraphPlan<>("goal", 2, false, word, source, Map.of("ore", 2), Map.of(),
-                Map.of("ore", 1), GraphPlan.Result.INCOMPLETE_MODEL, 0, 0);
+                Map.of("ore", 1), PlanningStatus.refill(false).in(PlanningStatus.Model.INCOMPLETE), 0, 0);
         check(GraphFixtureRegression.review(bill, "SAT", "goal", 2, false, true, stock, Set.of(), source)
                 .equals("open"), "conditional answer decided SAT");
-        var reported = bill.reportedInDomain(GraphPlan.Result.MISSING_INPUT, 0, 0);
-        var open = new PlanningSnapshot<>(1, 2, reported, false);
-        var proved = new PlanningSnapshot<>(2, 2, reported, true);
+        var reported = bill.reportedInDomain(PlanningStatus.refill(false), 0, 0);
+        var open = new PlanningSnapshot<>(1, 2, reported, reported.status(), null, null);
+        var verified = reported.withStatus(reported.status().proven());
+        var proved = new PlanningSnapshot<>(2, 2, verified, verified.status(), null, null);
         check(GraphFixtureRegression.review(reported, open, "UNSAT", "goal", 2, false, true, stock,
                 Set.of(), source).equals("open"), "A bill cannot replace the original proof");
-        check(GraphFixtureRegression.review(reported, proved, "UNSAT", "goal", 2, false, true, stock,
+        check(GraphFixtureRegression.review(verified, proved, "UNSAT", "goal", 2, false, true, stock,
                 Set.of(), source).isEmpty(), "Lost a matching proof");
-        reject(() -> GraphFixtureRegression.review(reported, proved, "SAT", "goal", 2, false, true,
+        reject(() -> GraphFixtureRegression.review(verified, proved, "SAT", "goal", 2, false, true,
                 stock, Set.of(), source));
-        reject(() -> GraphFixtureRegression.review(reported, new PlanningSnapshot<>(1, 3, reported, true),
-                "UNSAT", "goal", 2, false, true, stock, Set.of(), source));
+        try {
+            new PlanningSnapshot<>(1, 3, verified, verified.status(), null, null);
+            throw new AssertionError("A bill was transferred to a different quantity");
+        } catch (IllegalArgumentException expected) {
+            // The snapshot enforces this before the replay verifier is invoked.
+        }
         reject(() -> GraphFixtureRegression.review(bill, open, "UNSAT", "goal", 2, false, true,
                 stock, Set.of(), source));
         var invalid = new GraphPlan<>("goal", 2, false, word, source, Map.of("ore", 2), Map.of(),
-                Map.of("ore", 2), GraphPlan.Result.INCOMPLETE_MODEL, 0, 0);
+                Map.of("ore", 2), PlanningStatus.refill(false).in(PlanningStatus.Model.INCOMPLETE), 0, 0);
         reject(() -> GraphFixtureRegression.review(invalid, "SAT", "goal", 2, false, true, stock, Set.of(), source));
         reject(() -> GraphFixtureRegression.review(bill.withAlternatives(List.of(invalid)), "SAT", "goal", 2,
                 false, true, stock, Set.of(), source));
         var unbound = new GraphPlan<String>("goal", 2, false, word, Map.of(), Map.of("ore", 2),
-                Map.of(), Map.of("ore", 1), GraphPlan.Result.INCOMPLETE_MODEL, 0, 0);
+                Map.of(), Map.of("ore", 1), PlanningStatus.refill(false).in(PlanningStatus.Model.INCOMPLETE), 0, 0);
         reject(() -> GraphFixtureRegression.review(unbound, "SAT", "goal", 2, false, true, stock, Set.of(), source));
         var doubleUse = new GraphRecipe<>("two", "two", List.of(new GraphRecipe.Slot<>("ore", 1),
                 new GraphRecipe.Slot<>("ore", 1)), Map.of("goal", 1L));
@@ -103,13 +108,13 @@ public final class CorpusEvidenceTest {
         var first = new PlanStep.Batch("ore", 1);
         var padded = new PlanStep.Sequence(List.of(first, new PlanStep.Batch("goal", 1)));
         var plan = new GraphPlan<>("goal", 2, false, padded, source, rich, Map.of(), Map.of(),
-                GraphPlan.Result.FEASIBLE, 0, 0);
+                PlanningStatus.funded(), 0, 0);
         reject(() -> GraphFixtureRegression.review(plan, "SAT", "goal", 2, false, true, rich, Set.of(), source));
         check(GraphFixtureRegression.review(plan, "SAT", "goal", 2, false, false, rich, Set.of(), source).isEmpty(),
                 "turnover is allowed without forced manufacture");
         var out = new GraphRecipe<>("out", "out", List.of(new GraphRecipe.Slot<>("goal", 1)), Map.of("goal", 3L));
         var lot = new GraphPlan<>("goal", 3, false, new PlanStep.Batch("out", 1), Map.of("out", out),
-                Map.of("goal", 1), Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of("goal", 1), Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
         check(GraphFixtureRegression.review(lot, "SAT", "goal", 3, false, true, rich, Set.of(), lot.recipes()).isEmpty(),
                 "indivisible lot");
         var split = new GraphRecipe<>("split", "split", List.of(new GraphRecipe.Slot<>("ore", 1)),
@@ -118,12 +123,12 @@ public final class CorpusEvidenceTest {
                 new GraphRecipe.Slot<>("goal", 1)), Map.of("goal", 2L));
         var pair = new GraphPlan<>("goal", 3, false, new PlanStep.Sequence(List.of(
                 new PlanStep.Batch("split", 1), new PlanStep.Batch("extend", 1))),
-                Map.of("split", split, "extend", extend), rich, Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of("split", split, "extend", extend), rich, Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
         check(GraphFixtureRegression.review(pair, "SAT", "goal", 3, false, true, rich, Set.of(), pair.recipes()).isEmpty(),
                 "both firings needed to reach the submitted gain");
         var word = new PlanStep.Sequence(List.of(first, new PlanStep.Repeat(new PlanStep.Batch("goal", 1), Long.MAX_VALUE)));
         var large = new GraphPlan<>("goal", 2, false, word, source, rich, Map.of(), Map.of(),
-                GraphPlan.Result.FEASIBLE, 0, 0);
+                PlanningStatus.funded(), 0, 0);
         String reason = GraphFixtureRegression.review(large, "SAT", "goal", 2, false, true, rich, Set.of(), source);
         check(GraphFixtureRegression.unresolved(reason) && reason.equals("force_pending"), "unchecked turnover counted");
     }

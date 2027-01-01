@@ -313,7 +313,7 @@ public final class GraphPipelineTest {
                                           Map<String, Long> initial, Map<String, Long> seeds) {
         Map<String, GraphRecipe<String>> indexed = new LinkedHashMap<>();
         recipes.forEach(recipe -> indexed.put(recipe.id(), recipe));
-        return new GraphPlan<>("P", amount, !seeds.isEmpty(), steps, indexed, initial, seeds, Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+        return new GraphPlan<>("P", amount, !seeds.isEmpty(), steps, indexed, initial, seeds, Map.of(), PlanningStatus.funded(), 0, 0);
     }
 
     private record Flight(String recipe, long due, Map<String, Long> outputs) {}

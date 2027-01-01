@@ -51,11 +51,11 @@ public final class JitCompiledPortsTest {
         int target = size - 1;
         var opening = PlanVerifier.initialExact(word, recipes, target, 1, Map.of());
         var plan = new GraphPlan<>(target, 1, false, word, recipes, opening,
-                Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
         PlanVerifier.verify(plan);
         var restored = plan.executionGraph();
         var plan2 = new GraphPlan<>(target, 1, false, word, recipes, opening,
-                Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
         var b = budget(0);
         try (var fold = new SummaryComputation<>(word, plan2.recipes(), b, true)) {
             while (!fold.step()) {}
@@ -85,7 +85,7 @@ public final class JitCompiledPortsTest {
             check(hot.cachePreparationWork() == 0 && hot.cacheAccessWork() > 0,
                     "partial index escaped or full index was lost");
             var rebound = GraphPlan.ownedRefill(plan2, word, new LinkedHashMap<>(recipes), opening, Map.of(),
-                    GraphPlan.Result.FEASIBLE, 0);
+                    PlanningStatus.funded(), 0);
             check(rebound.executionShape() == null, "port count survived rebinding");
         }
         var prepared = plan2.executionGraph();

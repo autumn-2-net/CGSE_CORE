@@ -56,13 +56,12 @@ public final class NextRepeatedBatchTest {
                 !count.equals(BigInteger.valueOf(runs)) || bill.containsKey("T") || !reserve.equals(p.seeds()) ||
                 !bill.equals(p.initialExact()) || !gap.equals(p.missingExact()) ||
                 !gap.values().stream().reduce(BigInteger.ZERO, BigInteger::add).equals(BigInteger.valueOf(shortage)) ||
-                (shortage == 0 ? !p.feasible() : p.feasible() || p.result() !=
-                        (mode == GraphMode.FULL ? GraphPlan.Result.MISSING_INPUT : GraphPlan.Result.INCOMPLETE_MODEL)))
-            throw new AssertionError(p.result() + " runs=" + count + " delivered=" + delivered + " bill=" + bill +
+                (shortage == 0 ? !p.status().executable() : p.status().executable() || p.status().originalInfeasible() != (mode == GraphMode.FULL)))
+            throw new AssertionError(p.status() + " runs=" + count + " delivered=" + delivered + " bill=" + bill +
                     " gap=" + gap + " reported=" + p.missingExact());
         // Supply only the independently calculated deficits before verifying a preview.
-        PlanVerifier.verifyRuntimeInventory(p.feasible() ? p : new GraphPlan<>("T", amount, true, p.steps(),
-                p.recipes(), bill, reserve, Map.of(), GraphPlan.Result.FEASIBLE, 0, 0));
+        PlanVerifier.verifyRuntimeInventory(p.status().executable() ? p : new GraphPlan<>("T", amount, true, p.steps(),
+                p.recipes(), bill, reserve, Map.of(), PlanningStatus.funded(), 0, 0));
     }
 
     // Distribute whole stacks evenly. A partial stack is available on each unused key.
@@ -93,11 +92,11 @@ public final class NextRepeatedBatchTest {
             var p = scheduler.submit(w, b).get();
             var a = w.attempts();
             boolean proven = mode == GraphMode.FULL && funded < 18;
-            if (a.primary() == null || a.primary().mode() != mode || a.primary().fullInfeasibilityProven() != proven ||
-                    w.latest().originalInfeasible() != proven || a.primary().refill() != (funded < 18 ? p.result() : null) ||
+            if (a.primary() == null || a.primary().mode() != mode || a.primary().status().originalInfeasible() != proven ||
+                    w.latest().status().originalInfeasible() != proven || a.primary().status().preview() != (funded < 18) ||
                     a.fallback() != null) throw new AssertionError(label + " " + a);
             check(p, source, 2, 2 / perRun, stock, Map.of(), 18 - funded, null, mode);
-            System.out.println(label + " " + p.result() + " gap=" + p.missingExact() + " peak=" + b.peakBytes());
+            System.out.println(label + " " + p.status() + " gap=" + p.missingExact() + " peak=" + b.peakBytes());
         } finally {
             w.close();
             b.closeMemory();
@@ -148,7 +147,7 @@ public final class NextRepeatedBatchTest {
                     .graphMode(GraphMode.ACYCLIC).conditionalPreviews(true)) {
                 while (!w.step()) {}
                 var p = w.result().plan();
-                if (p.feasible() || p.patternTimesExact().size() > 1 || w.originalProofComplete())
+                if (p.status().executable() || p.patternTimesExact().size() > 1 || w.originalProofComplete())
                     throw new AssertionError("ACYCLIC used a production cycle " + p.patternTimesExact());
                 NextBindingSessionTest.replay(w, GraphMode.ACYCLIC);
             }
@@ -176,7 +175,7 @@ public final class NextRepeatedBatchTest {
                     if (recipe.inputs().containsKey(recipe.binding()))
                         throw new AssertionError("ACYCLIC used self-edge " + id);
                 }
-                if (p.feasible() || used.size() > 1 || w.originalProofComplete())
+                if (p.status().executable() || used.size() > 1 || w.originalProofComplete())
                     throw new AssertionError("Wide production cycle " + p.patternTimesExact() + " " + b.diagnostics());
                 NextBindingSessionTest.replay(w, GraphMode.ACYCLIC);
             }

@@ -25,12 +25,12 @@ public final class ExtensionReview {
             var stock = available ? Map.of("seed", 1L, "raw", 1L) : Map.<String, Long>of();
             var original = new GraphPlan<>("goal", 1, true, new PlanStep.Batch("make", 1), Map.of("make", production),
                     Map.of("seed", 1L, "raw", 1L), Map.of("seed", 1L), available ? Map.of() : Map.of("seed", 1L, "raw", 1L),
-                    available ? GraphPlan.Result.FEASIBLE : GraphPlan.Result.MISSING_INPUT, 0, 0);
+                    available ? PlanningStatus.funded() : PlanningStatus.refill(false), 0, 0);
             var b = budget();
             try (var search = new SeedPortfolio<>(new GraphCompiler<>(recipes), original, stock, Map.of(), Set.of(), Set.of(), true, b)) {
                 while (!search.step()) {}
                 var plan = search.result();
-                if (available) check(plan.feasible() && plan.missingExact().isEmpty(), "feasible order became missing");
+                if (available) check(plan.status().executable() && plan.missingExact().isEmpty(), "feasible order became missing");
                 else {
                     check(plan.seeds().isEmpty(), "base-material bootstrap was not considered: " + b.diagnostics());
                     check(plan.missingExact().get("extra").equals(BigInteger.valueOf(5)), "purchase cost lost");
@@ -58,7 +58,7 @@ public final class ExtensionReview {
             try (var search = new IntegerCountSearch<>(new GraphCompiler<>(recipes), "goal", 1000, stock, Map.of(), Set.of(), Set.of(), false, true, b, System.nanoTime())) {
                 while (!search.step(null)) {}
                 var plan = search.result();
-                check(plan != null && plan.feasible(), "multistage recovery " + depth + ": " + b.diagnostics());
+                check(plan != null && plan.status().executable(), "multistage recovery " + depth + ": " + b.diagnostics());
                 var s = GraphFixtureRegression.summary(plan.steps(), plan.recipes(), new IdentityHashMap<>());
                 for (var e : s.need().entrySet()) check(BigInteger.valueOf(stock.getOrDefault(e.getKey(), 0L)).compareTo(e.getValue()) >= 0, "unfunded multistage recovery");
                 check(s.delta().get("goal").compareTo(BigInteger.valueOf(1000)) >= 0, "missing goal");
@@ -72,7 +72,7 @@ public final class ExtensionReview {
         for (Map<String, Long> stock : List.of(Map.of("pending", 1L, "raw", 1L, "fuel", 2L), Map.of("seed", 1L, "raw", 2L, "fuel", 2L))) {
             var b = budget();
             var plan = new GraphPlanner<>(new GraphCompiler<>(shared)).plan("goal", 1, stock, false, true, b);
-            check(plan.feasible(), "open recovery phase lost: " + b.diagnostics());
+            check(plan.status().executable(), "open recovery phase lost: " + b.diagnostics());
             var summary = GraphFixtureRegression.summary(plan.steps(), plan.recipes(), new IdentityHashMap<>());
             for (var e : summary.need().entrySet()) check(BigInteger.valueOf(stock.getOrDefault(e.getKey(), 0L)).compareTo(e.getValue()) >= 0, "shared intermediate unfunded");
         }

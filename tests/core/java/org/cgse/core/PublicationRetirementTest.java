@@ -17,7 +17,7 @@ public final class PublicationRetirementTest {
     private static Throwable trigger(Fault mode) {
         return switch (mode) {
             case REPORT -> new IllegalStateException("optional cleanup");
-            case LIMIT -> new PlanningBudget.Exhausted(PlanningBudget.Limit.MEMORY_LIMIT);
+            case LIMIT -> new PlanningBudget.Exhausted(PlanningStatus.Stop.MEMORY_LIMIT);
             case CANCEL -> new CancellationException("user");
             case CONFLICT -> new PlanChannel.Conflict();
             case ERROR -> new AssertionError("invariant");
@@ -37,7 +37,7 @@ public final class PublicationRetirementTest {
             PlanningSnapshot.Source<String> source = work.updates();
             var snapshot = source.latest();
             var plan = work.result();
-            if (snapshot.plan() != plan || supplied != plan.feasible() ||
+            if (snapshot.plan() != plan || supplied != plan.status().executable() ||
                     !supplied && !plan.missing().equals(Map.of("raw", 4L))) throw new AssertionError("fixture");
             PlanVerifier.verify(supplied ? plan : plan.fundedForVerification());
 

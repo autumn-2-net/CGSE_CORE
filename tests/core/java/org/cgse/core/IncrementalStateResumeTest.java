@@ -36,7 +36,7 @@ public final class IncrementalStateResumeTest implements GraphJobRuntime.Adapter
         var opening = new HashMap<>(Map.of("w0", 1L, "part", (long) selected));
         if (selected < 4) opening.put(TARGET, 4L - selected);
         return new GraphPlan<>(TARGET, 4, true, new PlanStep.Sequence(steps), recipes, opening,
-                Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
     }
 
     private static GraphJobRuntime<String> start(GraphPlan<String> plan) {

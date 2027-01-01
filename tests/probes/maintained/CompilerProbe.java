@@ -154,7 +154,7 @@ public final class CompilerProbe {
                 }
                 throw new AssertionError();
             } catch (PlanningBudget.Exhausted expected) {
-                ok(expected.limit() == PlanningBudget.Limit.MEMORY_LIMIT);
+                ok(expected.limit() == PlanningStatus.Stop.MEMORY_LIMIT);
             }
         }
         ok(tiny.reservedBytes() == 0);

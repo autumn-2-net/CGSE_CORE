@@ -190,7 +190,7 @@ public final class CountDecisionQueueTest {
                 else limited.charge(limited.remainingWork());
                 while (!search.step()) {}
             } catch (CancellationException failure) { check(cancel, "Unexpected cancellation"); stopped = true; }
-            catch (PlanningBudget.Exhausted failure) { check(!cancel && failure.limit() == PlanningBudget.Limit.SEARCH_LIMIT,
+            catch (PlanningBudget.Exhausted failure) { check(!cancel && failure.limit() == PlanningStatus.Stop.SEARCH_LIMIT,
                     "Unexpected work boundary"); stopped = true; }
             check(stopped && limited.reservedBytes() == 0, "Limited/cancelled queue was not closed");
         }

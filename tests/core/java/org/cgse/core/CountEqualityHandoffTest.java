@@ -162,12 +162,12 @@ public final class CountEqualityHandoffTest {
                 box.propagate(s, 0);
                 throw new AssertionError("continued after deadline");
             } catch (PlanningBudget.Exhausted expected) {
-                check(expected.limit() == PlanningBudget.Limit.TIMEOUT && total == b.threadTicks(), "wrong stop");
+                check(expected.limit() == PlanningStatus.Stop.TIMEOUT && total == b.threadTicks(), "wrong stop");
             }
         } catch (CancellationException expected) {
             check(EnumSet.of(Stop.PAIR, Stop.EXPAND, Stop.SOLVE, Stop.CANCEL_WRITE).contains(stop), "wrong cancel");
         } catch (PlanningBudget.Exhausted expected) {
-            check(stop == Stop.WORK && expected.limit() == PlanningBudget.Limit.SEARCH_LIMIT, "incorrect exhaustion");
+            check(stop == Stop.WORK && expected.limit() == PlanningStatus.Stop.SEARCH_LIMIT, "incorrect exhaustion");
         } finally { check(b.reservedBytes() == 0, "interrupted workspace leak"); }
         return 0;
     }

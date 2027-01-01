@@ -87,7 +87,7 @@ public final class RefillReallocationTest {
                 var b = budget();
                 var compiler = new GraphCompiler<>(recipes);
                 var answer = entry.equals("main") ? new GraphPlanner<>(compiler).plan("G", 1, Map.of(), false, true, b) :
-                        GraphFallback.plan(compiler, "G", 1, Map.of(), Set.of(), Map.of(), false, true, b);
+                        GraphPlanner.plan(GraphMode.ACYCLIC, compiler, "G", 1, Map.of(), Set.of(), Map.of(), false, true, b);
                 check(answer.missing().equals(Map.of("raw", demand)), entry + " route " + depth + "/" + demand + "/" + ordering + ": " + answer.missing());
                 check(b.reservedBytes() == 0, "Main workspace"); literal(answer, Map.of());
             }
@@ -165,12 +165,12 @@ public final class RefillReallocationTest {
         incompatible.set(3, r("useY", Map.of("foreign", 1L), Map.of("A", 1L)));
         check(refine(incompatible, old, Map.of(), Set.of(), Set.of(), true, budget()) == old, "Changed old physical binding");
         var seeded = new GraphPlan<>("G", 1, true, old.steps(), old.recipes(), Map.of("raw", 203L),
-                Map.of("raw", 2L), Map.of("raw", 203L), GraphPlan.Result.MISSING_INPUT, 0, 0);
+                Map.of("raw", 2L), Map.of("raw", 203L), PlanningStatus.refill(false), 0, 0);
         var answer = refine(recipes, seeded, Map.of(), Set.of(), Set.of(), true, budget());
         check(answer.missing().equals(Map.of("raw", 5L)) && answer.seeds().equals(seeded.seeds()), "Consumed final seeds"); literal(answer, Map.of());
-        var conditional = GraphPlan.ownedRefill(old, old.steps(), old.recipes(), old.initialExact(), old.missingExact(), GraphPlan.Result.INCOMPLETE_MODEL, 0);
+        var conditional = GraphPlan.ownedRefill(old, old.steps(), old.recipes(), old.initialExact(), old.missingExact(), PlanningStatus.refill(false).in(PlanningStatus.Model.INCOMPLETE), 0);
         answer = refine(recipes, conditional, Map.of(), Set.of(), Set.of(), true, budget());
-        check(answer.conditionalPreview() && answer.seedOptimality() == null, "Invented coverage or minimum proof");
+        check(answer.status().conditionalPreview() && answer.seedOptimality() == null, "Invented coverage or minimum proof");
         recipes.set(0, r("X0", Map.of("raw", 100L), Map.of("X0", 1L, "G", 9L)));
         old = mixed(recipes, 1, BigInteger.TWO, BigInteger.ONE, Map.of());
         answer = refine(recipes, old, Map.of("G", 100L), Set.of(), Set.of(), true, budget());
@@ -192,7 +192,7 @@ public final class RefillReallocationTest {
                 new PlanStep.Batch("Y0", 1), new PlanStep.Batch("useY", 1), new PlanStep.Batch("finish", 1)));
         var raw = n.multiply(BigInteger.valueOf(100)).add(BigInteger.ONE);
         var old = new GraphPlan<>("G", 1, false, word, bindings, Map.of("raw", raw), Map.of(), Map.of("raw", raw),
-                GraphPlan.Result.MISSING_INPUT, 0, 0);
+                PlanningStatus.refill(false), 0, 0);
         var answer = refine(recipes, old, Map.of(), Set.of(), Set.of(), true, budget());
         check(answer.missing().equals(Map.of("raw", 3L)), "Did not drop unrequested old intermediate surplus");
         literal(answer, Map.of());
@@ -203,7 +203,7 @@ public final class RefillReallocationTest {
         // Give all n products an actual obligation. A request for only one
         // G could legally drop the other n-1 and would never test wide counts.
         old = new GraphPlan<>("G", 7, true, producing, bindings, Map.of("raw", raw), Map.of("G", Long.MAX_VALUE), Map.of("raw", raw),
-                GraphPlan.Result.MISSING_INPUT, 0, 0);
+                PlanningStatus.refill(false), 0, 0);
         answer = refine(recipes, old, Map.of(), Set.of(), Set.of(), true, budget());
         check(answer.amount() == 7 && answer.seeds().equals(old.seeds()), "Lost explicit target reserve");
         check(answer.missingExact().equals(Map.of("raw", n.multiply(BigInteger.valueOf(3)))), "Clipped large replacement counts");
@@ -212,7 +212,7 @@ public final class RefillReallocationTest {
         var summary = SequenceSummary.of(answer.steps(), answer.recipes());
         check(summary.delta("G").equals(n) && summary.delta("raw").equals(n.multiply(BigInteger.valueOf(-3))), "Lost exact production credit");
         PlanVerifier.verify(GraphPlan.ownedRefill(answer, answer.steps(), answer.recipes(), answer.initialExact(),
-                Map.of(), GraphPlan.Result.FEASIBLE, 0));
+                Map.of(), PlanningStatus.funded(), 0));
     }
     private static void borrowedOrder() {
         var recipes = routes(8, 3); var old = mixed(recipes, 8, BigInteger.TWO, BigInteger.ONE, Map.of());
@@ -252,7 +252,7 @@ public final class RefillReallocationTest {
         var bindings = new LinkedHashMap<>(old.recipes());
         bindings.put("late-config", new GraphRecipe<>("late-config", "late-config",
                 List.of(new GraphRecipe.Slot<>("config", 1, 0, true, false)), Map.of("unused", 1L)));
-        var guarded = GraphPlan.ownedRefill(old, old.steps(), bindings, old.initialExact(), old.missingExact(), old.result(), 0);
+        var guarded = GraphPlan.ownedRefill(old, old.steps(), bindings, old.initialExact(), old.missingExact(), old.status(), 0);
         check(refine(recipes, guarded, Map.of(), Set.of(), Set.of(), true, budget()) == guarded, "Skipped late per-push binding");
     }
     private static void ownerPublication() throws Exception {

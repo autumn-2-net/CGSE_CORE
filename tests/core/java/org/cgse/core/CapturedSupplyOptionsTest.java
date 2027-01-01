@@ -61,7 +61,7 @@ public final class CapturedSupplyOptionsTest {
     }
 
     private static void verifyWord(GraphPlan<String> word, Map<String, Long> stock) {
-        var funded = word.feasible() ? word : word.fundedForVerification();
+        var funded = word.status().executable() ? word : word.fundedForVerification();
         PlanVerifier.verify(funded);
         PlanVerifier.verifyRuntimeInventory(funded);
         var deficit = new HashMap<String, BigInteger>();
@@ -92,9 +92,9 @@ public final class CapturedSupplyOptionsTest {
                 var next = bills(head.plan());
                 if (cut > 0) check(next.containsAll(paid), "lost an incomparable endpoint while publishing");
                 paid = next;
-                original |= head.originalInfeasible();
+                original |= head.status().originalInfeasible();
                 if (cut > 0 && paid.size() >= cut) {
-                    work.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT));
+                    work.limited(new PlanningBudget.Exhausted(PlanningStatus.Stop.SEARCH_LIMIT));
                     stopped = true;
                     break;
                 }

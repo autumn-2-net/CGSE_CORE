@@ -237,7 +237,7 @@ public final class JitMaterialFrontierTest {
             end = new LinkedHashMap<>(stock);
             replay(witness, end, bill);
             var plan = new GraphPlan<>("out", end.get("out"), false, witness, recipes, initial,
-                    Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                    Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
             job = new GraphJobRuntime<>(plan, initial, Map.of(), Map.of(), GraphJobRuntime.Backend.JIT_GRAPH);
             check(job.jitPeriodMetrics().reason().equals("MATERIAL_FLOW"), "wrong scheduler " + job.jitPeriodMetrics());
         }

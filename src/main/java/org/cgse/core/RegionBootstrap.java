@@ -94,7 +94,7 @@ final class RegionBootstrap<K> implements AutoCloseable {
             }
             return false;
         } catch (PlanningBudget.Exhausted stop) {
-            if (stop.limit() != PlanningBudget.Limit.MEMORY_LIMIT) throw stop;
+            if (stop.limit() != PlanningStatus.Stop.MEMORY_LIMIT) throw stop;
             budget.failureDetail(detail);
             return done = true;
         }

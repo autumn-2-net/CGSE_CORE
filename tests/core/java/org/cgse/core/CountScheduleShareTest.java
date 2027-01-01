@@ -72,7 +72,7 @@ public final class CountScheduleShareTest {
                 throw new AssertionError("Extra input " + key + " " + amount);
         });
         var plan = new GraphPlan<>("G", quantity, false, word, recipes, need, Map.of(), Map.of(),
-                GraphPlan.Result.FEASIBLE, 0, 0);
+                PlanningStatus.funded(), 0, 0);
         PlanVerifier.verify(plan);
         PlanVerifier.verifyRuntimeInventory(plan);
         if (!plan.patternTimesExact().keySet().equals(recipes.keySet()) ||

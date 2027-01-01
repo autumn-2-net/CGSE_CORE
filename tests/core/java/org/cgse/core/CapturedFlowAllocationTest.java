@@ -134,7 +134,7 @@ public final class CapturedFlowAllocationTest {
             check(!selected.isEmpty() == expected, "joint stock oracle differs at " + trial + ": " + expected);
             if (expected) {
                 var plan = witness(entries, selected, "out", requested, stock, external, Map.of(), false, true, budget);
-                check(plan != null && plan.feasible(), "restored flow lost an acyclic witness at " + trial);
+                check(plan != null && plan.status().executable(), "restored flow lost an acyclic witness at " + trial);
                 verifyStock(plan, stock, external);
             }
             check(budget.reservedBytes() == 0, "flow model leaked at " + trial);
@@ -184,7 +184,7 @@ public final class CapturedFlowAllocationTest {
             try (var scheduler = new PlanningScheduler(workers, 4, 31, 1_000_000)) {
                 result = scheduler.submit(work, budget).get(30, TimeUnit.SECONDS);
             }
-            check(result.plan().feasible(), "upstream supply still exceeds budget " + trial + ": " + result.plan().result());
+            check(result.plan().status().executable(), "upstream supply still exceeds budget " + trial + ": " + result.plan().status());
             verifyStock(result.plan(), stock, Set.of());
             check(!result.coverage().complete() && result.plan().seedOptimality() == null, "restricted flow claimed optimality");
             var scope = result.coverage().domains().stream().filter(d -> d.id().equals("out")).findFirst().orElseThrow();
@@ -228,7 +228,7 @@ public final class CapturedFlowAllocationTest {
         var work = new CapturedCatalog<>(entries).begin("out", Long.MAX_VALUE, stock, false, true, budget);
         try {
             while (!work.step()) {}
-            check(work.result().plan().feasible(), "long upstream aggregate overflow");
+            check(work.result().plan().status().executable(), "long upstream aggregate overflow");
             verifyStock(work.result().plan(), stock, Set.of());
             var replay = CapturedProof.verify(work.certificate(2_000_000, 32L << 20), 2_000_000, 32L << 20);
             check(replay.execution() == CountProof.Verdict.VERIFIED, "long upstream witness cannot replay");
@@ -264,9 +264,9 @@ public final class CapturedFlowAllocationTest {
         verifyStock(seeded, Map.of("a", 1L), Set.of());
         check(budget.reservedBytes() == 0, "rejected startup leaked");
         var catalog = new CapturedCatalog<>(entries);
-        check(!catalog.plan("out", 7, Map.of(), true, true, budget()).plan().feasible(), "unseeded ring accepted by catalog");
+        check(!catalog.plan("out", 7, Map.of(), true, true, budget()).plan().status().executable(), "unseeded ring accepted by catalog");
         var funded = catalog.plan("out", 7, Map.of("a", 1L), true, true, budget());
-        check(funded.plan().feasible(), "prior failed capture poisoned replenished stock");
+        check(funded.plan().status().executable(), "prior failed capture poisoned replenished stock");
         verifyStock(funded.plan(), Map.of("a", 1L), Set.of());
 
         // A candidate-specific physical return can be the requested product.
@@ -321,7 +321,7 @@ public final class CapturedFlowAllocationTest {
             }
             check(budget.reservedBytes() == 0, "unsupported semantics leak");
             var result = new CapturedCatalog<>(catalogEntries).plan("out", 2, Map.of("raw", 2L), false, true, budget());
-            check(result.plan().feasible(), "declined flow poisoned the canonical path");
+            check(result.plan().status().executable(), "declined flow poisoned the canonical path");
             if (!reusable) {
                 // A dispatch can group two firings, but Batch does not promise
                 // a single provider call. Its serial proof reserves two raws.
@@ -333,7 +333,7 @@ public final class CapturedFlowAllocationTest {
                     var recipes = Map.of("up", new GraphRecipe<>("up", "flagged", a.slots(), a.outputs()),
                             "down", new GraphRecipe<>("down", "make", b.slots(), b.outputs()));
                     var reference = new GraphPlan<>("out", 2, false, new PlanStep.Sequence(List.of(new PlanStep.Batch("up", 2),
-                            new PlanStep.Batch("down", 2))), recipes, Map.of("raw", 1L), Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                            new PlanStep.Batch("down", 2))), recipes, Map.of("raw", 1L), Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
                     check(recipes.get("up").dispatchInputs(2).get("raw") == 1, "per-call configuration semantics changed");
                     check(PlanVerifier.initialExact(reference.steps(), recipes, "out", 2, Map.of()).get("raw").equals(BigInteger.TWO),
                             "serial proof no longer reserves split dispatches");
@@ -342,13 +342,13 @@ public final class CapturedFlowAllocationTest {
                 check(referenceBudget.reservedBytes() == 0, "dispatch reference leaked");
                 var boundaryBudget = budget();
                 var boundary = new CapturedCatalog<>(catalogEntries).plan("out", 2, Map.of("raw", 1L), false, true, boundaryBudget);
-                if (boundary.plan().feasible()) verifyStock(boundary.plan(), Map.of("raw", 1L), Set.of());
-                else if (boundary.plan().conditionalPreview()) {
+                if (boundary.plan().status().executable()) verifyStock(boundary.plan(), Map.of("raw", 1L), Set.of());
+                else if (boundary.plan().status().conditionalPreview()) {
                     // A funded alternative-input bill is a positive conditional
                     // witness, not a negative result from the declined flow model.
                     var plan = boundary.plan();
                     var funded = GraphPlan.ownedRefill(plan, plan.steps(), plan.recipes(), plan.initialExact(), Map.of(),
-                            GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL, 0);
+                            PlanningStatus.funded(), 0);
                     PlanVerifier.verify(funded);
                     check(SequenceSummary.of(plan.steps(), plan.recipes()).delta("out").compareTo(BigInteger.TWO) >= 0,
                             "conditional dispatch preview did not manufacture the request");
@@ -370,10 +370,10 @@ public final class CapturedFlowAllocationTest {
                     }
                     check(bindingBudget.reservedBytes() == 0, "conditional source verification leaked");
                 }
-                else check(boundary.plan().result() == GraphPlan.Result.SEARCH_LIMIT || boundary.plan().result() == GraphPlan.Result.UNKNOWN,
-                        "declined per-push model escaped as a global negative: " + boundary.plan().result());
+                else check(boundary.plan().status().stop() == PlanningStatus.Stop.SEARCH_LIMIT || boundary.plan().status().unresolved(),
+                        "declined per-push model escaped as a global negative: " + boundary.plan().status());
                 check(boundaryBudget.reservedBytes() == 0, "dispatch capacity boundary leaked");
-                System.out.println("Dispatch boundary: " + boundary.plan().result() + "; per-call funding differs from serial reservation");
+                System.out.println("Dispatch boundary: " + boundary.plan().status() + "; per-call funding differs from serial reservation");
             }
         }
     }
@@ -399,7 +399,7 @@ public final class CapturedFlowAllocationTest {
             var small = new PlanningBudget(0, 200000, bytes, () -> false, System::nanoTime);
             try (var flow = new CapturedFlowAllocation<>(GraphMode.FULL, entries, producers(entries), "out", 1, Map.of("raw", 1L), Set.of(), Map.of(), true, small)) {
                 while (!flow.step()) {}
-            } catch (PlanningBudget.Exhausted limit) { check(limit.limit() == PlanningBudget.Limit.MEMORY_LIMIT, "wrong flow limit"); }
+            } catch (PlanningBudget.Exhausted limit) { check(limit.limit() == PlanningStatus.Stop.MEMORY_LIMIT, "wrong flow limit"); }
             check(small.reservedBytes() == 0, "refused flow memory leak: " + bytes);
         }
         var cancelled = budget();

@@ -33,7 +33,7 @@ public final class JitMixedPrefixWakeTest {
             steps.add(new PlanStep.Batch(name, 4));
         }
         var plan = new GraphPlan<>("out", 16, false, new PlanStep.Sequence(steps), rules, stock,
-                Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
         PlanVerifier.verify(plan);
         var sim = new JitMachineSimulation(plan, GraphJobRuntime.Backend.JIT_GRAPH, machines);
         if (blocked) for (String name : List.of("machine0", "machine1")) {

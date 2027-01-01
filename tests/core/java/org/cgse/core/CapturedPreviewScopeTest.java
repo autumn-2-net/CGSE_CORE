@@ -17,12 +17,12 @@ public final class CapturedPreviewScopeTest {
             var result = catalog.plan("product", 7, available ? Map.of("raw", 7L) : Map.of(), false, false, b);
             var plan = result.plan();
             check(b.reservedBytes() == 0, "Discarded preview leaked workspace");
-            if (available) { check(plan.feasible(), "Preview policy changed positive solve"); PlanVerifier.verify(plan); }
+            if (available) { check(plan.status().executable(), "Preview policy changed positive solve"); PlanVerifier.verify(plan); }
             else if (complete) {
-                check(plan.result() == GraphPlan.Result.MISSING_INPUT && plan.missing().equals(Map.of("raw", 7L)), "Complete capture lost its refill plan: " + plan.result() + "/" + plan.missing() + "/" + b.diagnostics());
+                check(plan.status().plan() == PlanningStatus.Plan.REFILL && plan.missing().equals(Map.of("raw", 7L)), "Complete capture lost its refill plan: " + plan.status() + "/" + plan.missing() + "/" + b.diagnostics());
                 check(!b.diagnostics().contains("omitted_by_view_owner"), "Complete capture suppressed refill preview"); completeWork = b.searchWork();
             } else {
-                check(plan.result() == GraphPlan.Result.UNKNOWN && plan.missing().isEmpty(), "Restricted failure escaped coverage scope");
+                check(plan.status().unresolved() && plan.missing().isEmpty(), "Restricted failure escaped coverage scope");
                 check(b.diagnostics().contains("omitted_by_view_owner") && !b.failureDetail().startsWith("PROVEN_INFEASIBLE"), "Local failure became global detail");
                 restrictedWork = b.searchWork();
             }
@@ -37,7 +37,7 @@ public final class CapturedPreviewScopeTest {
                 try { work.missingPreview(!enabled); throw new AssertionError("Changed policy during planning"); }
                 catch (IllegalStateException expected) { checks++; }
                 while (!work.step()) {}
-                check(work.result().result() == (enabled ? GraphPlan.Result.MISSING_INPUT : GraphPlan.Result.INFEASIBLE), "Preview policy changed the local proof");
+                check(work.result().status().preview() == enabled, "Preview policy changed the local proof");
                 check(work.result().missing().isEmpty() != enabled, "Preview ownership ignored");
             } finally { work.close(); }
             check(b.reservedBytes() == 0, "Preview owner leaked memory");

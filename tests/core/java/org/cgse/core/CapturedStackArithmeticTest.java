@@ -35,16 +35,16 @@ public final class CapturedStackArithmeticTest {
                 var delta = value.subtract(BigInteger.valueOf(stock.getOrDefault(key, 0L)));
                 if (delta.signum() > 0) bill.put(key, delta);
             });
-            if ((expected == 0 ? !plan.feasible() : !(mode == GraphMode.ACYCLIC
-                    ? plan.conditionalPreview() && !work.latest().originalInfeasible() && plan.refillOptimality() == null
-                    : plan.result() == GraphPlan.Result.MISSING_INPUT && work.latest().originalInfeasible() &&
+            if ((expected == 0 ? !plan.status().executable() : !(mode == GraphMode.ACYCLIC
+                    ? plan.status().conditionalPreview() && !work.latest().status().originalInfeasible() && plan.refillOptimality() == null
+                    : plan.status().plan() == PlanningStatus.Plan.REFILL && work.latest().status().originalInfeasible() &&
                     plan.refillOptimality() != null && plan.refillOptimality().quantitiesParetoProven())) ||
                     !need.equals(plan.initialExact()) || !bill.equals(plan.missingExact()) ||
                     !bill.values().stream().reduce(BigInteger.ZERO, BigInteger::add).equals(BigInteger.valueOf(expected)) ||
                     !plan.patternTimesExact().values().stream().reduce(BigInteger.ZERO, BigInteger::add)
                             .equals(BigInteger.valueOf(runs)))
-                throw new AssertionError(mode + " " + plan.result() + " " + bill + " " + budget.diagnostics());
-            if (plan.feasible()) PlanVerifier.verify(plan);
+                throw new AssertionError(mode + " " + plan.status() + " " + bill + " " + budget.diagnostics());
+            if (plan.status().executable()) PlanVerifier.verify(plan);
             try (var domain = recipe.domain(budget)) {
                 for (String id : plan.patternTimesExact().keySet()) {
                     var ordinal = new BigInteger(id.substring(id.lastIndexOf('#') + 1));

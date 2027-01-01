@@ -92,7 +92,7 @@ public final class ScopedUnitRefillTest {
             while (!work.step()) { }
             plan = work.result();
             // Eight workpieces each require a feed, with one A retained.
-            check(work.latest().originalInfeasible(), "missing inventory proof");
+            check(work.latest().status().originalInfeasible(), "missing inventory proof");
             check(plan.netProductionVerified() && plan.seeds().equals(END), "production or final A");
         } finally {
             work.close();

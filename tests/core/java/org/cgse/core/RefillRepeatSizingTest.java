@@ -94,13 +94,13 @@ public final class RefillRepeatSizingTest {
         var recipes = List.of(r("out", m("B", 1), m("A", 2)), r("back", m("A", 1, "feed", 1), m("B", 1)), r("finish", m("B", 1), m("G", 1)));
         var bindings = new LinkedHashMap<String, GraphRecipe<String>>(); recipes.forEach(recipe -> bindings.put(recipe.id(), recipe));
         PlanStep word = new PlanStep.Sequence(List.of(new PlanStep.Batch("out", 1), new PlanStep.Batch("back", 2)));
-        var original = new GraphPlan<>("G", 1, false, PlanStep.batch("finish", demand), bindings, Map.of("B", demand), Map.of(), Map.of("B", demand), GraphPlan.Result.MISSING_INPUT, 0, 0);
+        var original = new GraphPlan<>("G", 1, false, PlanStep.batch("finish", demand), bindings, Map.of("B", demand), Map.of(), Map.of("B", demand), PlanningStatus.refill(false), 0, 0);
         var b = MissingMaterialExpansionTest.budget(100_000);
         var sizing = new RefillRepeatSizing<>(SequenceSummary.of(word, bindings), original, Map.of(), Set.of("feed"), true, false, b);
         while (!sizing.step()) {} check(sizing.result().equals(demand.subtract(BigInteger.ONE)), "Exact repeat count clipped");
         var combined = new PlanStep.Sequence(List.of(PlanStep.repeat(word, sizing.result()), original.steps()));
         var initial = Map.of("B", BigInteger.ONE, "feed", demand.subtract(BigInteger.ONE).multiply(BigInteger.TWO));
-        var funded = new GraphPlan<>("G", 1, false, combined, bindings, initial, Map.of(), Map.of(), GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL, 0, 0);
+        var funded = new GraphPlan<>("G", 1, false, combined, bindings, initial, Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
         try (var verification = new PlanVerification<>(funded, b)) { while (!verification.step()) {} }
         check(funded.patternTimesExact().get("finish").equals(demand), "Lost original exact suffix");
         check(b.reservedBytes() == 0, "Large sizing workspace");

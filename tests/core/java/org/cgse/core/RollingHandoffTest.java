@@ -16,7 +16,7 @@ public final class RollingHandoffTest {
 
     private static GraphPlan<String> bill(GraphRecipe<String> r) {
         return new GraphPlan<>("G", 1L, false, new PlanStep.Batch(r.id(),1L),Map.of(r.id(),r),
-                r.inputs(),Map.of(),r.inputs(),GraphPlan.Result.INCOMPLETE_MODEL,0,0);
+                r.inputs(),Map.of(),r.inputs(),PlanningStatus.refill(false).in(PlanningStatus.Model.INCOMPLETE),0,0);
     }
 
     private static Set<String> checked(GraphPlan<String> plan, GraphCompiler<String> compiler) {
@@ -70,7 +70,7 @@ public final class RollingHandoffTest {
                     if (mode.startsWith("cancel")) b.cancel();
                 }
             } catch (PlanningBudget.Exhausted ex) {
-                if (!stop[0] || ex.limit() != PlanningBudget.Limit.TIMEOUT) throw ex;
+                if (!stop[0] || ex.limit() != PlanningStatus.Stop.TIMEOUT) throw ex;
             } catch (CancellationException signal) {
                 if(!mode.startsWith("cancel")) throw signal;
                 cancelled=true;

@@ -99,7 +99,7 @@ final class PaymentBook<K> implements AutoCloseable, PlanningBudget.Reclaimable 
     GraphPlan<K> receipt() { return receipt; }
     // Admission is an event, not an instruction to re-expand the archive.
     boolean addedChoice() { return addedChoice; }
-    boolean complete() { return current != null && current.feasible(); }
+    boolean complete() { return current != null && current.status().executable(); }
     GraphPlan<K> result() { return accepted != null ? accepted : current; }
 
     @Override public void trim(long request, PlanningBudget.Pressure level) {
@@ -112,12 +112,12 @@ final class PaymentBook<K> implements AutoCloseable, PlanningBudget.Reclaimable 
     private void commit(boolean checked) {
         // A successful replay proves a conditional payment only.
         // New assemblies do not get to enlarge the request proof domain.
-        if (request.conditionalPreview() && !candidate.feasible() &&
-                (!candidate.conditionalPreview() || candidate.seedOptimality() != null))
-            candidate = candidate.reported(GraphPlan.Result.INCOMPLETE_MODEL,
+        if (request.status().conditionalPreview() && !candidate.status().executable() &&
+                (!candidate.status().conditionalPreview() || candidate.seedOptimality() != null))
+            candidate = candidate.reported(candidate.status().conditional(),
                     candidate.searchNodes(), candidate.planningNanos());
         if (option < 0) receipt = candidate;
-        if (current == null || candidate.feasible()) {
+        if (current == null || candidate.status().executable()) {
             if (option < 0) addedChoice = true;
             current = candidate;
             candidate = null;
@@ -164,7 +164,7 @@ final class PaymentBook<K> implements AutoCloseable, PlanningBudget.Reclaimable 
             } catch (PlanningBudget.Exhausted stop) {
                 // An interrupted import has no authority over the prefix.
                 // A new memory grant can retry only this outstanding word.
-                if (bundle == request && stop.limit() == PlanningBudget.Limit.MEMORY_LIMIT) {
+                if (bundle == request && stop.limit() == PlanningStatus.Stop.MEMORY_LIMIT) {
                     check.reset();
                     check.compareOpening(current == null ? null : RefillFrontier.flat(current));
                 }

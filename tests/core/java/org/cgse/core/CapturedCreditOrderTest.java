@@ -53,17 +53,17 @@ public final class CapturedCreditOrderTest {
             while (!work.step()) {}
             var plan = work.result().plan();
             if (mode == GraphMode.ACYCLIC) {
-                if (plan.feasible() || !plan.seeds().isEmpty()) throw new AssertionError("spent cyclic ticket");
+                if (plan.status().executable() || !plan.seeds().isEmpty()) throw new AssertionError("spent cyclic ticket");
                 return;
             }
-            if (plan.feasible() == shortRaw || !plan.missingExact().equals(shortRaw ? Map.of("R", ONE) : Map.of()))
-                throw new AssertionError("wrong payment " + plan.result() + " " + plan.missingExact());
+            if (plan.status().executable() == shortRaw || !plan.missingExact().equals(shortRaw ? Map.of("R", ONE) : Map.of()))
+                throw new AssertionError("wrong payment " + plan.status() + " " + plan.missingExact());
             for (var e : plan.initialExact().entrySet()) {
                 long given = stock.getOrDefault(e.getKey(), 0L) + (shortRaw && "R".equals(e.getKey()) ? 1 : 0);
                 if (e.getValue().longValueExact() > given) throw new AssertionError("unavailable " + e);
             }
-            var funded = plan.feasible() ? plan : new GraphPlan<>("T", orders, false, plan.steps(), plan.recipes(),
-                    plan.initialExact(), plan.seeds(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+            var funded = plan.status().executable() ? plan : new GraphPlan<>("T", orders, false, plan.steps(), plan.recipes(),
+                    plan.initialExact(), plan.seeds(), Map.of(), PlanningStatus.funded(), 0, 0);
             PlanVerifier.verify(funded);
             PlanVerifier.verifyRuntimeInventory(funded);
         } finally {

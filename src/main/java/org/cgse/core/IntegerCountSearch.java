@@ -694,7 +694,7 @@ final class IntegerCountSearch<K> implements AutoCloseable {
     // validation. Do not transfer workspace or compare partially priced plans.
     void publishWitness(IntegerCountBranch<K> branch) {
         if (branch.model == model && branch.publisher == this && branch.state == IntegerCountBranch.State.FOUND &&
-                branch.plan != null && branch.plan.feasible() && branch.plan.missingExact().isEmpty())
+                branch.plan != null && branch.plan.status().executable() && branch.plan.missingExact().isEmpty())
             outcomes.witness(branch.plan, true);
     }
 
@@ -723,7 +723,7 @@ final class IntegerCountSearch<K> implements AutoCloseable {
         }
     }
 
-    boolean partitionComplete() { return outcomes.latest().originalInfeasible(); }
+    boolean partitionComplete() { return outcomes.latest().status().originalInfeasible(); }
 
     void forward(PlanChannel<K> owner, PlanChannel.Scope scope) {
         outcomes.forward(owner, scope);
@@ -762,7 +762,7 @@ final class IntegerCountSearch<K> implements AutoCloseable {
             // view, or a parent recovery on the already refused account.
             if (continueSearch && budget.workRejected()) {
                 budget.checkCancellation();
-                throw new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT);
+                throw new PlanningBudget.Exhausted(PlanningStatus.Stop.SEARCH_LIMIT);
             }
             consumeBranches(wave, continueSearch);
         } finally {
@@ -975,7 +975,7 @@ final class IntegerCountSearch<K> implements AutoCloseable {
     }
 
     private void retain(IntegerCountBranch<K> branch) {
-        if (!sameOrder(branch) || branch.plan == null || !branch.plan.feasible() || !branch.plan.missingExact().isEmpty()) return;
+        if (!sameOrder(branch) || branch.plan == null || !branch.plan.status().executable() || !branch.plan.missingExact().isEmpty()) return;
         if (branch.workspace() == 0) return; // Already transferred or disposed.
         // Strict preference is transitive, including a strict win on
         // a known prefix. A previous nonwinner cannot dominate a later
@@ -1003,7 +1003,7 @@ final class IntegerCountSearch<K> implements AutoCloseable {
             firstWitnessWork = service.work();
             firstWitnessNanos = System.nanoTime();
             budget.note("integer_counts_first", "work=" + service.work() + "; elapsed_ms=" + (firstWitnessNanos - started) / 1_000_000.0 +
-                    "; branches=" + branches + "; result=" + branch.plan.result());
+                    "; branches=" + branches + "; result=" + branch.plan.status());
         } else {
             var previous = best;
             best = candidate;

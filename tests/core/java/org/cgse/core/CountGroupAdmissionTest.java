@@ -34,8 +34,8 @@ public final class CountGroupAdmissionTest {
         var b = new PlanningBudget(0, 262144, 128L << 20, () -> false, System::nanoTime);
         var plan = new GraphPlanner<>(new GraphCompiler<>(List.copyOf(recipes.values())))
                 .plan("target", 1, stock, false, true, b);
-        if (b.reservedBytes() != 0 || !plan.feasible())
-            throw new AssertionError(Arrays.toString(order) + " returned " + plan.result());
+        if (b.reservedBytes() != 0 || !plan.status().executable())
+            throw new AssertionError(Arrays.toString(order) + " returned " + plan.status());
 
         // Replay the selected primitive operations using the actual borrowed inventory.
         var inventory = new HashMap<String, Long>();

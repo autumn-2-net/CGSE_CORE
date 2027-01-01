@@ -45,7 +45,7 @@ public final class StartupFirstReceiptTest {
         }
         var make = new GraphRecipe<>("make#0", "make", MAKE.slots(), MAKE.outputs());
         var word = new GraphPlan<>(T, 1, true, new PlanStep.Batch(make.id(), 1), Map.of(make.id(), make),
-                Map.of(A, 1L), Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of(A, 1L), Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
         PlanVerifier.verify(word);
         for (boolean bypass : new boolean[]{false, true}) {
             var entries = new ArrayList<CapturedCatalog.Entry<Integer>>();

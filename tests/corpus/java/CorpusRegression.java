@@ -62,20 +62,22 @@ public final class CorpusRegression {
                     } finally { work.close(); }
                     String evidence = GraphFixtureRegression.review(plan, work.latest(), expected, target, amount, preserve, force,
                             stock, external, primitives);
-                    String extra = GraphFixtureRegression.detail(evidence);
+                    var state = work.latest().status();
+                    String extra = "\trun=" + state.run() + "\tstop=" + state.stop() + "\tplan=" + state.plan() +
+                            "\tmodel=" + state.model() + GraphFixtureRegression.detail(evidence);
                     if (GraphFixtureRegression.unresolved(evidence)) {
                         unresolved++;
-                        report(name, "UNRESOLVED", plan.result(), budget, extra);
+                        report(name, "UNRESOLVED", state.proof(), budget, extra);
                         continue;
                     }
                     solved++;
-                    report(name, "PASS", plan.result(), budget, extra);
+                    report(name, "PASS", state.proof(), budget, extra);
                 } catch (PlanningBudget.Exhausted limit) {
                     unresolved++;
-                    report(name, "UNRESOLVED", limit.limit(), budget, "\t" + limit);
+                    report(name, "UNRESOLVED", PlanningStatus.Proof.OPEN, budget, "\tstop=" + limit.limit() + "\t" + limit);
                 } catch (Throwable failure) {
                     failed++;
-                    report(name, "FAIL", plan == null ? failure.getClass().getSimpleName() : plan.result(),
+                    report(name, "FAIL", plan == null ? failure.getClass().getSimpleName() : plan.status(),
                             budget, "\t" + failure);
                     failure.printStackTrace(System.err);
                 } finally {

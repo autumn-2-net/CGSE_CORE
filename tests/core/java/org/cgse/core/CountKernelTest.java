@@ -71,7 +71,7 @@ public final class CountKernelTest {
             check(!CountFrontierChecks.visit(budget, 1, search::step), "Missing live conditional frontier");
             budget.charge(budget.remainingWork());
             try { while (!search.step()) {} throw new AssertionError("Empty budget resumed a conditional search"); }
-            catch (PlanningBudget.Exhausted expected) { check(expected.limit() == PlanningBudget.Limit.SEARCH_LIMIT, "Wrong exhausted-resume outcome"); }
+            catch (PlanningBudget.Exhausted expected) { check(expected.limit() == PlanningStatus.Stop.SEARCH_LIMIT, "Wrong exhausted-resume outcome"); }
         }
         check(budget.reservedBytes() == 0, "Exhausted resume leaked");
     }

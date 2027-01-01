@@ -33,9 +33,9 @@ public final class RefillLoanTest {
             }
             var plan = planning.result();
             PlanVerifier.verify(plan);
-            if (!plan.feasible() || !plan.patternTimes().equals(Map.of(other.id(), 1L))
+            if (!plan.status().executable() || !plan.patternTimes().equals(Map.of(other.id(), 1L))
                     || !plan.initial().equals(Map.of("X", 1L)) || !plan.seeds().equals(Map.of("X", 1L, "W", 1L)))
-                throw new AssertionError(plan.result() + " " + plan.seeds());
+                throw new AssertionError(plan.status() + " " + plan.seeds());
         } finally {
             planning.close();
             if (b.reservedBytes() != 0) throw new AssertionError("reservation leak");
@@ -80,7 +80,7 @@ public final class RefillLoanTest {
                 new PlanStep.Batch("make", 1), new PlanStep.Batch("back", 1)));
         var rows = Map.of("make", make, "back", back, "inactive", falseLoop, "unused", spare);
         var plan = new GraphPlan<>(
-                "T", 1, true, selected, rows, Map.of("A", 1L), Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                "T", 1, true, selected, rows, Map.of("A", 1L), Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
         if (count) plan.patternTimesExact();
         var summary = SequenceSummary.of(selected, rows);
         var b = budget(work);
@@ -105,7 +105,7 @@ public final class RefillLoanTest {
         var ordered = new PlanStep.Sequence(List.of(new PlanStep.Batch("draw", 1), new PlanStep.Batch("idle", 0),
                 new PlanStep.Repeat(new PlanStep.Batch("idle", 1), 0), new PlanStep.Batch("independent", 1)));
         var p = new GraphPlan<>("T", 1, true, ordered, rows, Map.of("X", 1L, "other", 1L), Map.of(), Map.of(),
-                GraphPlan.Result.FEASIBLE, 0, 0);
+                PlanningStatus.funded(), 0, 0);
         var b = budget(5000);
         try (var trial = new SeedLoops.Word<>(p, b)) {
             var fold = SequenceSummary.of(ordered, rows);

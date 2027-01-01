@@ -50,7 +50,7 @@ public final class JitStateChainTest implements GraphJobRuntime.Adapter<String> 
         }
         long n = (long) stages * tools;
         return new GraphPlan<>("target", n, true, new PlanStep.Sequence(steps), recipes,
-                Map.of("w0", (long) tools, "part", n * 2), Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of("w0", (long) tools, "part", n * 2), Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
     }
 
     private static GraphJobRuntime<String> start(GraphPlan<String> p) {
@@ -155,11 +155,11 @@ public final class JitStateChainTest implements GraphJobRuntime.Adapter<String> 
             var recipes = new HashMap<>(p.recipes());
             recipes.put("r2", wrong);
             var q = new GraphPlan<>(p.target(), p.amount(), true, p.steps(), recipes, p.initial(), Map.of(), Map.of(),
-                    GraphPlan.Result.FEASIBLE, 0, 0);
+                    PlanningStatus.funded(), 0, 0);
             check(!IncrementalPlanning.validStateBindings(q, IncrementalPlanning.selectedStates(q)), "unsafe chain " + wrong);
         }
         var seeded = new GraphPlan<>(p.target(), p.amount(), true, p.steps(), p.recipes(), p.initial(), Map.of("w3", 1L),
-                Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of(), PlanningStatus.funded(), 0, 0);
         check(!IncrementalPlanning.validStateBindings(seeded, IncrementalPlanning.selectedStates(seeded)), "seed obligation");
     }
 
@@ -168,17 +168,17 @@ public final class JitStateChainTest implements GraphJobRuntime.Adapter<String> 
         check(PlanVerifier.fundedBatches(p), "fully paid");
         var backwards = new PlanStep.Sequence(List.of(new PlanStep.Batch("r1", 2), new PlanStep.Batch("r0", 2)));
         check(!PlanVerifier.fundedBatches(new GraphPlan<>(p.target(), 4, true, backwards, p.recipes(),
-                p.initial(), Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0)), "future tool borrowed");
+                p.initial(), Map.of(), Map.of(), PlanningStatus.funded(), 0, 0)), "future tool borrowed");
         check(!PlanVerifier.fundedBatches(new GraphPlan<>(p.target(), 4, true, p.steps(), p.recipes(),
-                Map.of("part", 7L, "w0", 2L), Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0)), "short one part");
+                Map.of("part", 7L, "w0", 2L), Map.of(), Map.of(), PlanningStatus.funded(), 0, 0)), "short one part");
         check(!PlanVerifier.fundedBatches(new GraphPlan<>(p.target(), 4, true, p.steps(), p.recipes(),
-                p.initial(), Map.of("target", 1L), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0)), "target spent twice");
+                p.initial(), Map.of("target", 1L), Map.of(), PlanningStatus.funded(), 0, 0)), "target spent twice");
         check(!PlanVerifier.fundedBatches(new GraphPlan<>(p.target(), 5, true, p.steps(), p.recipes(),
-                p.initial(), Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0)), "target shortfall");
+                p.initial(), Map.of(), Map.of(), PlanningStatus.funded(), 0, 0)), "target shortfall");
         var tooWide = new PlanStep.Sequence(List.of(new PlanStep.Batch("r0", Long.MAX_VALUE)));
         check(!PlanVerifier.fundedBatches(new GraphPlan<>(p.target(), Long.MAX_VALUE, true, tooWide, p.recipes(),
                 Map.of("part", Long.MAX_VALUE, "w0", Long.MAX_VALUE), Map.of(), Map.of(),
-                GraphPlan.Result.FEASIBLE, 0, 0)), "overflow in batch cost");
+                PlanningStatus.funded(), 0, 0)), "overflow in batch cost");
     }
 
     public long capacity(GraphRecipe<String> recipe, long n) { return Math.min(1, n); }

@@ -36,7 +36,7 @@ public final class HistoricalNestedCompilerTest {
         for(int depth:new int[]{24,40,60})for(long amount:new long[]{1,100_000_017,Long.MAX_VALUE})for(int permutation=0;permutation<5;permutation++) {
             var recipes=new ArrayList<>(nested(depth));Collections.shuffle(recipes,random);
             var p=plan(recipes,amount,Map.of("C0",1L));
-            check(p.feasible(),"Nested "+depth+" n="+amount+" "+p.result());
+            check(p.status().executable(),"Nested "+depth+" n="+amount+" "+p.status());
             PlanVerifier.verify(p);PlanVerifier.verifyRuntimeInventory(p);
             check(p.initialExact().equals(Map.of("C0",BigInteger.ONE)),"Unexpected starting material");
             var counts=p.patternTimesExact();
@@ -55,28 +55,28 @@ public final class HistoricalNestedCompilerTest {
         }
         for(int depth=1;depth<=7;depth++) {
             var p=plan(nested(depth),7,Map.of("C0",1L));
-            check(p.feasible(),"Executable nested "+depth);
+            check(p.status().executable(),"Executable nested "+depth);
             execute(p,0);execute(p,97);passed+=2;
         }
         for(int depth:new int[]{24,40,60}) {
             var c=nested(depth);var withRaw=new ArrayList<GraphRecipe<String>>();
             for(var recipe:c){var slots=new ArrayList<>(recipe.slots());if(!recipe.id().startsWith("close"))slots.add(new GraphRecipe.Slot<>("R",1));withRaw.add(new GraphRecipe<>(recipe.id(),recipe.binding(),slots,recipe.outputs()));}
             var p=plan(withRaw,1,Map.of("C0",1L,"R",BigInteger.ONE.shiftLeft(depth+1).subtract(BigInteger.TWO).longValueExact()));
-            check(!p.feasible(),"Invented raw material depth="+depth);
-            System.out.println("MISSING_RAW depth="+depth+" result="+p.result()+" deficit="+p.missingExact());passed++;
+            check(!p.status().executable(),"Invented raw material depth="+depth);
+            System.out.println("MISSING_RAW depth="+depth+" result="+p.status()+" deficit="+p.missingExact());passed++;
         }
         var growth=growth();
         // Total production may exceed long: the runtime drains bounded physical
         // batches. The old rejection expectation predates that support.
         PlanVerifier.verifyRuntimeInventory(growth);GraphLongBoundaryTest.execute(growth);
         var overReserved=new GraphPlan<>(growth.target(),growth.amount(),growth.preserveSeeds(),growth.steps(),growth.recipes(),
-                Map.of("C",BigInteger.valueOf(Long.MAX_VALUE).add(BigInteger.ONE)),growth.seeds(),Map.<String,BigInteger>of(),growth.result(),0,0);
+                Map.of("C",BigInteger.valueOf(Long.MAX_VALUE).add(BigInteger.ONE)),growth.seeds(),Map.<String,BigInteger>of(),growth.status(),0,0);
         boolean rejected=false;try{PlanVerifier.verifyRuntimeInventory(overReserved);}catch(ArithmeticException expected){rejected=true;}
         check(rejected,"Oversized physical initial reservation must not wrap");passed++;
         var recipes=nested(60);
         var b=new PlanningBudget(0,200,128L<<20,()->false,System::nanoTime);
         var w=new GraphPlanningWork<>(new GraphCompiler<>(recipes),"Q0",Long.MAX_VALUE,Map.of("C0",1L),true,true,b);
-        try{while(!w.step()){}check(w.result().result()==GraphPlan.Result.SEARCH_LIMIT,"Global work limit lost");}finally{w.close();check(b.reservedBytes()==0,"limited nested plan leaked");}passed++;
+        try{while(!w.step()){}check(w.result().status().stop() == PlanningStatus.Stop.SEARCH_LIMIT,"Global work limit lost");}finally{w.close();check(b.reservedBytes()==0,"limited nested plan leaked");}passed++;
         System.out.println("NESTED_CHECKS_PASS "+passed);
     }
     static List<GraphRecipe<String>> nested(int d){
@@ -93,7 +93,7 @@ public final class HistoricalNestedCompilerTest {
     static GraphPlan<String> growth(){
         var b=new PlanningBudget(0,10000000,128L<<20,()->false,System::nanoTime);
         var w=new GraphPlanningWork<>(new GraphCompiler<>(List.of(r("g",Map.of("C",1L),Map.of("C",2L)))),"C",Long.MAX_VALUE,Map.of("C",1L),true,true,b).catalysts(CatalystPolicy.MINIMAL);
-        try{while(!w.step()){}check(w.result().feasible(),"missing growth");return w.result();}finally{w.close();check(b.reservedBytes()==0,"growth memory leak");}
+        try{while(!w.step()){}check(w.result().status().executable(),"missing growth");return w.result();}finally{w.close();check(b.reservedBytes()==0,"growth memory leak");}
     }
     static final class Machines implements GraphJobRuntime.Adapter<String> {
         GraphJobRuntime<String> runtime;

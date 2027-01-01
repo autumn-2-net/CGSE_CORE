@@ -48,7 +48,7 @@ public final class CountBatchCloseTest {
                     }
                 }
             } catch (PlanningBudget.Exhausted e) {
-                if (!shortByOne || e.limit() != PlanningBudget.Limit.SEARCH_LIMIT) throw e;
+                if (!shortByOne || e.limit() != PlanningStatus.Stop.SEARCH_LIMIT) throw e;
                 if (search.counts() != null || search.infeasible())
                     throw new AssertionError("Unfinished table escaped as a result");
                 return budget.searchWork();

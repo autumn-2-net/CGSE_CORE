@@ -19,7 +19,7 @@ public final class SchedulerTripleFaultTest {
     private static void run(String mode) throws Exception {
         boolean steal = mode.startsWith("steal");
         var b = new PlanningBudget(0,100_000,() -> false);
-        var limit = new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT);
+        var limit = new PlanningBudget.Exhausted(PlanningStatus.Stop.SEARCH_LIMIT);
         var cancel = new CancellationException("cohort cancelled");
         var fatal = new AssertionError("cohort assertion");
         var failed = new AtomicReference<Throwable>();

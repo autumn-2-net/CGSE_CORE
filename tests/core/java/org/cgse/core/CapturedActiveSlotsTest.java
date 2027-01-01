@@ -57,7 +57,7 @@ public final class CapturedActiveSlotsTest {
         budget = new PlanningBudget(0, 100_000, 100_000, 8192, 8L << 20, () -> false, System::nanoTime);
         var work = new CapturedCatalog<>(entries).begin("T", 1, stock, false, true, budget).conditionalPreviews(true);
         var plan = PlanRetention.solve(work, budget).plan();
-        check(plan.feasible() && plan.missingExact().isEmpty() &&
+        check(plan.status().executable() && plan.missingExact().isEmpty() &&
                 plan.initial().equals(Map.of("raw", 1L, "k" + (width - 1), 2L)), "preview used split stock");
         PlanVerifier.verifyRuntimeInventory(plan);
         check(budget.reservedBytes() == 0, "preview transition leak");
@@ -181,7 +181,7 @@ public final class CapturedActiveSlotsTest {
                     false, true, budget)) {
                 while (!witness.step()) {}
                 var plan = witness.result();
-                check(plan != null && plan.feasible(), "missing witness " + stock);
+                check(plan != null && plan.status().executable(), "missing witness " + stock);
                 PlanVerifier.verify(plan);
                 PlanVerifier.verifyRuntimeInventory(plan);
                 plan.initialExact().forEach((key, n) ->

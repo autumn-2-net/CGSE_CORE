@@ -131,7 +131,7 @@ public final class JitMultiOutputWakeTest {
             var stock = Map.of("raw", (long) runs);
             var plan = new GraphPlan<>("out", 2L * runs, false, steps, shared ? Map.of("a", a, "b", b) : Map.of("a", a),
                     external ? Map.of("raw", (long) runs, "side", 1L) : stock, Map.of(), Map.of(),
-                    GraphPlan.Result.FEASIBLE, 0, 0);
+                    PlanningStatus.funded(), 0, 0);
             job = new GraphJobRuntime<>(plan, stock, external ? Map.of("side", 1L) : Map.of(), Map.of(), Backend.JIT_GRAPH);
         }
 

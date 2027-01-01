@@ -60,7 +60,7 @@ public final class CapturedVerifiedRetentionTest {
         var catalog = new CapturedCatalog<>(entries);
         var stock = Map.of("tool:0", 1L, "raw", 7L);
         var control = catalog.plan("product", 7, stock, false, false, account(new Clock(null)));
-        if (!control.plan().feasible()) throw new AssertionError("positive state control failed");
+        if (!control.plan().status().executable()) throw new AssertionError("positive state control failed");
         PlanVerifier.verify(control.plan());
         // The two-state-rule fixture is solved by physical boundary expansion.
         // Its first "candidate_reachable" is a proposal for this parent.
@@ -69,13 +69,13 @@ public final class CapturedVerifiedRetentionTest {
         var answer = catalog.plan("product", 7, stock, preserve, false, b);
         var plan = answer.plan();
         System.out.println("preserve=" + preserve + " fired=" + clock.fired +
-                " result=" + plan.result() + " retained=" + catalog.producerIndexMetrics().estimatedBytes());
+                " result=" + plan.status() + " retained=" + catalog.producerIndexMetrics().estimatedBytes());
         if (b.reservedBytes() != 0 || answer.coverage().complete()) throw new AssertionError("state workspace or scope");
         if (!b.diagnostics().contains(clock.event)) throw new AssertionError("no verified state candidate: " + b.diagnostics());
         if (preserve && clock.fired) {
-            if (plan.feasible() || !plan.missingExact().isEmpty()) throw new AssertionError("skipped original network startup guard");
+            if (plan.status().executable() || !plan.missingExact().isEmpty()) throw new AssertionError("skipped original network startup guard");
         } else {
-            if (!plan.feasible()) throw new AssertionError("lost a verified plan to optional retention: " + b.diagnostics());
+            if (!plan.status().executable()) throw new AssertionError("lost a verified plan to optional retention: " + b.diagnostics());
             PlanVerifier.verify(plan);
         }
     }
@@ -103,12 +103,12 @@ public final class CapturedVerifiedRetentionTest {
             }
             if (cut && !reached) throw new AssertionError("recovery cut not reached: " + b.diagnostics());
             if (cancel) b.cancel();
-            var answer = cut ? work.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT)) : work.result();
+            var answer = cut ? work.limited(new PlanningBudget.Exhausted(PlanningStatus.Stop.SEARCH_LIMIT)) : work.result();
             if (cancel) throw new AssertionError("request cancellation suppressed");
             var plan = answer.plan();
-            System.out.println("preserve=" + preserve + " cut=" + cut + " result=" + plan.result() +
+            System.out.println("preserve=" + preserve + " cut=" + cut + " result=" + plan.status() +
                     " missing=" + plan.missingExact());
-            if (answer.coverage().complete() || plan.feasible()) throw new AssertionError("conditional scope");
+            if (answer.coverage().complete() || plan.status().executable()) throw new AssertionError("conditional scope");
             if (preserve && cut) {
                 if (!plan.missingExact().isEmpty()) throw new AssertionError("unverified startup bill escaped");
                 return;
@@ -116,7 +116,7 @@ public final class CapturedVerifiedRetentionTest {
             // Three independent tool uses come from one three-use tool.
             // The plan needs six raw and four other. Stock owns four and three.
             var expected = Map.of("raw", BigInteger.TWO, "other", BigInteger.ONE);
-            if (!plan.conditionalPreview() || !plan.missingExact().equals(expected))
+            if (!plan.status().conditionalPreview() || !plan.missingExact().equals(expected))
                 throw new AssertionError("verified physical refill displaced by the old bill: " + b.diagnostics());
             PlanVerifier.verify(plan.fundedForVerification());
             if (!plan.netProductionVerified() || plan.seedOptimality() != null || plan.refillOptimality() != null)
@@ -126,7 +126,7 @@ public final class CapturedVerifiedRetentionTest {
             if (!plan.alternatives().isEmpty() && (!cut || plan.alternativesCompared() ||
                     plan.alternatives().size() != 1)) throw new AssertionError("Superseded tool bill survived pruning");
             for (var previous : plan.alternatives()) {
-                if (!previous.conditionalPreview() || previous.seedOptimality() != null ||
+                if (!previous.status().conditionalPreview() || previous.seedOptimality() != null ||
                         previous.refillOptimality() != null || !previous.alternatives().isEmpty() ||
                         !previous.missingExact().equals(Map.of("raw", BigInteger.TWO, "other", BigInteger.ONE,
                                 "tool:3", BigInteger.TWO))) throw new AssertionError("Invalid predecessor");
@@ -147,7 +147,7 @@ public final class CapturedVerifiedRetentionTest {
         var batch = new PlanStep.Batch("p",1);
         var pattern = new GraphRecipe<>("p","p",List.of(new GraphRecipe.Slot<>("r",1)), Map.of("t",1L));
         var preview = new GraphPlan<>("t",1,false,batch,Map.of("p",pattern),Map.of("r",1L),Map.of(),
-                Map.of("r",1L),GraphPlan.Result.INCOMPLETE_MODEL,0,0);
+                Map.of("r",1L),PlanningStatus.unresolved(PlanningStatus.Model.INCOMPLETE),0,0);
         PlanVerifier.verify(preview.fundedForVerification());
         if (warm) preview.patternTimesExact();
         var b = account(new Clock(null));

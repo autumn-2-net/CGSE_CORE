@@ -59,7 +59,7 @@ public final class CallerCancelRelayTest {
             }
             stop.set(false);
             try {
-                request.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.MEMORY_LIMIT));
+                request.limited(new PlanningBudget.Exhausted(PlanningStatus.Stop.MEMORY_LIMIT));
                 throw new AssertionError("retry after cancellation delivered a partial result");
             } catch (CancellationException expected) {}
             var now = request.latest();

@@ -61,7 +61,7 @@ public final class CapturedStateManufacturingSupportTest {
         CapturedStateMatchingCostsTest.oracle(f); var budget = budget(40_000_000, 64L << 20); budget.enableMetrics(); GraphPlan<String> plan;
         if (publicEntry) try (var work = new CapturedCatalog<>(f.entries()).begin("product", f.amount(), f.stock(), Set.of(), seeds, false, force, budget)) {
             while (!work.step()) {} plan = work.result().plan();
-            check(plan.feasible() && !work.result().coverage().complete(), "Lost funded manufacture mode=" + f.mode() + " q=" + f.cohort() + " n=" + f.n() + ": " + budget.diagnostics());
+            check(plan.status().executable() && !work.result().coverage().complete(), "Lost funded manufacture mode=" + f.mode() + " q=" + f.cohort() + " n=" + f.n() + ": " + budget.diagnostics());
         } else try (var work = new CapturedStatePlanning<>(f.entries(), "product", f.amount(), f.stock(), Set.of(), seeds, false, force, budget)) {
             while (!work.step()) {} plan = work.result(); check(plan != null, "Lost direct manufacture: " + budget.diagnostics());
         }

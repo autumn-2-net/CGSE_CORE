@@ -20,7 +20,7 @@ public final class ExternalRootReuseTest {
                 List.of(new GraphRecipe.Slot<>("R",1)),Map.of("T",1L))));
     }
     static void verify(GraphPlan<String> p,boolean force,String label) {
-        if (!p.feasible()) throw new AssertionError("no plan "+label);
+        if (!p.status().executable()) throw new AssertionError("no plan "+label);
         PlanVerifier.verify(p);
         var need=Map.of(force?"R":"T",2L);
         if (!p.initial().equals(need) || !p.patternTimes().equals(force?Map.of("make",2L):Map.of()))

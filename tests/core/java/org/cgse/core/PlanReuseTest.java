@@ -38,9 +38,9 @@ public final class PlanReuseTest {
             budget.enableMetrics();
             var result = run(COMPILER, PLAN, "product", 8, Map.of("seed", 1L, "fuel", fuel, "unrelated", fuel),
                     Set.of(), Map.of(), true, true, budget);
-            check(result.feasible() && accepted(budget), "still-funded stock decrease must reuse");
+            check(result.status().executable() && accepted(budget), "still-funded stock decrease must reuse");
             check(result.steps() == PLAN.steps(), "retain immutable actual execution program");
-            check(result.result() == GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL && result.seedOptimality() == null,
+            check(result.status().plan() == PlanningStatus.Plan.FUNDED && result.seedOptimality() == null,
                     "old inventory optimality must not escape");
             check(budget.compilationWork() == 0, "successful refresh must not compile/search again");
             check(budget.searchWork() < 1000, "small witness validation should stay bounded");
@@ -61,13 +61,13 @@ public final class PlanReuseTest {
         }
         var missingPlan = run(COMPILER, PLAN, "product", 8, withoutSeed, Set.of(), Map.of(), true, true, missing);
         var reuse = missing.candidates().origins().get(PlanningBudget.CandidateOrigin.PLAN_REUSE);
-        check(!missingPlan.feasible() && missingPlan.missingExact().getOrDefault("seed", BigInteger.ZERO).signum() > 0 &&
+        check(!missingPlan.status().executable() && missingPlan.missingExact().getOrDefault("seed", BigInteger.ZERO).signum() > 0 &&
                 reuse != null && reuse.rejected() == 1 && reuse.accepted() == 0, "lost startup seed must invalidate");
         var restored = budget();
-        check(run(COMPILER, PLAN, "product", 8, STOCK, Set.of(), Map.of(), true, true, restored).feasible() && accepted(restored),
+        check(run(COMPILER, PLAN, "product", 8, STOCK, Set.of(), Map.of(), true, true, restored).status().executable() && accepted(restored),
                 "a failed refresh cannot poison later inventory");
         var external = budget();
-        check(run(COMPILER, PLAN, "product", 8, Map.of("seed", 1L), Set.of("fuel"), Map.of(), true, true, external).feasible()
+        check(run(COMPILER, PLAN, "product", 8, Map.of("seed", 1L), Set.of("fuel"), Map.of(), true, true, external).status().executable()
                 && accepted(external), "explicit external supply can fund exact requirements");
         var seeds = budget();
         run(COMPILER, PLAN, "product", 8, Map.of("seed", 3L, "fuel", 8L), Set.of(), Map.of("seed", 2L), true, true, seeds);
@@ -78,12 +78,12 @@ public final class PlanReuseTest {
             check(!accepted(b) && b.diagnostics().contains("reason=request_semantics"), "quantity/preserve changes reject");
         }
         var empty = new GraphPlan<>("product", 8, false, new PlanStep.Sequence(List.of()), Map.of(), Map.of("product", 8L),
-                Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
         var force = budget();
         run(COMPILER, empty, "product", 8, Map.of("product", 8L, "seed", 1L, "fuel", 8L), Set.of(), Map.of(), false, true, force);
         check(!accepted(force) && force.diagnostics().contains("reason=force_craft_NON_PRODUCTIVE"), "stored target isn't forced production");
         var invalid = new GraphPlan<>("product", 8, true, PLAN.steps(), PLAN.recipes(), Map.of(), PLAN.seeds(), Map.of(),
-                GraphPlan.Result.FEASIBLE, 0, 0);
+                PlanningStatus.funded(), 0, 0);
         var malformed = budget();
         run(COMPILER, invalid, "product", 8, STOCK, Set.of(), Map.of(), true, true, malformed);
         check(!accepted(malformed) && malformed.diagnostics().contains("reason=invalid_witness"), "initial map isn't a prefix proof");
@@ -130,7 +130,7 @@ public final class PlanReuseTest {
                 recipes, "product", 1, false, Map.of());
         check(forward.patternTimesExact().equals(reverse.patternTimesExact()), "same count setup");
         var rejected = budget();
-        check(run(compiler, reverse, "product", 1, Map.of("ore", 1L), Set.of(), Map.of(), false, true, rejected).feasible(),
+        check(run(compiler, reverse, "product", 1, Map.of("ore", 1L), Set.of(), Map.of(), false, true, rejected).status().executable(),
                 "reject order then find feasible order normally");
         check(!accepted(rejected), "same counts don't validate another execution prefix");
         var accepted = budget();
@@ -147,7 +147,7 @@ public final class PlanReuseTest {
         check(handle != null, "complete feasible request exports scoped immutable candidate");
         var nextBudget = budget();
         var next = request(COMPILER, STOCK, "DEFAULT", CatalystPolicy.MINIMAL, nextBudget).reuseCandidate(handle);
-        check(run(next, nextBudget).feasible() && accepted(nextBudget), "same scoped request accepts");
+        check(run(next, nextBudget).status().executable() && accepted(nextBudget), "same scoped request accepts");
         for (int change = 0; change < 2; change++) {
             var b = budget();
             var changed = request(COMPILER, STOCK, change == 0 ? "OTHER" : "DEFAULT",
@@ -157,7 +157,7 @@ public final class PlanReuseTest {
         }
         var noStock = budget();
         var failing = request(COMPILER, Map.of(), "DEFAULT", CatalystPolicy.MINIMAL, noStock).reuseCandidate(handle);
-        check(!run(failing, noStock).feasible() && failing.reuseCandidate() == null, "failed request cannot export handle");
+        check(!run(failing, noStock).status().executable() && failing.reuseCandidate() == null, "failed request cannot export handle");
     }
 
     private static void cancellationAndMemory() {
@@ -171,7 +171,7 @@ public final class PlanReuseTest {
             GraphPlan<String> issued = null;
             try {
                 while (!work.step()) issued = work.latest().plan();
-                check(work.result().feasible(), "lost verified replay");
+                check(work.result().status().executable(), "lost verified replay");
             } catch (CancellationException expected) {
                 // Cancellation can also arrive during optional work *after*
                 // publication. A paid plan remains readable, no new one can appear.
@@ -197,7 +197,7 @@ public final class PlanReuseTest {
             try {
                 run(COMPILER, PLAN, "product", 8, STOCK, Set.of(), Map.of(), true, true, b);
             } catch (PlanningBudget.Exhausted expected) {
-                check(expected.limit() == PlanningBudget.Limit.MEMORY_LIMIT, "expected memory exit");
+                check(expected.limit() == PlanningStatus.Stop.MEMORY_LIMIT, "expected memory exit");
             }
             check(b.reservedBytes() == 0, "low-memory validation must not leak");
         }
@@ -220,7 +220,7 @@ public final class PlanReuseTest {
         for (var large : List.of(new GraphCompiler<>(all), indexed)) {
             var warm = new PlanningBudget(0, 512, 64L << 20, () -> false, System::nanoTime);
             var same = run(large, PLAN, "product", 8, STOCK, Set.of(), Map.of(), true, true, warm);
-            check(same.feasible() && same.steps() == PLAN.steps() && accepted(warm) && warm.compilationWork() == 0,
+            check(same.status().executable() && same.steps() == PLAN.steps() && accepted(warm) && warm.compilationWork() == 0,
                     "replayed unrelated providers " + warm.diagnostics());
         }
 
@@ -230,14 +230,14 @@ public final class PlanReuseTest {
         for (var steps : List.of(repeated, new PlanStep.Sequence(List.of(new PlanStep.Repeat(repeated, 1))))) {
             var stock = Map.of("seed", 1000L);
             var prior = new GraphPlan<>("product", 1, false, steps, Map.of("make", MAKE), stock, Map.of(), Map.of(),
-                    GraphPlan.Result.FEASIBLE, 0, 0);
+                    PlanningStatus.funded(), 0, 0);
             PlanVerifier.verify(prior);
             for (int workers : List.of(1, 2)) {
                 var b = new PlanningBudget(0, 512, 64L << 20, () -> false, System::nanoTime);
                 var work = new GraphPlanningWork<>(single, "product", 1, stock, false, true, b).reuseCandidate(prior);
                 try (var scheduler = new PlanningScheduler(workers, 2, 1, 1_000_000_000L)) {
                     var plan = scheduler.submit(work, b).get(10, TimeUnit.SECONDS);
-                    check(plan.feasible() && plan.initialExact().equals(Map.of("seed", BigInteger.ONE))
+                    check(plan.status().executable() && plan.initialExact().equals(Map.of("seed", BigInteger.ONE))
                             && !accepted(b) && !b.workRejected(), "expanded replay monopolized order " + b.diagnostics());
                     PlanVerifier.verifyRuntimeInventory(plan);
                 }
@@ -273,7 +273,7 @@ public final class PlanReuseTest {
                     var b = budget();
                     var p = run(COMPILER, PLAN, "product", 8, Map.of("seed", 1L, "fuel", 8L + round),
                             Set.of(), Map.of(), true, true, b);
-                    check(p.feasible() && accepted(b) && p.steps() == PLAN.steps(), "parallel refresh owns its verifier");
+                    check(p.status().executable() && accepted(b) && p.steps() == PLAN.steps(), "parallel refresh owns its verifier");
                 }));
             }
             for (var future : futures) future.get(10, TimeUnit.SECONDS);
@@ -289,7 +289,7 @@ public final class PlanReuseTest {
         try {
             while (!work.step()) {}
             var result = work.result();
-            if (result.feasible()) PlanVerifier.verify(result);
+            if (result.status().executable()) PlanVerifier.verify(result);
             return result;
         } finally {
             work.close();
@@ -312,7 +312,7 @@ public final class PlanReuseTest {
     private static GraphPlan<String> plan(PlanStep steps, Map<String, GraphRecipe<String>> recipes, String target,
                                           long amount, boolean preserve, Map<String, Long> seeds) {
         return new GraphPlan<>(target, amount, preserve, steps, recipes,
-                PlanVerifier.initialExact(steps, recipes, target, amount, seeds), seeds, Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                PlanVerifier.initialExact(steps, recipes, target, amount, seeds), seeds, Map.of(), PlanningStatus.funded(), 0, 0);
     }
 
     private static GraphRecipe<String> recipe(String id, Map<String, Long> inputs, Map<String, Long> outputs) {

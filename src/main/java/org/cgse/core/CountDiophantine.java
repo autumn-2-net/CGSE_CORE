@@ -74,30 +74,62 @@ final class CountDiophantine implements CountContinuation {
         return faceChoices != null || slices != null || affine != null && affine.enumerating();
     }
 
-    private void prepareEquation(List<Integer> free) {
-        Map<Map<Integer, BigInteger>, BigInteger> known = new HashMap<>();
-        int largest = 0;
-        for (var row : rows) {
-            budget.charge(row.terms().size());
-            largest = Math.max(largest, row.terms().size());
-            known.merge(row.terms(), row.upper(), BigInteger::min);
+    private Equation equation;
+
+    // Keep both passes on the same table. In particular, resuming a reverse
+    // row scan must not rebuild the table of all original rows.
+    private final class Equation {
+        private final Map<Map<Integer, BigInteger>, BigInteger> known = new HashMap<>();
+        private int largest, index, pass = -1;
+        private Map<Integer, BigInteger> opposite;
+        private Iterator<Map.Entry<Integer, BigInteger>> terms;
+
+        boolean step() {
+            if (pass < 0) {
+                while (index < rows.size()) {
+                    var row = rows.get(index++);
+                    budget.charge(row.terms().size());
+                    largest = Math.max(largest, row.terms().size());
+                    known.merge(row.terms(), row.upper(), BigInteger::min);
+                    if (budget.yieldRequested()) return false;
+                }
+                long bytes = 320L * largest;
+                if (!budget.tryReserve(bytes)) return complete = true;
+                memory += bytes;
+                index = pass = 0;
+            }
+            while (pass < 2) {
+                if (index == rows.size()) { index = 0; pass++; continue; }
+                var row = rows.get(index);
+                if (terms == null) {
+                    charge();
+                    terms = row.terms().entrySet().iterator();
+                    opposite = new HashMap<>();
+                }
+                while (terms.hasNext()) {
+                    charge();
+                    var term = terms.next();
+                    opposite.put(term.getKey(), term.getValue().negate());
+                    if (budget.yieldRequested()) return false;
+                }
+                var reverse = known.get(opposite);
+                terms = null;
+                index++;
+                if (reverse != null && (pass == 0 ? row.upper().negate().equals(reverse) :
+                        row.upper().compareTo(reverse.negate()) > 0) && select(row, freeVariables))
+                    return true;
+                if (budget.yieldRequested()) return false;
+            }
+            return complete = true;
         }
-        long bytes = 320L * largest;
-        if (!budget.tryReserve(bytes)) { complete = true; return; }
-        memory += bytes;
-        for (int pass = 0; pass < 2; pass++) for (var row : rows) {
-            charge();
-            budget.charge(row.terms().size());
-            Map<Integer, BigInteger> opposite = new HashMap<>();
-            row.terms().forEach((id, value) -> opposite.put(id, value.negate()));
-            BigInteger reverse = known.get(opposite);
-            if (reverse == null || (pass == 0 ? !row.upper().negate().equals(reverse) : row.upper().compareTo(reverse.negate()) <= 0)) continue;
+
+        private boolean select(ExactLinearProgram.Constraint row, List<Integer> free) {
             // On the second pass, use one endpoint of a feasible interval as
             // a trial equality. Extra intermediate stock must not disable the
             // old exact-allocation witness. Every original row is still checked.
             if (free.size() > 3) {
                 prepareFaces(row, free);
-                return;
+                return true;
             }
             // Leave the shortest interval for enumeration; the other two are
             // solved as one affine lattice, never by walking their large bounds.
@@ -115,10 +147,10 @@ final class CountDiophantine implements CountContinuation {
                     if (term.getKey() != x && term.getKey() != y && term.getKey() != z)
                         rhs = rhs.subtract(term.getValue().multiply(lower[term.getKey()]));
                 prepare();
-                return;
+                return true;
             }
+            return false;
         }
-        complete = true;
     }
 
     private void prepare() {
@@ -170,8 +202,8 @@ final class CountDiophantine implements CountContinuation {
         if (!prepared) {
             prepared = true;
             if (freeVariables.size() > 3) {
-                    affine = new CountAffineLattice(rows, lower, upper, budget);
-            } else prepareEquation(freeVariables);
+                affine = new CountAffineLattice(rows, lower, upper, budget);
+            } else equation = new Equation();
             return complete;
         }
         if (affine != null) {
@@ -180,7 +212,11 @@ final class CountDiophantine implements CountContinuation {
             affine.close();
             affine = null;
             if (counts != null) return complete = true;
-            prepareEquation(freeVariables);
+            equation = new Equation();
+        }
+        if (equation != null) {
+            if (!equation.step()) return false;
+            equation = null;
             freeVariables = null;
             return complete;
         }
@@ -368,6 +404,7 @@ final class CountDiophantine implements CountContinuation {
         affine = null;
         face = null;
         slices = null;
+        equation = null;
         freeVariables = null;
         faceChoices = null;
         faceBase = null;

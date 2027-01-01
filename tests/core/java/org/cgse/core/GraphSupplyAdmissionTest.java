@@ -79,14 +79,14 @@ public final class GraphSupplyAdmissionTest {
                 verify(order, answer);
                 answer.alternatives().forEach(option -> verify(order, option));
             }
-            if (last.originalInfeasible() && (mode != GraphMode.FULL || order.stock.getOrDefault("R", 0L) >= 419))
+            if (last.status().originalInfeasible() && (mode != GraphMode.FULL || order.stock.getOrDefault("R", 0L) >= 419))
                 throw new AssertionError("Escaped or false shortage proof");
             var trace = b.algorithmMetrics();
             for (var id : off) if (visits(trace, id) != 0) throw new AssertionError("Disabled service ran " + id);
             long pricing = visits(trace, "count_supply_pricing") + visits(trace, "count_supply_corner");
             if (visits(trace, QUOTES) != pricing)
                 throw new AssertionError("Unattributed price turns " + visits(trace, QUOTES) + "/" + pricing);
-            return new Run(first, answer, last.originalInfeasible(), trace);
+            return new Run(first, answer, last.status().originalInfeasible(), trace);
         } finally {
             graph.close();
             if (b.reservedBytes() != 0) throw new AssertionError("Retained workspace");
@@ -116,7 +116,7 @@ public final class GraphSupplyAdmissionTest {
                         !early.result.missing().equals(Map.of("R", 265L)))
                     throw new AssertionError("Lost conditional payment " + off + " " + reverse);
             }
-            if (!full(order(false, false, 419), 5000, off).result.feasible())
+            if (!full(order(false, false, 419), 5000, off).result.status().executable())
                 throw new AssertionError("Lost stock solution " + off);
         }
         full(shortfall, 5000, Set.of(QUOTES));
@@ -164,7 +164,7 @@ public final class GraphSupplyAdmissionTest {
         if (!run.result.missing().equals(Map.of("R", 1L)) || visits(run.metrics, SERIES) != 0)
             throw new AssertionError("Failed to price the return " + run.result.missing());
         var funded = full(order(true, false, 419), 5000, Set.of(BALANCE)).result;
-        if (!funded.feasible() || funded.initial().getOrDefault("Z", 0L) != 1 ||
+        if (!funded.status().executable() || funded.initial().getOrDefault("Z", 0L) != 1 ||
                 !funded.patternTimesExact().containsKey("return"))
             throw new AssertionError("Unverified recycle");
         for (var restricted : List.of(run(shortage, Set.of(BALANCE), 5000, GraphMode.ACYCLIC, true),
@@ -202,7 +202,7 @@ public final class GraphSupplyAdmissionTest {
             while (graph.latest().plan() == null)
                 if (graph.step()) throw new AssertionError("No live quote");
             var first = graph.latest();
-            if (!first.plan().missing().equals(Map.of("R", 1L)) || first.originalInfeasible())
+            if (!first.plan().missing().equals(Map.of("R", 1L)) || first.status().originalInfeasible())
                 throw new AssertionError("Unexpected first receipt");
             if (cancel) {
                 b.cancel();
@@ -215,7 +215,7 @@ public final class GraphSupplyAdmissionTest {
             } else {
                 var retained = TerminalBillHandoffTest.cut(graph, b, memory);
                 verify(order, retained);
-                if (!PlanRetention.sameWitness(retained, first.plan()) || graph.latest().originalInfeasible())
+                if (!PlanRetention.sameWitness(retained, first.plan()) || graph.latest().status().originalInfeasible())
                     throw new AssertionError("Interrupted payment changed the evidence");
             }
         } finally {
@@ -233,7 +233,7 @@ public final class GraphSupplyAdmissionTest {
         var graph = new GraphPlanningWork<>(new GraphCompiler<>(order.rules), "goal", order.amount, order.stock,
                 false, true, b).catalysts(CatalystPolicy.MINIMAL);
         try {
-            while (!graph.latest().originalInfeasible())
+            while (!graph.latest().status().originalInfeasible())
                 if (graph.step()) throw new AssertionError("No continuation after the stock proof");
             var retired = b.algorithmMetrics();
             if (graph.latest().plan() == null || graph.waitingFor() != null)
@@ -307,7 +307,7 @@ public final class GraphSupplyAdmissionTest {
                 for (var off : List.of(Set.<String>of(), Set.of("graph.quantity"))) {
                     var run = run(order, off, 100_000, GraphMode.FULL, true);
                     if (coupled) {
-                        if (!run.result.feasible() || run.proof) throw new AssertionError("Omitted a possible firing");
+                        if (!run.result.status().executable() || run.proof) throw new AssertionError("Omitted a possible firing");
                     } else {
                         if (!run.proof || !run.result.missing().equals(Map.of("basic", 1L)))
                             throw new AssertionError("Wrong terminal minimum");

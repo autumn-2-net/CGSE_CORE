@@ -39,12 +39,12 @@ var source = request.updates();
 var job = scheduler.submitProgressive(request, budget);
 
 // In the host update loop, read without advancing the search.
-var update = job.poll();
-if (update.evidence() != null) {
-    var snapshot = update.evidence();
-    var previewOrDelivery = snapshot.plan();
-    boolean stockClosed = snapshot.originalInfeasible();
-}
+var snapshot = job.poll();
+var status = snapshot.status();
+var previewOrDelivery = snapshot.plan(); // May be null even at completion.
+boolean stockClosed = status.proof() == PlanningStatus.Proof.INFEASIBLE;
+boolean finished = status.run() == PlanningStatus.Run.FINISHED;
+var cause = status.stop();
 
 // On a thread allowed to wait for completion.
 var result = job.join();
@@ -54,7 +54,7 @@ var changes = budget.algorithmMetrics().changes().stream()
 ```
 
 - 仍可使用同步接口或 `scheduler.submit(...).get()`。同一个可变请求不能提交两次。读取早期方案不会预留物品或停止搜索，实际提交时仍须核对网络。取消后句柄不交付方案。
-- `poll()` 将搜索、完成、受限停止、取消和异常分开。完成状态有最终结果，受限停止可携带已发出的证据。无证据和原库存无解含义不同。
+- `poll()` 将搜索、完成、受限停止、取消和异常分开。结束时可能没有可用方案，受限停止可携带已发出的证据。状态迁移见 [求解状态与宿主迁移](planning-status.md)。无证据和原库存无解含义不同。
 - `timing()` 以请求创建为起点，记录首次验证、首次可见、首次原库存可执行、最后方案改进、内核返回、宿主首次取到方案和最终接收。未发生的时间为 -1。宿主不轮询时首次接收可晚于首次可见。
 - 发布版本号只在同一 `channelId` 内递增。该标识只用于当前进程诊断，未启用跟踪时为 0。外层和局部搜索可能各有一个版本 1。`improved` 和 `newOriginalProof` 独立，避免把仅增加证明误计成另一次方案改进。
 - 每个独立尝试保留自己的预算和统计。关闭详细诊断时不会创建算法实例历史。详表包含算法名、实例、独占工作量、调度服务量、CPU 时间、就绪和依赖等待、峰值、首次验证和事件数。CPU 计时不可用时返回 -1。

@@ -192,21 +192,6 @@ final class CountShellCompilation<K> implements AutoCloseable {
         return remainingGoals;
     }
 
-    RecipeCountModel<K> residual(RecipeCountModel<K> source) {
-        List<GraphRecipe<K>> recipes = new ArrayList<>();
-        for (int i = 0; i < fixed.length; i++) {
-            budget.check();
-            if (fixed[i] == null) recipes.add(source.recipes.get(i));
-        }
-        var model = RecipeCountModel.forShell(recipes, remainingGoals, source.stock, source.external, budget);
-        if (model != null) {
-            model.verificationRecipes = source.verificationRecipes;
-            model.graphMode = source.graphMode;
-            model.verificationExcluded = source.verificationExcluded;
-        }
-        return model;
-    }
-
     /** Prefix proposals count original recipe IDs, with null for unused columns. */
     BigInteger[] restorePrefixAndCheck(RecipeCountModel<K> source, BigInteger[] prefix) {
         BigInteger[] residual = new BigInteger[fixed.length - peeled()];

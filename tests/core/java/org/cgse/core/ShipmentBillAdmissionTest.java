@@ -47,7 +47,7 @@ public final class ShipmentBillAdmissionTest {
             try {
                 while (!series.step()) { }
             } catch (PlanningBudget.Exhausted denied) {
-                if (!limit || denied.limit() != PlanningBudget.Limit.TIMEOUT) throw denied;
+                if (!limit || denied.limit() != PlanningStatus.Stop.TIMEOUT) throw denied;
             }
             if (limit && !clock.expired) throw new AssertionError("missed admission checkpoint");
             if (series.directBill()) {

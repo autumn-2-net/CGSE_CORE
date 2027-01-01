@@ -61,7 +61,7 @@ public final class CountScheduleContinuationTest {
             }
             BranchTurns.drive(branch);
             var plan = branch.plan;
-            check(plan != null && plan.feasible(), "No branch continued the paid schedule: " + budget.diagnostics());
+            check(plan != null && plan.status().executable(), "No branch continued the paid schedule: " + budget.diagnostics());
             check(plan.patternTimesExact().size() == 80 && plan.patternTimesExact().values().stream().allMatch(BigInteger.ONE::equals),
                     "Continuation changed recipe counts");
             check(plan.initial().equals(Map.of("k0", 1L)) && budget.searchWork() >= spent, "Initial inventory or work was reset");

@@ -131,7 +131,7 @@ public final class CountAnytimeParallelTest {
                 var nodes = b.nodes();
                 for(int i=0;i<256;i++){
                     check(order.latest() == committed && committed.plan() != null &&
-                            committed.plan() == parent.latest().plan() && !committed.originalInfeasible(),
+                            committed.plan() == parent.latest().plan() && !committed.status().originalInfeasible(),
                             "missing early event");
                     var view=s.confirmedPlan();
                     if (i==0) early=view;

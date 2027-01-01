@@ -59,8 +59,11 @@ public final class CountShellProjectionTest {
                         || names.stream().anyMatch(k -> replay.need().getOrDefault(k, BigInteger.ZERO).signum() > 0))
                     throw new AssertionError("Borrowed inventory during suffix replay");
             }
-            try (var residual = shell.residual(model)) {
-                return List.copyOf(residual.constraints);
+            try (var build = new RecipeCountModel.Shell<>(model, shell)) {
+                while (!build.step()) {}
+                try (var residual = build.take()) {
+                    return List.copyOf(residual.constraints);
+                }
             }
         } finally {
             if (budget.reservedBytes() != 0) throw new AssertionError("Leaked boundary model");

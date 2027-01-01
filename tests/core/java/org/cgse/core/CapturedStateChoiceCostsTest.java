@@ -51,7 +51,7 @@ public final class CapturedStateChoiceCostsTest {
         if (publicEntry) {
             try (var work = new CapturedCatalog<>(f.entries()).begin("product", f.amount(), f.stock(), false, force, budget)) {
                 while (!work.step()) {} plan = work.result().plan();
-                check(plan.feasible() && !work.result().coverage().complete(), "Lost physical witness: " + plan.result() + "; " + budget.diagnostics());
+                check(plan.status().executable() && !work.result().coverage().complete(), "Lost physical witness: " + plan.status() + "; " + budget.diagnostics());
             }
         } else {
             try (var work = new CapturedStatePlanning<>(f.entries(), "product", f.amount(), f.stock(), Set.of(), Map.of(), false, force, budget)) {
@@ -150,7 +150,7 @@ public final class CapturedStateChoiceCostsTest {
         var f = fixture(3, 3, 1, true, 0, false, false); var stock = new LinkedHashMap<>(f.stock()); stock.put("raw", 2L);
         var budget = budget(40_000_000);
         try (var work = new CapturedCatalog<>(f.entries()).begin("product", f.amount(), stock, false, false, budget)) {
-            while (!work.step()) {} check(!work.result().plan().feasible(), "Choice costs supplied absent raw material");
+            while (!work.step()) {} check(!work.result().plan().status().executable(), "Choice costs supplied absent raw material");
         }
         check(budget.reservedBytes() == 0, "Negative control leaked");
         // Even the best tool assignment loses two special uses per general

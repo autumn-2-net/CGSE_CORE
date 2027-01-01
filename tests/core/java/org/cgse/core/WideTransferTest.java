@@ -52,7 +52,7 @@ public final class WideTransferTest {
             throw new AssertionError("underfunded one transfer");
         } catch (ArithmeticException expected) { }
         requireRangeCheck(() -> new GraphPlan<>("A", 1, true, step, recipes, funding, exact,
-                Map.of(), GraphPlan.Result.FEASIBLE, 0, 0));
+                Map.of(), PlanningStatus.funded(), 0, 0));
         requireRangeCheck(() -> new ResourceLedger<>(exact));
         requireRangeCheck(() -> new GraphRecipe<>("b", "b", List.of(), exact));
         var b = new PlanningBudget(0, 50_000L, () -> false);

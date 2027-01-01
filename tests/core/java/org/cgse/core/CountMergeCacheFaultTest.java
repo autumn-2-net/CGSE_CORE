@@ -109,7 +109,7 @@ public final class CountMergeCacheFaultTest {
             if (!expected) throw new AssertionError("Wrong fault handling at " + mode, hard);
             if (hard==null) {
                 var plan=search.result();
-                if ((plan!=null && plan.feasible())!=funded || search.infeasible()==funded)
+                if ((plan!=null && plan.status().executable())!=funded || search.infeasible()==funded)
                     throw new AssertionError("Lost original-domain conclusion");
                 if (funded) {
                     PlanVerifier.verify(plan);

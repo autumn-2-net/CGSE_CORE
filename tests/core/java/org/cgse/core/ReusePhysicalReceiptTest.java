@@ -18,7 +18,7 @@ public final class ReusePhysicalReceiptTest {
         var old = recipe(returned, "old");
         var stock = returned ? Map.of("R",1L,"T",1L) : Map.of("R",1L);
         var input = new GraphPlan<>("T",2,false,new PlanStep.Batch("P",1),Map.of("P",old),
-                stock,Map.of(),Map.of(),GraphPlan.Result.FEASIBLE,0,0);
+                stock,Map.of(),Map.of(),PlanningStatus.funded(),0,0);
         PlanVerifier.verify(input);
         // Request-local annotations must not be copied along with immutable topology.
         var previous = input.withAlternatives(List.of(input))
@@ -33,7 +33,7 @@ public final class ReusePhysicalReceiptTest {
         try {
             while (!work.step()) {}
             var plan = work.result();
-            if (!plan.feasible()) throw new AssertionError("unpaid order");
+            if (!plan.status().executable()) throw new AssertionError("unpaid order");
             var retained = plan.knownPatternTimes();
             System.out.println(test + " sameGraph=" + (plan.executionGraph()==graph) +
                     " sameLanes=" + (plan.executionDependencies()==lanes) +
@@ -49,7 +49,7 @@ public final class ReusePhysicalReceiptTest {
             }
             if (!budget.diagnostics().contains("accepted; recipes=1") || !plan.alternatives().isEmpty() ||
                     !plan.refillCycles().isEmpty() || plan.seedOptimality()!=null ||
-                    plan.result()!=GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL)
+                    plan.status().plan() != PlanningStatus.Plan.FUNDED)
                 throw new AssertionError("wrong reuse provenance");
             if (plan.netProductionVerified()==returned)
                 throw new AssertionError("gross production cannot establish net, net gain must be retained");

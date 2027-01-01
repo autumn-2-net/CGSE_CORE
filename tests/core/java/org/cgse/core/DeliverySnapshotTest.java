@@ -43,7 +43,7 @@ public final class DeliverySnapshotTest implements GraphJobRuntime.Adapter<Deliv
         observe = !arg.startsWith("control");
         order = arg.startsWith("full") ? 1 : 2;
         var plan = new GraphPlan<>(key, order, true, new PlanStep.Sequence(List.of()), Map.of(),
-                Map.of(key, order + 1), Map.of(key, 1L), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of(key, order + 1), Map.of(key, 1L), Map.of(), PlanningStatus.funded(), 0, 0);
         PlanVerifier.verifyRuntimeInventory(plan);
         job = new GraphJobRuntime<>(plan, plan.initial(), Map.of(), Map.of(),
                 arg.endsWith("Jit") ? GraphJobRuntime.Backend.JIT_GRAPH : GraphJobRuntime.Backend.GRAPH);

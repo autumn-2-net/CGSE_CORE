@@ -34,22 +34,22 @@ public final class RequestTerminalFailureTest {
                 // The original proof can be committed before the independently
                 // checked bill. Cut on the event under test, not a log line.
                 if (mode.startsWith("bill")) {
-                    if (!event.originalInfeasible() || event.plan() == null) {
+                    if (!event.status().originalInfeasible() || event.plan() == null) {
                         if (done) throw new AssertionError("missing bill checkpoint");
                         return false;
                     }
                 } else if (done || event.plan() != null) {
                     throw new AssertionError("no proof-only checkpoint");
-                } else if (!event.originalInfeasible()) return false;
+                } else if (!event.status().originalInfeasible()) return false;
             }
             var stop = new PlanningBudget.Exhausted(mode.startsWith("queue") ?
-                    PlanningBudget.Limit.QUEUE_LIMIT : PlanningBudget.Limit.SEARCH_LIMIT, "first");
+                    PlanningStatus.Stop.QUEUE_LIMIT : PlanningStatus.Stop.SEARCH_LIMIT, "first");
             if (mode.startsWith("bill")) {
                 var plan = request.limited(stop);
                 var saved = request.attempts();
-                if (!saved.primary().fullInfeasibilityProven() || saved.fallback() != null ||
-                        plan.result() != GraphPlan.Result.MISSING_INPUT || !plan.missing().equals(Map.of("raw", 1L)) ||
-                        !plan.patternTimes().equals(Map.of("make", 1L)) || plan.feasible())
+                if (!saved.primary().status().originalInfeasible() || saved.fallback() != null ||
+                        plan.status().plan() != PlanningStatus.Plan.REFILL || !plan.missing().equals(Map.of("raw", 1L)) ||
+                        !plan.patternTimes().equals(Map.of("make", 1L)) || plan.status().executable())
                     throw new AssertionError("Lost bill " + saved);
                 PlanVerifier.verify(plan.fundedForVerification());
                 if (mode.contains("Close")) request.close();
@@ -65,9 +65,9 @@ public final class RequestTerminalFailureTest {
                 throw new AssertionError("unexpected first plan");
             } catch (RuntimeException failure) { original = failure; }
             var reports = request.attempts();
-            if (reports.primary() == null || reports.primary().fullInfeasibilityProven() != proof ||
+            if (reports.primary() == null || reports.primary().status().originalInfeasible() != proof ||
                     (reports.fallback() != null) != recovery ||
-                    (proof ? PlanningFailure.result(original) != GraphPlan.Result.INFEASIBLE : original != stop))
+                    (proof ? PlanningFailure.status(original).proof() != PlanningStatus.Proof.INFEASIBLE : original != stop))
                 throw new AssertionError("bad fixture " + reports, original);
             if (mode.contains("Close")) request.close();
             long before = budget.nodes();
@@ -75,12 +75,12 @@ public final class RequestTerminalFailureTest {
             RuntimeException repeated;
             try {
                 if (mode.endsWith("Slice")) request.advance(slice);
-                else request.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.TIMEOUT, "late"));
+                else request.limited(new PlanningBudget.Exhausted(PlanningStatus.Stop.TIMEOUT, "late"));
                 throw new AssertionError("reopened terminal request " + request.attempts());
             } catch (RuntimeException failure) { repeated = failure; }
             if (mode.contains("Cancel")) {
                 if (!(repeated instanceof CancellationException)) throw new AssertionError("cancel hidden", repeated);
-            } else if (PlanningFailure.result(repeated) != PlanningFailure.result(original) ||
+            } else if (!java.util.Objects.equals(PlanningFailure.status(repeated), PlanningFailure.status(original)) ||
                        !proof && repeated != original || !request.attempts().equals(reports) ||
                        budget.nodes() != before || request.fallbackMode()) {
                 throw new AssertionError("lost terminal outcome " + mode + " " + request.attempts(), repeated);

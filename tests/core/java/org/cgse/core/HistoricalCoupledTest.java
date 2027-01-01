@@ -6,7 +6,7 @@ import java.util.*;
 import java.util.concurrent.TimeUnit;
 import static org.cgse.core.HistoricalFixtures.*;
 public final class HistoricalCoupledTest {
-    static void check(Fixture f,GraphPlan<String> p,PlanningBudget b){if(!p.feasible())throw new AssertionError(f.name()+" "+p.result()+" "+b.diagnostics());delivery(f,p,true,true);}
+    static void check(Fixture f,GraphPlan<String> p,PlanningBudget b){if(!p.status().executable())throw new AssertionError(f.name()+" "+p.status()+" "+b.diagnostics());delivery(f,p,true,true);}
     public static void main(String[]args)throws Exception{
         int passed=0;
         for(int n:new int[]{12,20,32,48,64})for(int seed=0;seed<8;seed++){

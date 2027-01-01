@@ -91,8 +91,8 @@ public final class RepairSafetyProbe {
             if (stop <= 0 || polls.get() <= stop) throw expected;
             cancelled++;
         } catch (PlanningBudget.Exhausted limit) {
-            if (limit.limit() != PlanningBudget.Limit.SEARCH_LIMIT &&
-                    limit.limit() != PlanningBudget.Limit.MEMORY_LIMIT) throw limit;
+            if (limit.limit() != PlanningStatus.Stop.SEARCH_LIMIT &&
+                    limit.limit() != PlanningStatus.Stop.MEMORY_LIMIT) throw limit;
             exhausted++;
         }
         if (budget.reservedBytes() != 0) throw new AssertionError("Lifecycle leak " + stop + "/" + bytes);

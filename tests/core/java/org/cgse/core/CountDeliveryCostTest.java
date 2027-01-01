@@ -22,7 +22,7 @@ public final class CountDeliveryCostTest {
                 Set.of(), Set.of(), false, true, budget, 0)) {
             while (!search.step()) {}
             var plan = search.result();
-            if (search.infeasible() || plan == null || !plan.feasible() ||
+            if (search.infeasible() || plan == null || !plan.status().executable() ||
                     plan.initialExact().size() != 1 || !plan.initialExact().containsValue(BigInteger.ONE))
                 throw new AssertionError("lost one-step delivery");
             PlanVerifier.verify(plan);

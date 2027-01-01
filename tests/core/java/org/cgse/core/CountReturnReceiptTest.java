@@ -146,17 +146,17 @@ public final class CountReturnReceiptTest {
         var b = budget(300_000);
         var plan = new GraphPlanner<>(new GraphCompiler<>(recipes)).plan("G", orders, stock, true, true, b);
         var bill = extra == 0 ? Map.of() : Map.of("P", valueOf(extra));
-        if (plan.feasible() != bill.isEmpty() || !plan.missingExact().equals(bill) ||
+        if (plan.status().executable() != bill.isEmpty() || !plan.missingExact().equals(bill) ||
                 !valueOf(recycled).equals(plan.patternTimesExact().get("reuse"))) {
             throw new AssertionError(transfers + " " + orders + " " + ordering + " " +
-                    plan.result() + " " + plan.missingExact() + " " + b.diagnostics());
+                    plan.status() + " " + plan.missingExact() + " " + b.diagnostics());
         }
         var initial = PlanVerifier.initialExact(plan.steps(), plan.recipes(), "G", orders, plan.seeds());
         initial.forEach((k, v) -> {
             if (v.compareTo(valueOf(stock.getOrDefault(k, 0L) + (k.equals("P") ? extra : 0))) > 0)
                 throw new AssertionError(k + " not paid");
         });
-        var funded = plan.feasible() ? plan : plan.fundedForVerification();
+        var funded = plan.status().executable() ? plan : plan.fundedForVerification();
         PlanVerifier.verify(funded);
         PlanVerifier.verifyRuntimeInventory(funded);
         if (b.reservedBytes() != 0) throw new AssertionError("Candidate lease");

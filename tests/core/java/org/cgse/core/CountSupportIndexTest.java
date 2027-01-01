@@ -102,7 +102,7 @@ public final class CountSupportIndexTest {
                 while (!trial.step()) {}
                 if (trial.infeasible() != expect || trial.counts() != null) throw new AssertionError();
             } catch (PlanningBudget.Exhausted exhausted) {
-                if (work != 256 || exhausted.limit() != PlanningBudget.Limit.SEARCH_LIMIT ||
+                if (work != 256 || exhausted.limit() != PlanningStatus.Stop.SEARCH_LIMIT ||
                         trial.infeasible() || trial.counts() != null) throw exhausted;
             }
         }

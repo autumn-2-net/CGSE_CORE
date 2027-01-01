@@ -53,7 +53,7 @@ public final class NextSparseGuardsTest {
         entries.add(entry("grow", rows, "A", 33));
         var finish = new GraphRecipe<>("finish#0", "finish", List.of(new GraphRecipe.Slot<>("A", 1)), Map.of("G", 1L));
         var plan = new GraphPlan<>("G", 1, true, new PlanStep.Batch("finish#0", 1), Map.of("finish#0", finish),
-                Map.of("A", 1L), Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of("A", 1L), Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
         var b = budget();
         try (var guard = new CapturedStartupVerification<>(entries, producers, plan, plan.initial(), Set.of(), b, false)) {
             while (!guard.step()) {}
@@ -117,7 +117,7 @@ public final class NextSparseGuardsTest {
     private static void returnedSeeds() {
         var finish = new GraphRecipe<>("deliver", "deliver", List.of(new GraphRecipe.Slot<>("A", 1)), Map.of("G", 1L));
         var plan = new GraphPlan<>("G", 1, true, new PlanStep.Batch("deliver", 1), Map.of("deliver", finish),
-                Map.of("A", 1L), Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of("A", 1L), Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
         for (boolean extra : List.of(true, false)) {
             // Every firing spends A. A single A output is only a return.
             // Consuming one container can yield an additional A, which makes

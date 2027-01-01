@@ -85,7 +85,7 @@ public final class CountPeriodBoundaryTest {
                             check(b.remainingWork()>0,"Affordable period exhausted budget");
                             cap=start+(b.searchWork()-start)/2;
                         } catch (PlanningBudget.Exhausted ex) {
-                            if (!interrupt || ex.limit()!=PlanningBudget.Limit.SEARCH_LIMIT) throw ex;
+                            if (!interrupt || ex.limit()!=PlanningStatus.Stop.SEARCH_LIMIT) throw ex;
                             check(work.witness()==null && work.fold()==null,"Published unchecked period at cutoff");
                         }
                     }
@@ -233,7 +233,7 @@ public final class CountPeriodBoundaryTest {
         var work=new GraphPlanningWork<>(new GraphCompiler<>(recipes),"a",32,stock,Set.of(),Map.of("b",1L),false,true,b,GraphMode.FULL);
         try {
             while(!work.step()){}
-            var p=work.result();check(p!=null && p.feasible() && p.missingExact().isEmpty(),"Explicit final inventory FULL request failed");
+            var p=work.result();check(p!=null && p.status().executable() && p.missingExact().isEmpty(),"Explicit final inventory FULL request failed");
             PlanVerifier.verify(p);check(p.seeds().getOrDefault("b",0L)>=1,"Explicit final requirement dropped");
             p.initialExact().forEach((k,v)->check(v.compareTo(BigInteger.valueOf(stock.getOrDefault(k,0L)))<=0,"Forced request invented stock"));
             var held=new LinkedHashMap<String,BigInteger>();p.initialExact().forEach(held::put);
@@ -270,7 +270,7 @@ public final class CountPeriodBoundaryTest {
         var work=new GraphPlanningWork<>(new GraphCompiler<>(f.recipes()),"target",1,stock,Set.of(),Map.of("x0",1L),false,true,b,GraphMode.FULL);
         try {
             while(!work.step()){}
-            var p=work.result();check(p!=null && p.feasible() && p.missingExact().isEmpty(),"Period final reserve request failed");
+            var p=work.result();check(p!=null && p.status().executable() && p.missingExact().isEmpty(),"Period final reserve request failed");
             PlanVerifier.verify(p);check(p.seeds().getOrDefault("x0",0L)>=1,"Period final reserve dropped");
 
             var held=new LinkedHashMap<String,BigInteger>();p.initialExact().forEach((k,v)->{

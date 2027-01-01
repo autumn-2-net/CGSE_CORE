@@ -36,7 +36,7 @@ public final class ShipmentDebitTest {
             while (!series.step()) {}
             forced = series.mandatoryDebits();
             plan = series.result();
-            if (plan == null || !plan.feasible()) throw new AssertionError(stock);
+            if (plan == null || !plan.status().executable()) throw new AssertionError(stock);
             PlanVerifier.verify(plan);
         }
         if (alternative == null) {
@@ -50,7 +50,7 @@ public final class ShipmentDebitTest {
                     .startupCatalog(compiler.verificationCatalog(), Set.of())) {
                 while (!audit.step()) {}
                 var other = audit.plan;
-                if (other == null || !other.feasible()) throw new AssertionError(alternative);
+                if (other == null || !other.status().executable()) throw new AssertionError(alternative);
                 PlanVerifier.verify(other);
                 var comparison = new RefillFrontier.Comparison<>(other, plan, budget);
                 while (!comparison.step()) {}

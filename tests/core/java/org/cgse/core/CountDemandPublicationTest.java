@@ -44,7 +44,7 @@ public final class CountDemandPublicationTest {
                 }
             }
         } catch (PlanningBudget.Exhausted exhausted) {
-            var expectedLimit = timeout == Long.MAX_VALUE ? PlanningBudget.Limit.SEARCH_LIMIT : PlanningBudget.Limit.TIMEOUT;
+            var expectedLimit = timeout == Long.MAX_VALUE ? PlanningStatus.Stop.SEARCH_LIMIT : PlanningStatus.Stop.TIMEOUT;
             if (exhausted.limit() != expectedLimit || expected) throw exhausted;
         }
         check(budget.reservedBytes() == 0, "Leaked projection memory");

@@ -40,7 +40,7 @@ public final class DumpRoundTrip {
             var input = read(zip, "cgse-input.json").getAsJsonObject();
             var graph = read(zip, "cgse-plan.json");
             if (request.get("engine").getAsString().equals("CGSE") &&
-                    (!graph.isJsonNull() || result.get("status").getAsString().startsWith("FEASIBLE"))) {
+                    (!graph.isJsonNull() || List.of("FUNDED", "PARTIAL").contains(result.get("status").getAsString()))) {
                 if (!input.has("complete") || !input.get("complete").getAsBoolean())
                     throw new AssertionError("Portable request delegate was not captured");
                 var coordinator = result.getAsJsonObject("coordinator");

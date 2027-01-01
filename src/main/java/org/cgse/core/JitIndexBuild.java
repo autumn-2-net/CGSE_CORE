@@ -91,7 +91,7 @@ final class JitIndexBuild<K> implements AutoCloseable {
                 opened = true;
                 if (budget != null) {
                     budget.cacheScan();
-                    if (!plan.feasible() || !(claimed = slot.claim())) return true;
+                    if (!plan.status().executable() || !(claimed = slot.claim())) return true;
                 }
             } else if (slot.value != null) return true;
             else if (routes != null) return finishRoutes();

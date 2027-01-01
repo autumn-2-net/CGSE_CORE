@@ -86,7 +86,7 @@ public final class CountProgramRepeatTest {
 
     private static void restore(PlanStep root, GraphJobRuntime.Backend backend) {
         var plan = new GraphPlan<>("out", 256, true, root, RULES, Map.of("a", 8L), Map.of("a", 8L),
-                Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of(), PlanningStatus.funded(), 0, 0);
         var host = new Host();
         var job = new GraphJobRuntime<>(plan, plan.initial(), Map.of(), Map.of(), backend);
         int reloads = 0;

@@ -84,8 +84,8 @@ public final class CapturedStateRecoveryPipelineTest {
         try (var work = catalog.begin(input.target(), 1, input.stock(), Set.of(), input.seeds(), false, false, budget)) {
             while (!work.step()) {}
             plan = work.result().plan();
-            check(plan.feasible() == feasible, "Unexpected recovery result " + plan.result() + "; " + budget.diagnostics());
-            check(!work.result().coverage().complete() && plan.result() != GraphPlan.Result.INFEASIBLE, "Positive support exported a global negative proof");
+            check(plan.status().executable() == feasible, "Unexpected recovery result " + plan.status() + "; " + budget.diagnostics());
+            check(!work.result().coverage().complete() && plan.status().proof() != PlanningStatus.Proof.INFEASIBLE, "Positive support exported a global negative proof");
             if (feasible) {
                 verify(plan, input);
                 try { work.certificate(100_000, 1L << 20); throw new AssertionError("Opaque state certificate escaped"); }
@@ -122,7 +122,7 @@ public final class CapturedStateRecoveryPipelineTest {
                 } else {
                     check(work != null, "The independent state trial was disabled");
                     while (!work.step()) {}
-                    check(work.result() != null && work.result().feasible(), "State trial lost a short witness " + disabled);
+                    check(work.result() != null && work.result().status().executable(), "State trial lost a short witness " + disabled);
                     verify(work.result(), input);
                 }
             }

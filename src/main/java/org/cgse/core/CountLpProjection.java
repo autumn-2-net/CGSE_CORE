@@ -32,7 +32,7 @@ record CountLpProjection(int[] map, List<Constraint> reduced, List<Integer> sour
         return size.bytes();
     }
 
-    private static long bytes(int rows, int variables, long terms) {
+    static long bytes(int rows, int variables, long terms) {
         long base = 4096L + 256L * variables + 384L * rows;
         return terms > (Long.MAX_VALUE - base) / 320L ? Long.MAX_VALUE : base + 320L * terms;
     }
@@ -54,11 +54,12 @@ record CountLpProjection(int[] map, List<Constraint> reduced, List<Integer> sour
             while (scanned < rows.size()) {
                 budget.operation(PlanningBudget.Operation.SCAN, 0);
                 terms += rows.get(scanned++).terms().size();
-                if (sliced && scanned < rows.size() && budget.yieldRequested()) return false;
+                if (sliced && scanned < rows.size() && budget.workerYieldRequested()) return false;
             }
             return true;
         }
 
+        long terms() { return terms; }
         long bytes() { return CountLpProjection.bytes(rows.size(), variables, terms); }
     }
 
@@ -123,7 +124,7 @@ record CountLpProjection(int[] map, List<Constraint> reduced, List<Integer> sour
                     count++;
                 }
                 if (count == 0 && variable == low.length) return true;
-                if (sliced && budget.yieldRequested()) return false;
+                if (sliced && budget.workerYieldRequested()) return false;
             }
             if (count == 0) return true;
             if (cost == null) {
@@ -151,7 +152,7 @@ record CountLpProjection(int[] map, List<Constraint> reduced, List<Integer> sour
                         budget.check();
                         var term = coefficients.next();
                         if (!shift(term.getKey(), term.getValue())) return true;
-                        if (sliced && budget.yieldRequested()) return false;
+                        if (sliced && budget.workerYieldRequested()) return false;
                     }
                     if (positive && row.terms().size() >= low.length / 2 &&
                             (objective < 0 || row.terms().size() > rows.get(objective).terms().size())) objective = r;
@@ -165,7 +166,7 @@ record CountLpProjection(int[] map, List<Constraint> reduced, List<Integer> sour
                         if (map[id] >= 0) {
                             if (terms != null) terms.add(map[id], coefficient);
                         } else if (coefficient.signum() > 0) maximum = subtract(maximum, coefficient, budget);
-                        if (sliced && budget.yieldRequested()) return false;
+                        if (sliced && budget.workerYieldRequested()) return false;
                     }
                 }
                 if (bound.compareTo(maximum) < 0) {
@@ -179,14 +180,14 @@ record CountLpProjection(int[] map, List<Constraint> reduced, List<Integer> sour
                 row = null;
                 coefficients = null;
                 r++;
-                if (sliced && budget.yieldRequested()) return false;
+                if (sliced && budget.workerYieldRequested()) return false;
             }
             while (endpoint < count) {
                 budget.check();
                 int i = endpoint++;
                 reduced.add(new Constraint(Map.of(i, BigInteger.ONE), width[i]));
                 cost[i] = BigInteger.ZERO;
-                if (sliced && budget.yieldRequested()) return false;
+                if (sliced && budget.workerYieldRequested()) return false;
             }
             if (objective >= 0) {
                 if (coefficients == null) coefficients = rows.get(objective).terms().entrySet().iterator();
@@ -195,7 +196,7 @@ record CountLpProjection(int[] map, List<Constraint> reduced, List<Integer> sour
                     var term = coefficients.next();
                     int id = map[term.getKey()];
                     if (id >= 0) cost[id] = term.getValue().negate();
-                    if (sliced && coefficients.hasNext() && budget.yieldRequested()) return false;
+                    if (sliced && coefficients.hasNext() && budget.workerYieldRequested()) return false;
                 }
             }
             // The lists have a single owner. No second matrix walk at handoff.

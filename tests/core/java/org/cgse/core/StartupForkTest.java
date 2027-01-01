@@ -73,7 +73,7 @@ public final class StartupForkTest {
             try {
                 while (!work.step()) {}
                 var plan = work.result();
-                if (!plan.feasible()) throw new AssertionError("Split, Join, Make fits: "+mode);
+                if (!plan.status().executable()) throw new AssertionError("Split, Join, Make fits: "+mode);
                 PlanVerifier.verify(plan);
                 var sum = BigInteger.valueOf(stock.get(A)).subtract(BigInteger.ONE);
                 for (var e : plan.patternTimesExact().entrySet())

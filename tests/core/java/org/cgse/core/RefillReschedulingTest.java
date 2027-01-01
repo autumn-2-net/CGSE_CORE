@@ -70,7 +70,7 @@ public final class RefillReschedulingTest {
             try (var search = reopen(COMPILER, ORIGINAL, STOCK, Set.of(), b)) {
                 try { while (!search.step()) {} }
                 catch (PlanningBudget.Exhausted exhausted) {
-                    if (exhausted.limit() != PlanningBudget.Limit.SEARCH_LIMIT && exhausted.limit() != PlanningBudget.Limit.MEMORY_LIMIT) throw exhausted;
+                    if (exhausted.limit() != PlanningStatus.Stop.SEARCH_LIMIT && exhausted.limit() != PlanningStatus.Stop.MEMORY_LIMIT) throw exhausted;
                 }
                 var p = search.result();
                 check(p.missing().getOrDefault("B", 0L) <= 2 && !p.missing().containsKey("feed"), "Limit fabricated purchases");
@@ -96,7 +96,7 @@ public final class RefillReschedulingTest {
         bindings.put(cheap.id(), cheap);
         bindings.put(old.id(), old);
         var plan = new GraphPlan<>("G", 1, true, new PlanStep.Batch("old", 1), bindings, inputs,
-                stock, bill, GraphPlan.Result.MISSING_INPUT, 0, 0);
+                stock, bill, PlanningStatus.refill(false), 0, 0);
         var offered = scope.equals("rebound") ? recipe("cheap", cheaper, outputs) : cheap;
         var excluded = scope.equals("excluded") ? Set.of("cheap") : Set.<String>of();
         var compiler = new GraphCompiler<>(List.of(offered, old));
@@ -124,12 +124,12 @@ public final class RefillReschedulingTest {
         var stock = Map.of("ore", 1L);
         var order = new PlanStep.Sequence(List.of(new PlanStep.Batch("consume", 1), new PlanStep.Batch("replenish", 1)));
         var original = new GraphPlan<>("G", 2, false, order, Map.of("consume", consume, "replenish", replenish),
-                Map.of("ore", 1L, "B", 1L), Map.of(), Map.of("B", 1L), GraphPlan.Result.MISSING_INPUT, 0, 0);
+                Map.of("ore", 1L, "B", 1L), Map.of(), Map.of("B", 1L), PlanningStatus.refill(false), 0, 0);
         var b = budget(100_000, 8L << 20);
         try (var search = reopen(new GraphCompiler<>(rules), original, stock, Set.of(), b)) {
             while (!search.step()) {}
             var paid = search.result();
-            check(paid.feasible() && paid.missing().isEmpty(), "lost a fully paid rearrangement");
+            check(paid.status().executable() && paid.missing().isEmpty(), "lost a fully paid rearrangement");
             check(paid.patternTimesExact().equals(original.patternTimesExact()), "changed the paid recipes");
             MissingMaterialExpansionTest.verify(paid, stock);
         }

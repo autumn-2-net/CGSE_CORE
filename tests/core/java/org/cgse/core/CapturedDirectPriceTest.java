@@ -62,7 +62,7 @@ public final class CapturedDirectPriceTest {
         }
         var recipe = new GraphRecipe<>("r4#0", "r4", List.of(new GraphRecipe.Slot<>(A, 4, 0)), Map.of(T, 3L));
         var plan = new GraphPlan<>(T, 5, false, new PlanStep.Batch("r4#0", 2), Map.of("r4#0", recipe),
-                Map.of(A, 8L), Map.of(), BILL, GraphPlan.Result.MISSING_INPUT, 0, 0);
+                Map.of(A, 8L), Map.of(), BILL, PlanningStatus.refill(false), 0, 0);
         var budget = new PlanningBudget(60_000, 1_000_000, 32L << 20, () -> false, () -> 0L);
         try (var work = new CapturedCertification<>(entries, ORDER, plan, budget)) {
             int steps = 0;

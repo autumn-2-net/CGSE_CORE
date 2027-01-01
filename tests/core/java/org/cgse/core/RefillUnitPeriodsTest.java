@@ -109,7 +109,7 @@ public final class RefillUnitPeriodsTest {
         try {
             try { while (!work.step()) {} }
             catch (PlanningBudget.Exhausted stop) {
-                check(stop.limit() == PlanningBudget.Limit.SEARCH_LIMIT && work.result() == null, "Unverified partial period");
+                check(stop.limit() == PlanningStatus.Stop.SEARCH_LIMIT && work.result() == null, "Unverified partial period");
             }
             result = work.result();
         } finally { work.close(); work.close(); }

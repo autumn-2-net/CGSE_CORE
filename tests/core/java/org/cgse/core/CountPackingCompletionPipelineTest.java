@@ -48,7 +48,7 @@ public final class CountPackingCompletionPipelineTest {
                 while (!work.step()) {}
                 plan = work.result();
             } finally { work.close(); }
-            check(plan.feasible() && plan.missingExact().isEmpty(), "Canonical packing witness was lost: " + plan.result());
+            check(plan.status().executable() && plan.missingExact().isEmpty(), "Canonical packing witness was lost: " + plan.status());
             var counts = new BigInteger[n];
             for (int i = 0; i < n; i++) counts[i] = plan.patternTimesExact().getOrDefault("pick" + i, BigInteger.ZERO);
             check(recipes.keySet().containsAll(plan.patternTimesExact().keySet()), "Plan contains an unknown recipe");

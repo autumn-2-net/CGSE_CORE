@@ -164,7 +164,7 @@ public final class RecoveryCacheBudgetTest {
         try (var ignored = RecipeCountModel.forShell(RECIPES, goals, Map.of(), external, small)) {
             throw new AssertionError("Independent goals were free");
         } catch (PlanningBudget.Exhausted limit) {
-            check(limit.limit() == PlanningBudget.Limit.SEARCH_LIMIT && small.reservedBytes() == 0,
+            check(limit.limit() == PlanningStatus.Stop.SEARCH_LIMIT && small.reservedBytes() == 0,
                     "Incorrect stop or leaked partial model");
         }
         try (var model = RecipeCountModel.forShell(RECIPES, goals, Map.of(), external, budget())) {
@@ -297,7 +297,7 @@ public final class RecoveryCacheBudgetTest {
         try (var model = model(RECIPES, 1, 1, Set.of(), b)) {
             lookup(cache, model); lookup(cache, model); clock.set(1_000_000);
             try { save(cache, model, MACROS, MACROS, BODIES); throw new AssertionError("Timeout ignored"); }
-            catch (PlanningBudget.Exhausted expected) { check(expected.limit() == PlanningBudget.Limit.TIMEOUT, "Wrong timeout"); }
+            catch (PlanningBudget.Exhausted expected) { check(expected.limit() == PlanningStatus.Stop.TIMEOUT, "Wrong timeout"); }
             check(cache.cacheMetrics().entry().entries() == 0 && cache.cacheMetrics().preparation().estimatedBytes() == 0,
                     "Timed retention was published or leaked");
         }

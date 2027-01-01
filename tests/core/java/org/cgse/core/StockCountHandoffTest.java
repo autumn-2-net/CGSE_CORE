@@ -91,7 +91,7 @@ public final class StockCountHandoffTest {
                         .begin("GOAL", 1, stock, false, true, b).missingPreview(preview);
                 try {
                     while (!run.step()) {}
-                    check(!run.result().feasible(), "Negative control delivered");
+                    check(!run.result().status().executable(), "Negative control delivered");
                 } finally { run.close(); }
                 check(b.reservedBytes() == 0, "Control leaked");
                 cancellation(fixture, preview, 1);
@@ -141,11 +141,10 @@ public final class StockCountHandoffTest {
             } else try (var scheduler = new PlanningScheduler(workers, 4, 127, 1_000_000_000)) {
                 result = scheduler.submit(work, budget).get(60, TimeUnit.SECONDS);
             }
-            boolean negative = Set.of(GraphPlan.Result.MISSING_INPUT, GraphPlan.Result.MISSING_SEED,
-                    GraphPlan.Result.INFEASIBLE).contains(result.result());
-            check(expected ? result.feasible() : negative,
-                    "Wrong/incomplete conclusion: " + result.result() + "; stock=" + stock + "; " + budget.diagnostics());
-            if (result.feasible()) PlanVerifier.verify(result);
+            boolean negative = result.status().originalInfeasible();
+            check(expected ? result.status().executable() : negative,
+                    "Wrong/incomplete conclusion: " + result.status() + "; stock=" + stock + "; " + budget.diagnostics());
+            if (result.status().executable()) PlanVerifier.verify(result);
         } finally { work.close(); }
         check(budget.reservedBytes() == 0, "Handoff leaked memory");
     }
@@ -165,7 +164,7 @@ public final class StockCountHandoffTest {
             check(budget.reservedBytes() > 0, "No live search memory at interruption");
             var before = work.latest().plan();
             if (before != null) {
-                check(offerPreview && !before.feasible() && !before.missingExact().isEmpty(), "Unverified opening");
+                check(offerPreview && !before.status().executable() && !before.missingExact().isEmpty(), "Unverified opening");
                 PlanVerifier.verifyRuntimeInventory(before.fundedForVerification());
             }
             cancelled.set(true);

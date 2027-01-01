@@ -180,7 +180,7 @@ final class PlanReuseVerification<K> implements AutoCloseable {
         budget.cacheScan();
         try {
             if (phase == 0) {
-                if (!proposed.feasible() || !proposed.missingExact().isEmpty() || proposed.steps() == null ||
+                if (!proposed.status().executable() || !proposed.missingExact().isEmpty() || proposed.steps() == null ||
                         !RecipeContract.indexKey(proposed.target()).equals(target) || amount != proposed.amount() ||
                         preserve != proposed.preserveSeeds()) return reject("request_semantics");
                 long bytes = 512L + 128L * proposed.recipes().size() +
@@ -296,7 +296,7 @@ final class PlanReuseVerification<K> implements AutoCloseable {
         } catch (PlanningBudget.Exhausted limit) {
             // Optional verification can release its workspace and leave normal
             // search eligible. Time/work exhaustion and cancellation stay final.
-            if (limit.limit() == PlanningBudget.Limit.MEMORY_LIMIT) return reject("memory_limit");
+            if (limit.limit() == PlanningStatus.Stop.MEMORY_LIMIT) return reject("memory_limit");
             close();
             throw limit;
         } catch (RuntimeException | Error failure) {

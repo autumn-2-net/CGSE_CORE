@@ -34,7 +34,7 @@ public final class DagReturnWakeupTest {
             steps.add(new PlanStep.Batch(id, 1));
         }
         var plan = new GraphPlan<>("product", size, false, new PlanStep.Sequence(steps), recipes,
-                Map.of("tool0", 1L, "material", (long) size), Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of("tool0", 1L, "material", (long) size), Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
         check(DagScheduler.create(plan, Map.of()) != null, "Exact tool states must use the DAG path");
         var host = new Host(plan);
         for (int i = 0; i < size; i++) {
@@ -135,7 +135,7 @@ public final class DagReturnWakeupTest {
     private static void synchronousPartialAcceptance() {
         var source = independentPlan("a");
         var plan = new GraphPlan<>("product", 3, false, new PlanStep.Batch("a", 3), source.recipes(),
-                Map.of("input-a", 3L), Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of("input-a", 3L), Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
         var dag = DagScheduler.create(plan, Map.of());
         for (long remaining = 3; remaining > 0; remaining--) {
             var step = dag.poll(0);
@@ -157,7 +157,7 @@ public final class DagReturnWakeupTest {
             stock.put("input-" + id, 1L);
         }
         return new GraphPlan<>("product", names.length, false, new PlanStep.Sequence(steps), recipes,
-                stock, Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                stock, Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
     }
 
     private static void check(boolean condition, String message) {

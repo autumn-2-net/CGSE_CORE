@@ -68,7 +68,7 @@ public final class JitSharedSupplyTest {
         steps.add(0, new PlanStep.Batch("source", demand));
         stock.put("ore", demand);
         var plan = new GraphPlan<>("target", width, false, new PlanStep.Sequence(steps), recipes,
-                stock, Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                stock, Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
         PlanVerifier.verify(plan);
         var host = new JitMachineSimulation(plan, Backend.JIT_GRAPH, providers);
         var result = host.run(32, Math.toIntExact(demand * 100), restore, true, Costs.ZERO);

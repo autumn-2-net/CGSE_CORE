@@ -65,8 +65,8 @@ public final class PlanningDispatchAccountingTest {
                 plan = scheduler.submit(work, budget).get(30, TimeUnit.SECONDS);
             }
         }
-        check(plan.feasible(), "Dispatch changed witness: size=" + size + "; workers=" + workers + "; slice=" + slice +
-                "; result=" + plan.result() + "; diagnostics=" + budget.diagnostics());
+        check(plan.status().executable(), "Dispatch changed witness: size=" + size + "; workers=" + workers + "; slice=" + slice +
+                "; result=" + plan.status() + "; diagnostics=" + budget.diagnostics());
         PlanVerifier.verify(plan);
         PlanVerifier.verifyRuntimeInventory(plan);
         return new WorkCounts(budget.searchWork(), budget.compilationWork());

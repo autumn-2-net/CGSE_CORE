@@ -11,7 +11,7 @@ public final class RefillArchiveEvidenceTest {
     private static GraphPlan<String> paid(String k) {
         var r=new GraphRecipe<>("from"+k,"from"+k,List.of(new GraphRecipe.Slot<>(k,1)),Map.of("G",1L));
         var plan=new GraphPlan<>("G",1,false,new PlanStep.Batch("from"+k,1),Map.of("from"+k,r),
-                Map.of(k,1L),Map.of(),Map.of(k,1L),GraphPlan.Result.MISSING_INPUT,0,0);
+                Map.of(k,1L),Map.of(),Map.of(k,1L),PlanningStatus.refill(false),0,0);
         PlanVerifier.verify(plan.fundedForVerification());
         return plan;
     }
@@ -26,7 +26,7 @@ public final class RefillArchiveEvidenceTest {
         var y=paid("Y");
         // One legal paid sequence, two *local* reporting stages. No inventory
         // proof is imported. Empty opening inventory cannot fire X, Y or Z.
-        var early=y.reportedInDomain(GraphPlan.Result.INCOMPLETE_MODEL,0,0);
+        var early=y.reportedInDomain(PlanningStatus.refill(false).in(PlanningStatus.Model.INCOMPLETE),0,0);
         var first=mode.equals("reverse")?y:early;
         var second=first==y?early:y;
         GraphPlan<String> option;
@@ -44,8 +44,8 @@ public final class RefillArchiveEvidenceTest {
             option=result.alternatives().stream()
                     .filter(a->a.missingExact().equals(Map.of("Y",BigInteger.ONE))).findFirst().orElseThrow();
         }
-        System.out.println(mode+" Y="+option.result()+" paid="+option.missingExact());
-        if(!PlanRetention.sameWitness(y,option) || option.result()!=GraphPlan.Result.MISSING_INPUT)
+        System.out.println(mode+" Y="+option.status()+" paid="+option.missingExact());
+        if(!PlanRetention.sameWitness(y,option) || option.status().plan() != PlanningStatus.Plan.REFILL)
             throw new AssertionError("equal paid Y retained early condition instead of completed result");
     }
     public static void main(String[] args) {

@@ -268,7 +268,7 @@ public final class HistoricalConflictPoolTest {
                 for (int i = 0; i < 20; i++) pool.add(List.of(forbidden(cap(i, 0))));
                 throw new AssertionError("uncharged checks");
             } catch (PlanningBudget.Exhausted stop) {
-                check(stop.limit() == PlanningBudget.Limit.SEARCH_LIMIT, "unexpected stop");
+                check(stop.limit() == PlanningStatus.Stop.SEARCH_LIMIT, "unexpected stop");
             }
         }
         check(exhausted.reservedBytes() == 0, "exhaustion leak");

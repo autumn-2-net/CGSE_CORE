@@ -27,7 +27,7 @@ final class CountClosingChecks {
             }
         }
         if (withholdAt < 0) {
-            if (visits < 2 || branch.limit == null || branch.limit.limit() != PlanningBudget.Limit.SEARCH_LIMIT ||
+            if (visits < 2 || branch.limit == null || branch.limit.limit() != PlanningStatus.Stop.SEARCH_LIMIT ||
                     branch.state != IntegerCountBranch.State.UNRESOLVED || branch.proofContradiction || branch.assumptionsClosed)
                 throw new AssertionError("Interrupted prefix became a conclusion");
             return visits;

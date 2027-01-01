@@ -27,7 +27,7 @@ public final class VerificationPaidIndexTest {
     }
     private static GraphPlan<String> plan(PlanStep word, BigInteger count) {
         return new GraphPlan<>("out",N,false,word,recipes(1),Map.of("ore",count),Map.of(),Map.of(),
-                GraphPlan.Result.FEASIBLE,0,0);
+                PlanningStatus.funded(),0,0);
     }
     private static long check(GraphPlan<String> plan, BigInteger runs, int rate, long limit) {
         var b = budget(limit);
@@ -80,7 +80,7 @@ public final class VerificationPaidIndexTest {
         }
         if (mode.equals("rebinding")) {
             var paid=p.patternTimesExact();
-            var changed=GraphPlan.ownedRefill(p,p.steps(),recipes(2),p.initialExact(),Map.of(),GraphPlan.Result.FEASIBLE,0);
+            var changed=GraphPlan.ownedRefill(p,p.steps(),recipes(2),p.initialExact(),Map.of(),PlanningStatus.funded(),0);
             if (changed.knownPatternTimes()!=paid || changed.executionShape()!=null) throw new AssertionError("binding scope");
             check(changed,B,2,2_000_000);
             return;

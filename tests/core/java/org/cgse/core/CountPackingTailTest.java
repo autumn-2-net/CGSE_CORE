@@ -219,7 +219,7 @@ public final class CountPackingTailTest {
                         tail.begin(undecided, 5 & ~undecided, new long[35]);
                         throw new AssertionError("Restoration returned after budget exhaustion");
                     } catch (PlanningBudget.Exhausted expected) {
-                        check(expected.limit() == PlanningBudget.Limit.SEARCH_LIMIT, "Wrong restoration limit");
+                        check(expected.limit() == PlanningStatus.Stop.SEARCH_LIMIT, "Wrong restoration limit");
                     }
                 }
                 check(budget.cachePreparationWork() == 0, "Restoration used the retention allowance");

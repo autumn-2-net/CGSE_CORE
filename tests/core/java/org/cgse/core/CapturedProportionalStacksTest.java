@@ -49,11 +49,11 @@ public final class CapturedProportionalStacksTest {
             var expected = BigInteger.valueOf(Math.max(0, -slack * width));
             if (!bill.values().stream().reduce(BigInteger.ZERO, BigInteger::add).equals(expected) ||
                     (slack < 0 ? !(mode == GraphMode.ACYCLIC
-                    ? plan.conditionalPreview() && !work.latest().originalInfeasible() && plan.refillOptimality() == null
-                    : plan.result() == GraphPlan.Result.MISSING_INPUT && work.latest().originalInfeasible() &&
-                    plan.refillOptimality() != null && plan.refillOptimality().quantitiesParetoProven()) : !plan.feasible()) || budget.nodes() > 100_000)
+                    ? plan.status().conditionalPreview() && !work.latest().status().originalInfeasible() && plan.refillOptimality() == null
+                    : plan.status().plan() == PlanningStatus.Plan.REFILL && work.latest().status().originalInfeasible() &&
+                    plan.refillOptimality() != null && plan.refillOptimality().quantitiesParetoProven()) : !plan.status().executable()) || budget.nodes() > 100_000)
                 throw new AssertionError(mode + " " + bill + " " + budget.diagnostics());
-            if (plan.feasible()) PlanVerifier.verifyRuntimeInventory(plan);
+            if (plan.status().executable()) PlanVerifier.verifyRuntimeInventory(plan);
             else {
                 // The primary can prove a minimum total and still have
                 // incomparable single-material alternatives. Check each against

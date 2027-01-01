@@ -36,7 +36,7 @@ public final class RegionStartupFundingTest {
                     budget, 0, new CatalystPolicy(65, 64), stock)) {
                 while (!solve.step()) {}
                 var plan = solve.result();
-                check(plan.feasible(), "Manufacturable feed lost to missing startup: " + order + "/" + gas + " " + plan.missingExact());
+                check(plan.status().executable(), "Manufacturable feed lost to missing startup: " + order + "/" + gas + " " + plan.missingExact());
                 Map<String, BigInteger> held = new HashMap<>(plan.initialExact());
                 held.forEach((key, count) -> check(count.compareTo(BigInteger.valueOf(stock.getOrDefault(key, 0L))) <= 0,
                         "Unfunded initial inventory"));

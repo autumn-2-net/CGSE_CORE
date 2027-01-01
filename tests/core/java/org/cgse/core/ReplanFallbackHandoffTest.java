@@ -28,7 +28,7 @@ public final class ReplanFallbackHandoffTest {
             batches.add(new PlanStep.Batch(id, 1));
         }
         return new GraphPlan<>("X" + length, 1, false, new PlanStep.Sequence(batches), recipes, Map.of("X0", 1L),
-                Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
     }
 
     private static long run(GraphPlan<String> source, GraphJobRuntime.Backend backend, boolean reload, Cut cut, long cap,
@@ -52,7 +52,7 @@ public final class ReplanFallbackHandoffTest {
             b.compilationCharge(b.remainingCompilationWork());
             GraphPlan<String> answer;
             if (cut == Cut.DIRECT) {
-                answer = work.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT));
+                answer = work.limited(new PlanningBudget.Exhausted(PlanningStatus.Stop.SEARCH_LIMIT));
             } else if (cut == Cut.SCHEDULED) {
                 try (var scheduler = new PlanningScheduler(1, 2, 2, Long.MAX_VALUE)) {
                     answer = scheduler.submit(work, b).join();
@@ -61,7 +61,7 @@ public final class ReplanFallbackHandoffTest {
                 while (!work.advance(null)) {}
                 answer = work.result();
             }
-            check(work.fallbackMode() && answer.feasible() && work.latest().plan() == answer, work.attempts());
+            check(work.fallbackMode() && answer.status().executable() && work.latest().plan() == answer, work.attempts());
             check(answer.initial().equals(source.initial()) &&
                     answer.patternTimesExact().equals(source.patternTimesExact()), answer.initial());
             PlanVerifier.verifyRuntimeInventory(answer);

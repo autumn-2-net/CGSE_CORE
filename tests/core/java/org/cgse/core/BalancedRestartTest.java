@@ -51,11 +51,11 @@ public final class BalancedRestartTest {
                 true, false, budget, () -> false, ignored -> {});
         try {
             var plan = scheduler.submit(request, budget).get(10, TimeUnit.SECONDS);
-            if (request.fallbackMode() || plan.feasible() != (missing == 0) || plan.preserveSeeds() != preserve ||
+            if (request.fallbackMode() || plan.status().executable() != (missing == 0) || plan.preserveSeeds() != preserve ||
                     !plan.missingExact().equals(missing == 0 ? Map.of() : Map.of("A", BigInteger.valueOf(missing))))
-                throw new AssertionError("bill " + plan.result() + " " + plan.missingExact());
+                throw new AssertionError("bill " + plan.status() + " " + plan.missingExact());
             var paid = new GraphPlan<>("G", count, preserve, plan.steps(), plan.recipes(),
-                    plan.initialExact(), plan.seeds(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                    plan.initialExact(), plan.seeds(), Map.of(), PlanningStatus.funded(), 0, 0);
             PlanVerifier.verify(paid);
             PlanVerifier.verifyRuntimeInventory(paid);
             var original = new HashMap<String, GraphRecipe<String>>();

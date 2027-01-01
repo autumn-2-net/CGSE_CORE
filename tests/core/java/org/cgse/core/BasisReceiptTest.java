@@ -79,7 +79,7 @@ public final class BasisReceiptTest {
                     budget.checkpoint();
                     throw new AssertionError("ignored deadline on further work");
                 } catch (PlanningBudget.Exhausted expected) {
-                    if (expected.limit() != PlanningBudget.Limit.TIMEOUT) throw expected;
+                    if (expected.limit() != PlanningStatus.Stop.TIMEOUT) throw expected;
                 }
             }
             if (mode.equals("poll")) {

@@ -99,7 +99,7 @@ final class CountNumericRelaxation {
                             }
                             coldPending = warmPending = false;
                         } catch (Pause ignored) {
-                            // Every mutation and basis swap of this pivot committed.
+                            // The private pivot cursor owns all unfinished mutations.
                         } catch (Stop ignored) {
                             coldPending = warmPending = false;
                         }
@@ -533,16 +533,22 @@ final class CountNumericRelaxation {
         warmResult = null;
     }
 
+    // Poll inside a pivot at the same granularity as RHS reconstruction.
+    // Checking each 16-scalar accounting group would force a matrix
+    // rematch on nearly every small update for non-frozen callers.
+    private static final int SCALARS_PER_POLL = 256;
+
     private void warmOperation() {
         // These updates have durable scalar cursors. A new visit always
         // completes at least one block before consulting the outer turn.
-        if (operations > warmVisitStart && (operations & 255) == 0 && budget.yieldRequested()) throw new Pause();
+        if (operations > warmVisitStart && operations % SCALARS_PER_POLL == 0 && budget.yieldRequested()) throw new Pause();
         operation();
     }
 
     /** Recompute B^-1*b, then dual-simplex. Every cursor commits after its scalar update. */
     private Result warm(List<ExactLinearProgram.Constraint> rows) {
         warmVisitStart = operations;
+        if (pivotRow >= 0) resumePivot();
         if (warmPhase == 0) {
             while (warmColumn <= variables) {
                 warmOperation();
@@ -805,8 +811,9 @@ final class CountNumericRelaxation {
     }
 
     // Both one-shot and retained proposals follow the same phase I/II
-    // equations and tie-breaking. Handoffs require a complete pivot.
+    // equations and tie-breaking. Pricing never sees a partial pivot.
     private Result solve() {
+        if (pivotRow >= 0) resumePivot();
         if (coldPhase == 0) {
             int worst = -1;
             for (int row = 0; row < rowCount; row++) {
@@ -914,12 +921,19 @@ final class CountNumericRelaxation {
         }
     }
 
+    private int pivotRow = -1, pivotColumn, targets, scan, other, index, normalColumn, normalRow;
+    private double divisor, factor;
+    private long pivotPoll;
+
     private void pivotThenYield(int row, int column) {
-        pivot(row, column);
-        if (resumable) {
-            budget.checkpoint();
-            if (budget.yieldRequested()) throw new Pause();
-        }
+        divisor = finite(tableau[row][column]);
+        if (Math.abs(divisor) < 1e-15) throw new Stop();
+        pivots++;
+        pivotRow = row;
+        pivotColumn = column;
+        targets = scan = other = index = normalColumn = normalRow = 0;
+        pivotPoll = operations + SCALARS_PER_POLL;
+        resumePivot();
     }
 
     private Result optimum() {
@@ -948,48 +962,74 @@ final class CountNumericRelaxation {
         return dual;
     }
 
-    private void pivot(int row, int column) {
-        double[] pivotRow = tableau[row];
-        double pivot = finite(pivotRow[column]);
-        if (Math.abs(pivot) < 1e-15) throw new Stop();
-        pivots++;
-        int columns = 0;
-        // Scan the pivot row once. Sparse pivots do not need a full matrix
-        // scan merely to rediscover the same zero columns in every row.
-        for (int target = 0; target < variables + 2; target++) {
+    // Keep a partly paid scalar batch across handoffs. The basis swap is
+    // the commit point; until then the row and column still name the old basis.
+    private void resumePivot() {
+        int row = pivotRow, column = pivotColumn;
+        double[] source = tableau[row];
+        while (scan < variables + 2) {
             operation();
-            if (target != column && pivotRow[target] != 0) pivotColumns[columns++] = target;
+            int target = scan++;
+            if (target != column && source[target] != 0) pivotColumns[targets++] = target;
+            pivotBoundary();
         }
-        for (int other = 0; other < rowCount + 2; other++) {
-            operation();
+        while (other < rowCount + 2) {
             double[] values = tableau[other];
-            if (other == row || values[column] == 0) continue;
-            double factor = finite(values[column] / pivot);
-            // Reserve before mutating any cell, retaining the paid tail across rows.
-            for (int index = 0; index < columns;) {
+            if (index == 0) {
+                operation();
+                if (other == row || values[column] == 0) {
+                    other++;
+                    pivotBoundary();
+                    continue;
+                }
+                factor = finite(values[column] / divisor);
+            }
+            while (index < targets) {
                 int offset = (int) (operations % OPERATIONS_PER_UNIT);
                 if (offset == 0) budget.check();
-                int batch = Math.min(columns - index, OPERATIONS_PER_UNIT - offset);
+                int batch = Math.min(targets - index, OPERATIONS_PER_UNIT - offset);
                 operations += batch;
                 int end = index + batch;
                 while (index < end) {
                     int target = pivotColumns[index++];
-                    values[target] = finite(values[target] - pivotRow[target] * factor);
+                    values[target] = finite(values[target] - source[target] * factor);
                 }
+                pivotBoundary();
             }
+            index = 0;
+            other++;
+            pivotBoundary();
         }
-        for (int target = 0; target < variables + 2; target++) if (target != column) {
+        while (normalColumn < variables + 2) {
+            int target = normalColumn++;
+            if (target == column) continue;
             operation();
-            pivotRow[target] = finite(pivotRow[target] / pivot);
+            source[target] = finite(source[target] / divisor);
+            pivotBoundary();
         }
-        for (int other = 0; other < rowCount + 2; other++) if (other != row) {
+        while (normalRow < rowCount + 2) {
+            int i = normalRow++;
+            if (i == row) continue;
             operation();
-            tableau[other][column] = finite(tableau[other][column] / -pivot);
+            tableau[i][column] = finite(tableau[i][column] / -divisor);
+            pivotBoundary();
         }
-        pivotRow[column] = 1 / pivot;
+        source[column] = 1 / divisor;
         int previous = basic[row];
         basic[row] = nonbasic[column];
         nonbasic[column] = previous;
+        pivotRow = -1;
+        if (resumable && budget.yieldRequested()) throw new Pause();
+    }
+
+    private void pivotBoundary() {
+        if (!resumable || operations < pivotPoll) return;
+        pivotPoll = operations + SCALARS_PER_POLL;
+        // A projection may still rematch a mutable outer model even when
+        // the tableau itself is frozen. Charge the turn the actual pivot
+        // cost. Only a worker deadline/grant interrupts the scalar block;
+        // the algorithm queue gets its handoff at the completed pivot.
+        if (budget.workerYieldRequested()) throw new Pause();
     }
 
     private static double finite(double value) {

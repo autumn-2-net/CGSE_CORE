@@ -62,7 +62,7 @@ public final class MissingPreviewCompletionTest {
                 check(e.getValue().subtract(have).max(BigInteger.ZERO).equals(plan.missingExact().getOrDefault(e.getKey(), BigInteger.ZERO)), "Nested funding mismatch");
             }
             PlanVerifier.verify(new GraphPlan<>("Q0", 1, false, plan.steps(), plan.recipes(), plan.initialExact(),
-                    plan.seeds(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0));
+                    plan.seeds(), Map.of(), PlanningStatus.funded(), 0, 0));
         }
         check(b.reservedBytes() == 0, "Nested refill leaked workspace");
     }
@@ -73,7 +73,7 @@ public final class MissingPreviewCompletionTest {
         Completion(Map<String, GraphRecipe<String>> recipes, Map<String, BigInteger> stock,
                    Map<String, BigInteger> goals, PlanningBudget budget) {
             var boundary = new GraphPlan<>("G", goals.get("G").min(ExactAmounts.LONG_MAX).longValueExact(), false,
-                    new PlanStep.Sequence(List.of()), Map.of(), goals, Map.of(), goals, GraphPlan.Result.MISSING_INPUT, 0, 0);
+                    new PlanStep.Sequence(List.of()), Map.of(), goals, Map.of(), goals, PlanningStatus.refill(false), 0, 0);
             work = CountPrefix.fromGoals(new GraphCompiler<>(new ArrayList<>(recipes.values())), boundary,
                     PlanningInventory.exactSnapshot(stock), Set.of(), Set.of(), true, budget);
         }
@@ -174,7 +174,7 @@ public final class MissingPreviewCompletionTest {
         try {
             while (!work.step()) {}
             var plan = work.result();
-            check(!plan.feasible() && !plan.missingExact().isEmpty(), "mutually consumed seeds lost refill");
+            check(!plan.status().executable() && !plan.missingExact().isEmpty(), "mutually consumed seeds lost refill");
             // Buying 46 s0 lots and three of every other even key
             // lets every odd producer run once before the 43 deliveries.
             // Consolidating the bill onto another key must not hide a
@@ -257,7 +257,7 @@ public final class MissingPreviewCompletionTest {
             try {
                 while (!work.step()) {}
                 var plan = work.result();
-                check(!plan.feasible() && !plan.missingExact().isEmpty(), "native missing preview unavailable: " + size + " " + plan.result());
+                check(!plan.status().executable() && !plan.missingExact().isEmpty(), "native missing preview unavailable: " + size + " " + plan.status());
                 checkPrimitive(plan.steps(), index(recipes), Map.of("raw", BigInteger.valueOf(99)), "G", BigInteger.valueOf(3));
                 var initial = PlanVerifier.initialExact(plan.steps(), plan.recipes(), "G", 3, plan.seeds());
                 initial.forEach((k,v) -> check(v.compareTo(BigInteger.valueOf(k.equals("raw") ? 99 : 0).add(plan.missingExact().getOrDefault(k, BigInteger.ZERO))) <= 0, "refill did not fund original recipe"));

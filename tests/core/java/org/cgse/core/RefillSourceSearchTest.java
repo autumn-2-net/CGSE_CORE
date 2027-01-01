@@ -35,7 +35,7 @@ public final class RefillSourceSearchTest {
     private static GraphPlan<String> solve(List<GraphRecipe<String>> recipes, Map<String, Long> stock, String entry) {
         var compiler = new GraphCompiler<>(recipes); var b = budget(); GraphPlan<String> result;
         if (entry.equals("main")) result = new GraphPlanner<>(compiler).plan("G", 1, stock, false, true, b);
-        else if (entry.equals("fallback")) result = GraphFallback.plan(compiler, "G", 1, stock, Set.of(), Map.of(), false, true, b);
+        else if (entry.equals("fallback")) result = GraphPlanner.plan(GraphMode.ACYCLIC, compiler, "G", 1, stock, Set.of(), Map.of(), false, true, b);
         else {
             var finish = recipes.stream().filter(r -> r.id().equals("finish")).findFirst().orElseThrow();
             try (var expansion = new CountPayments<>(compiler, MissingMaterialExpansionTest.partial(finish, stock),
@@ -89,7 +89,7 @@ public final class RefillSourceSearchTest {
             Map<String, Long> stock = tool ? Map.of("raw", held, "tool", 1L) : Map.of("raw", held);
             var answer = solve(recipes, stock, "fallback");
             if (tool) {
-                check(answer.result() == GraphPlan.Result.INCOMPLETE_MODEL && answer.missing().equals(Map.of("A", 7L)) &&
+                check(answer.status().model() == PlanningStatus.Model.RESTRICTED && answer.missing().equals(Map.of("A", 7L)) &&
                         !answer.patternTimes().containsKey("useX") && !answer.patternTimes().containsKey("useY"),
                         "ACYCLIC restored physical returned-tool sources");
                 var full = solve(recipes, stock, "main");
@@ -134,16 +134,16 @@ public final class RefillSourceSearchTest {
     private static void restrictions() {
         var recipes = routes(1, 1, false, false, false); var original = oldPlan(recipes, Map.of());
         check(refine(recipes, original, Map.of(), Set.of(), Set.of("useY"), true) == original, "Used excluded source");
-        check(refine(recipes, original, Map.of(), Set.of("Y0"), Set.of(), true).feasible(), "External source ignored");
+        check(refine(recipes, original, Map.of(), Set.of("Y0"), Set.of(), true).status().executable(), "External source ignored");
         var incompatible = new LinkedHashMap<>(original.recipes()); incompatible.put("useY", r("useY", Map.of("foreign", 1L), Map.of("A", 1L)));
-        var bound = GraphPlan.ownedRefill(original, original.steps(), incompatible, original.initialExact(), original.missingExact(), original.result(), 0);
+        var bound = GraphPlan.ownedRefill(original, original.steps(), incompatible, original.initialExact(), original.missingExact(), original.status(), 0);
         check(refine(recipes, bound, Map.of(), Set.of(), Set.of(), true) == bound, "Changed old physical binding");
         var conditional = GraphPlan.ownedRefill(original, original.steps(), original.recipes(), original.initialExact(), original.missingExact(),
-                GraphPlan.Result.INCOMPLETE_MODEL, 0);
+                PlanningStatus.refill(false).in(PlanningStatus.Model.INCOMPLETE), 0);
         var answer = refine(recipes, conditional, Map.of(), Set.of(), Set.of(), true);
-        check(answer.conditionalPreview() && answer.seedOptimality() == null, "Invented coverage or optimality");
+        check(answer.status().conditionalPreview() && answer.seedOptimality() == null, "Invented coverage or optimality");
         var seeded = new GraphPlan<>("G", 1, true, original.steps(), original.recipes(), Map.of("raw", 102L),
-                Map.of("raw", 2L), Map.of("raw", 102L), GraphPlan.Result.MISSING_INPUT, 0, 0);
+                Map.of("raw", 2L), Map.of("raw", 102L), PlanningStatus.refill(false), 0, 0);
         answer = refine(recipes, seeded, Map.of(), Set.of(), Set.of(), true);
         check(answer.missing().equals(Map.of("raw", 3L)) && answer.seeds().equals(seeded.seeds()), "Spent final seeds");
         var changed = new ArrayList<>(recipes);
@@ -170,7 +170,7 @@ public final class RefillSourceSearchTest {
         var bindings = new LinkedHashMap<>(original.recipes());
         bindings.put("late-config", new GraphRecipe<>("late-config", "late-config",
                 List.of(new GraphRecipe.Slot<>("config", 1, 0, true, false)), Map.of("unused", 1L)));
-        var guarded = GraphPlan.ownedRefill(original, original.steps(), bindings, original.initialExact(), original.missingExact(), original.result(), 0);
+        var guarded = GraphPlan.ownedRefill(original, original.steps(), bindings, original.initialExact(), original.missingExact(), original.status(), 0);
         check(refine(recipes, guarded, Map.of(), Set.of(), Set.of(), true) == guarded, "Skipped late per-push binding");
     }
     private static void lateProducer() {
@@ -197,7 +197,7 @@ public final class RefillSourceSearchTest {
                 r("recycle", Map.of("G", 2L), Map.of("A", 1L)));
         var compiler = new GraphCompiler<>(recipes); var b = budget();
         var goals = new GraphPlan<>("G", 1, false, new PlanStep.Sequence(List.of()), Map.of(),
-                Map.of("G", 1L), Map.of(), Map.of("G", 1L), GraphPlan.Result.MISSING_INPUT, 0, 0);
+                Map.of("G", 1L), Map.of(), Map.of("G", 1L), PlanningStatus.refill(false), 0, 0);
         try (var order = new RefillProducerOrder<>(compiler, Set.of("G"), Set.of(), Set.of(), b)) {
             while (!order.step()) {}
             try (var work = CountPrefix.sourceAlternative(compiler, goals, Map.of(), Set.of(), Set.of(), true, false, b,
@@ -229,7 +229,7 @@ public final class RefillSourceSearchTest {
         recipes.set(3, r("Y0", Map.of("held", 100L), Map.of("Y0", 1L)));
         original = oldPlan(recipes, Map.of("held", 100L));
         answer = refine(recipes, original, Map.of("held", 100L), Set.of(), Set.of(), true);
-        check(answer.feasible() && answer.initial().get("held") == 100, "New-supply objective confused with total stock use");
+        check(answer.status().executable() && answer.initial().get("held") == 100, "New-supply objective confused with total stock use");
     }
     private static void exactCounts() {
         var recipes = routes(1, 1, false, false, false);
@@ -238,10 +238,10 @@ public final class RefillSourceSearchTest {
         var steps = new PlanStep.Sequence(List.of(PlanStep.batch("X0", n), PlanStep.batch("useX", n), PlanStep.batch("finish", n)));
         // A large final seed makes the goal itself larger than long without flattening repeats.
         var plan = new GraphPlan<>("G", Long.MAX_VALUE, true, steps, used, Map.of("raw", n.multiply(BigInteger.valueOf(100))),
-                Map.of("G", Long.MAX_VALUE), Map.of("raw", n.multiply(BigInteger.valueOf(100))), GraphPlan.Result.MISSING_INPUT, 0, 0);
+                Map.of("G", Long.MAX_VALUE), Map.of("raw", n.multiply(BigInteger.valueOf(100))), PlanningStatus.refill(false), 0, 0);
         // Only actual old bindings belong to the retained word.
         used.remove("useY"); used.remove("Y0");
-        plan = new GraphPlan<>("G", Long.MAX_VALUE, true, steps, used, plan.initialExact(), plan.seeds(), plan.missingExact(), plan.result(), 0, 0);
+        plan = new GraphPlan<>("G", Long.MAX_VALUE, true, steps, used, plan.initialExact(), plan.seeds(), plan.missingExact(), plan.status(), 0, 0);
         var b = budget();
         try (var work = new CountSourceMoves<>(new GraphCompiler<>(recipes), plan, Map.of(), Set.of(), Set.of(), true, false, b, null)) {
             while (!work.step()) {}
@@ -250,7 +250,7 @@ public final class RefillSourceSearchTest {
             check(answer.missingExact().equals(Map.of("raw", obligation)), "Clipped exact delivery plus final reserve");
             check(answer.patternTimesExact().get("finish").equals(obligation), "Exact obligation count narrowed");
             check(answer.seeds().equals(Map.of("G", Long.MAX_VALUE)), "Final reserve changed");
-            PlanVerifier.verify(GraphPlan.ownedRefill(answer, answer.steps(), answer.recipes(), answer.initialExact(), Map.of(), GraphPlan.Result.FEASIBLE, 0));
+            PlanVerifier.verify(GraphPlan.ownedRefill(answer, answer.steps(), answer.recipes(), answer.initialExact(), Map.of(), PlanningStatus.funded(), 0));
         }
         check(b.reservedBytes() == 0, "Exact count workspace");
     }

@@ -12,7 +12,7 @@ public final class NextFrontendTest {
     private static final long WORK = 5_000_000;
     private long work;
     private int funded, missed, wrong, proof;
-    private final Map<GraphPlan.Result, Integer> outcomes = new EnumMap<>(GraphPlan.Result.class);
+    private final Map<PlanningStatus, Integer> outcomes = new java.util.LinkedHashMap<>();
 
     public static void main(String[] args) {
         for (boolean reverse : new boolean[]{false, true}) new NextFrontendTest().startup(reverse);
@@ -41,9 +41,9 @@ public final class NextFrontendTest {
         var b = budget();
         var result = new CapturedCatalog<>(entries).plan("P", amount, stock, false, true, b);
         var plan = result.plan();
-        outcomes.merge(plan.result(), 1, Integer::sum);
+        outcomes.merge(plan.status(), 1, Integer::sum);
         work += b.nodes();
-        if (plan.feasible()) {
+        if (plan.status().executable()) {
             if (!possible || !plan.missingExact().isEmpty()) throw new AssertionError("Unfunded publication " + name);
             PlanVerifier.verify(plan);
             plan.initialExact().forEach((k, v) -> {
@@ -52,7 +52,7 @@ public final class NextFrontendTest {
             funded++;
         } else if (!possible) {
             if (plan.missingExact().isEmpty() || !result.coverage().complete() &&
-                    !((plan.conditionalPreview() || plan.result() == GraphPlan.Result.MISSING_INPUT) &&
+                    !((plan.status().conditionalPreview() || plan.status().plan() == PlanningStatus.Plan.REFILL) &&
                         result.coverage().domains().stream().allMatch(
                             d -> d.total().equals(BigInteger.ONE) || d.expanded().signum() == 0)))
                 throw new AssertionError("Lost covered refill " + name);
@@ -63,8 +63,8 @@ public final class NextFrontendTest {
                 if (available.compareTo(count) < 0) throw new AssertionError("Underfunded preview " + name + "/" + key);
             });
         } else {
-            if (plan.result() == GraphPlan.Result.INFEASIBLE) wrong++;
-            if (missed++ < 2) System.out.println("miss " + name + " " + plan.result() + " " + b.diagnostics());
+            if (plan.status().proof() == PlanningStatus.Proof.INFEASIBLE) wrong++;
+            if (missed++ < 2) System.out.println("miss " + name + " " + plan.status() + " " + b.diagnostics());
         }
         if (b.reservedBytes() != 0) throw new AssertionError("Reservation leak");
         return plan;
@@ -122,7 +122,7 @@ public final class NextFrontendTest {
             boolean possible = a >= nx && (a - nx) / (ux * gran) + b / (uy * gran) + c / (uz * gran)
                     >= (nx + ny) * (mixed ? m : 1);
             var plan = checkPlan(entries, Map.of("A", a, "B", b, "C", c), 1, possible, "pool-" + i);
-            if (!plan.feasible()) continue;
+            if (!plan.status().executable()) continue;
             for (var rule : plan.recipes().values()) {
                 if (rule.binding().equals("goal")) continue;
                 long copies = 0, fragments = 0;

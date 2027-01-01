@@ -24,13 +24,13 @@ public final class RequestChildDrainTest {
             request=new RequestPlanningWork<>(new GraphCompiler<>(List.of(row)),"part",1,Map.of("raw",1L),Set.of(),null,
                     false,false,"DEFAULT",CatalystPolicy.MINIMAL,true,false,b,()->false,report->{});
             failure=mode.startsWith("ordinary")?new IllegalStateException("host"):
-                    new PlanningFailure(GraphPlan.Result.UNKNOWN,"owner stopped");
+                    new PlanningFailure(PlanningStatus.unresolved(PlanningStatus.Model.COMPLETE),"owner stopped");
         }
         public PlanningBudget activeBudget(){return request.activeBudget();}
         public boolean advance(PlanningScheduler.Slice slice) {
             if(mode.contains("Recovery") && !switched) {
-                var plan=request.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT));
-                if(!plan.feasible() || !request.fallbackMode() || request.activeBudget()==b) throw new AssertionError("no recovery");
+                var plan=request.limited(new PlanningBudget.Exhausted(PlanningStatus.Stop.SEARCH_LIMIT));
+                if(!plan.status().executable() || !request.fallbackMode() || request.activeBudget()==b) throw new AssertionError("no recovery");
                 PlanVerifier.verify(plan);
                 switched=true;
                 return false;

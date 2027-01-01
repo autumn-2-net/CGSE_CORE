@@ -50,7 +50,7 @@ public final class PlanSourceCyclesRuntimeTest {
         check(PlanCountComputation.of(original).equals(exact) && PlanCountComputation.of(changed).equals(exact),
                 "Rewriting changed the independently counted recipe firings");
         var plan = new GraphPlan<>("goal", total, true, changed, recipes,
-                PlanVerifier.initial(original, recipes, "goal", total, seeds), seeds, Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                PlanVerifier.initial(original, recipes, "goal", total, seeds), seeds, Map.of(), PlanningStatus.funded(), 0, 0);
         PlanVerifier.verifyRuntimeInventory(plan);
         return new Fixture(plan, runs);
     }

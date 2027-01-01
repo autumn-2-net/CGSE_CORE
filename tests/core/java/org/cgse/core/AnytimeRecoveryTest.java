@@ -37,7 +37,7 @@ public final class AnytimeRecoveryTest {
         } finally { clean(capture); }
         var initial = Map.of("raw", 1L, "tool:3", 1L);
         var bill = new GraphPlan<>("G", 1, false, new PlanStep.Batch(id, 1), Map.of(id, recipe),
-                initial, Map.of(), initial, GraphPlan.Result.INCOMPLETE_MODEL, 0, 0)
+                initial, Map.of(), initial, PlanningStatus.refill(false).in(PlanningStatus.Model.INCOMPLETE), 0, 0)
                 .withMissingSources(GraphPlan.MissingSource.UNASSESSED,
                         Map.of("raw", GraphPlan.MissingSource.TERMINAL_UNDER_CURRENT_COVERAGE));
         replay(bill, Map.of("spare", 1L));
@@ -49,7 +49,7 @@ public final class AnytimeRecoveryTest {
         require(p.patternTimes().size() == 1, "unexpected redundant firings");
         var id = p.patternTimes().keySet().iterator().next();
         var recipe = p.recipes().get(id);
-        require(p.conditionalPreview() && p.initial().equals(Map.of("raw", 1L, "spare", 1L)) &&
+        require(p.status().conditionalPreview() && p.initial().equals(Map.of("raw", 1L, "spare", 1L)) &&
                 p.missing().equals(Map.of("raw", 1L)), "wrong original ledger " + p.missingExact());
         require(p.patternTimes().equals(Map.of(id, 1L)) && recipe.binding().equals("binding-make") &&
                 recipe.outputs().equals(Map.of("G", 1L)) && recipe.slots().equals(List.of(
@@ -98,7 +98,7 @@ public final class AnytimeRecoveryTest {
                 try { done = retry.step(); }
                 catch (PlanningBudget.Exhausted stop) {
                     if (cut != Cut.ACCEPT_FIRST && cut != Cut.ACCEPT_SECOND) throw stop;
-                    require(stop.limit() == PlanningBudget.Limit.SEARCH_LIMIT && b.remainingCompilationWork() == 0 &&
+                    require(stop.limit() == PlanningStatus.Stop.SEARCH_LIMIT && b.remainingCompilationWork() == 0 &&
                             visit == control.visit() && b.searchWork() == control.search(), label + " missed ledger boundary");
                     require(channel.latest() == prior && retry.result() == null && retry.finishTransfer() == null,
                             label + " partial debt was published");
@@ -116,7 +116,7 @@ public final class AnytimeRecoveryTest {
                 }
                 if (first == null) {
                     first = new Handoff(b.searchWork(), b.compilationWork(), visit);
-                    require(!done && channel.latest().revision() > prior.revision() && !channel.latest().originalInfeasible(),
+                    require(!done && channel.latest().revision() > prior.revision() && !channel.latest().status().originalInfeasible(),
                             label + " missing initial transfer or transferred a foreign proof");
                     var head = channel.latest().plan();
                     recovered(head, stock, reverse);

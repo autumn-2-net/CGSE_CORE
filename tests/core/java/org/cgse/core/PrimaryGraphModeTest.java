@@ -34,15 +34,15 @@ public final class PrimaryGraphModeTest {
         var spend = recipe("spend", Map.of("A", 1L), Map.of("T", 1L));
         var cycle = List.of(grow, spend);
         var full = solve(cycle, Map.of("A", 1L, "raw", 1L), Map.of(), true, GraphMode.FULL);
-        check(full.feasible(), "FULL lost executable growth");
+        check(full.status().executable(), "FULL lost executable growth");
         PlanVerifier.verify(full);
         var acyclic = solve(cycle, Map.of("A", 1L, "raw", 1L), Map.of(), true, GraphMode.ACYCLIC);
         check(!acyclic.patternTimes().containsKey("grow"), "ACYCLIC executed self-growth");
-        check(acyclic.feasible() && acyclic.seeds().isEmpty(), "ACYCLIC inferred an automatic seed from the original growth cycle");
+        check(acyclic.status().executable() && acyclic.seeds().isEmpty(), "ACYCLIC inferred an automatic seed from the original growth cycle");
         check(acyclic.preserveSeeds(), "ACYCLIC changed preservation metadata");
         PlanVerifier.verify(acyclic);
         var explicit = solve(cycle, Map.of("A", 1L, "raw", 1L), Map.of("A", 1L), true, GraphMode.ACYCLIC);
-        check(explicit.conditionalPreview() && explicit.seeds().equals(Map.of("A", 1L)) &&
+        check(explicit.status().conditionalPreview() && explicit.seeds().equals(Map.of("A", 1L)) &&
                 explicit.missingExact().getOrDefault("A", BigInteger.ZERO).equals(BigInteger.ONE),
                 "explicit final inventory reserve was dropped or solved through the excluded cycle");
         var explicitNeeded = PlanVerifier.initialExact(explicit.steps(), explicit.recipes(), "T", 1, explicit.seeds());
@@ -51,27 +51,27 @@ public final class PrimaryGraphModeTest {
         var linear = recipe("linear", Map.of("raw", 1L), Map.of("T", 1L));
         var choice = List.of(recipe("unfunded", Map.of("absent", 1L), Map.of("T", 1L)), linear);
         acyclic = solve(choice, Map.of("raw", 1L), Map.of(), true, GraphMode.ACYCLIC);
-        check(acyclic.feasible() && acyclic.patternTimes().containsKey("linear"), "restricted sources did not backtrack");
-        check(acyclic.result() == GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL, "restricted positive overstated proof");
+        check(acyclic.status().executable() && acyclic.patternTimes().containsKey("linear"), "restricted sources did not backtrack");
+        check(acyclic.status().plan() == PlanningStatus.Plan.FUNDED, "restricted positive overstated proof");
         PlanVerifier.verify(acyclic);
         var seeded = solve(List.of(linear), Map.of("raw", 1L, "seed", 1L), Map.of("seed", 1L),
                 true, GraphMode.ACYCLIC);
-        check(seeded.feasible() && seeded.seeds().getOrDefault("seed", 0L) == 1, "explicit final seed lost");
+        check(seeded.status().executable() && seeded.seeds().getOrDefault("seed", 0L) == 1, "explicit final seed lost");
         PlanVerifier.verify(seeded);
         var droppedTarget = solve(List.of(recipe("target-growth", Map.of("T", 1L), Map.of("T", 2L))),
                 Map.of(), Map.of(), true, GraphMode.ACYCLIC);
-        check(droppedTarget.result() == GraphPlan.Result.INCOMPLETE_MODEL && droppedTarget.missingExact().isEmpty(),
+        check(droppedTarget.status().model() == PlanningStatus.Model.RESTRICTED && droppedTarget.missingExact().isEmpty(),
                 "supplied target was mislabeled as a forced manufacturing witness");
         var excludedInput = solve(cycle, Map.of(), Map.of(), true, GraphMode.ACYCLIC);
-        check(excludedInput.conditionalPreview(), "manufacturing preview with dropped input producer lost");
+        check(excludedInput.status().conditionalPreview(), "manufacturing preview with dropped input producer lost");
         check(excludedInput.missingBoundary("A").source() == GraphPlan.MissingSource.EXCLUDED_SOURCES,
                 "dropped production source mislabeled as terminal raw supply");
         var rawPreview = solve(List.of(linear), Map.of(), Map.of(), true, GraphMode.ACYCLIC);
-        check(rawPreview.conditionalPreview(), "raw-material preview lost");
+        check(rawPreview.status().conditionalPreview(), "raw-material preview lost");
         check(rawPreview.missingBoundary("raw").source() == GraphPlan.MissingSource.TERMINAL_UNDER_CURRENT_COVERAGE,
                 "true raw supply incorrectly labeled as an excluded source");
         var negative = solve(List.of(grow), Map.of("A", 1L, "raw", 1L), Map.of(), true, GraphMode.ACYCLIC);
-        check(negative.result() == GraphPlan.Result.INCOMPLETE_MODEL, "restricted empty domain proved infeasible");
+        check(negative.status().model() == PlanningStatus.Model.RESTRICTED, "restricted empty domain proved infeasible");
     }
     private static void ordinaryCountAndAllocation() {
         var grow = recipe("grow", Map.of("A", 1L, "raw", 1L), Map.of("A", 2L));
@@ -87,7 +87,7 @@ public final class PrimaryGraphModeTest {
             try {
                 while (!counts.step()) {}
                 var result = counts.result();
-                check(result != null && result.feasible() && result.seeds().isEmpty(), "count path inferred cycle startup seeds");
+                check(result != null && result.status().executable() && result.seeds().isEmpty(), "count path inferred cycle startup seeds");
                 PlanVerifier.verify(result);
             } finally { counts.close(); }
             var allocation = new AllocationSearch<>(compiler, "T", 1, Map.of("A", 1L), Set.of(), Map.of(),
@@ -95,7 +95,7 @@ public final class PrimaryGraphModeTest {
             try {
                 while (!allocation.step()) {}
                 var result = allocation.result();
-                check(result != null && result.feasible() && result.seeds().isEmpty(), "allocation path inferred cycle startup seeds");
+                check(result != null && result.status().executable() && result.seeds().isEmpty(), "allocation path inferred cycle startup seeds");
                 PlanVerifier.verify(result);
             } finally { allocation.discard(); }
         } finally { domain.close(); }
@@ -111,7 +111,7 @@ public final class PrimaryGraphModeTest {
         try {
             while (!work.step()) {}
             var plan = work.result();
-            check(plan.feasible() && plan.seeds().isEmpty() && plan.initialExact().get("tool").equals(BigInteger.ONE),
+            check(plan.status().executable() && plan.seeds().isEmpty() && plan.initialExact().get("tool").equals(BigInteger.ONE),
                     "ordinary reusable read inflated working stock or inferred a cycle seed");
             PlanVerifier.verify(plan);
         } finally { work.close(); }

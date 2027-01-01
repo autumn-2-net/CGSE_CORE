@@ -35,7 +35,7 @@ public final class JitSubmittedTest {
             sequence.add(new PlanStep.Batch(id, 1));
         }
         var plan = new GraphPlan<>("goal", 128, true, new PlanStep.Repeat(new PlanStep.Sequence(sequence), 128),
-                recipes, Map.of("k0", 1L), Map.of("k0", 1L), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                recipes, Map.of("k0", 1L), Map.of("k0", 1L), Map.of(), PlanningStatus.funded(), 0, 0);
         PlanVerifier.verify(plan);
         PlanVerifier.verifyRuntimeInventory(plan);
         return plan;

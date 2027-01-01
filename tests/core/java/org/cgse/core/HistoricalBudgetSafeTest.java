@@ -10,7 +10,7 @@ public final class HistoricalBudgetSafeTest {
     static final long SATURATED=PlanningBudget.units(Long.MAX_VALUE);
     static void check(boolean yes,String why){assertions++;if(!yes)throw new AssertionError(why);}
     static PlanningBudget budget(long work){return new PlanningBudget(0,work,64L<<20,()->false,System::nanoTime);}
-    static void expectLimit(Runnable r){try{r.run();throw new AssertionError("expected search limit");}catch(PlanningBudget.Exhausted e){check(e.limit()==PlanningBudget.Limit.SEARCH_LIMIT,"wrong limit");}}
+    static void expectLimit(Runnable r){try{r.run();throw new AssertionError("expected search limit");}catch(PlanningBudget.Exhausted e){check(e.limit()==PlanningStatus.Stop.SEARCH_LIMIT,"wrong limit");}}
     static void ordinary(long units,int scans) {
         long cap=units+100_000_000;
         var b=budget(cap);b.threadWork();b.charge(units);

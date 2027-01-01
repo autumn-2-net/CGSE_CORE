@@ -44,7 +44,7 @@ final class CountPackingChecks {
     static boolean atLimit(Throwable error, PlanningBudget budget) {
         Throwable cause = error instanceof java.util.concurrent.ExecutionException ? error.getCause() : error;
         return cause instanceof PlanningBudget.Exhausted exhausted &&
-                exhausted.limit() == PlanningBudget.Limit.SEARCH_LIMIT && budget.remainingWork() == 0;
+                exhausted.limit() == PlanningStatus.Stop.SEARCH_LIMIT && budget.remainingWork() == 0;
     }
 
     /** The rejected operation is recorded as attempted work. It must not deliver a proposal. */

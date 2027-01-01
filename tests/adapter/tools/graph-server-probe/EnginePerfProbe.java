@@ -281,7 +281,7 @@ public final class EnginePerfProbe implements ICraftingProvider {
             row.put("simulation",s.plan.simulation());row.put("missing_keys",s.plan.missingItems().size());
             row.put("recipes_used",s.plan.patternTimes().size());row.put("bytes",s.plan.bytes());
             row.put("fallback",s.plan instanceof AeGraphPlan a&&a.fallback());
-            row.put("result",s.plan instanceof AeGraphPlan a?a.graph().result().name():s.plan.simulation()?"MISSING_PREVIEW":"FEASIBLE");
+            row.put("result",s.plan instanceof AeGraphPlan a?a.graph().status().toString():s.plan.simulation()?"MISSING_PREVIEW":"FEASIBLE");
             row.put("verified",verify(s.plan));
         }else{row.put("result","ERROR");row.put("verified",false);}
         System.out.println("[Engine Perf] SAMPLE "+JSON.toJson(row));

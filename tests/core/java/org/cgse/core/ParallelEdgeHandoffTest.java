@@ -17,7 +17,7 @@ public final class ParallelEdgeHandoffTest {
         final Throwable problem;
         final AtomicBoolean fired = new AtomicBoolean();
         Fault(String mode) {
-            problem = mode.endsWith("Limit") ? new PlanningBudget.Exhausted(PlanningBudget.Limit.MEMORY_LIMIT)
+            problem = mode.endsWith("Limit") ? new PlanningBudget.Exhausted(PlanningStatus.Stop.MEMORY_LIMIT)
                     : mode.endsWith("Cancel") ? new CancellationException("edge")
                     : mode.endsWith("Fatal") ? new LinkageError("edge")
                     : mode.endsWith("Fault") ? new IllegalArgumentException("edge") : null;

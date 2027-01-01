@@ -330,7 +330,7 @@ public final class CountMessageSearchTest {
                             "Final paid row lost");
                     verify(new Model(rows, low, high), arm.counts());
                 } catch (PlanningBudget.Exhausted exhausted) {
-                    check(trial == 2 && exhausted.limit() == PlanningBudget.Limit.SEARCH_LIMIT &&
+                    check(trial == 2 && exhausted.limit() == PlanningStatus.Stop.SEARCH_LIMIT &&
                             arm.counts() == null, "Unverified order at the boundary");
                 }
             } finally {

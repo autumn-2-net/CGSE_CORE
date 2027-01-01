@@ -25,12 +25,12 @@ public final class HistoricalLossyRefillTest {
             p = w.result();
         } finally { w.close(); }
         check(b.reservedBytes() == 0, "Conversion leaked workspace");
-        if(p.feasible())PlanVerifier.verify(p);
+        if(p.status().executable())PlanVerifier.verify(p);
         else {
-            if(p.missingExact().isEmpty())throw new AssertionError("No missing preview: "+p.result()+" "+b.diagnostics());
-            PlanVerifier.verify(new GraphPlan<>(p.target(),p.amount(),p.preserveSeeds(),p.steps(),p.recipes(),p.initialExact(),p.seeds(),Map.of(),GraphPlan.Result.FEASIBLE,0,0));
+            if(p.missingExact().isEmpty())throw new AssertionError("No missing preview: "+p.status()+" "+b.diagnostics());
+            PlanVerifier.verify(new GraphPlan<>(p.target(),p.amount(),p.preserveSeeds(),p.steps(),p.recipes(),p.initialExact(),p.seeds(),Map.of(),PlanningStatus.funded(),0,0));
         }
-        System.out.println("CONVERSION "+material+" n="+n+" stock="+stock+" result="+p.result()+" times="+p.patternTimesExact()+" initial="+p.initialExact()+" missing="+p.missingExact());
+        System.out.println("CONVERSION "+material+" n="+n+" stock="+stock+" result="+p.status()+" times="+p.patternTimesExact()+" initial="+p.initialExact()+" missing="+p.missingExact());
         return p;
     }
     static void check(boolean value,String message){checks++;if(!value)throw new AssertionError(message);}
@@ -64,7 +64,7 @@ public final class HistoricalLossyRefillTest {
                     "A prior batch covers the surplus conversion without borrowing");
             check(p.initialExact().get("dust").equals(dust), "Wrong dust reservation");
             check(p.netProductionVerified(), "Force credit not checked");
-            PlanVerifier.verify(new GraphPlan<>(p.target(),p.amount(),p.preserveSeeds(),p.steps(),p.recipes(),p.initialExact(),p.seeds(),Map.of(),GraphPlan.Result.FEASIBLE,0,0));
+            PlanVerifier.verify(new GraphPlan<>(p.target(),p.amount(),p.preserveSeeds(),p.steps(),p.recipes(),p.initialExact(),p.seeds(),Map.of(),PlanningStatus.funded(),0,0));
             System.out.println("REPORTED n="+order+" times="+p.patternTimesExact()+" missing="+p.missingExact());
         }
         for(String material:List.of("gem","dust"))for(long n:new long[]{1,10,1_000_000,Integer.MAX_VALUE,Long.MAX_VALUE}) {
@@ -74,7 +74,7 @@ public final class HistoricalLossyRefillTest {
             for(boolean funded:new boolean[]{false,true}) {
                 if(funded&&raw.bitLength()>63)continue;
                 var p=solve(material,n,funded?Map.of(source,raw.longValueExact()):Map.of(),true);
-                check(p.feasible()==funded,"Wrong funding result");
+                check(p.status().executable()==funded,"Wrong funding result");
                 BigInteger reverse=p.patternTimesExact().getOrDefault(unused,BigInteger.ZERO);
                 check(material.equals("gem")?reverse.compareTo(BigInteger.valueOf(3))<0:reverse.signum()==0,"Avoidable full round trip "+unused);
                 if(reverse.signum()==0){
@@ -85,7 +85,7 @@ public final class HistoricalLossyRefillTest {
             }
         }
         var topup=solve("gem",2,Map.of("gem",1L,"dust",3L),false);
-        check(topup.feasible(),"Lost legitimate batch top-up");
+        check(topup.status().executable(),"Lost legitimate batch top-up");
         check(topup.patternTimesExact().containsKey("compress")&&topup.patternTimesExact().containsKey("grind"),"Expected necessary mixed conversion");
         // No gems are held. Two spare gems from the first compression
         // can be ground before the last one. Each additional compression

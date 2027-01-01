@@ -103,7 +103,7 @@ public final class CountProducerTransferTest {
             worker.shutdownNow();
         }
         var changes = budget.algorithmMetrics().changes();
-        if (changes.size() != 1 || !changes.get(0).deliverable() || changes.get(0).instance() != tickets[1] ||
+        if (changes.size() != 1 || !changes.get(0).status().executable() || changes.get(0).instance() != tickets[1] ||
                 !changes.get(0).algorithm().equals(id)) throw new AssertionError(id + " " + changes);
         if (budget.reservedBytes() != 0) throw new AssertionError("Retained a count workspace");
     }

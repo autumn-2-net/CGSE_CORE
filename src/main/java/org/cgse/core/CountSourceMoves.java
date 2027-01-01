@@ -271,7 +271,7 @@ final class CountSourceMoves<K> implements AutoCloseable {
                     // no bindings. Carrying the previous table into each split
                     // would charge changed sources twice and bias reclamation.
                     boundary = GraphPlan.ownedRefill(original, new PlanStep.Sequence(List.of()), Map.of(),
-                                initial, deficits, original.result(), budget.nodes());
+                                initial, deficits, original.status(), budget.nodes());
                         if (!ranked) order = new RefillProducerOrder<>(compiler, initial.keySet(), external, excluded, budget);
                         stage = ranked ? Stage.BOUNDS : Stage.ORDER;
                     }
@@ -353,7 +353,7 @@ final class CountSourceMoves<K> implements AutoCloseable {
                     }
                 }
                 case TRIAL -> {
-                    if (result.feasible()) return done();
+                    if (result.status().executable()) return done();
                     if (exchange) {
                         if (displacing && !anchored) {
                             anchored = true;
@@ -514,7 +514,7 @@ final class CountSourceMoves<K> implements AutoCloseable {
             var shortage = new ReceiptAmounts<K, BigInteger>();
             shortage.put(key, bill);
             offered = GraphPlan.ownedRefill(original, word, endpoints ? Map.of(r.id(), r) : programs,
-                    opening, shortage, original.result(), budget.nodes());
+                    opening, shortage, original.status(), budget.nodes());
             // This is an independent move, never a checked incumbent or
             // a coupled guide. PaymentBook replays it before retention.
             opening = null;
@@ -540,7 +540,7 @@ final class CountSourceMoves<K> implements AutoCloseable {
             var offer = attempt.result();
             if (offer == null || force && attempt.prefixProduction().compareTo(credit) < 0) return settle(false);
             offered = offer;
-            if (offer.feasible()) return settle(true);
+            if (offer.status().executable()) return settle(true);
             if (exchange || stage == Stage.SPLIT) return false;
             comparison = new RefillFrontier.Comparison<>(offer, result, budget);
             return false;
@@ -581,7 +581,7 @@ final class CountSourceMoves<K> implements AutoCloseable {
             }
         }
         guideComparison = false;
-        boolean retry = !exchange && !result.feasible() && !revisiting && attempt.choiceFork();
+        boolean retry = !exchange && !result.status().executable() && !revisiting && attempt.choiceFork();
         // The two-source trial reads neither choice before its
         // output is reached, and the partner only for an unfunded
         // cover. All unread suffixes replay exactly this same word.
@@ -605,7 +605,7 @@ final class CountSourceMoves<K> implements AutoCloseable {
         }
         pair = null; prior = null; changed = null;
         conditionalAccepted = revisiting = false;
-        return result.feasible() && done();
+        return result.status().executable() && done();
     }
 
     private boolean done() { stage = Stage.DONE; return true; }

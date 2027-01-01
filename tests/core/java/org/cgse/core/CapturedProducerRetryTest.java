@@ -28,10 +28,10 @@ public final class CapturedProducerRetryTest {
     private static void control(CapturedCatalog<String> catalog, String label) {
         var b = budget();
         var r = catalog.plan("T", 1L, STOCK, false, true, b);
-        System.out.println(label + " result=" + r.plan().result() + " missing=" + r.plan().missingExact()
+        System.out.println(label + " result=" + r.plan().status() + " missing=" + r.plan().missingExact()
                 + " scope=" + r.coverage() + " cache=" + catalog.producerIndexMetrics());
         require(b.reservedBytes() == 0, label + " leaked memory");
-        require(r.plan().feasible(), label + " lost A->T");
+        require(r.plan().status().executable(), label + " lost A->T");
         PlanVerifier.verify(r.plan());
     }
 
@@ -57,16 +57,16 @@ public final class CapturedProducerRetryTest {
                 w.step();
                 throw new AssertionError("memory refusal did not fire");
             } catch (PlanningBudget.Exhausted exhausted) {
-                require(exhausted.limit() == PlanningBudget.Limit.MEMORY_LIMIT, "wrong stop " + exhausted.limit());
+                require(exhausted.limit() == PlanningStatus.Stop.MEMORY_LIMIT, "wrong stop " + exhausted.limit());
                 refusal = exhausted;
             } finally {
                 b.release(held);
             }
             if (limited) {
-                require(w.limited(refusal).plan().result() == GraphPlan.Result.MEMORY_LIMIT, "wrong public cut");
+                require(w.limited(refusal).plan().status().stop() == PlanningStatus.Stop.MEMORY_LIMIT, "wrong public cut");
             } else if (retry) {
                 while (!w.step()) {}
-                require(w.result().plan().feasible(), label + " failed to resume");
+                require(w.result().plan().status().executable(), label + " failed to resume");
                 PlanVerifier.verify(w.result().plan());
             }
         }

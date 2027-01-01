@@ -81,7 +81,7 @@ public final class SeedSupportProjectionTest {
             if (required) check(arm.optimal() || arm.infeasible(), "incomplete " + n + " " + b.diagnostics());
             if (arm.optimal() || arm.infeasible()) solved++;
         } catch (PlanningBudget.Exhausted stop) {
-            if (required || stop.limit() != PlanningBudget.Limit.SEARCH_LIMIT) throw stop;
+            if (required || stop.limit() != PlanningStatus.Stop.SEARCH_LIMIT) throw stop;
         } finally {
             if (required) check(b.nodes() <= grant, "request overrun " + grant + " " + b.nodes());
             check(b.reservedBytes() == 0 && before.equals(rows), "retained workspace or mutated input");
@@ -95,7 +95,7 @@ public final class SeedSupportProjectionTest {
             check(arm == null || !arm.optimal() && !arm.infeasible() && arm.lowerBound().signum() == 0 &&
                     arm.counts() == null, "decline promoted to evidence");
         } catch (PlanningBudget.Exhausted stop) {
-            if (stop.limit() != PlanningBudget.Limit.SEARCH_LIMIT) throw stop;
+            if (stop.limit() != PlanningStatus.Stop.SEARCH_LIMIT) throw stop;
         } finally {
             check(b.reservedBytes() == 0, "decline leak");
         }

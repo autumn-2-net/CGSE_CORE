@@ -66,7 +66,7 @@ public final class JoinedFormPhysicalTest {
                 new CapturedRecipe.Amount<>("A",41)),true,false)));
         var make = step("make",Map.of("T",1L),port("A",1));
         var witness = new GraphPlan<>("T",1,true,new PlanStep.Batch("make",1),Map.of("make",make), Map.of("A",1L),
-            Map.of(),Map.of(),GraphPlan.Result.FEASIBLE,0,0);
+            Map.of(),Map.of(),PlanningStatus.funded(),0,0);
         var b=account();
         try (var g=new CapturedStartupVerification<>(entries,sources,witness,Map.of("A",2L),Set.of(),b,false)) {
             while (!g.step()) {}

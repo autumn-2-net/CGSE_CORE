@@ -48,7 +48,7 @@ public final class RefillSupplyCatalogTest {
         // The suffix alone leaves A untouched. Its bindings intentionally have
         // neither the prefix SCC nor the disjoint A growth recipe.
         var original = new GraphPlan<>("T", 1, preserve, new PlanStep.Batch("finish", 1), Map.of("finish", finish),
-                Map.of("X", 11L), Map.of("X", 1L), Map.of("X", 10L), GraphPlan.Result.MISSING_INPUT, 0, 0);
+                Map.of("X", 11L), Map.of("X", 1L), Map.of("X", 10L), PlanningStatus.refill(false), 0, 0);
         var budget = new PlanningBudget(0, 100_000, 16L << 20, () -> false, System::nanoTime);
         GraphPlan<String> result;
         try (var search = new CountPayments<>(compiler, original, stock, Set.of(), excluded, true, false, budget)) {
@@ -66,7 +66,7 @@ public final class RefillSupplyCatalogTest {
             check(held.getOrDefault("X", BigInteger.ZERO).compareTo(BigInteger.ONE) >= 0, "Lost the explicit seed");
             if (protectA) check(held.getOrDefault("A", BigInteger.ZERO).signum() > 0, "Local prefix exhausted another component's growth seed");
         }
-        if (!protectA) check(result.feasible(), "Lost an allowed funded prefix");
+        if (!protectA) check(result.status().executable(), "Lost an allowed funded prefix");
     }
 
     private static void execute(PlanStep step, Map<String, GraphRecipe<String>> recipes, Map<String, BigInteger> held) {

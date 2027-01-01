@@ -58,15 +58,15 @@ public final class NextSharedBatchTest {
             // Propagated prices pay for the two X in stock and
             // only count spendable q-sized lots on the other raw keys.
             boolean proven = shortOne && mode == GraphMode.FULL;
-            if (plan.feasible() == shortOne || plan.conditionalPreview() != (shortOne && !proven) ||
+            if (plan.status().executable() == shortOne || plan.status().conditionalPreview() != (shortOne && !proven) ||
                     !gap.equals(plan.missingExact()) || !need.equals(plan.initialExact()) ||
                     gap.size() != (shortOne ? 1 : 0) || shortOne && !gap.containsValue(BigInteger.ONE) ||
                     !produced.equals(Map.of("X", twice, "T", twice, "U", twice, "V", twice)))
-                throw new AssertionError(plan.result() + " " + gap + " " + produced + " " + b.diagnostics());
+                throw new AssertionError(plan.status() + " " + gap + " " + produced + " " + b.diagnostics());
             CapturedSupplyOptionsTest.verifyArchive(w.result(), stock, 2);
             NextBindingSessionTest.evidence(w, mode, proven, proven);
             PlanVerifier.verifyRuntimeInventory(new GraphPlan<>("T", 2, false, plan.steps(), plan.recipes(),
-                    need, plan.seeds(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0));
+                    need, plan.seeds(), Map.of(), PlanningStatus.funded(), 0, 0));
         } finally {
             if (b.reservedBytes() != 0) throw new AssertionError("workspace leak");
         }

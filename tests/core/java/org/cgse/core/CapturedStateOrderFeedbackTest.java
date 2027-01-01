@@ -49,7 +49,7 @@ public final class CapturedStateOrderFeedbackTest {
             try (var work = new CapturedCatalog<>(f.entries()).begin("product", 1, f.stock(), Set.of(), seeds, false, force, budget)) {
                 while (!work.step()) {}
                 plan = work.result().plan();
-                check(plan.feasible() && !work.result().coverage().complete(), "Lost known order: " + plan.result() + "; " + budget.diagnostics());
+                check(plan.status().executable() && !work.result().coverage().complete(), "Lost known order: " + plan.status() + "; " + budget.diagnostics());
             }
         } else {
             try (var work = new CapturedStatePlanning<>(f.entries(), "product", 1, f.stock(), Set.of(), seeds, false, force, budget)) {
@@ -159,7 +159,7 @@ public final class CapturedStateOrderFeedbackTest {
             var budget = budget(40_000_000);
             try (var work = new CapturedCatalog<>(f.entries()).begin("product", 1, stock, false, false, budget)) {
                 while (!work.step()) {}
-                check(!work.result().plan().feasible() && work.result().plan().result() != GraphPlan.Result.INFEASIBLE, "Hint erased a gate, invented a tool or proved global UNSAT");
+                check(!work.result().plan().status().executable() && work.result().plan().status().proof() != PlanningStatus.Proof.INFEASIBLE, "Hint erased a gate, invented a tool or proved global UNSAT");
             }
             check(budget.reservedBytes() == 0 && budget.searchWork() < 100_000, "Impossible order renewed budget or leaked");
         }
@@ -167,7 +167,7 @@ public final class CapturedStateOrderFeedbackTest {
         var stock = new LinkedHashMap<>(f.stock()); stock.put("lightRaw", 1L);
         var budget = budget(40_000_000);
         try (var work = new CapturedCatalog<>(f.entries()).begin("product", 1, stock, false, false, budget)) {
-            while (!work.step()) {} check(!work.result().plan().feasible(), "Hint supplied missing raw material");
+            while (!work.step()) {} check(!work.result().plan().status().executable(), "Hint supplied missing raw material");
         }
         check(budget.reservedBytes() == 0, "Missing input leaked");
         for (long cap : new long[]{1024, 4000, 16_000, 40_000}) {

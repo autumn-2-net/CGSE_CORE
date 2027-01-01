@@ -29,7 +29,7 @@ abstract class PlanTransform implements AutoCloseable {
             } while (budget.continueTurn());
             return false;
         } catch (PlanningBudget.Exhausted stop) {
-            if (stop.limit() != PlanningBudget.Limit.MEMORY_LIMIT) throw stop;
+            if (stop.limit() != PlanningStatus.Stop.MEMORY_LIMIT) throw stop;
             budget.failureDetail(previous);
             result = original;
             return true;
@@ -40,7 +40,7 @@ abstract class PlanTransform implements AutoCloseable {
 
     private void spare(long bytes) {
         if (!budget.tryReserveSpare(bytes))
-            throw new PlanningBudget.Exhausted(PlanningBudget.Limit.MEMORY_LIMIT);
+            throw new PlanningBudget.Exhausted(PlanningStatus.Stop.MEMORY_LIMIT);
     }
 
     final PlanStep result() {

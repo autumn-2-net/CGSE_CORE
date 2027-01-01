@@ -55,7 +55,7 @@ public class SeedOracleReview {
 
     static PrimitivePlanOracle.Summary verifyWord(GraphPlan<String> got, Map<String,GraphRecipe<String>> rows,
                                                      Map<String,Long> stock, long amount) {
-        check(got.feasible() && got.preserveSeeds() && got.missingExact().isEmpty()
+        check(got.status().executable() && got.preserveSeeds() && got.missingExact().isEmpty()
                 && got.target().equals("p") && got.amount() == amount, "unfunded result");
         PlanVerifier.verify(got);
         PlanVerifier.verifyRuntimeInventory(got);
@@ -164,7 +164,7 @@ public class SeedOracleReview {
         rows.forEach(r -> by.put(r.id(), r));
         var stock = Map.of("a",1L,"b",1L,"f",n);
         var inc = new GraphPlan<>("p", n, true, PlanStep.repeat(pair(),z(n)), by,
-                stock, Map.of("a",1L,"b",1L), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                stock, Map.of("a",1L,"b",1L), Map.of(), PlanningStatus.funded(), 0, 0);
         PlanVerifier.verify(inc);
         return new SeedOptimization<>(new GraphCompiler<>(rows), inc, stock, Map.of(), Set.of(), Set.of(), true, budget);
     }

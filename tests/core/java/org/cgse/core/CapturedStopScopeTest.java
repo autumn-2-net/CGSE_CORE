@@ -55,29 +55,29 @@ public final class CapturedStopScopeTest {
             }
             if (w.coverage().complete() || w.originalProofComplete() || w.latest().plan() != null)
                 throw new AssertionError("Unexpected paid or complete support");
-            var wanted = GraphPlan.Result.SEARCH_LIMIT;
+            var wanted = PlanningStatus.stopped(PlanningStatus.Stop.SEARCH_LIMIT);
             switch (test) {
-                case "handoff" -> w.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT));
+                case "handoff" -> w.limited(new PlanningBudget.Exhausted(PlanningStatus.Stop.SEARCH_LIMIT));
                 case "inline" -> {
                     b.compilationCharge(b.remainingCompilationWork());
                     while (!w.step()) {}
-                    if (b.lastObservedLimit() != PlanningBudget.Limit.SEARCH_LIMIT) throw new AssertionError("No compilation stop");
+                    if (b.lastObservedLimit() != PlanningStatus.Stop.SEARCH_LIMIT) throw new AssertionError("No compilation stop");
                 }
                 case "unknown" -> {
-                    wanted = complete && mode == GraphMode.FULL ? GraphPlan.Result.INFEASIBLE : GraphPlan.Result.UNKNOWN;
+                    wanted = complete && mode == GraphMode.FULL ? PlanningStatus.infeasible() : PlanningStatus.unresolved(PlanningStatus.Model.COMPLETE);
                     while (!w.step()) {}
                 }
                 default -> throw new IllegalArgumentException(test);
             }
             var answer = w.result();
             var plan = answer.plan();
-            System.out.println(test + " " + mode + " " + plan.result() + " " + b.failureDetail());
-            boolean proved = wanted == GraphPlan.Result.INFEASIBLE;
+            System.out.println(test + " " + mode + " " + plan.status() + " " + b.failureDetail());
+            boolean proved = wanted.proof() == PlanningStatus.Proof.INFEASIBLE;
             var replay = CapturedProof.verifyAgainst(w.certificate(100_000, 1 << 20),
                     w.proofTarget(100_000, 1 << 20), 100_000, 1 << 20);
-            if (answer.coverage().complete() || w.originalProofComplete() != proved || w.latest().originalInfeasible() != proved ||
+            if (answer.coverage().complete() || w.originalProofComplete() != proved || w.latest().status().originalInfeasible() != proved ||
                     replay.checked().contains(CapturedProof.Claim.ORIGINAL_INFEASIBLE) != proved || !plan.missingExact().isEmpty()
-                    || plan.feasible() || plan.result() != wanted) throw new AssertionError("Wanted " + wanted);
+                    || plan.status().executable() || plan.status().stop() != wanted.stop() || plan.status().proof() != wanted.proof()) throw new AssertionError("Wanted " + wanted);
         }
         if (b.reservedBytes() != 0) throw new AssertionError("Leaked reservation " + b.reservedBytes());
     }

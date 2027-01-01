@@ -73,7 +73,7 @@ public final class JitSplitWaveTest {
         }
         add("join", end, Map.of("out", 1L));
         var plan = new GraphPlan<>("out", RUNS, false, new PlanStep.Sequence(steps), recipes, Map.of("ore", RUNS),
-                Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
         PlanVerifier.verify(plan);
         PlanVerifier.verifyRuntimeInventory(plan);
         return plan;

@@ -34,7 +34,7 @@ public final class GraphBootstrapInventoryTest {
         var graph = compiler.compile("T", request, Set.of(), budget);
         var reserve = Map.of("left", 1L, "right", 1L);
         var original = new GraphPlan<>("T", 1, true, new PlanStep.Batch("make", 1), Map.of("make", make),
-                reserve, reserve, reserve, GraphPlan.Result.MISSING_INPUT, 0, 0);
+                reserve, reserve, reserve, PlanningStatus.refill(false), 0, 0);
         var amounts = new LinkedHashMap<String, BigInteger>();
         amounts.put("ore", BigInteger.valueOf(raw));
         if (wide) {
@@ -51,7 +51,7 @@ public final class GraphBootstrapInventoryTest {
             } while (trial.advance() != TaskState.FINISHED);
             if (cancelAt >= 0) throw new AssertionError("Missed cancellation");
             var result = trial.result();
-            if (result.feasible() != (raw == 2)) throw new AssertionError("Prefix stock reused or lost: " + result);
+            if (result.status().executable() != (raw == 2)) throw new AssertionError("Prefix stock reused or lost: " + result);
             PlanVerifier.verify(result.fundedForVerification());
             var flow = PrimitivePlanOracle.summary(result.steps(), result.recipes(), new IdentityHashMap<>());
             if (flow.need().getOrDefault("ore", BigInteger.ZERO).compareTo(BigInteger.valueOf(raw)) > 0)

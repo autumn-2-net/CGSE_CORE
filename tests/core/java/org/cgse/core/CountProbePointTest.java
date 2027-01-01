@@ -86,7 +86,7 @@ public final class CountProbePointTest {
                     throw new AssertionError("fractional or unstartable candidate swallowed the original split");
             } else {
                 if (branch.state != IntegerCountBranch.State.FOUND || branch.plan == null ||
-                        !branch.plan.feasible() || !branch.plan.missingExact().isEmpty() ||
+                        !branch.plan.status().executable() || !branch.plan.missingExact().isEmpty() ||
                         !branch.plan.patternTimesExact().values().stream().reduce(Z, BigInteger::add).equals(BigInteger.TWO))
                     throw new AssertionError("threw away a complete integer point");
                 PlanVerifier.verify(branch.plan);

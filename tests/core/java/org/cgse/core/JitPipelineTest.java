@@ -129,7 +129,7 @@ public final class JitPipelineTest {
         PlanStep steps = new PlanStep.Sequence(word);
         if (repeat) steps = new PlanStep.Repeat(steps, RUNS);
         return new GraphPlan<>("k" + width, RUNS, false, steps, recipes, initial,
-                Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
     }
 
     private static Result run(String name, GraphPlan<String> plan, Map<String, Provider> providers,

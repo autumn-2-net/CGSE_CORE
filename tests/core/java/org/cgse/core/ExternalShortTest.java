@@ -18,7 +18,7 @@ public final class ExternalShortTest {
             if (prior!=null) w.reuseCandidate(prior);
             while (!w.step()) {}
             var p=w.result();
-            if (p.feasible()) PlanVerifier.verify(p);
+            if (p.status().executable()) PlanVerifier.verify(p);
             else if (!p.missingExact().isEmpty()) PlanVerifier.verify(p.fundedForVerification());
             return p;
         } finally {
@@ -33,15 +33,15 @@ public final class ExternalShortTest {
         for (GraphMode mode:GraphMode.values())
             for (boolean preserve:new boolean[]{false,true}) for (long seed:new long[]{0,1}) {
                 var prior=run(new GraphCompiler<>(List.of()),mode,preserve,0,0,seed,false,null);
-                if(!prior.feasible() || !prior.patternTimes().isEmpty()) throw new AssertionError("direct");
+                if(!prior.status().executable() || !prior.patternTimes().isEmpty()) throw new AssertionError("direct");
                 for (long held:new long[]{0,4}) for(long r:new long[]{0,1,2})
                     for (boolean reuse:new boolean[]{false,true}) {
                         var p=run(c,mode,preserve,held,r,seed,true,reuse?prior:null);
                         var expected = r==2 ? Map.of() : Map.of("R", BigInteger.valueOf(2-r));
-                        if (p.feasible()!=(r==2) || !p.missingExact().equals(expected) ||
+                        if (p.status().executable()!=(r==2) || !p.missingExact().equals(expected) ||
                                 !p.patternTimes().equals(Map.of("make",2L)) || p.initial().getOrDefault("T",0L)!=seed)
                             throw new AssertionError(mode+" preserve="+preserve+" held="+held+
-                                    " R="+r+" seed="+seed+" reuse="+reuse+" "+p.result()+" missing="+p.missingExact()+
+                                    " R="+r+" seed="+seed+" reuse="+reuse+" "+p.status()+" missing="+p.missingExact()+
                                     " initial="+p.initial()+" counts="+p.patternTimes());
                     }
             }

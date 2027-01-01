@@ -52,9 +52,9 @@ public final class CountObbtBillingTest {
                 }
             } catch (ExecutionException wrapper) {
                 if (!(wrapper.getCause() instanceof PlanningBudget.Exhausted stop) ||
-                        delta >= 0 || stop.limit() != PlanningBudget.Limit.SEARCH_LIMIT) throw wrapper;
+                        delta >= 0 || stop.limit() != PlanningStatus.Stop.SEARCH_LIMIT) throw wrapper;
             } catch (PlanningBudget.Exhausted stop) {
-                if (delta >= 0 || stop.limit() != PlanningBudget.Limit.SEARCH_LIMIT) throw stop;
+                if (delta >= 0 || stop.limit() != PlanningStatus.Stop.SEARCH_LIMIT) throw stop;
             }
             if (test.infeasible() || (delta >= 0 && budget.searchWork() != paid + otherWork))
                 throw new AssertionError("wrong charge or verdict");

@@ -155,8 +155,19 @@ public final class CountNumericWorkspaceTest {
         var b = budget(total);
         try (var owner = new CountLpLearning.Session(true)) {
             try (var first = LpTurns.visit(b, () -> owner.solve(rows, low, high, b))) {
-                if (first != null || !owner.pending() || b.reservedBytes() != total)
-                    throw new AssertionError("released the active projection " + b.reservedBytes() + "/" + total);
+                if (first != null || !owner.pending() || b.reservedBytes() == 0)
+                    throw new AssertionError("unfunded projection input");
+            }
+            // Sizing and materialization can now yield before the solver
+            // leases its tableau. Both reservations must overlap at handoff.
+            while (b.reservedBytes() != total) {
+                long held = b.reservedBytes();
+                long before = b.serviceTicks();
+                try (var partial = LpTurns.visit(b, owner::resume)) {
+                    if (partial != null || !owner.pending() || b.reservedBytes() < held ||
+                            b.reservedBytes() > total || before == b.serviceTicks())
+                        throw new AssertionError("released the active projection " + b.reservedBytes() + "/" + total);
+                }
             }
             try (var result = owner.resume()) {
                 if (result == null || result.integerPoint == null || owner.pending() ||

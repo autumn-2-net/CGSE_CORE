@@ -32,7 +32,7 @@ public final class ParallelBudgetPolicyProbe {
                 java.util.List<Future<?>> futures=new java.util.ArrayList<>();
                 for(int i=0;i<workers;i++) futures.add(pool.submit(()->{
                     try { start.await(); for(;;) budget.check(); }
-                    catch(PlanningBudget.Exhausted exhausted) { if(exhausted.limit()!=PlanningBudget.Limit.SEARCH_LIMIT) throw new AssertionError(exhausted); }
+                    catch(PlanningBudget.Exhausted exhausted) { if(exhausted.limit()!=PlanningStatus.Stop.SEARCH_LIMIT) throw new AssertionError(exhausted); }
                     catch(InterruptedException interrupted) { throw new AssertionError(interrupted); }
                 }));
                 start.countDown();
@@ -47,7 +47,7 @@ public final class ParallelBudgetPolicyProbe {
         PlanningBudget deadline=new PlanningBudget(1,PlanningBudget.parallelWorkLimit(4000,4,true),4096,()->false,clock::get);
         deadline.start();clock.set(2_000_000);
         try {deadline.checkpoint();throw new AssertionError("timeout bypassed");}
-        catch(PlanningBudget.Exhausted exhausted){check(exhausted.limit()==PlanningBudget.Limit.TIMEOUT);}
+        catch(PlanningBudget.Exhausted exhausted){check(exhausted.limit()==PlanningStatus.Stop.TIMEOUT);}
         PlanningBudget cancelled=new PlanningBudget(0,PlanningBudget.parallelWorkLimit(4000,4,true),4096,()->false,System::nanoTime);
         cancelled.cancel();
         try {cancelled.checkpoint();throw new AssertionError("cancellation bypassed");}

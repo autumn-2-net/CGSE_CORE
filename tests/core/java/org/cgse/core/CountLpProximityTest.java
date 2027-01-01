@@ -260,7 +260,7 @@ public final class CountLpProximityTest {
                     check(search.counts() == null, "Infeasible integer parity accepted");
                 }
             } catch (PlanningBudget.Exhausted expected) {
-                check(work == 1 && expected.limit() == PlanningBudget.Limit.SEARCH_LIMIT, "Unexpected global stop");
+                check(work == 1 && expected.limit() == PlanningStatus.Stop.SEARCH_LIMIT, "Unexpected global stop");
             }
             check(budget.reservedBytes() == 0, "Refused optional workspace leaked");
         }
@@ -301,7 +301,7 @@ public final class CountLpProximityTest {
             while (!search.step()) {}
             throw new AssertionError("Expected a shared limit before all candidates");
         } catch (PlanningBudget.Exhausted expected) {
-            check(expected.limit() == PlanningBudget.Limit.SEARCH_LIMIT, "Wrong interruption");
+            check(expected.limit() == PlanningStatus.Stop.SEARCH_LIMIT, "Wrong interruption");
         }
         check(budget.reservedBytes() == 0, "Partial neighborhood leaked");
     }

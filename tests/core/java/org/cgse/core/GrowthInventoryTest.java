@@ -32,7 +32,7 @@ public final class GrowthInventoryTest {
             try (var c = new AllocationSearch.Candidate<>(new PlanStep.Batch("grow", n), Map.of("grow",grow),
                     "T", target, stock, seeds, Set.of(), preserve, true, false, wb, System.nanoTime()).productionContract(seeds)) {
                 while (!c.step()) {}
-                if (c.plan == null || !c.plan.feasible()) throw new AssertionError("witness declined " + n + " " + preserve);
+                if (c.plan == null || !c.plan.status().executable()) throw new AssertionError("witness declined " + n + " " + preserve);
                 PlanVerifier.verify(c.plan);
             }
             if (wb.reservedBytes() != 0) throw new AssertionError("witness memory");
@@ -43,9 +43,9 @@ public final class GrowthInventoryTest {
                     while (!w.step()) {}
                     var p = w.result();
                     var status = "preserve=" + preserve + " n=" + n + " preview=" + preview + " " +
-                        p.result() + " proof=" + w.originalProofComplete() + " missing=" + p.missingExact() +
+                        p.status() + " proof=" + w.originalProofComplete() + " missing=" + p.missingExact() +
                         " work=" + b.nodes() + " " + b.failureDetail();
-                    if (!p.feasible()) traps.add(status);
+                    if (!p.status().executable()) traps.add(status);
                     else PlanVerifier.verify(p);
                 } finally { w.close(); }
                 if (b.reservedBytes() != 0) throw new AssertionError("planning memory");

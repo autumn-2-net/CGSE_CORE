@@ -19,7 +19,7 @@ public final class JitGrowthCycleTest implements GraphJobRuntime.Adapter<String>
         var convert = new GraphRecipe<>("back", "back", List.of(new GraphRecipe.Slot<>("C", 1)), Map.of("A", 1L));
         var period = new PlanStep.Sequence(List.of(new PlanStep.Batch("back", 1), new PlanStep.Batch("grow", 1)));
         return new GraphPlan<>("C", 1000, true, new PlanStep.Repeat(period, 500), Map.of("grow", grow, "back", convert),
-                Map.of("A", 1L, "B", 1500L, "C", 1L), Map.of("A", 1L, "C", 1L), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of("A", 1L, "B", 1500L, "C", 1L), Map.of("A", 1L, "C", 1L), Map.of(), PlanningStatus.funded(), 0, 0);
     }
 
     public static void main(String[] args) {

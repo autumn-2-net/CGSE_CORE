@@ -232,7 +232,7 @@ final class GraphSolve<K> implements AutoCloseable {
                 unresolvedRegion = region;
                 budget.note("region", "no_witness; index=" + (regionIndex - 1) + "; recipes=" + region.recipes().size() +
                         "; cyclic=" + region.cyclic() + "; ids=" + region.recipes().stream().limit(6).map(GraphRecipe::id).toList());
-                result = failure(GraphPlan.Result.UNKNOWN);
+                result = failure(PlanningStatus.unresolved(PlanningStatus.Model.COMPLETE));
                 return true;
             }
             if (selected.runs().signum() == 0) {
@@ -266,7 +266,7 @@ final class GraphSolve<K> implements AutoCloseable {
             }
         } else if (!targetProduced) {
             budget.note("selected_graph", "target_not_produced; target=" + target + "; recipes=" + graph.recipes().size() + "; force_craft=" + forceCraft);
-            result = failure(GraphPlan.Result.UNKNOWN);
+            result = failure(PlanningStatus.unresolved(PlanningStatus.Model.COMPLETE));
         } else {
             Collections.reverse(reversed);
             PlanStep program = new PlanStep.Sequence(reversed);
@@ -342,7 +342,7 @@ final class GraphSolve<K> implements AutoCloseable {
         return quantity.equals(BigInteger.ONE) ? ordinaryCount : quantity.multiply(ordinaryCount);
     }
 
-    private GraphPlan<K> failure(GraphPlan.Result reason) {
+    private GraphPlan<K> failure(PlanningStatus reason) {
         return new GraphPlan<>(target, amount, preserve, new PlanStep.Sequence(List.of()), Map.of(), Map.of(), Map.of(), Map.of(), reason,
                 budget.nodes(), System.nanoTime() - started);
     }

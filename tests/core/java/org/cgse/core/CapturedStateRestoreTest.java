@@ -153,10 +153,10 @@ public final class CapturedStateRestoreTest {
                 Set.of(), Map.of(), false, false, budget)) {
             try {
                 while (!work.step()) {}
-                check(work.result() != null && work.result().feasible() && !budget.workRejected(), "Tiny in-budget plan lost");
+                check(work.result() != null && work.result().status().executable() && !budget.workRejected(), "Tiny in-budget plan lost");
                 PlanVerifier.verifyRuntimeInventory(work.result());
             } catch (PlanningBudget.Exhausted limit) {
-                check(limit.limit() == PlanningBudget.Limit.SEARCH_LIMIT && work.result() == null && budget.workRejected(),
+                check(limit.limit() == PlanningStatus.Stop.SEARCH_LIMIT && work.result() == null && budget.workRejected(),
                         "Interrupted recovery lost typed cause");
             }
         }

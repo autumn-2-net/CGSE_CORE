@@ -187,7 +187,7 @@ public final class SummaryBatchContinuationTest {
         check(budget.reservedBytes() == 0, "Cancelled fold leaked");
         var limited = new PlanningBudget(0, 16, 4L << 20, () -> false, System::nanoTime);
         try { compute(word, recipes, limited); throw new AssertionError("Uncharged arithmetic"); }
-        catch (PlanningBudget.Exhausted expected) { check(expected.limit() == PlanningBudget.Limit.SEARCH_LIMIT, "Wrong limit"); }
+        catch (PlanningBudget.Exhausted expected) { check(expected.limit() == PlanningStatus.Stop.SEARCH_LIMIT, "Wrong limit"); }
         check(limited.reservedBytes() == 0, "Exhausted fold leaked");
     }
 

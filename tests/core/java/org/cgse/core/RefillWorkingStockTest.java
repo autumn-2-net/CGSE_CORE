@@ -37,12 +37,12 @@ public final class RefillWorkingStockTest {
                     var plan = fill.result();
                     int shortage = amount + floor - tools;
                     var bill = shortage > 0 ? Map.of("tool", BigInteger.valueOf(shortage)) : Map.of();
-                    if (!bill.equals(plan.missingExact()) || plan.feasible() != bill.isEmpty() ||
+                    if (!bill.equals(plan.missingExact()) || plan.status().executable() != bill.isEmpty() ||
                             !plan.initialExact().equals(Map.of("tool", BigInteger.valueOf(amount + floor))) ||
                             !plan.initialExact().equals(PlanVerifier.initialExact(plan.steps(), plan.recipes(),
                                     "T", amount, plan.seeds())))
                         throw new AssertionError("Wrong prepended bill " + plan.initial() + " " + plan.missing());
-                    if (plan.feasible()) PlanVerifier.verifyRuntimeInventory(plan);
+                    if (plan.status().executable()) PlanVerifier.verifyRuntimeInventory(plan);
                 }
             }
         }

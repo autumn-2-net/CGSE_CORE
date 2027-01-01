@@ -32,7 +32,7 @@ public final class ExactSeedTest {
         var stockS = mode.equals("wideStock") ? PLUS : mode.equals("under") ? M.subtract(BigInteger.ONE) : M;
         var stock = PlanningInventory.exactSnapshot(Map.of("R", BigInteger.ONE, "S", stockS));
         var old = new GraphPlan<>("T", 1, false, new PlanStep.Batch("make", 1), Map.of("make", recipe),
-                Map.of("S", Long.MAX_VALUE, "R", 1L), seed, Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of("S", Long.MAX_VALUE, "R", 1L), seed, Map.of(), PlanningStatus.funded(), 0, 0);
         PlanVerifier.verify(old);
         PlanVerifier.verifyRuntimeInventory(old);
         var b = new PlanningBudget(0, 1_000_000, 1_000_000, 8192, 64L << 20,
@@ -50,14 +50,14 @@ public final class ExactSeedTest {
             while (!request.step()) {}
             var plan = request.result();
             if (!wide && !mode.equals("under")) {
-                if (!plan.feasible()) throw new AssertionError("supported seed refused");
+                if (!plan.status().executable()) throw new AssertionError("supported seed refused");
                 PlanVerifier.verify(plan);
                 PlanVerifier.verifyRuntimeInventory(plan);
             } else {
-                if (wide && (plan.result() == GraphPlan.Result.AMOUNT_LIMIT ||
-                        plan.result() == GraphPlan.Result.UNSUPPORTED_PATTERN_SEMANTICS)) return;
-                if (plan.result() == GraphPlan.Result.INFEASIBLE && !bare) return;
-                if (plan.feasible() || !BigInteger.ONE.equals(plan.missingExact().get("S")) ||
+                if (wide && (plan.status().stop() == PlanningStatus.Stop.AMOUNT_LIMIT ||
+                        plan.status().stop() == PlanningStatus.Stop.UNSUPPORTED_PATTERN_SEMANTICS)) return;
+                if (plan.status().proof() == PlanningStatus.Proof.INFEASIBLE && !bare) return;
+                if (plan.status().executable() || !BigInteger.ONE.equals(plan.missingExact().get("S")) ||
                         !plan.initialExact().getOrDefault("S", BigInteger.ZERO).equals(stockS.add(BigInteger.ONE)) ||
                         bare && !BigInteger.ONE.equals(plan.missingExact().get("T")))
                     throw new AssertionError("S has no producer, one more unit is required");

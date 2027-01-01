@@ -112,7 +112,7 @@ public final class RefillContinuationTest {
         catch (NullPointerException expected) { checks++; }
         var initial = new LinkedHashMap<>(plan.initialExact()); var missing = new LinkedHashMap<>(plan.missingExact());
         var recipes = new LinkedHashMap<>(plan.recipes()); var seeds = new LinkedHashMap<String, Long>(); seeds.put("seed", 1L);
-        var copied = new GraphPlan<>("G", 1, true, plan.steps(), recipes, initial, seeds, missing, plan.result(), 0, 0);
+        var copied = new GraphPlan<>("G", 1, true, plan.steps(), recipes, initial, seeds, missing, plan.status(), 0, 0);
         initial.clear(); missing.clear(); recipes.clear(); seeds.clear();
         check(copied.initialExact().equals(plan.initialExact()) && copied.missingExact().equals(plan.missingExact()) &&
                 copied.recipes().equals(plan.recipes()) && copied.seeds().equals(Map.of("seed", 1L)), "Public plan retained caller maps");
@@ -173,7 +173,7 @@ public final class RefillContinuationTest {
             try (var e = expansion(compiler, suffix, b)) {
                 try { while (!step(e, b)) {} MissingMaterialExpansionTest.verify(e.result(), Map.of()); }
                 catch (PlanningBudget.Exhausted expected) {
-                    check(expected.limit() == PlanningBudget.Limit.SEARCH_LIMIT, "Wrong work limit");
+                    check(expected.limit() == PlanningStatus.Stop.SEARCH_LIMIT, "Wrong work limit");
                     if (e.result() != null) MissingMaterialExpansionTest.verify(e.result(), Map.of());
                 }
             }
@@ -184,7 +184,7 @@ public final class RefillContinuationTest {
             try (var e = expansion(compiler, suffix, b)) {
                 try { while (!step(e, b)) {} MissingMaterialExpansionTest.verify(e.result(), Map.of()); }
                 catch (PlanningBudget.Exhausted expected) {
-                    check(expected.limit() == PlanningBudget.Limit.MEMORY_LIMIT, "Wrong memory limit");
+                    check(expected.limit() == PlanningStatus.Stop.MEMORY_LIMIT, "Wrong memory limit");
                     if (e.result() != null) MissingMaterialExpansionTest.verify(e.result(), Map.of());
                 }
                 e.close();

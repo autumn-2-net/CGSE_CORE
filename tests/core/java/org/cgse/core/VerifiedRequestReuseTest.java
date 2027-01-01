@@ -63,7 +63,7 @@ public final class VerifiedRequestReuseTest {
         var first = source.order(STOCK, b);
         var word = PlanRetention.solve(first, b);
         var handle = first.reuseCandidate();
-        check(word.feasible() && handle != null && b.searchWork() > 0, "no original witness");
+        check(word.status().executable() && handle != null && b.searchWork() > 0, "no original witness");
         try (var scheduler = new PlanningScheduler(2, 16, 1, Long.MAX_VALUE)) {
             var readers = new LinkedHashMap<RequestPlanningWork<String>, PlanningSubmission<String>>();
             for (int i = 0; i < 8; i++) {
@@ -76,13 +76,13 @@ public final class VerifiedRequestReuseTest {
             readers.forEach((next, submission) -> {
                 var result = submission.join();
                 var receipt = next.latest().receipt();
-                check(result != word && result.steps() == word.steps() && result.feasible() &&
-                        result.result() == GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL &&
+                check(result != word && result.steps() == word.steps() && result.status().executable() &&
+                        result.status().plan() == PlanningStatus.Plan.FUNDED &&
                         result.alternatives().isEmpty() && result.seedOptimality() == null &&
                         result.refillOptimality() == null, "copied old claims");
                 check(next.costs().totalSearchWork() == 1 && next.costs().totalCompilationWork() == 1 &&
                         next.cacheCosts().primary().accessWork() > 0 && next.attempts().primary().peakReservedBytes() == 0 &&
-                        next.reuseCandidate() != null && !next.latest().originalInfeasible(), "recharged handle");
+                        next.reuseCandidate() != null && !next.latest().status().originalInfeasible(), "recharged handle");
                 check(receipt != null && receipt != first.latest().receipt() && receipt.claims().isEmpty(),
                         "missing fresh receipt");
                 var replay = CapturedProof.verifyAgainst(receipt.certificate(WORK, BYTES), source.target(STOCK), WORK, BYTES);
@@ -94,13 +94,13 @@ public final class VerifiedRequestReuseTest {
 
         var raw = budget();
         var proposed = PlanRetention.solve(source.order(STOCK, raw).reuseCandidate(word), raw);
-        check(proposed.feasible() && raw.searchWork() > 0, "public plan bypassed verification");
+        check(proposed.status().executable() && raw.searchWork() > 0, "public plan bypassed verification");
         var lost = budget();
         var fresh = PlanRetention.solve(source.order(Map.of("stone", 1L, "sand", 1L), lost).reuseCandidate(handle), lost);
-        check(!fresh.feasible() && lost.searchWork() > 0, "accepted stale stock");
+        check(!fresh.status().executable() && lost.searchWork() > 0, "accepted stale stock");
         var disabled = budget().disableAlgorithms(Set.of("graph.replay"));
         var cold = PlanRetention.solve(source.order(STOCK, disabled).reuseCandidate(handle), disabled);
-        check(cold.feasible() && disabled.searchWork() > 0, "disabled replay still served");
+        check(cold.status().executable() && disabled.searchWork() > 0, "disabled replay still served");
         var expanded = budget();
         PlanRetention.solve(source.order(STOCK, expanded).reuseCandidate(handle).exploreRefillAllocations(), expanded);
         check(expanded.searchWork() > 0, "changed allocation policy accepted");
@@ -135,7 +135,7 @@ public final class VerifiedRequestReuseTest {
                 try { order.resume(null); throw new AssertionError("ignored stop"); }
                 catch (CancellationException stop) { check(cancel, "wrong cancellation"); }
                 catch (PlanningBudget.Exhausted stop) {
-                    check(!cancel && stop.limit() == PlanningBudget.Limit.TIMEOUT, "wrong stop");
+                    check(!cancel && stop.limit() == PlanningStatus.Stop.TIMEOUT, "wrong stop");
                 }
                 check(order.reuseCandidate() == null && order.latest().plan() == null &&
                         interrupted.nodes() == 0 && interrupted.reservedBytes() == 0, "published past stop");
@@ -148,13 +148,13 @@ public final class VerifiedRequestReuseTest {
         var b = budget();
         var first = new RequestPlanningWork<>(compiler, "out", 1, Map.of("out", 3L), Set.of("out"), null,
                 false, false, "DEFAULT", CatalystPolicy.MINIMAL, false, false, b, () -> false, ignored -> {});
-        check(PlanRetention.solve(first, b).feasible() && first.reuseCandidate() != null, "direct emission");
+        check(PlanRetention.solve(first, b).status().executable() && first.reuseCandidate() != null, "direct emission");
         var fresh = budget();
         var next = new RequestPlanningWork<>(compiler, "out", 1, Map.of("out", 4L), Set.of("out"), null,
                 false, false, "DEFAULT", CatalystPolicy.MINIMAL, false, false, fresh, () -> false, ignored -> {})
                 .reuseCandidate(first.reuseCandidate());
         check(first.availability().isEmpty() && next.availability().isEmpty() &&
-                PlanRetention.solve(next, fresh).feasible() && fresh.searchWork() > 0, "lost captured target stock");
+                PlanRetention.solve(next, fresh).status().executable() && fresh.searchWork() > 0, "lost captured target stock");
     }
 
     private static Source capture(String material, boolean reverse) {
@@ -180,8 +180,8 @@ public final class VerifiedRequestReuseTest {
         var next = replaced.order(STOCK, same).reuseCandidate(handle);
         try (var scheduler = new PlanningScheduler(1, 2, 32, Long.MAX_VALUE)) {
             var current = scheduler.submitProgressive(next, same).join();
-            check(current.feasible() && current.initialExact().equals(Map.of("sand", BigInteger.ONE)) &&
-                    current.result() == plain.result() && !same.workRejected() && same.reservedBytes() == 0 &&
+            check(current.status().executable() && current.initialExact().equals(Map.of("sand", BigInteger.ONE)) &&
+                    current.status().equals(plain.status()) && !same.workRejected() && same.reservedBytes() == 0 &&
                     same.compilationWork() == cold.compilationWork() && same.searchWork() == cold.searchWork(),
                     "old binding stole the cold allowance");
             PlanVerifier.verifyRuntimeInventory(current);
@@ -221,13 +221,13 @@ public final class VerifiedRequestReuseTest {
                 if (next.resume(null).finished()) break;
                 check(offered.serviceTicks() - mark <= PlanningBudget.WORK_SCALE, "unbounded stock comparison");
             }
-            check(next.result().feasible() && !offered.workRejected() &&
+            check(next.result().status().executable() && !offered.workRejected() &&
                     offered.serviceTicks() - start >= (long) stock.size() * PlanningBudget.Operation.SCAN.ticks,
                     "skipped stock keys");
         } finally { next.close(); }
         stock.put("unused4096", 2001L);
         var changed = budget();
-        check(PlanRetention.solve(source.order(stock, changed).reuseCandidate(handle), changed).feasible() &&
+        check(PlanRetention.solve(source.order(stock, changed).reuseCandidate(handle), changed).status().executable() &&
                 changed.searchWork() > 0, "ignored end of inventory");
     }
 
@@ -244,10 +244,10 @@ public final class VerifiedRequestReuseTest {
         var source = new Source(null, new CapturedCatalog<>(List.of(provider("ore"), dynamic)));
         var b = budget();
         var first = source.order(STOCK, b);
-        check(PlanRetention.solve(first, b).feasible() && first.reuseCandidate() != null, "missing state fixture");
+        check(PlanRetention.solve(first, b).status().executable() && first.reuseCandidate() != null, "missing state fixture");
         var fresh = budget();
         var order = source.order(STOCK, fresh).reuseCandidate(first.reuseCandidate());
-        check(PlanRetention.solve(order, fresh).feasible() && fresh.searchWork() > 0 &&
+        check(PlanRetention.solve(order, fresh).status().executable() && fresh.searchWork() > 0 &&
                 order.latest().receipt() == null, "state callbacks accepted as immutable");
     }
 

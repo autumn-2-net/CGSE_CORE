@@ -136,7 +136,7 @@ public final class SeedStartupCatalogTest {
                     Map.of("A", a, "ore", 10L, "feed", 1L), true, true, b).catalysts(CatalystPolicy.MINIMAL);
             try {
                 while (!w.step()) {}
-                var plan = w.result(); check(plan.feasible(), "deferred scout failed to close its existing deficit");
+                var plan = w.result(); check(plan.status().executable(), "deferred scout failed to close its existing deficit");
                 var delta = summary(new ArrayList<>(plan.recipes().values()), plan.steps()).delta("A");
                 check(BigInteger.valueOf(a).add(delta).signum() > 0, "deferred scout published a lost seed");
                 PlanVerifier.verifyRuntimeInventory(plan);
@@ -155,7 +155,7 @@ public final class SeedStartupCatalogTest {
                     seeds, Map.of("A", 3L), Set.of(), graph, b, System.nanoTime(), CatalystPolicy.MINIMAL)
                     .startupCatalog(compiler.catalog(), Set.of())) {
                 while (!assembly.step()) {}
-                check(!assembly.result().feasible(), "unfunded retained boundary became executable");
+                check(!assembly.result().status().executable(), "unfunded retained boundary became executable");
                 check(assembly.startupLoans().equals(provisional == 0 ? Map.of("A", 1L) : Map.of()),
                         "a working catalyst was reported as a newly discovered startup loan");
             }
@@ -174,7 +174,7 @@ public final class SeedStartupCatalogTest {
                 true, true, b, System.nanoTime(), CatalystPolicy.MINIMAL, stock)
                 .startupCatalog(compiler.catalog(), Set.of())) {
             while (!solve.step()) {}
-            check(solve.result().result() == GraphPlan.Result.MISSING_SEED, "lost startup was published as funded");
+            check(solve.result().status().plan() == PlanningStatus.Plan.SEED_REFILL, "lost startup was published as funded");
             check(solve.startupLoans().equals(Map.of("A", 1L)), "assembly cleanup erased the refinement loan");
         }
         check(b.reservedBytes() == 0, "loan handoff leaked");

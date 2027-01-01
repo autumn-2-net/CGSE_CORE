@@ -84,7 +84,7 @@ public final class JitRetryServiceTest {
         hosts.put("join", new Provider("assembly", 1));
         var plan = new GraphPlan<>("out", 1, false, new PlanStep.Sequence(steps), recipes,
                 Map.of("rawL", (long) volume, "rawR", (long) volume),
-                Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
         PlanVerifier.verify(plan);
         PlanVerifier.verifyRuntimeInventory(plan);
         var host = new JitMachineSimulation(plan, Backend.JIT_GRAPH, hosts);

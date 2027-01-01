@@ -99,7 +99,7 @@ record PlanReuseScope<K>(K target, long amount, boolean preserve, boolean craftL
                         // still pass the stock and replay cost checks. An owned
                         // replan suffix is constructed separately, after matching.
                         initial = new Inputs<>(plan);
-                        if (verified == null || !plan.feasible()) continue;
+                        if (verified == null || !plan.status().executable()) continue;
                         Object owner = verified.source.get();
                         if (owner != source) {
                             if (source instanceof CapturedCatalog<?>) {

@@ -29,7 +29,7 @@ public final class RecoveredRelayTest {
 
     static void require(boolean b, String text) { if (!b) throw new AssertionError(text); }
     static void replay(GraphPlan<String> p, Map<String,Long> stock) {
-        require(p != null && !p.feasible() && p.target().equals("book") && p.amount() == 1, "invalid order");
+        require(p != null && !p.status().executable() && p.target().equals("book") && p.amount() == 1, "invalid order");
         PlanVerifier.verify(p.fundedForVerification());
         PlanVerifier.verifyRuntimeInventory(p.fundedForVerification());
         var summary = SequenceSummary.of(p.steps(), p.recipes());
@@ -42,7 +42,7 @@ public final class RecoveredRelayTest {
         require(gaps.equals(p.missingExact()), "bill belongs to the retry inventory");
     }
     static String desc(GraphPlan<String> p) {
-        return p == null ? "none" : p.result() + " keys=" + p.missingExact().size() + " tool=" + p.missing().get("tool:3");
+        return p == null ? "none" : p.status() + " keys=" + p.missingExact().size() + " tool=" + p.missing().get("tool:3");
     }
 
     private static boolean covers(GraphPlan<String> plan, Set<Map<String, Long>> bills) {
@@ -96,7 +96,7 @@ public final class RecoveredRelayTest {
                 boolean done = request ? q.advance(null) : w.step();
                 var snap = request ? q.latest() : w.latest();
                 var live = snap.plan();
-                require(!snap.originalInfeasible(), "restricted stock proof");
+                require(!snap.status().originalInfeasible(), "restricted stock proof");
                 if (live != null && rev != snap.revision()) {
                     rev = snap.revision();
                     if (first < 0) first = i;
@@ -112,7 +112,7 @@ public final class RecoveredRelayTest {
                     require(at == At.COMPLETE, "unreached interruption " + label);
                     var p = request ? q.result() : w.result().plan();
                     replay(p, stock);
-                    require(p.conditionalPreview() && bills.contains(p.missing()) && covers(p, bills) && first > 1,
+                    require(p.status().conditionalPreview() && bills.contains(p.missing()) && covers(p, bills) && first > 1,
                             "unexpected control " + desc(p));
                     return first;
                 }
@@ -137,7 +137,7 @@ public final class RecoveredRelayTest {
                     replay(terminal, stock);
                     for (var option : terminal.alternatives()) replay(option, stock);
                     if (at == At.SECOND) require(covers(terminal, bills), "Lost an incomparable paid retry");
-                    require(live.conditionalPreview() && terminal.conditionalPreview() &&
+                    require(live.status().conditionalPreview() && terminal.status().conditionalPreview() &&
                             PlanRetention.sameWitness(live, terminal), "terminal differs from live receipt " + label);
                     if (at == At.LABELS) {
                         var archive = terminal;

@@ -65,7 +65,7 @@ public final class CountFrontierOwnershipTest {
                 check(counts.prepare() && counts.admitted(), "missing primary model");
                 while (!counts.step()) b.check();
                 var plan = counts.result();
-                check(!counts.infeasible() && plan != null && plan.feasible() &&
+                check(!counts.infeasible() && plan != null && plan.status().executable() &&
                         plan.initial().equals(stock) && plan.patternTimesExact().size() == 9,
                         "A translated floor cut the only feasible fuel allocation");
                 PlanVerifier.verify(plan);

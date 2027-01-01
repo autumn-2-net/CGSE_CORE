@@ -166,7 +166,7 @@ final class CountPrefix<K> implements AutoCloseable {
                 if (gap.signum() > 0 && !external.contains(entry.getKey())) missing.put(entry.getKey(), gap);
             }
             var boundary = new GraphPlan<>(target, amount, preserve, new PlanStep.Sequence(List.of()), Map.of(), initial, seeds, missing,
-                    missing.isEmpty() ? GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL : GraphPlan.Result.MISSING_INPUT, budget.nodes(), 0);
+                    missing.isEmpty() ? PlanningStatus.funded() : PlanningStatus.refill(false), budget.nodes(), 0);
             var result = fromGoals(compiler, boundary, stock, external, excluded, force, budget);
             result.memory += charge; charge = 0;
             return result;
@@ -422,8 +422,8 @@ final class CountPrefix<K> implements AutoCloseable {
             }
         }
         candidate = new GraphPlan<>(candidate.target(), candidate.amount(), true, candidate.steps(), candidate.recipes(),
-                initial, seeds, missing, missing.isEmpty() ? GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL :
-                missingLoan ? GraphPlan.Result.MISSING_SEED : candidate.result(),
+                initial, seeds, missing, missing.isEmpty() ? PlanningStatus.funded() :
+                missingLoan ? PlanningStatus.refill(true) : candidate.status(),
                 budget.nodes(), candidate.planningNanos()).withMissingSourcesFrom(candidate);
         var funded = candidate.fundedForVerification();
         verification.close();
@@ -454,7 +454,7 @@ final class CountPrefix<K> implements AutoCloseable {
                 if (checkOriginal) {
                     candidate = original;
                     var funded = GraphPlan.ownedRefill(original, original.steps(), original.recipes(), original.initialExact(), Map.of(),
-                            GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL, budget.nodes());
+                            PlanningStatus.funded(), budget.nodes());
                     verification = originalSummary == null ? PlanVerification.refill(funded, budget) :
                             PlanVerification.refillFolded(funded, budget, original.steps(), originalSummary);
                     phase = Phase.VERIFY;
@@ -522,7 +522,7 @@ final class CountPrefix<K> implements AutoCloseable {
                     deficits = new ReceiptAmounts<>();
                     // The suffix may have needed a cycle seed that the new
                     // prefix now manufactures entirely from ordinary inputs.
-                    terminalSeedReplacement = original.result() == GraphPlan.Result.MISSING_SEED &&
+                    terminalSeedReplacement = original.status().plan() == PlanningStatus.Plan.SEED_REFILL &&
                             compiler.mode() == GraphMode.FULL && compiler.verificationProducerIndexAvailable();
                     entries = required.entrySet().iterator(); phase = Phase.DEFICITS;
                 } else {
@@ -703,11 +703,11 @@ final class CountPrefix<K> implements AutoCloseable {
                 // public constructors still defensively copy caller collections.
                 candidate = GraphPlan.ownedRefill(original,
                         prefix.isEmpty() ? original.steps() : FrozenPlanSteps.ownedReverse(prefix), recipes, required, deficits,
-                        deficits.isEmpty() ? GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL :
-                                terminalSeedReplacement ? GraphPlan.Result.MISSING_INPUT :
-                        original.feasible() ? GraphPlan.Result.INCOMPLETE_MODEL : original.result(), budget.nodes());
+                        deficits.isEmpty() ? PlanningStatus.funded() :
+                                terminalSeedReplacement ? PlanningStatus.refill(false) :
+                        original.status().executable() ? PlanningStatus.refill(false) : original.status(), budget.nodes());
                 var funded = GraphPlan.ownedRefill(candidate, candidate.steps(), candidate.recipes(), candidate.initialExact(), Map.of(),
-                        GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL, budget.nodes());
+                        PlanningStatus.funded(), budget.nodes());
                 verification = originalSummary == null ? PlanVerification.refill(funded, budget) :
                         PlanVerification.refillFolded(funded, budget, original.steps(), originalSummary);
                 phase = Phase.VERIFY;

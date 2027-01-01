@@ -127,7 +127,7 @@ public final class LinearMacroCompilationTest {
             for (long repeats : new long[]{1, 2, n}) {
                 var word = macro.expand(new PlanStep.Batch(id, repeats));
                 var plan = new GraphPlan<>("z", repeats, true, word, originals, Map.of("a", repeats),
-                        Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                        Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
                 PlanVerifier.verify(plan);
                 PlanVerifier.verifyRuntimeInventory(plan);
                 var counts = PlanCountComputation.of(word);
@@ -165,7 +165,7 @@ public final class LinearMacroCompilationTest {
                         macro.expand(new PlanStep.Batch(id, 1));
                         throw new AssertionError("ignored expansion memory");
                     } catch (PlanningBudget.Exhausted exhausted) {
-                        if (exhausted.limit() != PlanningBudget.Limit.MEMORY_LIMIT) throw exhausted;
+                        if (exhausted.limit() != PlanningStatus.Stop.MEMORY_LIMIT) throw exhausted;
                     } finally { b.release(held); }
                     if (b.reservedBytes() != mark || !macro.counts(id).equals(
                             PlanCountComputation.of(macro.expand(new PlanStep.Batch(id, 1)))))
@@ -199,7 +199,7 @@ public final class LinearMacroCompilationTest {
         try {
             CountFrontierChecks.finish(b, 1, search::step);
             var plan = search.result();
-            if (plan == null || !plan.feasible() || !plan.patternTimesExact().equals(Map.of("front", valueOf(5), "back", valueOf(3))))
+            if (plan == null || !plan.status().executable() || !plan.patternTimesExact().equals(Map.of("front", valueOf(5), "back", valueOf(3))))
                 throw new AssertionError("missing primitive counts");
             PlanVerifier.verify(plan);
             PlanVerifier.verifyRuntimeInventory(plan);

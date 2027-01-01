@@ -22,7 +22,7 @@ public final class RescheduledArchiveTest {
     }
 
     private static void verify(GraphPlan<String> p, List<GraphRecipe<String>> catalog) {
-        if (p.feasible() || !SEEDS.equals(p.seeds())) throw new AssertionError("Scope drift");
+        if (p.status().executable() || !SEEDS.equals(p.seeds())) throw new AssertionError("Scope drift");
         PlanVerifier.verify(p.fundedForVerification());
         var b = budget(100_000);
         var replay = new RefillWitnessCheck<>(new GraphCompiler<>(catalog), STOCK, Set.of(), SEEDS, Set.of(), true, b);
@@ -45,9 +45,9 @@ public final class RescheduledArchiveTest {
                 new PlanStep.Batch("return", 6), new PlanStep.Batch("finish", 1)));
         var first = new GraphPlan<>("G", 1, true, ring, bindings, two ?
                 Map.of("B", 2L, "feed", 8L, "D", 1L) : Map.of("B", 2L, "feed", 8L), SEEDS,
-                two ? Map.of("B", 2L, "D", 1L) : Map.of("B", 2L), GraphPlan.Result.MISSING_INPUT, 0, 0);
+                two ? Map.of("B", 2L, "D", 1L) : Map.of("B", 2L), PlanningStatus.refill(false), 0, 0);
         var other = new GraphPlan<>("G", 1, true, new PlanStep.Batch("other", 1), Map.of("other", OTHER),
-                Map.of("Y", 1L), SEEDS, Map.of("Y", 1L), GraphPlan.Result.INCOMPLETE_MODEL, 0, 0);
+                Map.of("Y", 1L), SEEDS, Map.of("Y", 1L), PlanningStatus.refill(false).in(PlanningStatus.Model.INCOMPLETE), 0, 0);
         verify(first, catalog);
         verify(other, catalog);
         var b = budget(work);
@@ -60,7 +60,7 @@ public final class RescheduledArchiveTest {
         Map<String, Long> improved = two ? Map.of("B", 1L, "D", 1L) : Map.of("B", 1L);
         var after = new GraphPlan<>("G", 1, true, replacement, bindings,
                 PlanVerifier.initialExact(replacement, bindings, "G", 1, SEEDS), SEEDS, improved,
-                GraphPlan.Result.MISSING_INPUT, 0, 0);
+                PlanningStatus.refill(false), 0, 0);
         verify(after, catalog);
         var compiler = new GraphCompiler<>(catalog);
         if (complete && !solo) {
@@ -89,7 +89,7 @@ public final class RescheduledArchiveTest {
                     if (book.result().missing().equals(improved) && firstIssued == 0) firstIssued = b.searchWork();
                 }
             } catch (PlanningBudget.Exhausted exhausted) {
-                if (exhausted.limit() != PlanningBudget.Limit.SEARCH_LIMIT) throw exhausted;
+                if (exhausted.limit() != PlanningStatus.Stop.SEARCH_LIMIT) throw exhausted;
             }
             var issued = book.result();
             if (issued.missing().equals(improved) != complete || !complete && issued != before)
@@ -98,7 +98,7 @@ public final class RescheduledArchiveTest {
             boolean kept = solo;
             for (var p : issued.alternatives()) {
                 verify(p, catalog);
-                if (p.missing().equals(other.missing()) && p.result() == other.result()) kept = true;
+                if (p.missing().equals(other.missing()) && p.status().equals(other.status())) kept = true;
             }
             if (!kept) throw new AssertionError("Lost or upgraded an independent Y1 preview after B2 -> B1");
             b.cancel();

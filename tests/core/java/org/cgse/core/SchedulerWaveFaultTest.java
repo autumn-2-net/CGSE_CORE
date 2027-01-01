@@ -20,7 +20,7 @@ public final class SchedulerWaveFaultTest {
     private static void run(String mode) throws Exception {
         boolean steal = mode.startsWith("steal"), outer = mode.startsWith("outer");
         boolean retire = mode.startsWith("retire"), early = mode.startsWith("early");
-        var limit = new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT);
+        var limit = new PlanningBudget.Exhausted(PlanningStatus.Stop.SEARCH_LIMIT);
         var fatal = new AssertionError("sibling invariant");
         var cancel = new CancellationException("sibling cancelled");
         var fault = new IllegalStateException("sibling failed");

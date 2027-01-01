@@ -30,7 +30,7 @@ public final class GraphExternalAccountingTest implements GraphJobRuntime.Adapte
     private void finish(GraphJobRuntime.Backend backend, boolean restore, boolean zero) {
         var recipe = new GraphRecipe<>("make", "make", List.of(new GraphRecipe.Slot<>("R", 1L, 0)), Map.of("P", 1L));
         var plan = new GraphPlan<>("P", 1L, false, new PlanStep.Batch("make", 1L), Map.of("make", recipe),
-                Map.of("R", 1L), Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of("R", 1L), Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
         job = new GraphJobRuntime<>(plan, plan.initial(), Map.of(), Map.of(), backend);
         long epoch = job.beginReplan().epoch();
         check(job.replaceSuffix(epoch, plan, Map.of(), zero ? Map.of("spare", 0L) : Map.of()), "install");

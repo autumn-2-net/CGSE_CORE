@@ -74,7 +74,7 @@ public final class CapturedStateEntityTest {
         budget = budget(40_000_000);
         try (var work = new CapturedCatalog<>(List.of(use)).begin("product", 2, stock, false, false, budget)) {
             while (!work.step()) {}
-            check(!work.result().coverage().complete() && work.result().plan().result() != GraphPlan.Result.INFEASIBLE,
+            check(!work.result().coverage().complete() && work.result().plan().status().proof() != PlanningStatus.Proof.INFEASIBLE,
                     "A restricted entity failure became global infeasibility");
         }
         check(budget.reservedBytes() == 0, "Catalog decline leaked");

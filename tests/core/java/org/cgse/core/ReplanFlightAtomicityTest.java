@@ -32,9 +32,9 @@ public final class ReplanFlightAtomicityTest {
             new GraphRecipe.Slot<>(b, 1), new GraphRecipe.Slot<>(e, 1)), Map.of(t, 1L));
     private final GraphPlan<Key> original = new GraphPlan<>(t, 1, false, new PlanStep.Sequence(List.of(
             new PlanStep.Batch("prefix", 1), new PlanStep.Batch("old", 1))), Map.of("prefix", prefix, "old", old),
-            Map.of(a, 1L, x, 1L), Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+            Map.of(a, 1L, x, 1L), Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
     private final GraphPlan<Key> replacement = new GraphPlan<>(t, 1, false, new PlanStep.Batch("new", 1),
-            Map.of("new", next), next.inputs(), Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+            Map.of("new", next), next.inputs(), Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
 
     private static void check(boolean ok, String message) {
         if (!ok) throw new AssertionError(message);

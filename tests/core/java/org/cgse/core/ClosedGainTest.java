@@ -55,7 +55,7 @@ public final class ClosedGainTest {
         boolean price(List<GraphRecipe<String>> recipes, Map<String, Long> stock,
                       int amount, boolean keep, int bill) {
             var request = new GraphPlan<>("T", amount, keep, new PlanStep.Sequence(List.of()),
-                    Map.of(), stock, Map.of(), Map.of("R", bill), GraphPlan.Result.MISSING_INPUT, 0, 0);
+                    Map.of(), stock, Map.of(), Map.of("R", bill), PlanningStatus.refill(false), 0, 0);
             var b = budget();
             try (var proof = new TerminalPriceProof<>(new GraphCompiler<>(recipes), request,
                     stock, Map.of(), Set.of(), b)) {
@@ -158,17 +158,17 @@ public final class ClosedGainTest {
         };
         var b = budget();
         var result = new GraphPlanner<>(new GraphCompiler<>(recipes)).plan(target, amount, stock, keep, true, b);
-        if (result.feasible() != expected.isEmpty() || !result.missingExact().equals(expected) ||
+        if (result.status().executable() != expected.isEmpty() || !result.missingExact().equals(expected) ||
                 !valueOf(r).equals(result.patternTimesExact().get("grow")))
             throw new AssertionError(stages + " " + order + " " + keep + " " + direct + " " +
-                    result.result() + " " + result.missingExact() + " " + b.diagnostics());
+                    result.status() + " " + result.missingExact() + " " + b.diagnostics());
         var initial = PlanVerifier.initialExact(result.steps(), result.recipes(), target, amount, result.seeds());
         initial.forEach((k,v) -> {
             if (v.compareTo(valueOf(stock.getOrDefault(k, 0L)).add(expected.getOrDefault(k, ZERO))) > 0)
                 throw new AssertionError("not funded " + k);
         });
         var paid = new GraphPlan<>(target, amount, keep, result.steps(), result.recipes(), initial, result.seeds(),
-                Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of(), PlanningStatus.funded(), 0, 0);
         PlanVerifier.verify(paid);
         PlanVerifier.verifyRuntimeInventory(paid);
         if (keep) {

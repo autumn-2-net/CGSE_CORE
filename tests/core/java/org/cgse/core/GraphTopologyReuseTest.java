@@ -138,7 +138,7 @@ public final class GraphTopologyReuseTest {
                     b, System.nanoTime(), CatalystPolicy.MINIMAL, inventory).program(next)) {
                 while (!solve.step()) {}
                 var plan = solve.result();
-                check(plan.feasible() == (stock >= 3 * amount), "Old quantities or stock escaped: " + stock + "/" + amount);
+                check(plan.status().executable() == (stock >= 3 * amount), "Old quantities or stock escaped: " + stock + "/" + amount);
                 check(plan.patternTimesExact().get("new").longValueExact() == amount, "Restored old counts");
             }
         }

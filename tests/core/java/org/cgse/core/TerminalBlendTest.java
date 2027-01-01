@@ -67,10 +67,10 @@ public final class TerminalBlendTest {
             case 1 -> Map.of("gas", 1L);
             default -> Map.of("gas", 1L, "dust", 1L);
         };
-        check(plan != null && plan.feasible() == (cut == 0) && bill.equals(plan.missing()),
+        check(plan != null && plan.status().executable() == (cut == 0) && bill.equals(plan.missing()),
                 List.of(captured, permutation, cut, b.diagnostics(), plan == null ? "none" : plan.missing()));
         var paid = new GraphPlan<>("out", count, false, plan.steps(), plan.recipes(), plan.initialExact(),
-                plan.seeds(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                plan.seeds(), Map.of(), PlanningStatus.funded(), 0, 0);
         PlanVerifier.verify(paid);
         check(paid.initialExact().get("gas").equals(BigInteger.valueOf(count)), paid.initialExact());
         paid.initialExact().forEach((k, n) -> check(n.compareTo(BigInteger.valueOf(

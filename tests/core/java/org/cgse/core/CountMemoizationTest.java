@@ -41,7 +41,7 @@ public final class CountMemoizationTest {
 
     private static SummaryComputation.Fold<String> verified(PlanStep word, long n) {
         var plan = new GraphPlan<>("T", n, false, word, Map.of("make", MAKE), Map.of("R", n),
-                Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
         PlanVerifier.verify(plan);
         PlanVerifier.verifyRuntimeInventory(plan);
         return new SummaryComputation.Fold<>(SequenceSummary.recipe(MAKE).repeat(n), valueOf(n));
@@ -179,7 +179,7 @@ public final class CountMemoizationTest {
         var stock = Map.of("R", 1L);
         var word = new PlanStep.Batch("push", 1);
         PlanVerifier.verify(new GraphPlan<>("T", 1, false, word, Map.of("push", push), stock,
-                Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0));
+                Map.of(), Map.of(), PlanningStatus.funded(), 0, 0));
         try (var m = RecipeCountModel.forShell(List.of(MAKE, push), Map.of("T", ONE), stock, Set.of(), b);
              var pool = new CountScheduleContinuations<>(m, b)) {
             var counts = new BigInteger[]{ZERO, ONE};

@@ -37,9 +37,9 @@ public final class CandidateGuardProbe {
     }
     static void publicationAndCleanup() {
         var b = budget();
+        int count = 0;
         try (var c = original(b, false, Set.of())) {
             boolean done = false;
-            int count = 0;
             while (!done) {
                 done = c.step();
                 ck(done || c.plan == null, "candidate published before proof completed");
@@ -51,17 +51,20 @@ public final class CandidateGuardProbe {
             c.close();
         }
         ck(b.reservedBytes() == 0, "success close leak=" + b.reservedBytes());
+        for (int prefix = 0; prefix < count; prefix++)
         for (int offset : new int[] {0, 1, 2, 4, 8, 16, 32, 64, 128}) {
             var armed = new AtomicBoolean();
             var calls = new AtomicInteger();
             b = new PlanningBudget(0, 1_000_000, 64L << 20,
                     () -> armed.get() && calls.incrementAndGet() > offset, System::nanoTime);
             try (var c = original(b, false, Set.of())) {
-                while (c.stage != 5) ck(!c.step(), "did not reach proof stage");
+                for (int i = 0; i < prefix; i++) ck(!c.step(), "premature publication");
                 ck(c.plan == null, "preproof plan visible");
                 armed.set(true);
                 try {
                     while (!c.step()) ck(c.plan == null, "pending proof plan visible");
+                    ck(c.plan != null, "unexplained loss");
+                    BootstrapOracleProbe.verify(c.plan, Map.of("B", 9L, "C", 2L), true);
                 } catch (CancellationException expected) {
                     ck(c.plan == null, "cancelled proof plan visible");
                 }
@@ -70,7 +73,7 @@ public final class CandidateGuardProbe {
         }
         b = budget();
         try (var c = original(b, false, Set.of())) {
-            while (c.stage != 5) ck(!c.step(), "interrupt phase");
+            ck(!c.step(), "premature publication");
             Thread.currentThread().interrupt();
             try {
                 c.step();
@@ -99,7 +102,7 @@ public final class CandidateGuardProbe {
             try (var c = original(b, preview, preview ? Set.of() : Set.of("C"))) {
                 while (!c.step()) ck(c.plan == null, "external/preview pending plan");
                 var p = c.plan;
-                ck(p != null && p.feasible() && p.missingExact().isEmpty(), "productive bootstrap discarded");
+                ck(p != null && p.status().executable() && p.missingExact().isEmpty(), "productive bootstrap discarded");
                 ck(!p.netProductionVerified(), "gross evidence promoted to net production");
                 BootstrapOracleProbe.verify(p, Map.of("B", 9L, "C", 2L), true);
             }
@@ -111,7 +114,7 @@ public final class CandidateGuardProbe {
                      Map.of(), Set.of(), false, true, true, b, System.nanoTime())) {
             while (!c.step()) ck(c.plan == null, "conditional pending plan");
             var p = c.plan;
-            ck(p != null && !p.feasible() && p.missingExact().equals(Map.of("B", BigInteger.ONE)),
+            ck(p != null && !p.status().executable() && p.missingExact().equals(Map.of("B", BigInteger.ONE)),
                     "wrong bootstrap bill");
             ck(!p.netProductionVerified(), "conditional gross evidence promoted to net production");
             var paid = p.fundedForVerification();

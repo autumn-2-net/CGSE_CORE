@@ -16,7 +16,7 @@ public final class ContinuationAdmissionTest {
             action.run();
             throw new AssertionError("Exhausted continuation admitted");
         } catch (PlanningBudget.Exhausted limit) {
-            if (limit.limit() != PlanningBudget.Limit.SEARCH_LIMIT) throw limit;
+            if (limit.limit() != PlanningStatus.Stop.SEARCH_LIMIT) throw limit;
         }
     }
 
@@ -52,7 +52,7 @@ public final class ContinuationAdmissionTest {
                     return true;
                 }
                 public Boolean limited(PlanningBudget.Exhausted stop) {
-                    if (stop.limit() != PlanningBudget.Limit.SEARCH_LIMIT ||
+                    if (stop.limit() != PlanningStatus.Stop.SEARCH_LIMIT ||
                             search.counts() != null || search.infeasible()) throw new AssertionError("Wrong handoff", stop);
                     return false;
                 }

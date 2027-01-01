@@ -46,13 +46,13 @@ public final class NextTerminalBatchTest {
             boolean proven = shortage > 0 && mode == GraphMode.FULL;
             if (!need.equals(p.initialExact()) || !gap.equals(p.missingExact()) || gap.containsKey("T") ||
                     !gap.values().stream().reduce(BigInteger.ZERO, BigInteger::add).equals(BigInteger.valueOf(shortage)) ||
-                    (shortage == 0 ? !p.feasible() : p.conditionalPreview() == proven) ||
+                    (shortage == 0 ? !p.status().executable() : p.status().conditionalPreview() == proven) ||
                     result.coverage().complete() || scope.expanded().compareTo(BigInteger.ONE) > 0 ||
                     p.patternTimes().size() != 1 || w.originalProofComplete() != proven)
-                throw new AssertionError(p.result() + " " + need + " " + gap + " " + b.diagnostics());
+                throw new AssertionError(p.status() + " " + need + " " + gap + " " + b.diagnostics());
             CapturedSupplyOptionsTest.verifyArchive(result, stock, 1);
             NextBindingSessionTest.evidence(w, mode, proven, proven);
-            if (p.feasible()) PlanVerifier.verify(p);
+            if (p.status().executable()) PlanVerifier.verify(p);
             var id = p.patternTimes().keySet().iterator().next();
             var ordinal = new BigInteger(id.substring(id.lastIndexOf('#') + 1));
             try (var domain = source.recipe().domain(b)) {
@@ -60,7 +60,7 @@ public final class NextTerminalBatchTest {
                         ordinal.compareTo(scope.expanded()) >= 0 && !scope.additional().contains(ordinal))
                     throw new AssertionError("Lost the captured binding " + id);
             }
-            System.out.println(mode + " " + p.result() + " gap=" + gap + " id=" + id + " prefix=" + scope.expanded() +
+            System.out.println(mode + " " + p.status() + " gap=" + gap + " id=" + id + " prefix=" + scope.expanded() +
                     " additional=" + scope.additional() + " peak=" + b.peakBytes() + " build=" + b.compilationWork() +
                     " search=" + b.searchWork() + " " + b.diagnostics());
             return p;
@@ -105,7 +105,7 @@ public final class NextTerminalBatchTest {
                 .graphMode(GraphMode.ACYCLIC).conditionalPreviews(true)) {
             while (!w.step()) {}
             var p = w.result().plan();
-            if (p.feasible() || p.patternTimes().size() > 1 || w.originalProofComplete())
+            if (p.status().executable() || p.patternTimes().size() > 1 || w.originalProofComplete())
                 throw new AssertionError("allowed a production cycle");
             NextBindingSessionTest.replay(w, GraphMode.ACYCLIC);
         }

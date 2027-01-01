@@ -24,21 +24,21 @@ public final class ProvenPreviewReceiptTest {
     private static void verifyBill(GraphPlan<String> plan) {
         if (!plan.missingExact().equals(Map.of("ore", BigInteger.valueOf(5))) ||
                 !plan.initialExact().equals(Map.of("ore", BigInteger.valueOf(6))) ||
-                plan.feasible())
-            throw new AssertionError("Lost paid bill: " + plan.result() + " " + plan.missingExact());
+                plan.status().executable())
+            throw new AssertionError("Lost paid bill: " + plan.status() + " " + plan.missingExact());
         AnytimeCaptureChecks.replay(plan, STOCK, "g", 2);
     }
 
     private static void verify(GraphPlan<String> plan, boolean bounded, boolean expectBoth) {
         verifyBill(plan);
-        if (plan.conditionalPreview() != bounded || !bounded && plan.result() != GraphPlan.Result.MISSING_INPUT)
-            throw new AssertionError("Wrong proof domain " + plan.result());
+        if (plan.status().conditionalPreview() != bounded || !bounded && plan.status().plan() != PlanningStatus.Plan.REFILL)
+            throw new AssertionError("Wrong proof domain " + plan.status());
         // The original-stock proof and the second verified word can arrive in either order.
         // No other binding in this graph can execute for either bill.
         var bills = new HashSet<Map<String, BigInteger>>();
         bills.add(plan.missingExact());
         for (var other : plan.alternatives()) {
-            if (!bills.add(other.missingExact()) || other.conditionalPreview() != bounded)
+            if (!bills.add(other.missingExact()) || other.status().conditionalPreview() != bounded)
                 throw new AssertionError("Duplicated or incorrectly scoped alternative " + other.missingExact());
             AnytimeCaptureChecks.replay(other, STOCK, "g", 2);
         }
@@ -50,7 +50,7 @@ public final class ProvenPreviewReceiptTest {
     // A checked receipt for buying five ore proves the conditional execution
     // independently of the owner's conclusion about the original inventory.
     private static void checkpoint(PlanningSnapshot<String> point, boolean depth, boolean bounded) {
-        if (bounded && point.originalInfeasible() || point.plan() == null || point.receipt() == null ||
+        if (bounded && point.status().originalInfeasible() || point.plan() == null || point.receipt() == null ||
                 !point.receipt().matches(point.plan()))
             throw new AssertionError("Missing or incorrectly scoped receipt");
         verifyBill(point.plan());
@@ -72,7 +72,7 @@ public final class ProvenPreviewReceiptTest {
         try {
             while (!gp.originalProofComplete()) if (gp.step()) throw new AssertionError("no checkpoint");
             long proofWork = b.searchWork();
-            if (!gp.latest().originalInfeasible()) throw new AssertionError("unpublished inventory proof");
+            if (!gp.latest().status().originalInfeasible()) throw new AssertionError("unpublished inventory proof");
             if (mode.endsWith("Both")) {
                 while (gp.latest().plan().alternatives().isEmpty())
                     if (gp.step() && gp.latest().plan().alternatives().isEmpty())
@@ -82,23 +82,23 @@ public final class ProvenPreviewReceiptTest {
             checkpoint(gp.latest(), depth, false);
             if (mode.startsWith("cancel")) {
                 b.cancel();
-                try { gp.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT)); }
+                try { gp.limited(new PlanningBudget.Exhausted(PlanningStatus.Stop.SEARCH_LIMIT)); }
                 catch (CancellationException ok) { return proofWork; }
                 throw new AssertionError("masked cancellation");
             }
-            if (mode.startsWith("memory")) gp.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.MEMORY_LIMIT));
+            if (mode.startsWith("memory")) gp.limited(new PlanningBudget.Exhausted(PlanningStatus.Stop.MEMORY_LIMIT));
             else {
                 if (mode.startsWith("clock")) now.set(2_000_000);
                 while (!gp.step()) {}
-                if (mode.startsWith("work") && b.lastObservedLimit() != PlanningBudget.Limit.SEARCH_LIMIT ||
-                        mode.startsWith("clock") && b.lastObservedLimit() != PlanningBudget.Limit.TIMEOUT)
+                if (mode.startsWith("work") && b.lastObservedLimit() != PlanningStatus.Stop.SEARCH_LIMIT ||
+                        mode.startsWith("clock") && b.lastObservedLimit() != PlanningStatus.Stop.TIMEOUT)
                     throw new AssertionError("Expected a real cutoff, got " + b.lastObservedLimit());
             }
             var answer = gp.result();
             verify(answer, false, both || mode.startsWith("full"));
             if (!gp.originalProofComplete() || b.failureDetail().contains("MISSING_PREVIEW_UNAVAILABLE"))
                 throw new AssertionError("proof and bill disagree");
-            if (answer != gp.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.GRAPH_LIMIT)))
+            if (answer != gp.limited(new PlanningBudget.Exhausted(PlanningStatus.Stop.GRAPH_LIMIT)))
                 throw new AssertionError("late overwrite");
             return proofWork;
         } finally {
@@ -119,15 +119,15 @@ public final class ProvenPreviewReceiptTest {
                 public boolean advance(PlanningScheduler.Slice slice) {
                     if (rq.advance(slice)) throw new AssertionError("no proof checkpoint");
                     var point = rq.latest();
-                    if (bounded && point.originalInfeasible()) throw new AssertionError("Leaked a restricted claim");
+                    if (bounded && point.status().originalInfeasible()) throw new AssertionError("Leaked a restricted claim");
                     // Measure the successful proof event first, then interrupt
                     // full and restricted twins as soon as that work was paid.
                     // This includes proof settlement before owner publication.
-                    if (proofTicks == 0 ? !point.originalInfeasible() : b.searchTicks() < proofTicks) return false;
+                    if (proofTicks == 0 ? !point.status().originalInfeasible() : b.searchTicks() < proofTicks) return false;
                     interrupted = point;
                     paid = b.searchTicks();
                     long compile = b.compilationWork();
-                    var result = rq.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.MEMORY_LIMIT));
+                    var result = rq.limited(new PlanningBudget.Exhausted(PlanningStatus.Stop.MEMORY_LIMIT));
                     if (paid != b.searchTicks() || compile != b.compilationWork())
                         throw new AssertionError("Publication consumed more solver work");
                     return result != null;
@@ -141,9 +141,9 @@ public final class ProvenPreviewReceiptTest {
             verify(answer, bounded, !test.interrupted.plan().alternatives().isEmpty());
             checkpoint(rq.latest(), true, bounded);
             var report = rq.attempts().primary();
-            if (rq.attempts().fallback() != null || rq.latest().originalInfeasible() == bounded ||
-                    report == null || report.fullInfeasibilityProven() == bounded ||
-                    report.stoppedBy() != PlanningBudget.Limit.MEMORY_LIMIT ||
+            if (rq.attempts().fallback() != null || rq.latest().status().originalInfeasible() == bounded ||
+                    report == null || report.status().originalInfeasible() == bounded ||
+                    report.status().stop() != PlanningStatus.Stop.MEMORY_LIMIT ||
                     bounded && b.failureDetail().startsWith("PROVEN_INFEASIBLE:") || b.reservedBytes() != 0)
                 throw new AssertionError("wrong proof scope " + rq.attempts() + " " + b.failureDetail());
             return test.paid;

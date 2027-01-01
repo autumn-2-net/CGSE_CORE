@@ -49,7 +49,7 @@ public final class CountRecurrenceAdmissionTest {
                 var byId = Map.of("deliver", recipes.get(0), "restore", recipes.get(recipes.size() - 2),
                         "make", recipes.get(recipes.size() - 1));
                 var plan = new GraphPlan<>("p", n.longValueExact(), true, rec.witness(), byId, stock,
-                        Map.of("c", 2L), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                        Map.of("c", 2L), Map.of(), PlanningStatus.funded(), 0, 0);
                 PlanVerifier.verify(plan);
                 if (!plan.patternTimesExact().equals(Map.of("make", count, "restore", n.shiftLeft(1), "deliver", n)))
                     throw new AssertionError("wrong physical counts");
@@ -80,7 +80,7 @@ public final class CountRecurrenceAdmissionTest {
                 if (schedule.result() != CountSchedule.Result.WITNESS) throw new AssertionError("lost ordinary order");
                 var plan = new GraphPlan<>("p", 18, false, schedule.witness(),
                         Map.of("a", recipes.get(0), "b", recipes.get(1), "c", recipes.get(2)),
-                        stock, Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                        stock, Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
                 PlanVerifier.verify(plan);
             }
         }

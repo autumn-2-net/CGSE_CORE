@@ -68,22 +68,22 @@ public final class CapturedStatePaidForwardTest {
         var catalog = new CapturedCatalog<>(entries);
         var stock = Map.of("tool:0", 1L, "raw", 7L);
         var control = catalog.plan("product", 7, stock, false, false, account(new Clock(null)));
-        if (!control.plan().feasible()) throw new AssertionError("positive state control failed");
+        if (!control.plan().status().executable()) throw new AssertionError("positive state control failed");
         PlanVerifier.verify(control.plan());
         var clock = new Clock("verified_execution; variants=");
         var b = account(clock);
         var answer = catalog.plan("product", 7, stock, preserve, mode.startsWith("force"), b);
         if (mode.equals("cancel")) throw new AssertionError("lost cancellation");
-        System.out.println(mode+" work="+b.nodes()+" observed="+clock.fired+" answer="+answer.plan().result()+" "+b.diagnostics());
+        System.out.println(mode+" work="+b.nodes()+" observed="+clock.fired+" answer="+answer.plan().status()+" "+b.diagnostics());
         var plan = answer.plan();
         System.out.println("preserve=" + preserve + " fired=" + clock.fired +
-                " result=" + plan.result() + " retained=" + catalog.producerIndexMetrics().estimatedBytes());
+                " result=" + plan.status() + " retained=" + catalog.producerIndexMetrics().estimatedBytes());
         if (b.reservedBytes() != 0 || answer.coverage().complete()) throw new AssertionError("state workspace or scope");
         if (!clock.fired || !mode.equals("early") && !b.diagnostics().contains(clock.event)) throw new AssertionError("no verified state candidate: " + b.diagnostics());
         if (preserve || mode.equals("early")) {
-            if (plan.feasible() || !plan.missingExact().isEmpty()) throw new AssertionError("skipped original network startup guard");
+            if (plan.status().executable() || !plan.missingExact().isEmpty()) throw new AssertionError("skipped original network startup guard");
         } else {
-            if (!plan.feasible()) throw new AssertionError("lost a verified plan to optional retention: " + b.diagnostics());
+            if (!plan.status().executable()) throw new AssertionError("lost a verified plan to optional retention: " + b.diagnostics());
             if (plan.amount()!=7 || !plan.target().equals("product")) throw new AssertionError("foreign order");
             for (var e:plan.initialExact().entrySet())
                 if (e.getValue().compareTo(BigInteger.valueOf(stock.getOrDefault(e.getKey(),0L)))>0)

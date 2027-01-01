@@ -51,7 +51,7 @@ public final class GraphStartupViewTest {
                         Set.of(), Set.of(), true, true, CatalystPolicy.MINIMAL, budget, 0)) {
                     while (!view.step()) {}
                     var plan = view.result();
-                    check(plan != null && plan.feasible(), "No startup witness for " + order + "/" + amount + ": " + budget.diagnostics());
+                    check(plan != null && plan.status().executable(), "No startup witness for " + order + "/" + amount + ": " + budget.diagnostics());
                     replay(plan, stock());
                     check(plan.recipes().get("separate").outputs().equals(recipes().get(1).outputs()), "Returned feed was omitted from the final plan");
                     checked++;
@@ -72,7 +72,7 @@ public final class GraphStartupViewTest {
             var work = new GraphPlanningWork<>(compiler, "crystal", 10, stock(), true, true, budget);
             try {
                 while (!work.step()) {}
-                check(work.result().feasible(), "Restricted failure escaped into a global proof");
+                check(work.result().status().executable(), "Restricted failure escaped into a global proof");
                 replay(work.result(), stock());
             } finally { work.close(); }
             check(budget.reservedBytes() == 0, "Primary planner leaked");
@@ -126,7 +126,7 @@ public final class GraphStartupViewTest {
             var work = new GraphPlanningWork<>(compiler, "crystal", 10, stock, true, true, budget).catalysts(new CatalystPolicy(65, 64));
             try {
                 while (!work.step()) {}
-                check(work.result().feasible(), "An initial acyclic source suppressed later cyclic startup");
+                check(work.result().status().executable(), "An initial acyclic source suppressed later cyclic startup");
                 replay(work.result(), stock);
             } finally { work.close(); }
             check(budget.reservedBytes() == 0, "Primary crowded source search leaked");
@@ -198,7 +198,7 @@ public final class GraphStartupViewTest {
                     Set.of(), Set.of(), true, true, CatalystPolicy.MINIMAL, b, 0)) {
                 while (!view.step()) {}
                 var answer = view.result();
-                check(answer != null && answer.feasible(), "could not fund the original sequence");
+                check(answer != null && answer.status().executable(), "could not fund the original sequence");
                 replay(answer, stock());
                 for (var recipe : answer.recipes().values())
                     check(rows.stream().anyMatch(x -> x == recipe), "synthetic recipe escaped");

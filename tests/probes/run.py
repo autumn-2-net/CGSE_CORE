@@ -17,14 +17,23 @@ def run(args,java,classes,output,execute,results,save):
     probes=json.loads((BASE/'manifest.json').read_text(encoding='utf-8'))['probes']
     migrated={}
     maintained_helpers={}
-    if not args.original_probes and not args.compile_only and not args.argument:
+    ported, required = {}, {}
+    if not args.original_probes and not args.compile_only:
         for entry in json.loads((TESTS/'provenance/migrated-probes.json').read_text(encoding='utf-8'))['entries']:
             original=(TESTS/entry['original_path']).read_bytes().replace(b'\r\n',b'\n')
             if hashlib.sha256(original).hexdigest()!=entry['original_sha256_lf']:
                 raise ValueError('Archived probe changed: '+entry['id'])
             if not (TESTS/entry['replacement']).is_file():
                 raise ValueError('Missing maintained probe: '+entry['id'])
-            migrated[entry['id']]=entry
+            if entry.get('preserve_invocation'):
+                # A direct API port still needs the original data, dependencies
+                # and command-line arguments. Do not turn it into a smoke test.
+                if not entry.get('isolated'):
+                    raise ValueError('Direct port must be isolated: '+entry['id'])
+                ported[entry['id']] = entry['replacement']
+                required[entry['id']] = entry.get('required_arguments', 0)
+            elif not args.argument:
+                migrated[entry['id']]=entry
             if entry.get('provides_helper'):
                 if not entry.get('isolated'):
                     raise ValueError('A sourcepath helper needs an isolated implementation: '+entry['id'])
@@ -103,7 +112,7 @@ def run(args,java,classes,output,execute,results,save):
         directory=output/'probes'/probe['id']
         destination=directory/'classes'
         destination.mkdir(parents=True,exist_ok=True)
-        source=TESTS/isolated.get(probe['id'], probe['path'])
+        source=TESTS/isolated.get(probe['id'], ported.get(probe['id'], probe['path']))
         command=[java('javac'),'-J-Duser.language=en','-J-Dfile.encoding=UTF-8','--release','17','-encoding','UTF-8','-cp',os.pathsep.join(x for x in [str(classes),args.classpath] if x),
                  '-sourcepath',str(helpers),'-d',str(destination),str(source)]
         with (directory/'compile.log').open('w',encoding='utf-8') as log:
@@ -130,12 +139,20 @@ def run(args,java,classes,output,execute,results,save):
                 results[-1]['migration'] = isolated[probe['id']]
                 save()
                 continue
-            if not args.argument and probe.get('arguments') is None and probe['uses_arguments']:
-                text=(TESTS/probe['path']).read_text(encoding='utf-8')
+            arguments = args.argument or probe.get('arguments') or []
+            if len(arguments) < required.get(probe['id'], 0):
+                results.append({'name': probe['id'], 'status': 'ARGUMENTS_REQUIRED', 'migration': ported[probe['id']]})
+                save()
+                continue
+            if not arguments and probe['uses_arguments'] and probe['id'] not in ported:
+                text=(TESTS/ported.get(probe['id'], probe['path'])).read_text(encoding='utf-8')
                 if not re.search(r'\b(?:args|arguments|a)\.length\s*[><=!]',text):
                     results.append({'name':probe['id'],'status':'ARGUMENTS_REQUIRED','coverage':probe.get('equivalent'),'log':str((destination.parent/'compile.log').relative_to(output))})
                     save();print(probe['id']+': ARGUMENTS_REQUIRED',flush=True);continue
-            execute(probe['id'],probe['class'],args.argument or probe.get('arguments',[]),str(destination))
+            execute(probe['id'],probe['class'],arguments,str(destination))
+            if probe['id'] in ported:
+                results[-1]['migration'] = ported[probe['id']]
+                save()
 
 
 if __name__=='__main__':

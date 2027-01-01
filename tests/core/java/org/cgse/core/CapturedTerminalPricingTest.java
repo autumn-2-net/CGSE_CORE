@@ -74,7 +74,7 @@ public final class CapturedTerminalPricingTest {
                 else if (paid) throw new AssertionError("replaced paid bill " + word.missingExact());
                 if (!interrupt || !paid || word.alternatives().isEmpty()) continue;
                 long search = b.searchWork(), compile = b.compilationWork();
-                var cut = work.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.MEMORY_LIMIT)).plan();
+                var cut = work.limited(new PlanningBudget.Exhausted(PlanningStatus.Stop.MEMORY_LIMIT)).plan();
                 if (cut != work.latest().plan() || !PlanRetention.sameWitness(word, cut) ||
                         cut.alternatives().isEmpty() || search != b.searchWork() || compile != b.compilationWork())
                     throw new AssertionError("changed bill or charged after interruption");
@@ -84,7 +84,7 @@ public final class CapturedTerminalPricingTest {
             }
             if (interrupt && !stopped) throw new AssertionError("missing cross-source handoff");
             var plan = work.result().plan();
-            if (plan.feasible() != (missing == 0) || !expected.equals(plan.missingExact()))
+            if (plan.status().executable() != (missing == 0) || !expected.equals(plan.missingExact()))
                 throw new AssertionError(mode + " " + reverse + " " + missing + " " + plan.missingExact() + " " + b.diagnostics());
             var funded = plan.fundedForVerification();
             PlanVerifier.verify(funded);

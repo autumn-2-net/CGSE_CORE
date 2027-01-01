@@ -49,7 +49,7 @@ public final class CountSupplyStopTest {
     }
 
     private static void replay(Order order, GraphPlan<String> p) {
-        if (p.feasible() || p.amount() != order.amount() || !p.target().equals("G"))
+        if (p.status().executable() || p.amount() != order.amount() || !p.target().equals("G"))
             throw new AssertionError("original stock cannot fund this order");
         var required = PlanVerifier.initialExact(p.steps(), p.recipes(), "G", p.amount(), p.seeds());
         var actual = new HashMap<String, BigInteger>();
@@ -108,7 +108,7 @@ public final class CountSupplyStopTest {
                 if (p != null && revision != view.revision()) {
                     replay(order, p);
                     for (var option : p.alternatives()) replay(order, option);
-                    if (!proved && !p.conditionalPreview()) throw new AssertionError("unproved shortage");
+                    if (!proved && !p.status().conditionalPreview()) throw new AssertionError("unproved shortage");
                 }
                 revision = view.revision();
                 if (!proved && p == null) continue;
@@ -123,17 +123,17 @@ public final class CountSupplyStopTest {
                 } else {
                     long before = b.nodes();
                     answer = owner.limited(new PlanningBudget.Exhausted(stop == Stop.WORK ?
-                            PlanningBudget.Limit.SEARCH_LIMIT : PlanningBudget.Limit.MEMORY_LIMIT));
+                            PlanningStatus.Stop.SEARCH_LIMIT : PlanningStatus.Stop.MEMORY_LIMIT));
                     if (b.nodes() != before) throw new AssertionError("worked after interruption");
                 }
-                if (answer.feasible() || proved && !owner.originalProofComplete())
+                if (answer.status().executable() || proved && !owner.originalProofComplete())
                     throw new AssertionError("lost inventory proof " + stop);
                 if (answer.missingExact().isEmpty()) {
-                    if (p != null || answer.result() != GraphPlan.Result.INFEASIBLE)
+                    if (p != null || answer.status().proof() != PlanningStatus.Proof.INFEASIBLE)
                         throw new AssertionError("proof or bill lost " + stop);
                 } else {
                     replay(order, answer);
-                    if (!owner.originalProofComplete() && !answer.conditionalPreview())
+                    if (!owner.originalProofComplete() && !answer.status().conditionalPreview())
                         throw new AssertionError("overstated interruption");
                     // Settlement may already own a better primary. The old
                     // word or a componentwise improvement must still be paid.

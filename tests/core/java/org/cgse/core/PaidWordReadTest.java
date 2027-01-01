@@ -42,8 +42,8 @@ public final class PaidWordReadTest {
             var result = owner.result();
             if (shortfall) {
                 if (!PlanRetention.preview(result) || !result.missing().equals(Map.of(ore, 1L)))
-                    throw new AssertionError("lost bill " + result.result());
-            } else if (!result.feasible()) throw new AssertionError("lost paid plan " + result.result());
+                    throw new AssertionError("lost bill " + result.status());
+            } else if (!result.status().executable()) throw new AssertionError("lost paid plan " + result.status());
             var funded = result.fundedForVerification();
             PlanVerifier.verify(funded);
             var copy = result.withSeedOptimality(new GraphPlan.SeedOptimality(0, 0, true, true, shortfall));

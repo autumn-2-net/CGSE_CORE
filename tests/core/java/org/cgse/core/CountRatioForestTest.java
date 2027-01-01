@@ -193,7 +193,7 @@ public final class CountRatioForestTest {
                     Map.of(), Set.of(), Set.of(), false, true, b, System.nanoTime())) {
                 while (!search.step()) {}
                 var plan = search.result();
-                check(plan != null && plan.feasible() && !search.infeasible(), "Lost alternate startup");
+                check(plan != null && plan.status().executable() && !search.infeasible(), "Lost alternate startup");
                 check(ONE.equals(plan.patternTimesExact().get("seed")), "The unique starter must fire exactly once");
                 check(ONE.equals(plan.initialExact().get("raw")), "Substituted missing startup material");
                 var byId = new HashMap<String, GraphRecipe<String>>();

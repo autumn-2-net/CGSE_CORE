@@ -23,12 +23,12 @@ public final class SeedProductionReceiptTest {
         try {
             while (!work.step()) {
                 var plan = work.latest().plan();
-                if (plan != null && plan.feasible() && order != Order.INHERITED)
+                if (plan != null && plan.status().executable() && order != Order.INHERITED)
                     throw new AssertionError("stale plan published during verification");
             }
             var plan = work.result();
-            if (plan.feasible() != (order == Order.INHERITED))
-                throw new AssertionError(order + " " + plan.result());
+            if (plan.status().executable() != (order == Order.INHERITED))
+                throw new AssertionError(order + " " + plan.status());
             switch (order) {
                 case ZERO_NET -> {
                     if (!plan.missingExact().isEmpty()) throw new AssertionError("no positive production");
@@ -71,7 +71,7 @@ public final class SeedProductionReceiptTest {
                 zero ? Map.of("T", 2L) : replay ? Map.of("R", 2L, "S", 2L) : first.inputs(),
                 zero ? Map.of("T", 1L) : Map.of("S", replay ? 2L : 8L),
                 replay ? Map.of("S", 1L) : Map.of(),
-                replay ? GraphPlan.Result.MISSING_SEED : GraphPlan.Result.FEASIBLE, 0, 0);
+                replay ? PlanningStatus.refill(true) : PlanningStatus.funded(), 0, 0);
         PlanVerifier.verify(firstPlan.fundedForVerification());
         if (!zero) firstPlan.markNetProductionVerified();
 
@@ -97,7 +97,7 @@ public final class SeedProductionReceiptTest {
                 return 0;
             }
             var plan = search.result();
-            if (stop != 0 || !plan.feasible() || !plan.seeds().equals(wanted) ||
+            if (stop != 0 || !plan.status().executable() || !plan.seeds().equals(wanted) ||
                     !search.productionVerifiedResult(plan) || search.productionVerifiedResult(firstPlan) ||
                     !plan.initial().equals(Map.of("R", (long) n, "S", wanted.get("S"))))
                 throw new AssertionError("wrong checked replacement " + order + " " + plan.seeds());

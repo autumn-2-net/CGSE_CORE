@@ -44,9 +44,9 @@ public final class CapturedReturnedStockTest {
         if (reverse) Collections.reverse(entries);
         var paid = Map.of(raw, 1L, tool, 1L);
         var plan = new GraphPlan<>(n, 1, false, new PlanStep.Sequence(steps), recipes,
-                paid, Map.of(tool, 1L), paid, GraphPlan.Result.MISSING_INPUT, 0, 0);
+                paid, Map.of(tool, 1L), paid, PlanningStatus.refill(false), 0, 0);
         PlanVerifier.verify(new GraphPlan<>(n, 1, false, plan.steps(), recipes,
-                paid, plan.seeds(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0));
+                paid, plan.seeds(), Map.of(), PlanningStatus.funded(), 0, 0));
         var order = new CapturedBounds.Order<>(n, 1, Map.of(), Set.of(), Map.of(), false);
         // Linear service for a linear chain. A speculative dense or revised
         // price proof of the unnecessary tool would exhaust this account.

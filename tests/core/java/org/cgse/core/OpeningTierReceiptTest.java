@@ -26,7 +26,7 @@ public final class OpeningTierReceiptTest {
     }
 
     private static void verify(GraphPlan<String> plan, GraphCompiler<String> compiler) {
-        if (plan == null || plan.feasible() || !plan.missingExact().equals(PRICE) ||
+        if (plan == null || plan.status().executable() || !plan.missingExact().equals(PRICE) ||
                 !plan.patternTimesExact().equals(Map.of("drain", BigInteger.ONE, "use", BigInteger.valueOf(3),
                         "supply", BigInteger.ONE)))
             throw new AssertionError("Wrong physical lot " + (plan == null ? null : plan.missingExact()));
@@ -81,13 +81,12 @@ public final class OpeningTierReceiptTest {
                 } else if (paid != null) throw new AssertionError("Expected an unpaid cut");
                 var plan = TerminalBillHandoffTest.cut(work, b, memory);
                 if (cut == Cut.BEFORE) {
-                    if (work.originalProofComplete() || !plan.missingExact().isEmpty() || plan.result() !=
-                            (memory ? GraphPlan.Result.MEMORY_LIMIT : GraphPlan.Result.SEARCH_LIMIT))
+                    if (work.originalProofComplete() || !plan.missingExact().isEmpty() || plan.status().stop() != (memory ? PlanningStatus.Stop.MEMORY_LIMIT : PlanningStatus.Stop.SEARCH_LIMIT))
                         throw new AssertionError("Early interruption became a proof");
                 } else {
                     if (!work.originalProofComplete()) throw new AssertionError("Lost zero-credit proof");
                     if (cut == Cut.PROOF) {
-                        if (plan.result() != GraphPlan.Result.INFEASIBLE || !plan.missingExact().isEmpty())
+                        if (plan.status().proof() != PlanningStatus.Proof.INFEASIBLE || !plan.missingExact().isEmpty())
                             throw new AssertionError("A stock proof alone is not a physical bill");
                     } else verify(plan, compiler);
                 }

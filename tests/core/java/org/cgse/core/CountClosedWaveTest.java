@@ -64,7 +64,7 @@ public final class CountClosedWaveTest {
                 } finally { release.countDown(); }
             }
             public CompletableFuture<?> waitingFor() { return control ? search.waitingFor() : wave; }
-            public Boolean result() { return owner.latest().originalInfeasible(); }
+            public Boolean result() { return owner.latest().status().originalInfeasible(); }
             public void close() { proposals.close(); }
         };
         boolean proof;

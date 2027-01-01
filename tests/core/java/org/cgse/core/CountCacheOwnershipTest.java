@@ -66,7 +66,7 @@ public final class CountCacheOwnershipTest {
         var b = budget(HIGH, quota, new Clock(""));
         try (var m = model(b, STOCK); var pool = new CountScheduleContinuations<>(m, b)) {
             var plan = new GraphPlan<>("part", 1, false, WORD, Map.of("make", MAKE),
-                    STOCK, Map.of(), Map.of(), GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL, 0, 0);
+                    STOCK, Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
             PlanVerifier.verifyRuntimeInventory(plan);
             if (full) b.charge(b.remainingWork());
             long held = b.reservedBytes();
@@ -125,7 +125,7 @@ public final class CountCacheOwnershipTest {
             require(!r.proof, "a proposal proved the domain impossible");
             if (found) {
                 var p = branch.plan;
-                require(funded && p.feasible() && p.amount() == 1 && p.target().equals("part") &&
+                require(funded && p.status().executable() && p.amount() == 1 && p.target().equals("part") &&
                         p.missingExact().isEmpty() && p.initial().equals(STOCK) &&
                         p.patternTimesExact().equals(Map.of("make", BigInteger.ONE)) && p.recipes().get("make") == MAKE,
                         "wrong physical delivery");

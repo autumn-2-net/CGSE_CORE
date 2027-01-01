@@ -22,11 +22,11 @@ public final class AttemptStopHandoffTest {
 
     private static void check(GraphPlan<String> plan, boolean bill) {
         if (plan == null || !plan.patternTimes().equals(Map.of("make", 1L)) ||
-                plan.feasible() == bill || plan.conditionalPreview() != bill ||
+                plan.status().executable() == bill || plan.status().conditionalPreview() != bill ||
                 !plan.missing().equals(bill ? Map.of("raw", 1L) : Map.of()))
-            throw new AssertionError("missing restricted receipt: " + (plan == null ? null : plan.result()));
+            throw new AssertionError("missing restricted receipt: " + (plan == null ? null : plan.status()));
         PlanVerifier.verify(new GraphPlan<>(plan.target(), plan.amount(), plan.preserveSeeds(), plan.steps(),
-                plan.recipes(), plan.initialExact(), plan.seeds(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0));
+                plan.recipes(), plan.initialExact(), plan.seeds(), Map.of(), PlanningStatus.funded(), 0, 0));
     }
 
     private static void run(String mode) throws Exception {
@@ -82,7 +82,7 @@ public final class AttemptStopHandoffTest {
                             throw new AssertionError("expected an actual scheduled switch");
                         return false;
                     }
-                    var answer = request.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT));
+                    var answer = request.limited(new PlanningBudget.Exhausted(PlanningStatus.Stop.SEARCH_LIMIT));
                     check(answer, bill);
                     if (user) b.cancel();
                     return true;
@@ -109,12 +109,12 @@ public final class AttemptStopHandoffTest {
         var saved = request.result();
         check(saved, bill);
         var attempts = request.attempts();
-        System.out.println(mode + " calls=" + calls + " closed=" + closes + " saved=" + saved.result() +
+        System.out.println(mode + " calls=" + calls + " closed=" + closes + " saved=" + saved.status() +
                 " rootCancelled=" + b.explicitlyCancelled() + " delivered=" + outcome +
                 " first=" + attempts.primary() + " next=" + attempts.fallback());
-        if (request.activeBudget() == b || !request.fallbackMode() || attempts.primary().fullInfeasibilityProven() ||
-                attempts.fallback().fullInfeasibilityProven() || attempts.fallback().mode() != GraphMode.ACYCLIC ||
-                attempts.primary().result() != (asynchronous ? GraphPlan.Result.TIMEOUT : GraphPlan.Result.SEARCH_LIMIT) ||
+        if (request.activeBudget() == b || !request.fallbackMode() || attempts.primary().status().originalInfeasible() ||
+                attempts.fallback().status().originalInfeasible() || attempts.fallback().mode() != GraphMode.ACYCLIC ||
+                attempts.primary().status().stop() != (asynchronous ? PlanningStatus.Stop.TIMEOUT : PlanningStatus.Stop.SEARCH_LIMIT) ||
                 calls.get() != (parallel ? 1 : 0) || closes.get() != 1 || b.reservedBytes() != 0 ||
                 request.activeBudget().reservedBytes() != 0 || pool.used() != 0 || compiler.cacheMetrics().activeSearches() != 0)
             throw new AssertionError("wrong scope, execution or ownership");

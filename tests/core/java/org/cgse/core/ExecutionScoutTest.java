@@ -111,7 +111,7 @@ public final class ExecutionScoutTest {
                 else if (mode.equals("work")) b.charge(b.remainingWork() - 2);
                 else cutoff.set(b.nodes() + 3);
                 try { check(!CountReachability.smallClosedPopulation(model) && mode.equals("memory"), "Ignored admission interruption"); }
-                catch (PlanningBudget.Exhausted e) { check(e.limit() == (mode.equals("time") ? PlanningBudget.Limit.TIMEOUT : PlanningBudget.Limit.SEARCH_LIMIT), "Wrong admission limit"); }
+                catch (PlanningBudget.Exhausted e) { check(e.limit() == (mode.equals("time") ? PlanningStatus.Stop.TIMEOUT : PlanningStatus.Stop.SEARCH_LIMIT), "Wrong admission limit"); }
                 catch (CancellationException e) { check(mode.equals("cancel"), "Unexpected cancellation"); }
                 finally { b.release(extra); }
                 check(b.reservedBytes() == held, "Interrupted admission leaked");

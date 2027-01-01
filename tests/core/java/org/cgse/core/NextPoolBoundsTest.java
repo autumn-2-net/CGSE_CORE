@@ -49,7 +49,7 @@ public final class NextPoolBoundsTest {
                 .graphMode(GraphMode.FULL).conditionalPreviews(preview)) {
             while (!w.step()) {}
             var p = w.result().plan();
-            check(p.feasible() == expected.isEmpty() && p.missingExact().equals(expected), b.diagnostics());
+            check(p.status().executable() == expected.isEmpty() && p.missingExact().equals(expected), b.diagnostics());
             // A missing catalyst has no first producer. In the other negative
             // order 8 * 10 parts cost 80 units of left/right. Only 79 are
             // stocked, and the two competing feeders both charge one bulk.
@@ -60,9 +60,9 @@ public final class NextPoolBoundsTest {
                 PlanVerifier.verify(p);
                 PlanVerifier.verifyRuntimeInventory(p);
             } else {
-                check(p.conditionalPreview() != blocked && w.originalProofComplete() == blocked, b.diagnostics());
+                check(p.status().conditionalPreview() != blocked && w.originalProofComplete() == blocked, b.diagnostics());
                 PlanVerifier.verifyRuntimeInventory(new GraphPlan<>("target", 10, false, p.steps(), p.recipes(),
-                        p.initialExact(), p.seeds(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0));
+                        p.initialExact(), p.seeds(), Map.of(), PlanningStatus.funded(), 0, 0));
             }
             var paid = PlanVerifier.initialExact(p.steps(), p.recipes(), "target", 10, p.seeds());
             check(paid.equals(p.initialExact()), paid);
@@ -171,7 +171,7 @@ public final class NextPoolBoundsTest {
             var ids = new LinkedHashMap<String, GraphRecipe<String>>();
             recipes.forEach(r -> ids.put(r.id(), r));
             var plan = new GraphPlan<>("out", 1_000_000, false, schedule.witness(), ids,
-                    Map.of("tool", ONE), Map.of("tool", 1L), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                    Map.of("tool", ONE), Map.of("tool", 1L), Map.of(), PlanningStatus.funded(), 0, 0);
             PlanVerifier.verifyRuntimeInventory(plan);
             check(plan.patternTimesExact().equals(Map.of("return", amount, "move", amount, "work", amount)),
                     "changed counts or ran an inactive source");
@@ -291,7 +291,7 @@ public final class NextPoolBoundsTest {
                 while (!bounds.step()) {}
                 check((mode == 1 || mode == 2) && bounds.admit(rows) == 0 && rows.isEmpty(), rows);
             } catch (PlanningBudget.Exhausted stop) {
-                check(mode == 0 && stop.limit() == PlanningBudget.Limit.SEARCH_LIMIT &&
+                check(mode == 0 && stop.limit() == PlanningStatus.Stop.SEARCH_LIMIT &&
                         b.remainingCompilationWork() == 0 && b.searchWork() == 0 && rows.isEmpty(), stop);
             } catch (CancellationException stop) {
                 check(mode == 3, stop);

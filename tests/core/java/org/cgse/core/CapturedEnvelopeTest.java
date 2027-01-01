@@ -119,7 +119,7 @@ public final class CapturedEnvelopeTest {
                 try (task) {
                     while (!task.step()) {}
                 } catch (PlanningBudget.Exhausted stop) {
-                    check(stop.limit() == PlanningBudget.Limit.SEARCH_LIMIT, stop);
+                    check(stop.limit() == PlanningStatus.Stop.SEARCH_LIMIT, stop);
                 }
                 valid(target, task.latest());
                 check(task.latest().evidence().claims().containsAll(before.evidence().claims()), cap);

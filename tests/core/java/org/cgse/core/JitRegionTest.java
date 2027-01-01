@@ -67,7 +67,7 @@ public final class JitRegionTest implements GraphJobRuntime.Adapter<String> {
             PlanStep root = new PlanStep.Sequence(word);
             if (copies < 32) root = new PlanStep.Repeat(root, 32 / copies);
             var folded = new GraphPlan<>("product", 32, true, root, plan.recipes(), plan.initial(),
-                    plan.seeds(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                    plan.seeds(), Map.of(), PlanningStatus.funded(), 0, 0);
             host.job = new GraphJobRuntime<>(folded, folded.initial(), Map.of(), Map.of(), GraphJobRuntime.Backend.JIT_GRAPH);
             host.finish(Mode.ADVANCED);
             host.expectPushes(0, 260);
@@ -198,7 +198,7 @@ public final class JitRegionTest implements GraphJobRuntime.Adapter<String> {
         initial.putAll(seeds);
         PlanStep root = roots.size() == 1 ? roots.get(0) : new PlanStep.Sequence(roots);
         var plan = new GraphPlan<>("product", rounds * roots.size(), true, root, recipes,
-                initial, seeds, Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                initial, seeds, Map.of(), PlanningStatus.funded(), 0, 0);
         job = new GraphJobRuntime<>(plan, initial, Map.of(), Map.of(), GraphJobRuntime.Backend.JIT_GRAPH);
     }
 

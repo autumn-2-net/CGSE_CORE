@@ -161,7 +161,7 @@ final class BalanceTrial<K> implements AutoCloseable {
                     return true;
                 }
             } catch (PlanningBudget.Exhausted limit) {
-                if (limit.limit() != PlanningBudget.Limit.MEMORY_LIMIT) throw limit;
+                if (limit.limit() != PlanningStatus.Stop.MEMORY_LIMIT) throw limit;
                 budget.failureDetail(before);
             }
             if (packetReplay != null) { packetReplay.close(); packetReplay = null; }

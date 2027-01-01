@@ -105,7 +105,7 @@ public final class CapturedProposalRepairTest {
         check(run(entries, Map.of("use#0", BigInteger.ONE), 1, stock, Set.of(), Map.of(), false, false) == null,
                 "Changed an old speculative lower bound silently");
         var budget = budget(1_000_000, 16L << 20);
-        check(new CapturedCatalog<>(entries).plan("out", 1, stock, false, false, budget).plan().feasible(),
+        check(new CapturedCatalog<>(entries).plan("out", 1, stock, false, false, budget).plan().status().executable(),
                 "Restricted failure escaped into ordinary solving");
         check(budget.reservedBytes() == 0, "Ordinary retry leaked storage");
         check(run(entries, Map.of("removed#0", BigInteger.ONE), 1, stock, Set.of(), Map.of(), false, false) == null, "Accepted a removed variant");
@@ -130,7 +130,7 @@ public final class CapturedProposalRepairTest {
         check(run(irrelevant, Map.of("use#0", BigInteger.ONE), 1, stock, Set.of(), Map.of(), false, false) == null,
                 "Unused overflowing variant escaped optional repair");
         budget = budget(1_000_000, 16L << 20);
-        check(new CapturedCatalog<>(irrelevant).plan("out", 1, stock, false, false, budget).plan().feasible(),
+        check(new CapturedCatalog<>(irrelevant).plan("out", 1, stock, false, false, budget).plan().status().executable(),
                 "Unused overflow removed a feasible ordinary support");
         check(budget.reservedBytes() == 0, "Overflow handoff retained storage");
     }
@@ -153,7 +153,7 @@ public final class CapturedProposalRepairTest {
                 check(repair.result() != null && budget.searchWork() <= cap, "Lost feasible proposal within the request");
                 verify(repair.result(), stock, Set.of());
             } catch (PlanningBudget.Exhausted exhausted) {
-                check(exhausted.limit() == PlanningBudget.Limit.SEARCH_LIMIT &&
+                check(exhausted.limit() == PlanningStatus.Stop.SEARCH_LIMIT &&
                         (budget.remainingWork() == 0 || budget.remainingCompilationWork() == 0),
                         "Stopped without reaching a request limit");
             }

@@ -77,7 +77,7 @@ public final class SupplyWorkspaceTest {
             check(probe.blocked() && !probe.releaseFor(1) && live == b.reservedBytes(), "discarded deficit");
             while (!done) done = probe.step();
             var plan = probe.result();
-            check(plan != null && !plan.feasible() && plan.missingExact().equals(Map.of("raw", BigInteger.ONE)),
+            check(plan != null && !plan.status().executable() && plan.missingExact().equals(Map.of("raw", BigInteger.ONE)),
                     "expected exact one-unit debit");
             check(!probe.releaseFor(1) && probe.result() == plan && probe.blocked(), "lost bill or proof");
         } finally {

@@ -33,7 +33,7 @@ public final class CompilePublishTest {
             fired = true;
             if (fault.endsWith("cancel")) throw new CancellationException("cancel");
             if (fault.endsWith("limit")) {
-                var limit = new PlanningBudget.Exhausted(PlanningBudget.Limit.TIMEOUT, "cache boundary");
+                var limit = new PlanningBudget.Exhausted(PlanningStatus.Stop.TIMEOUT, "cache boundary");
                 throw new IllegalArgumentException("wrapped by host", new CompletionException(limit));
             }
             if (fault.endsWith("fatal")) throw new CompletionException(new LinkageError("hard signal"));
@@ -68,7 +68,7 @@ public final class CompilePublishTest {
                 boolean bill = mode.equals("bill");
                 Map<Key, Long> stock = bill ? Map.of() : Map.of(raw, 1L);
                 var answer = mode.equals("legacy") ?
-                        GraphFallback.plan(compiler, goal, 1, stock, Set.of(), Map.of(), false, true, b) :
+                        GraphPlanner.plan(GraphMode.ACYCLIC, compiler, goal, 1, stock, Set.of(), Map.of(), false, true, b) :
                         new GraphPlanner<>(compiler).plan(goal, 1, stock, false, true, b);
                 if (bill && !answer.missingExact().equals(Map.of(raw, java.math.BigInteger.ONE)))
                     throw new AssertionError("lost original deficit");
@@ -99,7 +99,7 @@ public final class CompilePublishTest {
             if (goal.fired && !b.diagnostics().contains(mode.startsWith("read") ? "compiled_cache_read" : "compiled_cache_write"))
                 throw new AssertionError("failed outside optional cache " + b.diagnostics());
         } catch (PlanningBudget.Exhausted stop) {
-            if (!mode.equals("readlimit") || stop.limit() != PlanningBudget.Limit.TIMEOUT) throw stop;
+            if (!mode.equals("readlimit") || stop.limit() != PlanningStatus.Stop.TIMEOUT) throw stop;
         } catch (CancellationException | LinkageError | CompletionException problem) {
             Throwable cause = PlanRetention.cause(problem);
             if (!(mode.endsWith("cancel") && cause instanceof CancellationException) &&

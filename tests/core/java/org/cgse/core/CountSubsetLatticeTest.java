@@ -158,7 +158,7 @@ public final class CountSubsetLatticeTest {
                 while (!search.step()) {}
                 throw new AssertionError("Numeric work went uncharged");
             } catch (PlanningBudget.Exhausted expected) {
-                check(expected.limit() == PlanningBudget.Limit.SEARCH_LIMIT && small.workRejected() && small.searchWork() == 4097,
+                check(expected.limit() == PlanningStatus.Stop.SEARCH_LIMIT && small.workRejected() && small.searchWork() == 4097,
                         "Lattice exceeded or misreported its shared limit");
                 check(search.candidate() < 0, "Incomplete lattice exposed a candidate");
             }

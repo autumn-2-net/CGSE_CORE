@@ -68,7 +68,7 @@ final class GraphSupportNeighborhood<K> implements AutoCloseable {
         if (update.revision() == observed) return incoming != null;
         observed = update.revision();
         var plan = update.plan();
-        if (update.originalInfeasible() || !PlanRetention.preview(plan) ||
+        if (update.status().originalInfeasible() || !PlanRetention.preview(plan) ||
                 plan.amount() != amount || !target.equals(plan.target())) {
             releaseIncoming();
         } else if (prior == null || prior.get() != plan.steps()) {
@@ -294,7 +294,7 @@ final class GraphSupportNeighborhood<K> implements AutoCloseable {
             budget.note("support_neighborhood", "handoff; witness=" + (result != null));
             return true;
         } catch (PlanningBudget.Exhausted failure) {
-            if (failure.limit() != PlanningBudget.Limit.MEMORY_LIMIT) throw failure;
+            if (failure.limit() != PlanningStatus.Stop.MEMORY_LIMIT) throw failure;
             if (finishProof()) {
                 budget.failureDetail(previousFailure);
                 return true;
@@ -343,7 +343,7 @@ final class GraphSupportNeighborhood<K> implements AutoCloseable {
     // The nested count engine returns only replayed positive witnesses.
     GraphPlan<K> verifiedWitness() {
         var plan = search == null ? result : search.confirmedPlan();
-        return plan != null && plan.feasible() ? plan : null;
+        return plan != null && plan.status().executable() ? plan : null;
     }
 
     private void finishWitness() {

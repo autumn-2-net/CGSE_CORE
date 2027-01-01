@@ -53,7 +53,7 @@ public final class CapturedStateTest {
         try (var scheduler = new PlanningScheduler(1, 2, 1024, 2_000_000)) {
             plan = scheduler.submit(request, budget).get(30, TimeUnit.SECONDS);
         }
-        check(plan.feasible(), "Capacity request failed: " + amount + "/" + capacity + "/" + last);
+        check(plan.status().executable(), "Capacity request failed: " + amount + "/" + capacity + "/" + last);
         verify(plan, stock);
         check(plan.initialExact().get("tool" + capacity).equals(BigInteger.ONE), "Initial entity multiplied");
         check(family.transitions <= amount + 2, "Unused state space was expanded: " + family.transitions);
@@ -246,7 +246,7 @@ public final class CapturedStateTest {
     }
 
     static void requestStopped(PlanningBudget b, PlanningBudget.Exhausted stop) {
-        check(stop.limit() == PlanningBudget.Limit.SEARCH_LIMIT && b.workRejected(), "Misreported state limit");
+        check(stop.limit() == PlanningStatus.Stop.SEARCH_LIMIT && b.workRejected(), "Misreported state limit");
     }
 
     private static void scopesAndLimits() {
@@ -257,9 +257,9 @@ public final class CapturedStateTest {
         var budget = budget();
         try (var work = catalog.begin("product", 2, stock, false, false, budget)) {
             while (!work.step()) {}
-            check(!work.result().plan().feasible(), "One-use tool supplied two uses");
+            check(!work.result().plan().status().executable(), "One-use tool supplied two uses");
             check(!work.result().coverage().complete(), "Finite representative was published as full state coverage");
-            check(work.result().plan().result() == GraphPlan.Result.UNKNOWN, "Auxiliary negative was promoted to infeasibility");
+            check(work.result().plan().status().unresolved(), "Auxiliary negative was promoted to infeasibility");
             boolean rejected = false;
             try { work.certificate(100000, 1 << 20); }
             catch (UnsupportedOperationException expected) { rejected = true; }
@@ -286,10 +286,10 @@ public final class CapturedStateTest {
         try (var work = new CapturedStatePlanning<>(List.of(source), "product", 1, stock, Set.of(), Map.of(), false, false, budget)) {
             try {
                 while (!work.step()) {}
-                check(work.result() != null && work.result().feasible() && !budget.workRejected(), "Lost in-budget solution");
+                check(work.result() != null && work.result().status().executable() && !budget.workRejected(), "Lost in-budget solution");
                 verify(work.result(), stock);
             } catch (PlanningBudget.Exhausted limit) {
-                check(limit.limit() == PlanningBudget.Limit.SEARCH_LIMIT && work.result() == null && budget.workRejected(),
+                check(limit.limit() == PlanningStatus.Stop.SEARCH_LIMIT && work.result() == null && budget.workRejected(),
                         "Tiny budget produced a partial witness");
             }
         }
@@ -308,7 +308,7 @@ public final class CapturedStateTest {
                 }
             }
             catch (PlanningBudget.Exhausted limit) {
-                check(limit.limit() == PlanningBudget.Limit.SEARCH_LIMIT && budget.workRejected(), "Wrong restoration cutoff");
+                check(limit.limit() == PlanningStatus.Stop.SEARCH_LIMIT && budget.workRejected(), "Wrong restoration cutoff");
             }
             check(work.result() == null, "Unverified billion-use restoration escaped the request");
             check(huge.transitions <= budget.nodes(), "Unmetered tool expansion");

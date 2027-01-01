@@ -120,13 +120,13 @@ public final class SeedEntryRepairTest {
         var work = new GraphPlanningWork<>(compiler, "T", 100, smallStock, preserve, true, insufficient);
         try {
             while (!work.step()) {}
-            check(!work.result().feasible(), "Funded entry was mistaken for a complete witness");
+            check(!work.result().status().executable(), "Funded entry was mistaken for a complete witness");
         } finally { work.close(); }
         check(insufficient.reservedBytes() == 0, "Insufficient-entry search leaked");
     }
 
     private static void verify(GraphPlan<String> plan, Map<String, Long> stock, PlanningBudget budget) {
-        check(plan != null && plan.feasible(), "No entry witness: " + budget.diagnostics());
+        check(plan != null && plan.status().executable(), "No entry witness: " + budget.diagnostics());
         PlanVerifier.verify(plan);
         PlanVerifier.verifyRuntimeInventory(plan);
         for (var entry : plan.initialExact().entrySet())
@@ -182,7 +182,7 @@ public final class SeedEntryRepairTest {
                     for (var entry : scan.entries()) check(entry.recipe().id().equals("funded"), "Partial scan manufactured an entry");
                     check(budget.failureDetail().isEmpty(), "Optional admission left a terminal failure");
                 } catch (PlanningBudget.Exhausted exhausted) {
-                    check(exhausted.limit() == PlanningBudget.Limit.SEARCH_LIMIT && budget.remainingWork() == 0,
+                    check(exhausted.limit() == PlanningStatus.Stop.SEARCH_LIMIT && budget.remainingWork() == 0,
                             "Entry scan failed before reaching the request limit");
                 }
                 check(budget.reservedBytes() == 0, "Stopped entry scan leaked");

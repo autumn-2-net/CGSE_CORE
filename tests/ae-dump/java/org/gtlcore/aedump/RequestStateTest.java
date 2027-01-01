@@ -41,21 +41,21 @@ public final class RequestStateTest {
         check("9007199254740993".equals(before.get("snapshotNanos")), "Host timing rounded through double");
         check(before.get("catalogParallelBatches").equals(3) && before.get("catalogParallelNanos").equals("23"), "Host timing fields missing");
         GraphPlan<String> plan = finish(ordinary, budget);
-        check(plan.feasible() && Reflect.get(RequestState.solver(host), "selected") == plan, "Selected plan is hidden behind delegate");
+        check(plan.status().executable() && Reflect.get(RequestState.solver(host), "selected") == plan, "Selected plan is hidden behind delegate");
 
         budget = new PlanningBudget(0, 1_000_000, () -> false);
         var direct = request(new GraphCompiler<>(List.of()), Map.of("product", 7L), Set.of("product"), false, budget);
         host = new Host(direct);
         check(Boolean.TRUE.equals(RequestState.coordinator(host).get("directEmission")), "Direct emission would become force-craft");
         plan = finish(direct, budget);
-        check(plan.feasible() && Reflect.<Map<String, Long>>get(RequestState.solver(host), "available").isEmpty(), "Direct-emission actual input lost");
+        check(plan.status().executable() && Reflect.<Map<String, Long>>get(RequestState.solver(host), "available").isEmpty(), "Direct-emission actual input lost");
 
         budget = new PlanningBudget(0, 1_000_000, () -> false);
         var preview = request(compiler, Map.of(), Set.of(), true, budget);
         host = new Host(preview);
         plan = finish(preview, budget);
         var previewState = RequestState.coordinator(host);
-        check(plan.conditionalPreview() && !plan.missingExact().isEmpty(), "Verified primary supply preview lost");
+        check(plan.status().conditionalPreview() && !plan.missingExact().isEmpty(), "Verified primary supply preview lost");
         check(Boolean.FALSE.equals(previewState.get("fallbackAttempted")) && Boolean.FALSE.equals(previewState.get("fallbackMode")),
                 "Primary preview incorrectly recorded as an ACYCLIC attempt");
         check(Reflect.get(RequestState.solver(host), "selected") == plan, "Primary preview missing from capture");

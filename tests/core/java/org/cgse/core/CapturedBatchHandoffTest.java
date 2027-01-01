@@ -58,7 +58,7 @@ public final class CapturedBatchHandoffTest {
                 p = work.result().plan();
             }
             check(b.reservedBytes() == 0, "retained capture workspace");
-            check(p.feasible() == (missing == 0) && p.recipes().size() == n, "lost chain " + b.diagnostics());
+            check(p.status().executable() == (missing == 0) && p.recipes().size() == n, "lost chain " + b.diagnostics());
             check(p.missingExact().equals(missing == 0 ? Map.of() : Map.of("raw", BigInteger.valueOf(missing))),
                     "incorrect deficit " + p.missingExact());
             check(p.knownPatternTimes() != null && p.knownPatternTimes().equals(PlanCountComputation.of(p.steps())),

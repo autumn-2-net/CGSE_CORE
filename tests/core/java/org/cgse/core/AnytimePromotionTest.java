@@ -14,7 +14,7 @@ public final class AnytimePromotionTest {
     private static void sameWord(GraphPlan<String> snapshot, GraphPlan<String> selected, Map<String, Long> stock) {
         replay(snapshot, stock, "T", 2);
         require(snapshot.preserveSeeds() == selected.preserveSeeds() &&
-                snapshot.feasible() == selected.feasible() &&
+                snapshot.status().executable() == selected.status().executable() &&
                 snapshot.initialExact().equals(selected.initialExact()) &&
                 snapshot.missingExact().equals(selected.missingExact()) &&
                 snapshot.seeds().equals(selected.seeds()) &&
@@ -43,11 +43,11 @@ public final class AnytimePromotionTest {
                 var plan = tracker.previous.plan();
                 if (plan == null) continue;
                 if (saved == null) {
-                    require(plan.conditionalPreview(), "missing initial conditional receipt");
+                    require(plan.status().conditionalPreview(), "missing initial conditional receipt");
                     replay(plan, stock, "T", 2);
                     saved = tracker.previous;
                 }
-                if (!plan.feasible()) sameWord(plan, saved.plan(), stock);
+                if (!plan.status().executable()) sameWord(plan, saved.plan(), stock);
                 else {
                     if (prior < 0) prior = before;
                     require(tracker.previous.revision() > saved.revision(), "upgrade without revision");
@@ -63,7 +63,7 @@ public final class AnytimePromotionTest {
                 if (cut == Cut.CANCEL) {
                     b.cancel();
                     try {
-                        w.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT));
+                        w.limited(new PlanningBudget.Exhausted(PlanningStatus.Stop.SEARCH_LIMIT));
                         throw new AssertionError("cancel suppressed");
                     } catch (CancellationException expected) {
                         saved.unchanged();
@@ -71,7 +71,7 @@ public final class AnytimePromotionTest {
                     }
                 }
                 if (cut == Cut.SAVED || cut == Cut.BEFORE_UPGRADE && b.threadTicks() >= edge ||
-                        cut == Cut.FUNDED && plan.feasible()) {
+                        cut == Cut.FUNDED && plan.status().executable()) {
                     var stop = searchCut(b);
                     long s = b.searchWork(), c = b.compilationWork();
                     answer = w.limited(stop);
@@ -83,7 +83,7 @@ public final class AnytimePromotionTest {
             var result = answer.plan();
             require(!answer.coverage().complete() && !w.originalProofComplete(), "promoted a support proof");
             boolean funded = cut == Cut.FUNDED || cut == Cut.COMPLETE;
-            require(result.feasible() == funded, "premature upgrade or lost funded result " + cut);
+            require(result.status().executable() == funded, "premature upgrade or lost funded result " + cut);
             if (!funded) sameWord(result, saved.plan(), stock);
             else replay(result, stock, "T", 2);
             tracker.restricted();
@@ -107,7 +107,7 @@ public final class AnytimePromotionTest {
                 .conditionalPreviews(true)) {
             while (!work.step()) {}
             var plan = work.result().plan();
-            require(plan.feasible(), "reused intermediate offered paid output");
+            require(plan.status().executable(), "reused intermediate offered paid output");
             replay(plan, stock, "out", 2);
         } finally { clean(b); }
     }

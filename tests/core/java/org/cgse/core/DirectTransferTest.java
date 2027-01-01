@@ -27,7 +27,7 @@ public final class DirectTransferTest {
         var key = recipe.inputs().keySet().iterator().next();
         return new GraphPlan<>("G", 1, false, new PlanStep.Batch(recipe.id(), 1), Map.of(recipe.id(), recipe),
                 recipe.inputs(), Map.of(), Map.of(key, recipe.inputs().get(key) - stock.getOrDefault(key, 0L)),
-                GraphPlan.Result.INCOMPLETE_MODEL, 0, 0);
+                PlanningStatus.refill(false).in(PlanningStatus.Model.INCOMPLETE), 0, 0);
     }
 
     private static void replay(GraphPlan<String> p, Map<String, Long> stock, Set<String> excluded) {
@@ -49,11 +49,11 @@ public final class DirectTransferTest {
             try {
                 while (!search.step()) {}
             } catch (PlanningBudget.Exhausted stop) {
-                if (stop.limit() != PlanningBudget.Limit.SEARCH_LIMIT || !b.workRejected()) throw stop;
+                if (stop.limit() != PlanningStatus.Stop.SEARCH_LIMIT || !b.workRejected()) throw stop;
             }
             var p = search.result();
             if (p != null) {
-                if (!p.patternTimes().equals(Map.of("cheap", 1L)) || p.feasible() == stock.isEmpty() ||
+                if (!p.patternTimes().equals(Map.of("cheap", 1L)) || p.status().executable() == stock.isEmpty() ||
                         !p.initial().equals(Map.of("raw", 1L))) throw new AssertionError("Incorrect input prefix");
                 replay(p, stock, Set.of());
             }
@@ -80,7 +80,7 @@ public final class DirectTransferTest {
                     if (done) break;
                 } while (true);
             } catch (PlanningBudget.Exhausted stop) {
-                if (stop.limit() != PlanningBudget.Limit.SEARCH_LIMIT || work == WORK) throw stop;
+                if (stop.limit() != PlanningStatus.Stop.SEARCH_LIMIT || work == WORK) throw stop;
             }
             long before = b.nodes();
             var retained = merge.result();
@@ -89,7 +89,7 @@ public final class DirectTransferTest {
             for (var p : retained.alternatives()) replay(p, stock, excluded);
             if (retained.patternTimes().containsKey("cheap") && !wins)
                 throw new AssertionError("Published an unoffered or excluded binding");
-            if (wins && (improved || work == WORK) && (retained.feasible() == stock.isEmpty() ||
+            if (wins && (improved || work == WORK) && (retained.status().executable() == stock.isEmpty() ||
                     !retained.patternTimes().equals(Map.of("cheap", 1L))))
                 throw new AssertionError("Lost accepted offer");
             return b.searchWork();

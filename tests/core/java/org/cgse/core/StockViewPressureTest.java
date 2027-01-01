@@ -46,7 +46,7 @@ public final class StockViewPressureTest {
                     b.reserve(cap + 1);
                     throw new AssertionError("impossible request");
                 } catch (PlanningBudget.Exhausted expected) {
-                    check(expected.limit() == PlanningBudget.Limit.MEMORY_LIMIT, "wrong limit");
+                    check(expected.limit() == PlanningStatus.Stop.MEMORY_LIMIT, "wrong limit");
                 }
                 check(b.availableBytes() == 31, "futile eviction for impossible request");
                 b.reserve(32);
@@ -63,7 +63,7 @@ public final class StockViewPressureTest {
             if (migrate) worker.submit(resume).get();
             else resume.run();
             var plan = p.result();
-            check(plan != null && plan.feasible() && plan.patternTimes().size() == 64, "lost forced chain");
+            check(plan != null && plan.status().executable() && plan.patternTimes().size() == 64, "lost forced chain");
             PlanVerifier.verify(plan);
             check(plan.initial().getOrDefault(0, 0L) == 1L, "wrong opening");
             p.feedback(CandidateFeedback.ACCEPTED);
@@ -142,7 +142,7 @@ public final class StockViewPressureTest {
                 Set.of(), false, true, CatalystPolicy.STOCK, b, System.nanoTime(), GraphStockViewWork.Variant.CANONICAL, () -> null)) {
             while (!v.step()) {}
             var plan = v.result();
-            check(plan != null && plan.feasible() && plan.patternTimes().size() == 2, "failed to open a scarce leaf");
+            check(plan != null && plan.status().executable() && plan.patternTimes().size() == 2, "failed to open a scarce leaf");
             PlanVerifier.verify(plan);
         }
         check(b.reservedBytes() == 0, "sparse inventory leaked");

@@ -75,7 +75,7 @@ public final class CapturedComponentReceiptTest {
                 if (matching.declined() != null) throw new AssertionError(matching.declined());
                 check(current, 2, balance, second);
             } catch (PlanningBudget.Exhausted stop) {
-                if (stop.limit() != PlanningBudget.Limit.SEARCH_LIMIT) throw stop;
+                if (stop.limit() != PlanningStatus.Stop.SEARCH_LIMIT) throw stop;
                 stopped = true;
             }
         }

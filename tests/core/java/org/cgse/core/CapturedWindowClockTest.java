@@ -85,7 +85,7 @@ public final class CapturedWindowClockTest {
             }
             check(left.isEmpty(), "unpaid input");
         } catch (PlanningBudget.Exhausted e) {
-            check(!expect && !cancel && stock.at > 0 && e.limit() == PlanningBudget.Limit.SEARCH_LIMIT
+            check(!expect && !cancel && stock.at > 0 && e.limit() == PlanningStatus.Stop.SEARCH_LIMIT
                     && b.searchWork() > limit, "unexpected exhaustion");
         } catch (CancellationException e) {
             check(cancel && stock.at > 0, "unexpected cancellation");

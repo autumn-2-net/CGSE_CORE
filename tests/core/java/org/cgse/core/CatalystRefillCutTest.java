@@ -32,9 +32,9 @@ public final class CatalystRefillCutTest {
     }
 
     private static long replay(GraphPlan<String> p, Map<String, Long> stock) {
-        if (!p.target().equals("C") || p.feasible() || p.amount() != (stock.isEmpty() ? 1 : 100) ||
+        if (!p.target().equals("C") || p.status().executable() || p.amount() != (stock.isEmpty() ? 1 : 100) ||
                 !p.missingExact().keySet().equals(Set.of("R", "Q")))
-            throw new AssertionError("wrong order " + p.result() + " " + p.missingExact());
+            throw new AssertionError("wrong order " + p.status() + " " + p.missingExact());
         var billed = new HashMap<String, BigInteger>();
         p.initialExact().forEach((k,q) -> {
             var shortage = q.subtract(BigInteger.valueOf(stock.getOrDefault(k, 0L)));

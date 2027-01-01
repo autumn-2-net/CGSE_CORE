@@ -117,7 +117,7 @@ public final class CountRowTemplatesTest {
             check(after.hits() == before.hits() && after.misses() == before.misses(),
                     "Admission solved a changed template");
             while (!search.step()) {}
-            check(search.result() != null && search.result().feasible(), "Deferred proofs lost a feasible assignment");
+            check(search.result() != null && search.result().status().executable(), "Deferred proofs lost a feasible assignment");
             PlanVerifier.verify(search.result());
         }
         check(reusedBudget.reservedBytes() == 0, "Count-stage template import leaked");

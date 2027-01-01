@@ -12,8 +12,8 @@ public class HistoricalResearchCasesTest {
  static void test(String name,List<GraphRecipe<String>> recipes,String target,long n,Map<String,Long> stock,Map<String,Long> seeds,boolean preserve,boolean feasible){
   var b=new PlanningBudget(0,10_000_000,128L<<20,()->false,System::nanoTime);long begin=System.nanoTime();
   var w=new GraphPlanningWork<>(new GraphCompiler<>(recipes),target,n,stock,Set.of(),seeds,preserve,true,b).catalysts(CatalystPolicy.MINIMAL);while(!w.step()){}
-  var p=w.result();System.out.printf("RESEARCH %s n=%d status=%s work=%d ms=%.3f missing=%s%n",name,n,p.result(),b.nodes(),(System.nanoTime()-begin)/1e6,p.missingExact());
-  try {if(p.feasible()!=feasible)throw new AssertionError(name+" result "+p.result());if(p.feasible())PlanVerifier.verifyRuntimeInventory(p);else if(p.missing().isEmpty())throw new AssertionError(name+" missing preview absent");cases++;} finally {w.close();}
+  var p=w.result();System.out.printf("RESEARCH %s n=%d status=%s work=%d ms=%.3f missing=%s%n",name,n,p.status(),b.nodes(),(System.nanoTime()-begin)/1e6,p.missingExact());
+  try {if(p.status().executable()!=feasible)throw new AssertionError(name+" result "+p.status());if(p.status().executable())PlanVerifier.verifyRuntimeInventory(p);else if(p.missing().isEmpty())throw new AssertionError(name+" missing preview absent");cases++;} finally {w.close();}
  }
  public static void main(String[]args){
   var cross=List.of(r("r1",Map.of("A",1L),Map.of("U",1L,"X",1L)),r("r2",Map.of("B",1L,"X",1L),Map.of("V",1L,"Y",1L)),r("r3",Map.of("U",1L,"Y",1L),Map.of("A",1L,"P",1L)),r("r4",Map.of("V",1L,"A",1L),Map.of("B",1L,"A",1L,"Q",1L)));

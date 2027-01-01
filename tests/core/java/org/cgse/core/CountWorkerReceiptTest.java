@@ -107,7 +107,7 @@ public final class CountWorkerReceiptTest {
             throw new AssertionError("hard stop or mandatory failure lost",stopped);
         }
         if (late != limited.get() || order.latest().plan() != result ||
-                result==null || !result.feasible() || !result.missingExact().isEmpty() || stopped!=null ||
+                result==null || !result.status().executable() || !result.missingExact().isEmpty() || stopped!=null ||
                 probe.fired.get() && !result.patternTimesExact().equals(Map.of(recover ? "r1" : "r2",BigInteger.ONE)))
             throw new AssertionError("verified sibling not published",stopped);
         if (recover && (!probe.retried.get() || !result.target().equals(new Key(0,probe)) ||

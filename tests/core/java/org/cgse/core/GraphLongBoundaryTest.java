@@ -12,7 +12,7 @@ final class GraphLongBoundaryTest {
     static void run() {
         var one = recipe("one", Map.of("R", 1L), Map.of("P", 1L));
         var direct = plan(List.of(one), "P", Long.MAX_VALUE, Map.of("R", Long.MAX_VALUE));
-        check(direct.feasible(), "Long maximum 1:1 plan");
+        check(direct.status().executable(), "Long maximum 1:1 plan");
         check(direct.initialExact().get("R").equals(MAX), "Exact raw input");
         var runtime = new GraphJobRuntime<>(direct, direct.initial(), Map.of());
         var adapter = new Immediate(runtime);
@@ -22,14 +22,14 @@ final class GraphLongBoundaryTest {
         check(adapter.delivered.equals(MAX), "No target clipping");
 
         var wide = plan(List.of(recipe("wide", Map.of("R", 32L), Map.of("P", 1L))), "P", Long.MAX_VALUE, Map.of("R", Long.MAX_VALUE));
-        check(wide.result() == GraphPlan.Result.MISSING_INPUT, "Insufficient stock is a missing plan, not numeric failure");
+        check(wide.status().plan() == PlanningStatus.Plan.REFILL, "Insufficient stock is a missing plan, not numeric failure");
         check(wide.initialExact().get("R").equals(MAX.multiply(BigInteger.valueOf(32))), "Exact 32 * long input");
         check(wide.missingExact().get("R").equals(MAX.multiply(BigInteger.valueOf(31))), "Exact deficit");
 
         var expand = recipe("expand", Map.of("R", 1L), Map.of("I", 32L));
         var pack = recipe("pack", Map.of("I", 32L), Map.of("P", 1L));
         var middle = plan(List.of(expand, pack), "P", Long.MAX_VALUE, Map.of("R", Long.MAX_VALUE));
-        check(middle.feasible(), "Intermediate total exceeds long");
+        check(middle.status().executable(), "Intermediate total exceeds long");
         PlanVerifier.verify(middle);
         check(middle.initialExact().get("R").equals(MAX), "Intermediate multiplication did not saturate");
         execute(middle);
@@ -37,12 +37,12 @@ final class GraphLongBoundaryTest {
         var shrink = recipe("unit", Map.of("I", 1L), Map.of("P", 1L));
         var consume = recipe("consume", Map.of("P", 32L), Map.of("T", 1L));
         var count = plan(List.of(expand, shrink, consume), "T", Long.MAX_VALUE, Map.of("R", Long.MAX_VALUE));
-        check(count.feasible(), "Recipe work exceeds long");
+        check(count.status().executable(), "Recipe work exceeds long");
         check(count.patternTimesExact().get("unit").equals(MAX.multiply(BigInteger.valueOf(32))), "Exact recipe work");
         execute(count);
 
         var loop = plan(List.of(recipe("grow", Map.of("C", 4L), Map.of("C", 64L))), "C", Long.MAX_VALUE, Map.of("C", 4L));
-        check(loop.feasible(), "Long target growth ring");
+        check(loop.status().executable(), "Long target growth ring");
         check(loop.patternTimesExact().get("grow").equals(CheckedAmounts.ceilDiv(MAX, BigInteger.valueOf(60))), "Growth work rounded exactly");
         PlanVerifier.verify(loop);
         execute(loop);

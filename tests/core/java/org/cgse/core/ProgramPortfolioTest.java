@@ -36,7 +36,7 @@ public final class ProgramPortfolioTest {
             batches.add(new PlanStep.Batch("ore", 1));
             var start = Map.of("a", 1L, "ore", 1L);
             original = new GraphPlan<>("goal", 1, false, new PlanStep.Sequence(batches), recipes,
-                    start, Map.of(), supply ? Map.of("a", 1L) : start, GraphPlan.Result.INCOMPLETE_MODEL, 0, 0);
+                    start, Map.of(), supply ? Map.of("a", 1L) : start, PlanningStatus.refill(false).in(PlanningStatus.Model.INCOMPLETE), 0, 0);
             check(original);
             channel.select(original);
             programs = new ProgramPortfolio<>(budget, new GraphCompiler<>(rules), channel,
@@ -52,7 +52,7 @@ public final class ProgramPortfolioTest {
             plan.missing().forEach((key, n) -> inventory.merge(key, n, Math::addExact));
             fire(plan.steps(), inventory);
             if (inventory.getOrDefault("goal", 0L) < 1) throw new AssertionError("Delivery");
-            if (plan.feasible() != plan.missingExact().isEmpty()) throw new AssertionError("False funding");
+            if (plan.status().executable() != plan.missingExact().isEmpty()) throw new AssertionError("False funding");
         }
 
         private void fire(PlanStep step, Map<String, Long> inventory) {
@@ -75,7 +75,7 @@ public final class ProgramPortfolioTest {
         }
 
         public CompletableFuture<?> waitingFor() { return programs.waitingFor(); }
-        public GraphPlan<String> result() { return channel.settle(programs.retained(original)); }
+        public GraphPlan<String> result() { return channel.settle(programs.retained(original), PlanningStatus.Stop.COMPLETED, PlanningStatus.Model.COMPLETE); }
         public GraphPlan<String> limited(PlanningBudget.Exhausted limit) { return result(); }
         public void close() { programs.close(); }
     }
@@ -89,7 +89,7 @@ public final class ProgramPortfolioTest {
             throw new AssertionError("Result or workspace at " + steps + "/" + bytes);
         if (budget.peakBytes() > bytes) throw new AssertionError("Memory limit");
         if (finish && (!result.patternTimesExact().keySet().equals(Set.of("ore")) ||
-                result.feasible() != supply || !result.missing().equals(supply ? Map.of() : Map.of("ore", 1L))))
+                result.status().executable() != supply || !result.missing().equals(supply ? Map.of() : Map.of("ore", 1L))))
             throw new AssertionError("Unused circulation was paid for " + result.missing());
     }
 
@@ -102,17 +102,17 @@ public final class ProgramPortfolioTest {
             try {
                 while (!work.programs.primary(null, false)) {
                     var paid = work.channel.latest().plan();
-                    if (published && !paid.feasible()) throw new AssertionError("Rolled back paid execution");
-                    published |= paid.feasible();
+                    if (published && !paid.status().executable()) throw new AssertionError("Rolled back paid execution");
+                    published |= paid.status().executable();
                 }
                 completed++;
             } catch (PlanningBudget.Exhausted stop) {
-                if (stop.limit() != PlanningBudget.Limit.SEARCH_LIMIT) throw stop;
+                if (stop.limit() != PlanningStatus.Stop.SEARCH_LIMIT) throw stop;
             } finally {
                 var plan = work.result();
                 work.check(plan);
-                if (published && !plan.feasible()) throw new AssertionError("Lost improvement at " + limit);
-                if (plan.feasible()) changed++;
+                if (published && !plan.status().executable()) throw new AssertionError("Lost improvement at " + limit);
+                if (plan.status().executable()) changed++;
                 work.close();
                 if (budget.reservedBytes() != 0) throw new AssertionError("Leak at " + limit);
             }
@@ -184,7 +184,7 @@ public final class ProgramPortfolioTest {
         long work = 1_500_000;
         var budget = new PlanningBudget(0, work, () -> false);
         var plan = new GraphPlanner<>(new GraphCompiler<>(rules)).plan("product", 1, stock, false, true, budget);
-        if (!plan.feasible() || !plan.missingExact().isEmpty() || budget.reservedBytes() != 0)
+        if (!plan.status().executable() || !plan.missingExact().isEmpty() || budget.reservedBytes() != 0)
             throw new AssertionError("Lost carry plan or retained workspace");
         PlanVerifier.verify(plan);
         PlanVerifier.verifyRuntimeInventory(plan);
@@ -207,9 +207,9 @@ public final class ProgramPortfolioTest {
                 var actual = work.result();
                 work.check(actual);
                 if (enabled) {
-                    if (!actual.feasible() || !"graph.program.trim".equals(budget.sourceOf(actual)))
+                    if (!actual.status().executable() || !"graph.program.trim".equals(budget.sourceOf(actual)))
                         throw new AssertionError("Lost trim witness or attribution");
-                } else if (actual != work.original || actual.feasible())
+                } else if (!PlanRetention.sameArchive(actual, work.original) || actual.status().executable())
                     throw new AssertionError("Disabled optimization changed original witness");
             } finally {
                 work.close();
@@ -230,7 +230,7 @@ public final class ProgramPortfolioTest {
         var original = new GraphPlan<>("goal", 1, false, new PlanStep.Sequence(List.of(
                 new PlanStep.Batch("a", 1), new PlanStep.Batch("b", 1), new PlanStep.Batch("ore", 1))),
                 recipes, opening, Map.of(), bill,
-                bill.isEmpty() ? GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL : GraphPlan.Result.INCOMPLETE_MODEL, 0, 0);
+                bill.isEmpty() ? PlanningStatus.funded() : PlanningStatus.refill(false).in(PlanningStatus.Model.INCOMPLETE), 0, 0);
         PlanVerifier.verify(original.fundedForVerification());
         var options = new ArrayList<GraphPlan<String>>();
         for (String material : List.of("alt", "extra")) {
@@ -239,7 +239,7 @@ public final class ProgramPortfolioTest {
             boolean ready = stock.containsKey(material);
             var choice = new GraphPlan<>("goal", 1, false, new PlanStep.Batch(material, 1), Map.of(material, other),
                     other.inputs(), Map.of(), ready ? Map.of() : other.inputs(),
-                    ready ? GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL : GraphPlan.Result.INCOMPLETE_MODEL, 0, 0);
+                    ready ? PlanningStatus.funded() : PlanningStatus.refill(false).in(PlanningStatus.Model.INCOMPLETE), 0, 0);
             PlanVerifier.verify(choice.fundedForVerification());
             options.add(choice.withSeedOptimality(new GraphPlan.SeedOptimality(0, 0, true, true, !ready)));
         }
@@ -257,10 +257,10 @@ public final class ProgramPortfolioTest {
             while (!trials.primary(null, false)) budget.checkCancellation();
             var visible = channel.latest().plan();
             long work = budget.searchWork();
-            var result = channel.settle(trials.retained(updated));
+            var result = channel.settle(trials.retained(updated), PlanningStatus.Stop.COMPLETED, PlanningStatus.Model.COMPLETE);
             if (work != budget.searchWork()) throw new AssertionError("Settlement restarted search");
             for (var plan : List.of(visible, result)) {
-                if (!plan.initial().equals(Map.of("ore", 1L)) || plan.feasible() != funded ||
+                if (!plan.initial().equals(Map.of("ore", 1L)) || plan.status().executable() != funded ||
                         plan.seedOptimality() != null || plan.alternativesLimited() != updated.alternativesLimited() ||
                         plan.alternativesCompared() || plan.alternatives().size() != (late ? 2 : 1))
                     throw new AssertionError("Lost archive after trim: " + plan.initial() + ", options=" +
@@ -268,7 +268,7 @@ public final class ProgramPortfolioTest {
                 PlanVerifier.verifyRuntimeInventory(plan.fundedForVerification());
                 var seen = new HashSet<String>();
                 for (var option : plan.alternatives()) {
-                    if (option.feasible() != funded || (option.seedOptimality() == null) != clearsDeficit ||
+                    if (option.status().executable() != funded || (option.seedOptimality() == null) != clearsDeficit ||
                             !seen.add(option.initial().keySet().iterator().next()))
                         throw new AssertionError("Wrong archive member");
                     PlanVerifier.verifyRuntimeInventory(option.fundedForVerification());

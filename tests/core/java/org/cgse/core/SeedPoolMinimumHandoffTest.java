@@ -27,7 +27,7 @@ public final class SeedPoolMinimumHandoffTest {
     }
 
     private static void check(GraphPlan<String> p, GraphCompiler<String> compiler, boolean force) {
-        if (p == null || p.feasible() || !p.target().equals("goal") || p.amount() != 5 ||
+        if (p == null || p.status().executable() || !p.target().equals("goal") || p.amount() != 5 ||
                 !p.missingExact().equals(BILL) || !p.seeds().equals(Map.of("tool", 1L)) ||
                 p.missingBoundary("tool").source() == GraphPlan.MissingSource.TERMINAL_UNDER_CURRENT_COVERAGE)
             throw new AssertionError("Lost the checked loan " + (p == null ? null : p.missingExact()));
@@ -93,7 +93,7 @@ public final class SeedPoolMinimumHandoffTest {
         if (b.reservedBytes() != 0) throw new AssertionError("Seed child leaked");
     }
 
-    private static void run(boolean force, boolean reverse, PlanningBudget.Limit stop, boolean quantities) {
+    private static void run(boolean force, boolean reverse, PlanningStatus.Stop stop, boolean quantities) {
         var rules = new ArrayList<>(List.of(rule("restore", "shell", 3, Map.of("tool", 1L)),
                 rule("work", "tool", 1, Map.of("shell", 3L, "part", 1L)),
                 rule("deliver", "part", 1, Map.of("goal", 1L))));
@@ -121,7 +121,7 @@ public final class SeedPoolMinimumHandoffTest {
                 if (next == null || !next.cardinalityProven()) continue;
                 proof = next;
                 if (stop == null || quantities && !proof.quantitiesParetoProven()) continue;
-                var interrupted = receipt(TerminalBillHandoffTest.cut(w, b, stop == PlanningBudget.Limit.MEMORY_LIMIT));
+                var interrupted = receipt(TerminalBillHandoffTest.cut(w, b, stop == PlanningStatus.Stop.MEMORY_LIMIT));
                 if (!PlanRetention.sameWitness(interrupted, p) || !proof.equals(interrupted.seedOptimality()))
                     throw new AssertionError("Interrupted handoff changed the paid proof");
                 check(interrupted, compiler, force);
@@ -142,7 +142,7 @@ public final class SeedPoolMinimumHandoffTest {
     public static void main(String[] args) {
         for (boolean force : List.of(false, true)) for (boolean reverse : List.of(false, true)) {
             run(force, reverse, null, true);
-            for (var stop : List.of(PlanningBudget.Limit.SEARCH_LIMIT, PlanningBudget.Limit.MEMORY_LIMIT)) {
+            for (var stop : List.of(PlanningStatus.Stop.SEARCH_LIMIT, PlanningStatus.Stop.MEMORY_LIMIT)) {
                 run(force, reverse, stop, false);
                 run(force, reverse, stop, true);
             }

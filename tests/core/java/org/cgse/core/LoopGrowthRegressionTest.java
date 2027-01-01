@@ -16,7 +16,7 @@ public final class LoopGrowthRegressionTest {
         var b = recipe("b",Map.of("B",1L),Map.of("A",2L,"P",1L));
         PlanStep body = new PlanStep.Sequence(List.of(new PlanStep.Batch("a",1),new PlanStep.Batch("b",1)));
         PlanStep steps = nested ? new PlanStep.Repeat(new PlanStep.Repeat(body,16),amount/16) : new PlanStep.Repeat(body,amount);
-        var plan = new GraphPlan<>("P", amount, true, steps, Map.of("a",a,"b",b),Map.of("A",1L,"R",amount),Map.of("A",1L),Map.of(),GraphPlan.Result.FEASIBLE,0,0);
+        var plan = new GraphPlan<>("P", amount, true, steps, Map.of("a",a,"b",b),Map.of("A",1L,"R",amount),Map.of("A",1L),Map.of(),PlanningStatus.funded(),0,0);
         var runtime = new GraphJobRuntime<>(plan,plan.initial(),Map.of());
         class Machines implements GraphJobRuntime.Adapter<String> {
             final Map<String,Long> stock=new HashMap<>(plan.initial());

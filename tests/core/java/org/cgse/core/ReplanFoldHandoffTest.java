@@ -27,7 +27,7 @@ public final class ReplanFoldHandoffTest {
         PlanStep word = shared ? new PlanStep.Repeat(new PlanStep.Sequence(List.of(body, body)), 4) :
                 new PlanStep.Repeat(body, 8);
         return new GraphPlan<>("P", 8, true, word, Map.of("ab", ab, "ba", ba), STOCK, STOCK, Map.of(),
-                GraphPlan.Result.FEASIBLE, 0, 0);
+                PlanningStatus.funded(), 0, 0);
     }
 
     private static GraphCompiler<String> compiler(GraphPlan<String> p) {
@@ -98,7 +98,7 @@ public final class ReplanFoldHandoffTest {
                 var word = suffix.result();
                 check(suffix.takeFold(word, compiler, control) == null &&
                         suffix.takeFold(word, compiler(prior), b) == null &&
-                        suffix.takeFold(word.reportedInDomain(word.result(), 0, 0), compiler, b) == null,
+                        suffix.takeFold(word.reportedInDomain(word.status(), 0, 0), compiler, b) == null,
                         "transferred outside the assembly");
                 var stock = test.equals("stock") ? Map.<String, Long>of() : STOCK;
                 var required = test.equals("seed") ? Map.of("A", 2L) : STOCK;

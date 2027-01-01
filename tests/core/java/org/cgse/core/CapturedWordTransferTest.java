@@ -41,7 +41,7 @@ public final class CapturedWordTransferTest {
     }
 
     private static void verify(GraphPlan<String> plan) {
-        if (plan == null || !plan.feasible() || !plan.missingExact().isEmpty() ||
+        if (plan == null || !plan.status().executable() || !plan.missingExact().isEmpty() ||
                 !plan.initialExact().equals(Map.of("tool:8", BigInteger.ONE, "raw", BigInteger.TWO)))
             throw new AssertionError("Missing verified order or wrong initial stock");
         PlanVerifier.verify(plan);
@@ -86,10 +86,10 @@ public final class CapturedWordTransferTest {
             CapturedCatalog.Result<String> answer;
             if (cut >= 0) {
                 long before = b.nodes();
-                answer = owner.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT));
+                answer = owner.limited(new PlanningBudget.Exhausted(PlanningStatus.Stop.SEARCH_LIMIT));
                 if (before != b.nodes()) throw new AssertionError("Paid again after interruption");
                 if (published == 0) {
-                    if (done || answer.plan().feasible() || owner.latest().originalInfeasible())
+                    if (done || answer.plan().status().executable() || owner.latest().status().originalInfeasible())
                         throw new AssertionError("Unguarded startup escaped a restricted view");
                     return new Milestone(b.compilationWork(), published);
                 }

@@ -52,7 +52,7 @@ public final class RestartLeaseTest {
         } catch (CancellationException ok) {
             cancelled = true;
         } catch (PlanningBudget.Exhausted limit) {
-            if (limit.limit() != PlanningBudget.Limit.SEARCH_LIMIT) throw limit;
+            if (limit.limit() != PlanningStatus.Stop.SEARCH_LIMIT) throw limit;
             stopped = true;
         }
         if (m.retainLot != expected || cancel != cancelled || (work == 100) != stopped || budget.reservedBytes() != 0)

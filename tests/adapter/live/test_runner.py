@@ -59,14 +59,14 @@ class RollbackTest(unittest.TestCase):
             self.assertFalse((output / 'restore.json').exists())
 
 class MigrationArchiveTest(unittest.TestCase):
-    capture = '[AEDUMP Migration] CAPTURE PASS id=7 result=FEASIBLE_NOT_PROVEN_OPTIMAL recipes=2'
+    capture = '[AEDUMP Migration] CAPTURE PASS id=7 result=FUNDED recipes=2'
     limit = '[AEDUMP Migration] AUTO PASS id=9 file=example.zip'
 
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
-        self.manual = self.archive('7', '100', 'manual', 'FEASIBLE_NOT_PROVEN_OPTIMAL')
+        self.manual = self.archive('7', '100', 'manual', 'FUNDED')
         self.auto = self.archive('9', '1000000000000', 'automatic', 'ERROR', 'wrapped SEARCH_LIMIT')
 
     def archive(self, order, amount, trigger, status, error=None):
@@ -100,7 +100,7 @@ class MigrationArchiveTest(unittest.TestCase):
             runner.migration_archives([self.manual, self.auto], self.capture.replace('7 ', '7.1 '), self.limit)
 
     def test_failed_template_plan(self):
-        self.archive('7', '100', 'manual', 'MISSING_INPUT')
+        self.archive('7', '100', 'manual', 'REFILL')
         with self.assertRaisesRegex(RuntimeError, 'template order'):
             runner.migration_archives([self.manual, self.auto], self.capture, self.limit)
 

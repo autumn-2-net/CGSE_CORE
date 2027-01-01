@@ -37,7 +37,7 @@ final class CountDemandSearch<K> implements AutoCloseable {
     private boolean triedSplit;
     private BigInteger[] untrimmed;
     private CountBounds exactLower;
-    private boolean validatingLower, tryingLower;
+    private boolean validatingLower, tryingLower, validatingProposal;
     private int lowerRow;
     private Iterator<Map.Entry<Integer, BigInteger>> lowerTerms;
     private BigInteger lowerTotal;
@@ -105,10 +105,10 @@ final class CountDemandSearch<K> implements AutoCloseable {
                 lowerRow = 0; lowerTerms = null; validatingLower = true;
                 return false;
             }
-            if (exactLower != null || validatingLower) return stepExactLower();
+            if (exactLower != null || validatingLower || validatingProposal) return stepExactLower();
             if (candidate != null) {
                 if (!candidate.step()) return false;
-                if (candidate.plan != null && (candidate.plan.feasible() || physicalSupply != null)) {
+                if (candidate.plan != null && (candidate.plan.status().executable() || physicalSupply != null)) {
                     result = candidate.plan;
                     return finish();
                 }
@@ -203,7 +203,7 @@ final class CountDemandSearch<K> implements AutoCloseable {
             }
             return sweep();
         } catch (PlanningBudget.Exhausted limit) {
-            if (limit.limit() != PlanningBudget.Limit.MEMORY_LIMIT) throw limit;
+            if (limit.limit() != PlanningStatus.Stop.MEMORY_LIMIT) throw limit;
             if (exactLower != null || validatingLower) {
                 if (exactLower != null) exactLower.close(); exactLower = null;
                 validatingLower = false; lowerTerms = null; counts = null;
@@ -496,11 +496,15 @@ final class CountDemandSearch<K> implements AutoCloseable {
             lowerRow = 0; lowerTerms = null; validatingLower = true;
         }
         // Validate original rows even if optional propagation stopped early.
-        for (int visited = 0; visited < 32; visited++) {
+        do {
             budget.check();
             if (lowerRow == model.constraints.size()) {
-                validatingLower = false; tryingLower = true;
-                budget.note("count_demand_lower", "original_rows_verified; physical_check_pending");
+                if (validatingProposal) validatingProposal = false;
+                else {
+                    validatingLower = false;
+                    tryingLower = true;
+                    budget.note("count_demand_lower", "original_rows_verified; physical_check_pending");
+                }
                 scheduleCheckedCounts();
                 return false;
             }
@@ -514,6 +518,7 @@ final class CountDemandSearch<K> implements AutoCloseable {
                 lowerTotal = lowerTotal.add(term.getValue().multiply(counts[term.getKey()]));
             } else {
                 if (lowerTotal.compareTo(row.upper()) > 0) {
+                    if (validatingProposal) throw new IllegalStateException("Invalid deficit closure");
                     validatingLower = false; lowerTerms = null;
                     if (parent != null && !triedSplit && !keepCorner && existingBill == null) {
                         triedSplit = true;
@@ -526,7 +531,7 @@ final class CountDemandSearch<K> implements AutoCloseable {
                 }
                 lowerRow++; lowerTerms = null;
             }
-        }
+        } while (budget.continueTurn());
         return false;
     }
 
@@ -604,15 +609,11 @@ final class CountDemandSearch<K> implements AutoCloseable {
     }
 
     private void scheduleVerifiedCounts() {
-        // Independently re-evaluate every original row for every strategy.
-        for (var row : model.constraints) {
-            BigInteger total = BigInteger.ZERO;
-            for (var term : row.terms().entrySet()) {
-                budget.check(); total = total.add(counts[term.getKey()].multiply(term.getValue()));
-            }
-            if (total.compareTo(row.upper()) > 0) throw new IllegalStateException("Invalid deficit closure");
-        }
-        scheduleCheckedCounts();
+        // Every proposer must pass the same original-row cursor, even
+        // when an optional trim removed only a single count.
+        lowerRow = 0;
+        lowerTerms = null;
+        validatingProposal = true;
     }
 
     private void scheduleCheckedCounts() {

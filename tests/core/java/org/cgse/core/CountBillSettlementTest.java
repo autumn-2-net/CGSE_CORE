@@ -54,7 +54,7 @@ public final class CountBillSettlementTest {
             try {
                 while (!search.step()) {
                     var receipt = search.result();
-                    if (receipt == null || receipt.feasible() || stop == Stop.NONE ||
+                    if (receipt == null || receipt.status().executable() || stop == Stop.NONE ||
                             retained != null) continue;
                     retained = receipt;
                     if (stop == Stop.CANCEL) b.cancel();
@@ -64,7 +64,7 @@ public final class CountBillSettlementTest {
                 if (stop != Stop.CANCEL) throw expected;
                 interrupted = true;
             } catch (PlanningBudget.Exhausted expected) {
-                if (stop != Stop.WORK || expected.limit() != PlanningBudget.Limit.SEARCH_LIMIT) throw expected;
+                if (stop != Stop.WORK || expected.limit() != PlanningStatus.Stop.SEARCH_LIMIT) throw expected;
                 interrupted = true;
             }
             var result = search.result();

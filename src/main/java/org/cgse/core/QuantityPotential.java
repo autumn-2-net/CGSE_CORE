@@ -22,7 +22,14 @@ final class QuantityPotential<K> implements AutoCloseable {
     private BigInteger[] objective, costs;
     private List<ExactLinearProgram.Constraint> rows;
     private List<Integer> rowIds;
-    private int[] columns, inverse;
+    private int[] columns, inverse, support, lift;
+    private int measured, filled, supportCursor, lifted;
+    private int singleInput;
+    private boolean continuing;
+    private Map<Integer, BigInteger> row;
+    private Iterator<Map.Entry<Integer, BigInteger>> arc, debit;
+    private Weights weights;
+    private Pricing pricing;
     private CountNumericRelaxation.Result candidate;
     private Map<K, BigInteger> proposed, certificate = Map.of();
     private int phase, index, rounds, precision;
@@ -70,8 +77,9 @@ final class QuantityPotential<K> implements AutoCloseable {
         try {
             // Resuming the forced-support walk or LP continues a paid
             // operation. The LP visit may use only cache service.
-            if (original != null || phase == 2 || phase == 0 && forced != null) budget.checkpoint();
+            if (continuing || original != null || phase == 2 || phase == 0 && forced != null) budget.checkpoint();
             else budget.check();
+            continuing = false;
             return advance();
         } catch (ExactRational.PrecisionLimit limit) {
             return finish();
@@ -81,29 +89,48 @@ final class QuantityPotential<K> implements AutoCloseable {
         }
     }
 
+    private boolean suspend() {
+        continuing = true;
+        return false;
+    }
+
     private boolean advance() {
         if (phase == 0 && forced == null) {
             if (full == null) {
-                long terms = 0;
-                for (var row : model.constraints) { budget.check(); terms += row.terms().size(); }
+                while (measured < model.constraints.size()) {
+                    budget.check();
+                    terms += model.constraints.get(measured++).terms().size();
+                    if (budget.yieldRequested()) return suspend();
+                }
                 // Original transpose, one projected matrix, pricing vectors and
                 // bounded integer proposals. The numeric session owns its bases.
                 long bytes = workspace(model, terms);
                 if (!budget.tryReserve(bytes)) return finish();
                 memory = bytes;
                 full = new ArrayList<>();
-                for (var recipe : model.recipes) { budget.check(); full.add(new LinkedHashMap<>()); }
                 objective = new BigInteger[model.constraints.size()];
             }
-            for (int end = Math.min(model.constraints.size(), index + 32); index < end; index++) {
+            while (full.size() < model.recipes.size()) {
                 budget.check();
-                objective[index] = PlanningInventory.exactAmount(model.stock, model.rowKeys.get(index)).negate();
-                for (var term : model.constraints.get(index).terms().entrySet()) {
-                    budget.check();
-                    if (term.getValue().signum() != 0) full.get(term.getKey()).put(index, term.getValue().negate());
-                }
+                full.add(new LinkedHashMap<>());
+                if (budget.yieldRequested()) return suspend();
             }
-            if (index < model.constraints.size()) return false;
+            while (index < model.constraints.size()) {
+                if (arc == null) {
+                    budget.check();
+                    objective[index] = PlanningInventory.exactAmount(model.stock, model.rowKeys.get(index)).negate();
+                    arc = model.constraints.get(index).terms().entrySet().iterator();
+                }
+                while (arc.hasNext()) {
+                    budget.check();
+                    var term = arc.next();
+                    if (term.getValue().signum() != 0) full.get(term.getKey()).put(index, term.getValue().negate());
+                    if (budget.yieldRequested()) return suspend();
+                }
+                arc = null;
+                index++;
+                if (budget.yieldRequested()) return suspend();
+            }
             // Normalizing the target avoids a tiny numerical point when stock
             // and demand are long-sized. The objective only proposes weights;
             // all current delivery and seed goals enter exact validation below.
@@ -120,26 +147,39 @@ final class QuantityPotential<K> implements AutoCloseable {
             // material. If the recipe has just one net debit, include it
             // immediately instead of discovering a chain one LP at a time.
             while (index < queued) {
-                int material = forced[index++];
-                for (var arc : model.constraints.get(material).terms().entrySet()) {
-                    budget.check();
-                    int recipe = arc.getKey();
-                    if (arc.getValue().signum() >= 0 || expanded.get(recipe)) continue;
-                    expanded.set(recipe);
-                    int input = -1;
-                    for (var term : full.get(recipe).entrySet()) {
+                if (arc == null) arc = model.constraints.get(forced[index]).terms().entrySet().iterator();
+                while (debit != null || arc.hasNext()) {
+                    if (debit == null) {
                         budget.check();
-                        if (term.getValue().signum() >= 0) continue;
-                        if (input >= 0) { input = -2; break; }
-                        input = term.getKey();
+                        var edge = arc.next();
+                        int recipe = edge.getKey();
+                        if (edge.getValue().signum() < 0 && !expanded.get(recipe)) {
+                            expanded.set(recipe);
+                            singleInput = -1;
+                            debit = full.get(recipe).entrySet().iterator();
+                        }
+                        if (budget.yieldRequested()) return suspend();
+                        if (debit == null) continue;
                     }
-                    if (input == -1) return finish(); // no such price, no conclusion on the order
-                    if (input >= 0 && !selected.get(input)) {
-                        selected.set(input);
-                        forced[queued++] = input;
+                    while (debit.hasNext()) {
+                        budget.check();
+                        var term = debit.next();
+                        if (term.getValue().signum() < 0) {
+                            if (singleInput >= 0) { singleInput = -2; break; }
+                            singleInput = term.getKey();
+                        }
+                        if (budget.yieldRequested()) return suspend();
                     }
+                    if (singleInput == -1) return finish();
+                    if (singleInput >= 0 && !selected.get(singleInput)) {
+                        selected.set(singleInput);
+                        forced[queued++] = singleInput;
+                    }
+                    debit = null;
+                    if (budget.yieldRequested()) return suspend();
                 }
-                if (budget.yieldRequested()) return false;
+                index++;
+                arc = null;
             }
             forced = null;
             phase = 1;
@@ -148,37 +188,59 @@ final class QuantityPotential<K> implements AutoCloseable {
         if (phase == 1) {
             if (rows == null) {
                 inverse = new int[objective.length];
-                budget.operations(PlanningBudget.Operation.SCAN, 0, inverse.length);
-                Arrays.fill(inverse, -1);
-                // Keep the last completed support in original material coordinates
-                // until the dense session has consumed its one possible lift.
                 costs = new BigInteger[selected.cardinality()];
-                int next = 0;
-                for (int row = selected.nextSetBit(0); row >= 0; row = selected.nextSetBit(row + 1)) {
-                    budget.check();
-                    inverse[row] = next;
-                    costs[next++] = objective[row];
-                }
+                support = new int[costs.length];
+                filled = lifted = 0;
+                supportCursor = selected.nextSetBit(0);
                 rows = new ArrayList<>();
                 rowIds = new ArrayList<>();
                 rounds++;
                 terms = 0;
             }
-            for (int end = Math.min(full.size(), index + 32); index < end; index++) {
-                budget.check();
-                Map<Integer, BigInteger> projected = new LinkedHashMap<>();
-                for (var term : full.get(index).entrySet()) {
-                    budget.check();
-                    if (inverse[term.getKey()] >= 0) projected.put(inverse[term.getKey()], term.getValue());
-                }
-                if (projected.isEmpty()) continue;
-                rowIds.add(index);
-                rows.add(new ExactLinearProgram.Constraint(projected, index == full.size() - 2 ? BigInteger.ONE.negate() :
-                        index == full.size() - 1 ? BigInteger.ONE : BigInteger.ZERO));
-                terms += projected.size();
+            // Rebuild inverse from scratch. Old columns remain in original
+            // material coordinates until the previous basis has been consumed.
+            while (filled < inverse.length) {
+                int n = budget.scanBatch(inverse.length - filled);
+                budget.wordOperations(0, n);
+                Arrays.fill(inverse, filled, filled + n, -1);
+                filled += n;
+                if (budget.yieldRequested()) return suspend();
             }
-            if (index < full.size()) return false;
-            rows = List.copyOf(rows);
+            while (supportCursor >= 0) {
+                budget.check();
+                int col = index++;
+                support[col] = supportCursor;
+                inverse[supportCursor] = col;
+                costs[col] = objective[supportCursor];
+                supportCursor = selected.nextSetBit(supportCursor + 1);
+                if (supportCursor < 0) index = 0;
+                if (budget.yieldRequested()) return suspend();
+            }
+            while (index < full.size()) {
+                if (arc == null) {
+                    budget.check();
+                    row = new LinkedHashMap<>();
+                    arc = full.get(index).entrySet().iterator();
+                }
+                while (arc.hasNext()) {
+                    budget.check();
+                    var term = arc.next();
+                    int col = inverse[term.getKey()];
+                    if (col >= 0) row.put(col, term.getValue());
+                    if (budget.yieldRequested()) return suspend();
+                }
+                if (!row.isEmpty()) {
+                    rowIds.add(index);
+                    rows.add(new ExactLinearProgram.Constraint(row, index == full.size() - 2 ? BigInteger.ONE.negate() :
+                            index == full.size() - 1 ? BigInteger.ONE : BigInteger.ZERO));
+                    terms += row.size();
+                }
+                arc = null;
+                row = null;
+                index++;
+                if (budget.yieldRequested()) return suspend();
+            }
+            rows = Collections.unmodifiableList(rows);
             phase = 2;
         }
         if (phase == 2) {
@@ -188,7 +250,9 @@ final class QuantityPotential<K> implements AutoCloseable {
                 projection = new CountNumericRelaxation.Projection(budget, false);
             }
             if (projection == null) {
-                candidate = numerical.pending() ? numerical.resume() : numerical.begin(rows, costs, budget, basisLift());
+                if (!numerical.pending() && !basisLift()) return false;
+                candidate = numerical.pending() ? numerical.resume() : numerical.begin(rows, costs, budget, lift);
+                lift = null;
                 if (candidate == null) return numerical.pending() ? false : finish();
             } else {
                 candidate = projection.solve(rows, costs, terms);
@@ -196,14 +260,19 @@ final class QuantityPotential<K> implements AutoCloseable {
                 projection.close();
                 projection = null;
             }
-            columns = selected.stream().toArray();
+            columns = support;
+            support = null;
             precision = 0;
             phase = candidate.phaseOneInfeasible() ? 4 : 3;
             return false;
         }
         if (phase == 3) {
             if (precision == 3) { phase = 4; return false; }
-            proposed = weights(new double[]{1e-8, 1e-10, 1e-12}[precision++]);
+            if (weights == null) weights = new Weights();
+            if (!weights.step()) return suspend();
+            proposed = weights.result;
+            weights = null;
+            precision++;
             if (proposed != null && !proposed.isEmpty()) {
                 original = new ResourceProof<>(query, recipes, proposed, budget);
                 phase = 5;
@@ -211,32 +280,10 @@ final class QuantityPotential<K> implements AutoCloseable {
             return false;
         }
         if (phase == 4) {
-            double[] prices = new double[objective.length];
-            for (int i = 0; i < rowIds.size(); i++) {
-                budget.check();
-                double weight = candidate.dual()[i];
-                if (!Double.isFinite(weight) || weight < -1e-8) return finish();
-                if (weight <= 0) continue;
-                for (var term : full.get(rowIds.get(i)).entrySet()) {
-                    budget.check();
-                    prices[term.getKey()] += weight * term.getValue().doubleValue();
-                }
-            }
-            var improving = new ArrayList<Integer>();
-            for (int i = 0; i < prices.length; i++) {
-                budget.check();
-                if (!candidate.phaseOneInfeasible()) prices[i] -= objective[i].doubleValue();
-                if (!selected.get(i) && Double.isFinite(prices[i]) && prices[i] < -1e-10) improving.add(i);
-            }
-            improving.sort((a, b) -> {
-                budget.check();
-                int compared = Double.compare(prices[a], prices[b]);
-                return compared != 0 ? compared : Integer.compare(a, b);
-            });
-            if (improving.isEmpty()) return finish();
-            // Every round grows the finite support. Bound the next matrix
-            // by doubling it, rather than limiting rounds or the final shape.
-            for (int i : improving.subList(0, Math.min(columns.length, improving.size()))) selected.set(i);
+            if (pricing == null) pricing = new Pricing();
+            if (!pricing.step()) return suspend();
+            if (pricing.added == 0) return finish();
+            pricing = null;
             if (candidate.phaseOneInfeasible()) numerical.close();
             candidate = null;
             rows = null;
@@ -257,61 +304,129 @@ final class QuantityPotential<K> implements AutoCloseable {
         return phase == 6;
     }
 
-    private int[] basisLift() {
+    private boolean basisLift() {
         // Sparse projections (including a dense retry inside one) own no
         // reusable session basis. A suspended match owns its map until resume.
         if (!numerical.canLift(costs.length, rows.size())) {
             // A growing support never returns to a narrower or shorter projection.
             numerical.close();
-            return null;
+            return true;
         }
-        int[] lift = new int[columns.length];
-        for (int i = 0; i < columns.length; i++) {
+        if (lift == null) lift = new int[columns.length];
+        while (lifted < columns.length) {
             // Look up retained material identities only. The new rows, costs
             // and any actual tableau extension are separately charged work.
             budget.cacheScan();
-            lift[i] = inverse[columns[i]];
+            lift[lifted] = inverse[columns[lifted]];
+            lifted++;
+            if (budget.yieldRequested()) return false;
         }
-        return lift;
+        return true;
     }
 
-    private Map<K, BigInteger> weights(double tolerance) {
-        var fractions = new LinkedHashMap<K, long[]>();
-        BigInteger denominator = BigInteger.ONE;
-        for (int i = 0; i < columns.length; i++) {
+    private final class Pricing {
+        private final double[] prices = new double[objective.length];
+        private int source, variable, added;
+        private double weight;
+        private final PriorityQueue<Integer> improving = new PriorityQueue<>((a, b) -> {
             budget.check();
-            double value = candidate.point()[i];
-            if (!Double.isFinite(value) || value < -1e-8 || value >= 0x1p63) return null;
-            // Clamping numerical noise is only part of the proposal. All rows
-            // and the stock deficit are checked again with exact integers.
-            long[] fraction = fraction(Math.max(0, value), tolerance);
-            if (fraction == null) return null;
-            if (fraction[0] == 0) continue;
-            fractions.put(model.rowKeys.get(columns[i]), fraction);
-            BigInteger next = BigInteger.valueOf(fraction[1]);
-            denominator = denominator.divide(denominator.gcd(next)).multiply(next);
-            // Single-word weights are included in the base allocation.
-            long words = (denominator.bitLength() - 1L) / Long.SIZE;
-            if (words != 0) budget.charge(words);
-            long extra = 8L * words * (fractions.size() + 4L);
-            if (extra > limbs) {
-                if (!budget.tryReserve(extra - limbs)) return null;
-                memory += extra - limbs;
-                limbs = extra;
+            int compared = Double.compare(prices[a], prices[b]);
+            return compared != 0 ? compared : Integer.compare(a, b);
+        });
+
+        boolean step() {
+            while (source < rowIds.size()) {
+                if (arc == null) {
+                    budget.check();
+                    weight = candidate.dual()[source];
+                    if (!Double.isFinite(weight) || weight < -1e-8) return true;
+                    if (weight <= 0) {
+                        source++;
+                        if (budget.yieldRequested()) return false;
+                        continue;
+                    }
+                    arc = full.get(rowIds.get(source)).entrySet().iterator();
+                }
+                while (arc.hasNext()) {
+                    budget.check();
+                    var term = arc.next();
+                    prices[term.getKey()] += weight * term.getValue().doubleValue();
+                    if (budget.yieldRequested()) return false;
+                }
+                arc = null;
+                source++;
             }
+            while (variable < prices.length) {
+                budget.check();
+                int i = variable++;
+                if (!candidate.phaseOneInfeasible()) prices[i] -= objective[i].doubleValue();
+                if (!selected.get(i) && Double.isFinite(prices[i]) && prices[i] < -1e-10) improving.add(i);
+                if (budget.yieldRequested()) return false;
+            }
+            while (added < columns.length && !improving.isEmpty()) {
+                selected.set(improving.remove());
+                added++;
+                if (budget.yieldRequested()) return false;
+            }
+            return true;
         }
-        var result = new LinkedHashMap<K, BigInteger>();
-        BigInteger gcd = BigInteger.ZERO;
-        for (var entry : fractions.entrySet()) {
-            budget.check();
-            long[] fraction = entry.getValue();
-            if (denominator.bitLength() > Long.SIZE) budget.charge((denominator.bitLength() - 1L) / Long.SIZE);
-            BigInteger value = denominator.divide(BigInteger.valueOf(fraction[1])).multiply(BigInteger.valueOf(fraction[0]));
-            result.put(entry.getKey(), value);
-            gcd = gcd.gcd(value);
+    }
+
+    private final class Weights {
+        private final double tolerance = switch (precision) { case 0 -> 1e-8; case 1 -> 1e-10; default -> 1e-12; };
+        private final Map<K, long[]> fractions = new LinkedHashMap<>();
+        private BigInteger denominator = BigInteger.ONE, gcd = BigInteger.ZERO;
+        private int column;
+        private Iterator<Map.Entry<K, long[]>> entries;
+        private Iterator<Map.Entry<K, BigInteger>> normalizing;
+        private Map<K, BigInteger> result;
+
+        boolean step() {
+            while (column < columns.length) {
+                budget.check();
+                int i = column++;
+                double value = candidate.point()[i];
+                if (!Double.isFinite(value) || value < -1e-8 || value >= 0x1p63) return true;
+                long[] fraction = fraction(Math.max(0, value), tolerance);
+                if (fraction == null) return true;
+                if (fraction[0] != 0) {
+                    fractions.put(model.rowKeys.get(columns[i]), fraction);
+                    BigInteger next = BigInteger.valueOf(fraction[1]);
+                    denominator = denominator.divide(denominator.gcd(next)).multiply(next);
+                    long words = (denominator.bitLength() - 1L) / Long.SIZE;
+                    if (words != 0) budget.charge(words);
+                    long extra = 8L * words * (fractions.size() + 4L);
+                    if (extra > limbs) {
+                        if (!budget.tryReserve(extra - limbs)) return true;
+                        memory += extra - limbs;
+                        limbs = extra;
+                    }
+                }
+                if (budget.yieldRequested()) return false;
+            }
+            if (entries == null) {
+                result = new LinkedHashMap<>();
+                entries = fractions.entrySet().iterator();
+            }
+            while (entries.hasNext()) {
+                budget.check();
+                var entry = entries.next();
+                var fraction = entry.getValue();
+                if (denominator.bitLength() > Long.SIZE) budget.charge((denominator.bitLength() - 1L) / Long.SIZE);
+                var value = denominator.divide(BigInteger.valueOf(fraction[1])).multiply(BigInteger.valueOf(fraction[0]));
+                result.put(entry.getKey(), value);
+                gcd = gcd.gcd(value);
+                if (budget.yieldRequested()) return false;
+            }
+            if (normalizing == null) normalizing = result.entrySet().iterator();
+            while (gcd.signum() > 0 && normalizing.hasNext()) {
+                budget.check();
+                var entry = normalizing.next();
+                entry.setValue(entry.getValue().divide(gcd));
+                if (budget.yieldRequested()) return false;
+            }
+            return true;
         }
-        if (gcd.signum() > 0) for (var entry : result.entrySet()) { budget.check(); entry.setValue(entry.getValue().divide(gcd)); }
-        return result;
     }
 
     private long[] fraction(double value, double tolerance) {
@@ -347,7 +462,11 @@ final class QuantityPotential<K> implements AutoCloseable {
         rows = null;
         rowIds = null;
         objective = costs = null;
-        forced = columns = inverse = null;
+        forced = columns = inverse = lift = support = null;
+        pricing = null;
+        weights = null;
+        row = null;
+        arc = debit = null;
         candidate = null;
         if (original != null) original.close();
         original = null;

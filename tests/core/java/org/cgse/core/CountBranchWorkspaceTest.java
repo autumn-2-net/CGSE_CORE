@@ -125,7 +125,7 @@ public final class CountBranchWorkspaceTest {
              var branch = s.proposal(new BigInteger[]{count, count}, word)) {
             while (branch.state == IntegerCountBranch.State.OPEN) BranchTurns.drive(branch);
             var plan = s.confirmedPlan();
-            check(plan != null && plan.feasible() && plan.missingExact().isEmpty(), "compressed word lost");
+            check(plan != null && plan.status().executable() && plan.missingExact().isEmpty(), "compressed word lost");
             PlanVerifier.verify(plan);
         }
         check(b.reservedBytes() == 0, "compressed word retained memory");

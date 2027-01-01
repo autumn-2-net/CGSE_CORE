@@ -38,7 +38,7 @@ public final class LargeSourceSelectionTest {
                      CatalystPolicy.STOCK, budget, System.nanoTime(), GraphStockViewWork.Variant.COST, () -> ranking)) {
             while (!view.step()) {}
             var result = view.result();
-            check(result != null && result.feasible(), "Useful late source lost at order " + order + ": " + budget.diagnostics());
+            check(result != null && result.status().executable(), "Useful late source lost at order " + order + ": " + budget.diagnostics());
             check(result.patternTimes().keySet().equals(Set.of("consume", "funded")), "Unexpected support");
             try (var verification = new PlanVerification<>(result, budget)) {
                 while (!verification.step()) {}

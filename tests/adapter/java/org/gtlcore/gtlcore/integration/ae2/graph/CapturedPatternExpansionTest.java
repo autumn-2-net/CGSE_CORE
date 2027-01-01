@@ -139,7 +139,7 @@ final class CapturedPatternExpansionTest {
             var solve = new PlanningBudget(0, 1_000_000, 1_000_000, 8192, 64L << 20, () -> false, System::nanoTime);
             var answer = workers.submit(prepared.candidates().begin(book, 1, stock, false, true, solve), solve)
                     .get(5, java.util.concurrent.TimeUnit.SECONDS).plan();
-            if (!answer.feasible() || !answer.initial().equals(stock) || answer.recipes().values().stream().noneMatch(
+            if (!answer.status().executable() || !answer.initial().equals(stock) || answer.recipes().values().stream().noneMatch(
                     recipe -> recipe.binding().equals(binding) && recipe.inputs().equals(mixed.inputs()) &&
                             recipe.outputs().equals(mixed.outputs())))
                 throw new AssertionError("Symbolic planning lost the only funded mixture or one of its returns");

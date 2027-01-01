@@ -36,7 +36,7 @@ public final class DirectRefillFinalDisplayTest {
             var amount=n.subtract(BigInteger.valueOf(stock.getOrDefault(key,0L)));
             if (amount.signum()>0) debt.put(key,amount);
         });
-        if (!debt.equals(plan.missingExact()) || debt.containsKey("G") || plan.feasible()!=debt.isEmpty())
+        if (!debt.equals(plan.missingExact()) || debt.containsKey("G") || plan.status().executable()!=debt.isEmpty())
             throw new AssertionError("stock mismatch "+debt+" vs "+plan.missingExact());
         var paid=new HashMap<>(plan.initialExact());
         run(plan.steps(),plan,paid);
@@ -45,7 +45,7 @@ public final class DirectRefillFinalDisplayTest {
             throw new AssertionError("no net target");
         for (var path : plan.refillCycles())
             if (path.isEmpty() || !ROWS.containsAll(path)) throw new AssertionError("foreign cycle");
-        PlanVerifier.verify(plan.feasible()?plan:plan.fundedForVerification());
+        PlanVerifier.verify(plan.status().executable()?plan:plan.fundedForVerification());
     }
 
     static void checkDisplay(GraphPlan<String> answer, Map<String, Long> stock, boolean force) {
@@ -57,7 +57,7 @@ public final class DirectRefillFinalDisplayTest {
             if (!q.alternatives().isEmpty() || !prices.add(q.missing())) throw new AssertionError("Unmerged receipt");
         }
         if (stock.getOrDefault("B", 0L) >= 5 || !force && stock.containsKey("G")) {
-            if (!answer.feasible() || !answer.refillCycles().isEmpty()) throw new AssertionError("Stock not used");
+            if (!answer.status().executable() || !answer.refillCycles().isEmpty()) throw new AssertionError("Stock not used");
         } else if (stock.containsKey("B")) {
             if (answer.missingExact().isEmpty() || prices.stream().noneMatch(bill ->
                     bill.size() == 1 && bill.getOrDefault("B", Long.MAX_VALUE) <= 3))
@@ -90,7 +90,7 @@ public final class DirectRefillFinalDisplayTest {
                     // A cut during a comparison can expose equal representatives.
                     // It must preserve all the tradeoffs without pricing again.
                     var before = b.nodes();
-                    var answer = work.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT));
+                    var answer = work.limited(new PlanningBudget.Exhausted(PlanningStatus.Stop.SEARCH_LIMIT));
                     if (b.nodes() != before || !PlanRetention.sameWitness(answer, paid))
                         throw new AssertionError("Unpaid or displaced revision");
                     replay(answer, stock, force);
@@ -105,7 +105,7 @@ public final class DirectRefillFinalDisplayTest {
                 long before = b.nodes();
                 if (exit == Exit.CANCEL_STEP) step.getAsBoolean();
                 else {
-                    var answer = work.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT));
+                    var answer = work.limited(new PlanningBudget.Exhausted(PlanningStatus.Stop.SEARCH_LIMIT));
                     if (exit == Exit.LIMIT) {
                         checkDisplay(answer, stock, force);
                         if (b.nodes() != before || !PlanRetention.sameWitness(answer, paid))

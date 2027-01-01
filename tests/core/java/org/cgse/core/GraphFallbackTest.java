@@ -37,7 +37,7 @@ public final class GraphFallbackTest {
     static void check(boolean value,Object why) {assertions++;if(!value)throw new AssertionError(why);}
     static GraphPlan<String> plan(List<GraphRecipe<String>> recipes,String target,long n,Map<String,Long> stock) {
         var b=new PlanningBudget(0,131072,16L<<20,()->false,System::nanoTime);
-        var p=GraphFallback.plan(new GraphCompiler<>(recipes),target,n,stock,Set.of(),Map.of(),true,true,b);
+        var p=GraphPlanner.plan(GraphMode.ACYCLIC, new GraphCompiler<>(recipes),target,n,stock,Set.of(),Map.of(),true,true,b);
         check(b.reservedBytes()==0,"workspace retained");
         return p;
     }
@@ -94,31 +94,31 @@ public final class GraphFallbackTest {
         check(p.patternTimes().equals(Map.of("restore",2L)),"fallback ran lossy cycle");check(p.missing().equals(Map.of("dust",8L)),p.missing());check(p.seeds().isEmpty(),"invented seed proof");verify(p);
         var grow=r("grow",Map.of("a",1L,"raw",1L),Map.of("a",2L));
         p=plan(List.of(grow),"a",10,Map.of("a",100L,"raw",100L));
-        check(!p.patternTimes().containsKey("grow") && p.result()==GraphPlan.Result.INCOMPLETE_MODEL,
+        check(!p.patternTimes().containsKey("grow") && p.status().model() == PlanningStatus.Model.RESTRICTED,
                 "ACYCLIC admitted physical self-growth or asserted a global proof");
         var fullBudget=new PlanningBudget(0,131072,16L<<20,()->false,System::nanoTime);
         var full=new GraphPlanner<>(new GraphCompiler<>(List.of(grow))).plan("a",10,Map.of("a",100L,"raw",100L),true,true,fullBudget);
-        check(full.feasible(),"FULL lost formerly funded self-growth");PlanVerifier.verify(full);verify(full);
+        check(full.status().executable(),"FULL lost formerly funded self-growth");PlanVerifier.verify(full);verify(full);
         p=plan(List.of(grow,r("linear",Map.of("raw",1L),Map.of("a",1L))),"a",10,Map.of("raw",10L));
-        check(p.feasible()&&p.patternTimes().equals(Map.of("linear",10L)),"did not skip self-cycle source");verify(p);
+        check(p.status().executable()&&p.patternTimes().equals(Map.of("linear",10L)),"did not skip self-cycle source");verify(p);
         var tool=r("tool",Map.of("hammer",1L,"ore",1L),Map.of("hammer",1L,"p",1L));
         p=plan(List.of(tool),"p",100,Map.of("ore",100L,"hammer",1L));
-        check(!p.patternTimes().containsKey("tool") && p.result()==GraphPlan.Result.INCOMPLETE_MODEL,
+        check(!p.patternTimes().containsKey("tool") && p.status().model() == PlanningStatus.Model.RESTRICTED,
                 "ACYCLIC admitted a physical returned tool");
         fullBudget=new PlanningBudget(0,131072,16L<<20,()->false,System::nanoTime);
         full=new GraphPlanner<>(new GraphCompiler<>(List.of(tool))).plan("p",100,Map.of("ore",100L,"hammer",1L),true,true,fullBudget);
-        check(full.feasible()&&full.initial().get("hammer")==1,"FULL lost returned-tool witness");PlanVerifier.verify(full);verify(full);
+        check(full.status().executable()&&full.initial().get("hammer")==1,"FULL lost returned-tool witness");PlanVerifier.verify(full);verify(full);
         var virtual=new GraphRecipe<>("virtual","virtual",List.of(new GraphRecipe.Slot<>("lens",1,0,true,true),new GraphRecipe.Slot<>("ore",1)),Map.of("lens",1L,"p",1L));
         p=plan(List.of(virtual),"p",100,Map.of("ore",100L));check(p.missing().equals(Map.of("lens",1L)),p.missing());verify(p);
         var joint=List.of(r("parent",Map.of("b",1L),Map.of("p",1L)),r("child",Map.of("raw",1L),Map.of("b",1L,"p",1L)));
-        p=plan(joint,"p",1,Map.of("raw",1L));check(p.feasible()&&p.patternTimes().equals(Map.of("child",1L)),"unneeded parent persisted");verify(p);
+        p=plan(joint,"p",1,Map.of("raw",1L));check(p.status().executable()&&p.patternTimes().equals(Map.of("child",1L)),"unneeded parent persisted");verify(p);
         var sibling=List.of(r("parent",new LinkedHashMap<>(Map.of("a",1L,"b",1L)),Map.of("p",1L)),r("a",Map.of("ore",1L),Map.of("a",1L)),r("b",Map.of("a",1L),Map.of("b",1L)));
         p=plan(sibling,"p",4,Map.of("ore",4L));verify(p);
         p=plan(List.of(r("first",Map.of("x",1L),Map.of("p",1L)),r("second",Map.of("y",1L),Map.of("p",1L))),"p",10,Map.of("y",10L));
-        check(p.feasible()&&p.patternTimes().equals(Map.of("second",10L)),"fallback did not backtrack to the funded alternative");verify(p);
+        check(p.status().executable()&&p.patternTimes().equals(Map.of("second",10L)),"fallback did not backtrack to the funded alternative");verify(p);
         var b=new PlanningBudget(0,131072,()->false);
-        p=GraphFallback.plan(new GraphCompiler<>(List.of(tool)),"p",10,Map.of("ore",2L),Set.of("ore"),Map.of("hammer",1L),true,true,b);
-        check(!p.patternTimes().containsKey("tool") && p.result()==GraphPlan.Result.INCOMPLETE_MODEL,
+        p=GraphPlanner.plan(GraphMode.ACYCLIC, new GraphCompiler<>(List.of(tool)),"p",10,Map.of("ore",2L),Set.of("ore"),Map.of("hammer",1L),true,true,b);
+        check(!p.patternTimes().containsKey("tool") && p.status().model() == PlanningStatus.Model.RESTRICTED,
                 "External supply enabled physical self-feedback in ACYCLIC");check(b.reservedBytes()==0,"external leak");
         for(long n:new long[]{Integer.MAX_VALUE,Long.MAX_VALUE}) {
             p=plan(chain,"p",n,Map.of());
@@ -129,8 +129,8 @@ public final class GraphFallbackTest {
         List<GraphRecipe<String>> deep=new ArrayList<>();
         for(int i=0;i<5000;i++)deep.add(r("r"+i,Map.of("k"+(i+1),1L),Map.of("k"+i,1L)));
         var deepBudget=new PlanningBudget(0,1_000_000,16L<<20,()->false,System::nanoTime);
-        p=GraphFallback.plan(new GraphCompiler<>(deep),"k0",1,Map.of("k5000",1L),Set.of(),Map.of(),true,true,deepBudget);
-        check(p.patternTimes().size()==5000&&p.feasible(),"depth cutoff became a false missing intermediate");verify(p);check(deepBudget.reservedBytes()==0,"deep refill workspace");
+        p=GraphPlanner.plan(GraphMode.ACYCLIC, new GraphCompiler<>(deep),"k0",1,Map.of("k5000",1L),Set.of(),Map.of(),true,true,deepBudget);
+        check(p.patternTimes().size()==5000&&p.status().executable(),"depth cutoff became a false missing intermediate");verify(p);check(deepBudget.reservedBytes()==0,"deep refill workspace");
         Random random=new Random(2992026);
         for(int trial=0;trial<500;trial++) {
             List<GraphRecipe<String>> recipes=new ArrayList<>();Map<String,Long> stock=new HashMap<>();
@@ -143,14 +143,14 @@ public final class GraphFallbackTest {
             int quantity=1+random.nextInt(6);
             try { p=plan(recipes,"k0",quantity,stock); }
             catch (PlanningBudget.Exhausted limit) { throw new AssertionError("trial="+trial+"; amount="+quantity+"; stock="+stock+"; recipes="+recipes,limit); }
-            check(p.result()!=GraphPlan.Result.INFEASIBLE, "ACYCLIC published a global proof: " + trial);
-            check(!p.feasible() || p.missingExact().isEmpty(), "ACYCLIC unfunded success: " + trial);
+            check(p.status().proof() != PlanningStatus.Proof.INFEASIBLE, "ACYCLIC published a global proof: " + trial);
+            check(!p.status().executable() || p.missingExact().isEmpty(), "ACYCLIC unfunded success: " + trial);
             // Historical coverage on original stock. An ACYCLIC preview with a
             // shortage still needs a funded FULL witness, just like an empty result.
-            if (!p.feasible() && BASELINE_FUNDED.contains(trial)) {
+            if (!p.status().executable() && BASELINE_FUNDED.contains(trial)) {
                 var fullBudgetCase=new PlanningBudget(0,131072,16L<<20,()->false,System::nanoTime);
                 var fullCase=new GraphPlanner<>(new GraphCompiler<>(recipes)).plan("k0",quantity,stock,true,true,fullBudgetCase);
-                check(fullCase.feasible() && fullCase.missingExact().isEmpty(), "FULL lost old funded fixture: " + trial);
+                check(fullCase.status().executable() && fullCase.missingExact().isEmpty(), "FULL lost old funded fixture: " + trial);
                 check(fullCase.target().equals("k0") && fullCase.amount()==quantity, "FULL changed order: " + trial);
                 for (var e:fullCase.initialExact().entrySet())
                     check(e.getValue().compareTo(BigInteger.valueOf(stock.getOrDefault(e.getKey(),0L)))<=0,
@@ -164,8 +164,8 @@ public final class GraphFallbackTest {
                 verify(fullCase);
                 check(fullBudgetCase.reservedBytes()==0,"FULL fixture workspace retained");
             }
-            if (!p.feasible() && p.missingExact().isEmpty()) {
-                check(p.result()==GraphPlan.Result.INCOMPLETE_MODEL && p.patternTimesExact().isEmpty(),
+            if (!p.status().executable() && p.missingExact().isEmpty()) {
+                check(p.status().model() == PlanningStatus.Model.RESTRICTED && p.patternTimesExact().isEmpty(),
                         "restricted search published a proof or partial word: " + trial);
                 // Old supply-only target previews are not manufactured words.
                 // They never supply an invented positive oracle for FULL.
@@ -181,16 +181,16 @@ public final class GraphFallbackTest {
         }
         for(int limit=1;limit<=160;limit++) {
             var budget=new PlanningBudget(0,limit,16L<<20,()->false,System::nanoTime);
-            try{GraphFallback.plan(new GraphCompiler<>(chain),"p",7,Map.of(),Set.of(),Map.of(),true,true,budget);}catch(PlanningBudget.Exhausted expected){}
+            try{GraphPlanner.plan(GraphMode.ACYCLIC, new GraphCompiler<>(chain),"p",7,Map.of(),Set.of(),Map.of(),true,true,budget);}catch(PlanningBudget.Exhausted expected){}
             check(budget.reservedBytes()==0,"work-limit leak "+limit);
         }
         for(long bytes:new long[]{128,256,1024,4096}) {
             var budget=new PlanningBudget(0,131072,bytes,()->false,System::nanoTime);
-            try{GraphFallback.plan(new GraphCompiler<>(chain),"p",7,Map.of(),Set.of(),Map.of(),true,true,budget);}catch(PlanningBudget.Exhausted expected){}
+            try{GraphPlanner.plan(GraphMode.ACYCLIC, new GraphCompiler<>(chain),"p",7,Map.of(),Set.of(),Map.of(),true,true,budget);}catch(PlanningBudget.Exhausted expected){}
             check(budget.reservedBytes()==0,"memory-limit leak "+bytes);
         }
         var cancelled=new PlanningBudget(0,131072,()->true);
-        try{GraphFallback.plan(new GraphCompiler<>(chain),"p",1,Map.of(),Set.of(),Map.of(),true,true,cancelled);throw new AssertionError("cancellation ignored");}catch(java.util.concurrent.CancellationException expected){}
+        try{GraphPlanner.plan(GraphMode.ACYCLIC, new GraphCompiler<>(chain),"p",1,Map.of(),Set.of(),Map.of(),true,true,cancelled);throw new AssertionError("cancellation ignored");}catch(java.util.concurrent.CancellationException expected){}
         check(cancelled.reservedBytes()==0,"cancel leak");
         System.out.println("Graph fallback: "+assertions+" assertions; cyclic cuts, bounded alternatives, joint outputs, tools, long, 500 prefix oracles and lifecycle passed");
     }

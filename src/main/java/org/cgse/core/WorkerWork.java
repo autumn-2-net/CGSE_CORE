@@ -27,6 +27,8 @@ final class WorkerWork {
 
     WorkScope scope;
     AnytimeQueue.Turn turn;
+    AlgorithmRequests.Job<?> request;
+    AnytimeQueue.Turn requestTurn;
     AlgorithmTrace.Scope algorithm;
     WorkerVisit visit;
     WorkerWork priorAccount;
@@ -39,7 +41,7 @@ final class WorkerWork {
     long serviceTicks() { return turnTicks() + relayTicks; }
 
     boolean yielded(AnytimeQueue.Turn turn) {
-        return turn != null && turn.spent(turnTicks()) || visit != null && visit.spent();
+        return turn != null && turn.spent(turnTicks()) || visit != null && visit.shouldYield();
     }
 
     Parked parked;

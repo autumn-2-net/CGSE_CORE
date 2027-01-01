@@ -30,15 +30,15 @@ public final class AnytimeScopeTest {
                 var now = tracker.sample();
                 if (mode == GraphMode.ACYCLIC || funded) require(!now.proof(), "foreign graph proof");
                 if (now.plan() != null) {
-                    require(funded && now.plan().feasible(), "disabled graph preview escaped");
+                    require(funded && now.plan().status().executable(), "disabled graph preview escaped");
                     replay(now.plan(), stock);
                 }
             } while (!done);
             var p = g.result();
             boolean exact = mode == GraphMode.FULL && !funded;
-            require(g.originalProofComplete() == exact && p.feasible() == funded && p.missingExact().isEmpty(),
-                    "graph outcome " + mode + " " + p.result());
-            if (exact) require(p.result() == GraphPlan.Result.INFEASIBLE, "no complete proof in control");
+            require(g.originalProofComplete() == exact && p.status().executable() == funded && p.missingExact().isEmpty(),
+                    "graph outcome " + mode + " " + p.status());
+            if (exact) require(p.status().proof() == PlanningStatus.Proof.INFEASIBLE, "no complete proof in control");
             if (funded) replay(p, stock);
             var latest = tracker.sample();
             require(latest.proof() == exact && (latest.plan() != null) == funded, "wrong graph snapshot");
@@ -65,7 +65,7 @@ public final class AnytimeScopeTest {
                 require(tracker.previous.plan() == null, "disabled symbolic preview escaped");
             } while (!done);
             var answer = work.result();
-            require(!answer.plan().feasible() && answer.plan().missingExact().isEmpty() &&
+            require(!answer.plan().status().executable() && answer.plan().missingExact().isEmpty() &&
                     !answer.coverage().complete() && !work.originalProofComplete(), "nested trial imported debt");
             System.out.println("OK disabled preview " + mode);
         } finally { clean(b); }
@@ -76,7 +76,7 @@ public final class AnytimeScopeTest {
         var opening = Map.of(key, 1L);
         return new GraphPlan<>("G", 1, false, new PlanStep.Batch(rule.id(), 1),
                 Map.of(rule.id(), rule), opening, Map.of(), funded ? Map.of() : opening,
-                funded ? GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL : GraphPlan.Result.INCOMPLETE_MODEL, 0, 0);
+                funded ? PlanningStatus.funded() : PlanningStatus.refill(false).in(PlanningStatus.Model.INCOMPLETE), 0, 0);
     }
 
     private static void bindings(boolean foreign) {
@@ -95,7 +95,7 @@ public final class AnytimeScopeTest {
             int steps = 0;
             while (!transfer.step()) {
                 require(++steps < GUARD, "publication stalled");
-                if (foreign) require(!transfer.result().feasible(), "early foreign approval");
+                if (foreign) require(!transfer.result().status().executable(), "early foreign approval");
             }
             var p = transfer.result();
             replay(p, stock);
@@ -130,9 +130,9 @@ public final class AnytimeScopeTest {
                         "fallback reused first account");
                 var first = q.attempts().primary();
                 var next = q.attempts().fallback();
-                require(first.stoppedBy() == stop.limit() && first.refill() == null &&
-                        !first.fullInfeasibilityProven() && next.mode() == GraphMode.ACYCLIC &&
-                        !next.fullInfeasibilityProven() && q.fallbackMode() && reports.get() == 1,
+                require(first.status().stop() == stop.limit() && first.status().preview() == false &&
+                        !first.status().originalInfeasible() && next.mode() == GraphMode.ACYCLIC &&
+                        !next.status().originalInfeasible() && q.fallbackMode() && reports.get() == 1,
                         "bad fallback receipt " + q.attempts());
             } else {
                 boolean ready = false;
@@ -149,7 +149,7 @@ public final class AnytimeScopeTest {
                     if (exit == Exit.CANCEL) {
                         b.cancel();
                         try {
-                            q.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT));
+                            q.limited(new PlanningBudget.Exhausted(PlanningStatus.Stop.SEARCH_LIMIT));
                             throw new AssertionError("cancel converted to delivery");
                         } catch (CancellationException expected) {
                             require(reports.get() == 0 && !q.fallbackMode(), "cancel started fallback");
@@ -161,15 +161,15 @@ public final class AnytimeScopeTest {
                     long s = b.searchWork(), c = b.compilationWork();
                     p = q.limited(stop);
                     require(b.searchWork() == s && b.compilationWork() == c, "continued after cut");
-                    require(q.attempts().primary().stoppedBy() == stop.limit(), "wrong attempt stop");
+                    require(q.attempts().primary().status().stop() == stop.limit(), "wrong attempt stop");
                     break;
                 }
                 require(ready && exit != Exit.CANCEL && p != null, "no request handoff " + mode + " " + exit);
                 require(!q.fallbackMode() && reports.get() == 0 && q.attempts().fallback() == null,
                         "primary receipt should have ended request");
                 var first = q.attempts().primary();
-                require(first.mode() == mode && !first.fullInfeasibilityProven() &&
-                        (funded ? first.refill() == null : first.refill() == GraphPlan.Result.INCOMPLETE_MODEL),
+                require(first.mode() == mode && !first.status().originalInfeasible() &&
+                        (funded ? !first.status().preview() : first.status().conditionalPreview()),
                         "wrong proof scope " + first);
             }
             chainPlan(p, stock, false);

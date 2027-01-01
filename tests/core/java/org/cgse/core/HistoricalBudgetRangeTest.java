@@ -21,12 +21,12 @@ public final class HistoricalBudgetRangeTest {
         b=make(limit);b.charge((long)Integer.MAX_VALUE+12345);
         var compiler=new GraphCompiler<>(List.of(recipe));
         try(var search=new IntegerCountSearch<>(compiler,"T",5,Map.of("A",5L),Map.of(),Set.of(),Set.of(),false,false,b,System.nanoTime())){
-            while(!search.step()){}var result=search.result();check(result!=null&&result.feasible(),"integer path after INT_MAX");
+            while(!search.step()){}var result=search.result();check(result!=null&&result.status().executable(),"integer path after INT_MAX");
         }check(b.reservedBytes()==0,"integer path memory");
         System.out.println("INTEGER_SEARCH_PASS nodes="+b.nodes()+" remaining="+b.remainingWork());
         b=make(limit);b.charge((long)Integer.MAX_VALUE+12345);
         var plan=new GraphPlanner<>(new GraphCompiler<>(List.of(recipe))).plan("T",5,Map.of("A",5L),false,false,b);
-        check(plan.feasible(),"graph path after INT_MAX");
+        check(plan.status().executable(),"graph path after INT_MAX");
         var normal=make(limit);new GraphPlanner<>(new GraphCompiler<>(List.of(recipe))).plan("T",5,Map.of("A",5L),false,false,normal);
         check(b.reservedBytes()==normal.reservedBytes(),"graph compiled retention changed");
         System.out.println("GRAPH_PASS nodes="+b.nodes()+" remaining="+b.remainingWork()+" compiled_retention="+b.reservedBytes());

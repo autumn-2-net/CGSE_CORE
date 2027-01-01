@@ -63,7 +63,7 @@ public final class CountSplitStopTest {
                 false, true, b, 0)) {
             search.forward(channel, PlanChannel.Scope.EXACT);
             try {
-                while (!search.step()) check(!possible || !channel.latest().originalInfeasible(), "Premature negative");
+                while (!search.step()) check(!possible || !channel.latest().status().originalInfeasible(), "Premature negative");
             } catch (PlanningBudget.Exhausted stop) {
                 if (complete) throw stop;
             }
@@ -75,11 +75,11 @@ public final class CountSplitStopTest {
                 check(channel.latest().plan() != null, "Lost published plan at boundary");
             }
             check(!search.confirmedInfeasible() || !possible, "Even ring rejected");
-            check(channel.latest().originalInfeasible() == search.confirmedInfeasible(), "Lost closure");
+            check(channel.latest().status().originalInfeasible() == search.confirmedInfeasible(), "Lost closure");
             if (complete) check(possible ? plan != null : search.confirmedInfeasible(), "Unresolved unrestricted ring");
         } catch (PlanningBudget.Exhausted stop) {
             if (complete) throw stop;
-            check(!possible || !channel.latest().originalInfeasible(), "Admission failure became proof");
+            check(!possible || !channel.latest().status().originalInfeasible(), "Admission failure became proof");
         } finally { check(b.reservedBytes() == 0, "Owner workspace leak"); }
         return b.searchWork();
     }

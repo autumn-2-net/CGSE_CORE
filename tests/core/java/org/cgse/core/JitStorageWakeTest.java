@@ -46,7 +46,7 @@ public final class JitStorageWakeTest implements GraphJobRuntime.Adapter<String>
         var plan = new GraphPlan<>(deliverBulk ? "bulk" : "part", deliverBulk ? MAX : 2, false,
                 new PlanStep.Sequence(consume ? List.of(make, new PlanStep.Batch("s", 1), make) : List.of(make, make)),
                 consume ? Map.of("p", p, "s", s) : Map.of("p", p), initial,
-                Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
         runtime = new GraphJobRuntime<>(plan, initial, Map.of(), Map.of(), backend);
         for (; now < 32 && !runtime.finished(); now++) {
             if (restore && now == 1) runtime = new GraphJobRuntime<>(runtime.snapshot());

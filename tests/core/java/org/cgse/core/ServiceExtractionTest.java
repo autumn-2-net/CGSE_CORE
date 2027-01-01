@@ -145,23 +145,23 @@ public final class ServiceExtractionTest {
                 List.of(new GraphRecipe.Slot<>("ore", 1)), Map.of("product", 1L))));
         var less = work(compiler, 10, Map.of("ore", 4L), Set.of(), null, true, false, false, budget());
         GraphPlan<String> reduced = run(less);
-        check(reduced.feasible() && reduced.amount() == 4, "craft-less must retain largest feasible probe");
-        check(reduced.result() == GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL, "probe claimed a quantity proof");
+        check(reduced.status().executable() && reduced.amount() == 4, "craft-less must retain largest feasible probe");
+        check(reduced.status().plan() == PlanningStatus.Plan.PARTIAL, "probe claimed a quantity proof");
         check(less.work().limited(new PlanningBudget.Exhausted()) == reduced, "late limit replaced the reduced plan");
         var report = work(compiler, 10, Map.of("ore", 4L), Set.of(), null, false, false, false, budget());
         GraphPlan<String> missing = run(report);
-        check(!missing.feasible() && missing.amount() == 10 && !missing.missingExact().isEmpty(), "report-missing must keep full order");
+        check(!missing.status().executable() && missing.amount() == 10 && !missing.missingExact().isEmpty(), "report-missing must keep full order");
         var direct = work(new GraphCompiler<>(List.of()), 5, Map.of("product", 99L), Set.of("product"), null, false, false, false, budget());
         GraphPlan<String> emitted = run(direct);
-        check(emitted.feasible() && emitted.initial().get("product") == 5 && !direct.work().availability().containsKey("product"), "direct emission cannot consume cached target stock");
+        check(emitted.status().executable() && emitted.initial().get("product") == 5 && !direct.work().availability().containsKey("product"), "direct emission cannot consume cached target stock");
         var checkpoint = new GraphJobRuntime.ReplanCheckpoint<>(1, "product", 4, Map.<String, Long>of(), Map.of("ore", 3L));
-        check(run(work(compiler, 4, Map.of("ore", 1L), Set.of(), checkpoint, false, false, false, budget())).feasible(), "replan solve must include owned/in-flight forecast");
+        check(run(work(compiler, 4, Map.of("ore", 1L), Set.of(), checkpoint, false, false, false, budget())).status().executable(), "replan solve must include owned/in-flight forecast");
         var unavailable = work(new GraphCompiler<>(List.of()), 5, Map.of(), Set.of(), null, true, false, false, budget());
         try {
             run(unavailable);
             throw new AssertionError("Absent source supplied a forced manufacturing word");
         } catch (java.util.concurrent.ExecutionException expected) {
-            check(PlanningFailure.result(expected) == GraphPlan.Result.UNKNOWN,
+            check(PlanningFailure.status(expected).unresolved(),
                     "Absent source must remain an unresolved manufacture request");
         }
         check(unavailable.budget().searchWork() < 256 && !unavailable.work().fallbackMode(),
@@ -169,26 +169,26 @@ public final class ServiceExtractionTest {
 
         var quickBudget = budget();
         var fallback = work(compiler, 4, Map.of("ore", 4L), Set.of(), null, false, true, false, quickBudget);
-        GraphPlan<String> recovered = fallback.work().limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT));
-        check(recovered.feasible() && fallback.work().fallbackMode(), "bounded ordinary fallback must survive main search limit");
+        GraphPlan<String> recovered = fallback.work().limited(new PlanningBudget.Exhausted(PlanningStatus.Stop.SEARCH_LIMIT));
+        check(recovered.status().executable() && fallback.work().fallbackMode(), "bounded ordinary fallback must survive main search limit");
         expect(CancellationException.class, quickBudget::check);
-        check(less.work().limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT)).result() == GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL,
+        check(less.work().limited(new PlanningBudget.Exhausted(PlanningStatus.Stop.SEARCH_LIMIT)).status().plan() == PlanningStatus.Plan.PARTIAL,
                 "limited search must retain feasible result with reduced proof status");
         var bounded = work(compiler, 10, Map.of("ore", 4L), Set.of(), null, false, false, true, budget());
         try {
             var preview = run(bounded);
-            check(preview.conditionalPreview() && preview.result() == GraphPlan.Result.INCOMPLETE_MODEL && preview.amount() == 10,
+            check(preview.status().conditionalPreview() && preview.status().model() == PlanningStatus.Model.INCOMPLETE && preview.amount() == 10,
                     "bounded alternatives promoted a preview to a full-model conclusion");
             verifyPreview(preview, Map.of("ore", 4L));
         } catch (java.util.concurrent.ExecutionException expected) {
-            check(PlanningFailure.result(expected) == GraphPlan.Result.INCOMPLETE_MODEL,
+            check(PlanningFailure.status(expected).model() == PlanningStatus.Model.INCOMPLETE,
                     "bounded alternatives must report incomplete coverage, not exhausted search");
         }
     }
 
     private static void verifyPreview(GraphPlan<String> plan, Map<String, Long> stock) {
         var funded = GraphPlan.ownedRefill(plan, plan.steps(), plan.recipes(), plan.initialExact(), Map.of(),
-                GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL, 0);
+                PlanningStatus.funded(), 0);
         PlanVerifier.verify(funded);
         check(SequenceSummary.of(plan.steps(), plan.recipes()).delta(plan.target()).compareTo(java.math.BigInteger.valueOf(plan.amount())) >= 0,
                 "preview did not manufacture its request");
@@ -223,7 +223,7 @@ public final class ServiceExtractionTest {
                 Map.of("product", 1L, "seed", 1L));
         var initial = Map.of("ore", 1L, "seed", 1L);
         var plan = new GraphPlan<>("product", 1, true, new PlanStep.Batch("make", 1), Map.of("make", recipe), initial,
-                Map.of("seed", 1L), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of("seed", 1L), Map.of(), PlanningStatus.funded(), 0, 0);
         return new GraphJobRuntime<>(plan, initial, Map.of());
     }
 

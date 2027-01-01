@@ -141,7 +141,7 @@ final class CountCoverPrice {
         } catch (PlanningBudget.Exhausted failure) {
             // A deadline first observed during optional retention cannot
             // revoke a finished minimum. Further search still checkpoints.
-            if (failure.limit() != PlanningBudget.Limit.TIMEOUT) throw failure;
+            if (failure.limit() != PlanningStatus.Stop.TIMEOUT) throw failure;
             budget.checkCancellation();
         }
         return result;

@@ -81,14 +81,14 @@ public final class SeriesBatchAllocationTest {
                 } else {
                     checked++;
                     var expected = deficit == 0 ? Map.of() : Map.of("ore", BigInteger.valueOf(deficit));
-                    if (!plan.missingExact().equals(expected) || plan.feasible() != (deficit == 0) ||
+                    if (!plan.missingExact().equals(expected) || plan.status().executable() != (deficit == 0) ||
                             search.minimumShortfall() != (deficit > 0))
                         throw new AssertionError(trial + " " + expected + " " + plan.missingExact());
                     var actual = PlanVerifier.initialExact(plan.steps(), plan.recipes(), "T", n, plan.seeds());
                     if (!actual.equals(plan.initialExact()) || actual.getOrDefault("ore", BigInteger.ZERO).intValueExact() != cost)
                         throw new AssertionError("Wrong minimum at " + trial + " " + cost + " " + actual);
                     var replay = new GraphPlan<>("T", n, false, plan.steps(), plan.recipes(), actual,
-                            plan.seeds(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                            plan.seeds(), Map.of(), PlanningStatus.funded(), 0, 0);
                     PlanVerifier.verify(replay);
                     PlanVerifier.verifyRuntimeInventory(replay);
                 }
@@ -131,7 +131,7 @@ public final class SeriesBatchAllocationTest {
                                 .multiply(BigInteger.valueOf(Long.MAX_VALUE));
                         if (!Map.of("dust", expected).equals(plan.missingExact())) throw new AssertionError("Truncated");
                         var funded = new GraphPlan<>("T", plan.amount(), false, plan.steps(),
-                                plan.recipes(), plan.initialExact(), plan.seeds(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                                plan.recipes(), plan.initialExact(), plan.seeds(), Map.of(), PlanningStatus.funded(), 0, 0);
                         PlanVerifier.verify(funded);
                         try {
                             PlanVerifier.verifyRuntimeInventory(funded);

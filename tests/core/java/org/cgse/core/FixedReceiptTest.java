@@ -59,7 +59,7 @@ public final class FixedReceiptTest {
         try {
             while (!task.step()) {}
             var receipt = task.latest().receipt();
-            check(task.result().feasible() && receipt != null, task.latest());
+            check(task.result().status().executable() && receipt != null, task.latest());
             var proof = receipt.certificate(WORK, MEMORY);
             var input = fixedTarget(graph, target, 6, stock, external, required, false, !emitted,
                     GraphMode.FULL, true, WORK, MEMORY);

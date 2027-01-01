@@ -506,7 +506,7 @@ public final class CountSupplyBoundsTest {
         try (var work = new CountDemandTrim(rows, point, budget)) {
             try { while (!work.step()) {} }
             catch (PlanningBudget.Exhausted stop) {
-                if (stop.limit() != PlanningBudget.Limit.SEARCH_LIMIT) throw stop;
+                if (stop.limit() != PlanningStatus.Stop.SEARCH_LIMIT) throw stop;
             }
             result = work.result();
         }

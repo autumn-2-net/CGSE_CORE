@@ -47,7 +47,7 @@ public final class StartupCountProbe {
                 Set.of(), true, true, b, System.nanoTime())) {
             while (!solve.step(null)) {}
             var answer = solve.result();
-            if (answer == null || !answer.feasible()
+            if (answer == null || !answer.status().executable()
                     || !answer.patternTimes().equals(Map.of("source", 3L, "finish", 3L)))
                 throw new AssertionError("Lost reachable production");
             PlanVerifier.verify(answer);

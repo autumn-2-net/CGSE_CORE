@@ -194,7 +194,7 @@ public final class GraphEdgeCompactionTest {
                 throw new AssertionError("Missing final edge admission");
             } catch (ExecutionException failure) {
                 check(PlanRetention.cause(failure) instanceof PlanningBudget.Exhausted stop
-                        && stop.limit() == PlanningBudget.Limit.MEMORY_LIMIT, "Wrong worker memory failure");
+                        && stop.limit() == PlanningStatus.Stop.MEMORY_LIMIT, "Wrong worker memory failure");
             }
             check(b.reservedBytes() == 0 && memory.used() == 0
                     && compiler.cacheMetrics().caches().get("topology").entries() == 0, "Failed edge batch leaked");
@@ -250,7 +250,7 @@ public final class GraphEdgeCompactionTest {
             try {
                 compile(new GraphCompiler<>(recipes), "p599_0", Set.of(), Map.of(), Set.of(), Set.of(), b);
             } catch (PlanningBudget.Exhausted e) {
-                check(e.limit() == PlanningBudget.Limit.SEARCH_LIMIT, "Wrong work refusal");
+                check(e.limit() == PlanningStatus.Stop.SEARCH_LIMIT, "Wrong work refusal");
             }
             check(b.reservedBytes() == 0, "Interrupted compilation leaked");
         }
@@ -271,7 +271,7 @@ public final class GraphEdgeCompactionTest {
             compile(limitedCompiler, "p599_0", Set.of(), Map.of(), Set.of(), Set.of(), tiny);
             throw new AssertionError("Memory limit ignored");
         } catch (PlanningBudget.Exhausted expected) {
-            check(expected.limit() == PlanningBudget.Limit.MEMORY_LIMIT, "Wrong memory result");
+            check(expected.limit() == PlanningStatus.Stop.MEMORY_LIMIT, "Wrong memory result");
         }
         check(tiny.reservedBytes() == 0 && limitedCompiler.cacheMetrics().caches().get("topology").entries() == 0,
                 "Partial graph survived memory failure");

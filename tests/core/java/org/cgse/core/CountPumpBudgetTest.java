@@ -35,7 +35,7 @@ public final class CountPumpBudgetTest {
                 while (!pump.step()) {}
                 if (!enough && !half) throw new AssertionError("missing interruption");
             } catch (PlanningBudget.Exhausted stop) {
-                if (stop.limit() != PlanningBudget.Limit.SEARCH_LIMIT || enough) throw stop;
+                if (stop.limit() != PlanningStatus.Stop.SEARCH_LIMIT || enough) throw stop;
             }
             var answer = pump.counts();
             if (half || !enough) {

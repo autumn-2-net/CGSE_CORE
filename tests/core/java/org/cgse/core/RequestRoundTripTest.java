@@ -9,7 +9,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 /** Full and explicitly cycle-free calls on the same public data; reread after cleanup. */
 public final class RequestRoundTripTest {
-    static final PlanningBudget.Exhausted LATE=new PlanningBudget.Exhausted(PlanningBudget.Limit.MEMORY_LIMIT,"late");
+    static final PlanningBudget.Exhausted LATE=new PlanningBudget.Exhausted(PlanningStatus.Stop.MEMORY_LIMIT,"late");
     static void test(String mode) throws Exception {
         boolean reduced=mode.contains("Less");
         var row=new GraphRecipe<>("make","make",List.of(new GraphRecipe.Slot<>("raw",1)),Map.of("part",1L));
@@ -30,14 +30,14 @@ public final class RequestRoundTripTest {
             if(mode.startsWith("queue")) try(var scheduler=new PlanningScheduler(1,2,8,2_000_000L)) {
                 first=scheduler.submit(r,b).get(10,TimeUnit.SECONDS);
             } else if(mode.startsWith("fallback")) {
-                first=r.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT));
+                first=r.limited(new PlanningBudget.Exhausted(PlanningStatus.Stop.SEARCH_LIMIT));
             } else {
                 while(!r.advance(null)) {}
                 first=r.result();
             }
-            if(!first.feasible() || first.amount()!=available || !first.initial().equals(Map.of("raw",available)) ||
-                    reduced && (first.result()!=GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL || r.reuseCandidate()!=null))
-                throw new AssertionError("bad accepted quantity "+first.result()+" "+first.amount());
+            if(!first.status().executable() || first.amount()!=available || !first.initial().equals(Map.of("raw",available)) ||
+                    reduced && (first.status().plan() != PlanningStatus.Plan.FUNDED || r.reuseCandidate()!=null))
+                throw new AssertionError("bad accepted quantity "+first.status()+" "+first.amount());
             PlanVerifier.verify(first);
             var proof=first.seedOptimality();
             var reports=r.attempts();

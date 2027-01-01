@@ -36,7 +36,7 @@ public final class RegenerativePeriodTest {
     // Before the first make there is no T or U. L + 2X + 2M cannot
     // increase, so the deficient opening really does require a purchase.
     private static long run(int offset, boolean paid, boolean previews, boolean migrate,
-                            PlanningBudget.Limit interrupt) throws Exception {
+                            PlanningStatus.Stop interrupt) throws Exception {
         var rows = recipes();
         Collections.rotate(rows, offset);
         var order = new GraphCompiler<>(rows);
@@ -52,7 +52,7 @@ public final class RegenerativePeriodTest {
                 var offered = work.latest().plan();
                 if (offered == null || interrupt == null) continue;
                 if (paid && !offered.missingExact().equals(Map.of("L", BigInteger.ONE))) continue;
-                if (!paid && !offered.feasible()) continue;
+                if (!paid && !offered.status().executable()) continue;
                 long before = budget.nodes();
                 result = work.limited(new PlanningBudget.Exhausted(interrupt));
                 if (budget.nodes() != before) throw new AssertionError("Charged after stop");
@@ -62,10 +62,10 @@ public final class RegenerativePeriodTest {
                 if (interrupt != null) throw new AssertionError("No early receipt");
                 result = work.result();
             }
-            if (result.amount() != AMOUNT || result.feasible() == paid ||
+            if (result.amount() != AMOUNT || result.status().executable() == paid ||
                     !result.missingExact().equals(paid ? Map.of("L", BigInteger.ONE) : Map.of()) ||
                     work.originalProofComplete() != paid)
-                throw new AssertionError(offset + " paid=" + paid + " " + result.result() + result.missingExact());
+                throw new AssertionError(offset + " paid=" + paid + " " + result.status() + result.missingExact());
             var funded = paid ? result.fundedForVerification() : result;
             PlanVerifier.verify(funded);
             PlanVerifier.verifyRuntimeInventory(funded);
@@ -117,7 +117,7 @@ public final class RegenerativePeriodTest {
                 Set.of(), keep, true, b, System.nanoTime())) {
             while (!trial.step()) {}
             var plan = trial.result();
-            if (plan == null || !plan.feasible()) throw new AssertionError("Missing joint schedule");
+            if (plan == null || !plan.status().executable()) throw new AssertionError("Missing joint schedule");
             var counts = plan.patternTimesExact();
             if (!BigInteger.valueOf(batches).equals(counts.get("fire")) ||
                     !BigInteger.valueOf(charges).equals(counts.getOrDefault("feed", BigInteger.ZERO)))
@@ -141,7 +141,7 @@ public final class RegenerativePeriodTest {
             long work = run(offset, true, true, false, null);
             if (work != run(offset, true, true, true, null)) throw new AssertionError("Worker-dependent price");
         }
-        for (var reason : List.of(PlanningBudget.Limit.MEMORY_LIMIT, PlanningBudget.Limit.SEARCH_LIMIT)) {
+        for (var reason : List.of(PlanningStatus.Stop.MEMORY_LIMIT, PlanningStatus.Stop.SEARCH_LIMIT)) {
             run(0, false, true, false, reason);
             run(0, true, true, false, reason);
         }

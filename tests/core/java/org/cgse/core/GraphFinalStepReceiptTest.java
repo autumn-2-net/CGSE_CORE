@@ -44,7 +44,7 @@ public final class GraphFinalStepReceiptTest {
             clock.armed = !mode.equals("control");
             try {
                 if (mode.contains("Stop")) {
-                    search.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.MEMORY_LIMIT));
+                    search.limited(new PlanningBudget.Exhausted(PlanningStatus.Stop.MEMORY_LIMIT));
                     finished = true;
                 } else if (mode.contains("Slice")) {
                     finished = search.advance(slice);
@@ -54,13 +54,13 @@ public final class GraphFinalStepReceiptTest {
             } finally { clock.armed = false; }
             if (mode.contains("cancel")) throw new AssertionError("late cancellation lost");
             var result = search.result();
-            if (!finished || !result.feasible() || result.amount() != 4L ||
+            if (!finished || !result.status().executable() || result.amount() != 4L ||
                     !result.patternTimes().equals(Map.of("make",4L)) || acyclic &&
-                    result.result() != GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL)
-                throw new AssertionError("terminal rerun lost result " + result.result());
+                    result.status().plan() != PlanningStatus.Plan.FUNDED)
+                throw new AssertionError("terminal rerun lost result " + result.status());
             PlanVerifier.verify(result);
-            if (clock.fired || budget.nodes() != before || search.domainStop() != null)
-                throw new AssertionError("terminal rerun charged or relabelled " + search.domainStop());
+            if (clock.fired || budget.nodes() != before || search.latest().status().stop() != PlanningStatus.Stop.COMPLETED)
+                throw new AssertionError("terminal rerun charged or relabelled " + search.latest().status().stop());
             if (first != null && result != first) throw new AssertionError("replaced published plan");
             return true;
         }
@@ -78,7 +78,7 @@ public final class GraphFinalStepReceiptTest {
             try (var scheduler = new PlanningScheduler(1, 2, 1_000_000, 1_000_000_000)) {
                 try {
                     var plan = scheduler.submit(trial, trial.budget).get(10, TimeUnit.SECONDS);
-                    if (!plan.feasible()) throw new AssertionError(plan.result());
+                    if (!plan.status().executable()) throw new AssertionError(plan.status());
                 } catch (CancellationException cancel) {
                     if (!test.contains("cancel")) throw cancel;
                 } catch (ExecutionException exception) {

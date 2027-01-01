@@ -190,7 +190,7 @@ public final class HistoricalNumericalSafetyTest {
                 var budget = budget(work, memory);
                 try { CountNumericRelaxation.solve(2, contradiction, costs, budget); }
                 catch (PlanningBudget.Exhausted stop) {
-                    if (stop.limit() != PlanningBudget.Limit.SEARCH_LIMIT) throw stop;
+                    if (stop.limit() != PlanningStatus.Stop.SEARCH_LIMIT) throw stop;
                 } finally { released(budget); }
             }
         }
@@ -228,7 +228,7 @@ public final class HistoricalNumericalSafetyTest {
         for (long cap : new long[]{32768, 32769, 65536, 100000, 1000000}) {
             try { propose(rows, cost, budget(cap, 64L << 20)); }
             catch (PlanningBudget.Exhausted stop) {
-                if (stop.limit() != PlanningBudget.Limit.SEARCH_LIMIT) throw stop;
+                if (stop.limit() != PlanningStatus.Stop.SEARCH_LIMIT) throw stop;
             }
         }
         for (long bytes : new long[]{1, 1024, 8192, 65536, 100000, 1L << 20}) {

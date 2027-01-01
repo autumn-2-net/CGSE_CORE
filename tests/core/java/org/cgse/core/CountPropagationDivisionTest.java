@@ -95,7 +95,7 @@ public final class CountPropagationDivisionTest {
                     propose(projection, row, low, high, work, false);
                     check(work > 0, "Work refusal was swallowed");
                 } catch (PlanningBudget.Exhausted stopped) {
-                    check(stopped.limit() == PlanningBudget.Limit.SEARCH_LIMIT, "Unexpected resource failure");
+                    check(stopped.limit() == PlanningStatus.Stop.SEARCH_LIMIT, "Unexpected resource failure");
                 }
             }
             try {

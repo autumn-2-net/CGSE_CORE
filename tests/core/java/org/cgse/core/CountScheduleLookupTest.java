@@ -60,7 +60,7 @@ public final class CountScheduleLookupTest {
         }
         var word = new PlanStep.Sequence(path);
         var plan = new GraphPlan<>(N, 1, false, word, bindings, stock, Map.of(), Map.of(),
-                GraphPlan.Result.FEASIBLE, 0, 0);
+                PlanningStatus.funded(), 0, 0);
         PlanVerifier.verify(plan);
         PlanVerifier.verifyRuntimeInventory(plan);
         return word;
@@ -106,7 +106,7 @@ public final class CountScheduleLookupTest {
             check(!branch.proofContradiction && b.searchTicks() > start, "reuse bypassed verification");
             if (mode == Mode.EARLY) {
                 check(branch.plan == null && branch.limit != null &&
-                        branch.limit.limit() == PlanningBudget.Limit.SEARCH_LIMIT, "validation cutoff lost");
+                        branch.limit.limit() == PlanningStatus.Stop.SEARCH_LIMIT, "validation cutoff lost");
             } else {
                 check(branch.state == IntegerCountBranch.State.FOUND, "missing verified word");
                 PlanVerifier.verify(branch.plan);

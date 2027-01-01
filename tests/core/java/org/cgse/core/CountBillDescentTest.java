@@ -49,7 +49,7 @@ public final class CountBillDescentTest {
         var initial = PlanVerifier.initialExact(word, recipes, "product", amount, seeds);
         var missing = Map.of("ore", valueOf(cost).multiply(valueOf(first)).add(valueOf(second)));
         var plan = new GraphPlan<>("product", amount, true, word, recipes, initial, seeds,
-                missing, GraphPlan.Result.MISSING_INPUT, 0, 0);
+                missing, PlanningStatus.refill(false), 0, 0);
         PlanVerifier.verify(plan.fundedForVerification());
         return new Sample(plan, seeds, p, q, output, consume, first, second, cost);
     }

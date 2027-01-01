@@ -176,7 +176,7 @@ public final class ActualBudgetAliasTest {
             } catch (ExecutionException | CancellationException ex) { outcome = PlanRetention.cause(ex); }
             System.out.println(mode + " refused=" + denied + " charged=" + charged + " held=" + held +
                     " local=" + local + " first=" + outcome + " closes=" + owner.closes + " end=" + pool.used());
-            if (fresh && value instanceof GraphPlan<?> plan && !plan.feasible()) throw new AssertionError(plan.result());
+            if (fresh && value instanceof GraphPlan<?> plan && !plan.status().executable()) throw new AssertionError(plan.status());
             if ((fresh ? denied != null || value == null : !refusal(denied)) || charged != 0 || held != 32 ||
                     local != 32 || outcome != null || owner.closes != 1 || real.reservedBytes() != 0 ||
                     pool.used() != 0 || main.pendingRequests() != 0 || other.pendingRequests() != 0)

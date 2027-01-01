@@ -79,7 +79,7 @@ public final class CountProjectionAdmissionTest {
                     "Published an unchecked proposal");
             if (mode == Mode.DEMAND && warm != 1) {
                 while (!demand.step()) {}
-                check(demand.result() != null && demand.result().feasible(), "Lost executable demand");
+                check(demand.result() != null && demand.result().status().executable(), "Lost executable demand");
                 PlanVerifier.verify(demand.result());
             } else {
                 b.cancel();

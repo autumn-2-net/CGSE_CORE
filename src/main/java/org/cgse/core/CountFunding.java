@@ -352,7 +352,7 @@ final class CountFunding<K> implements AutoCloseable {
             budget.checkpoint();
             return complete = advance();
         } catch (PlanningBudget.Exhausted limit) {
-            if (limit.limit() != PlanningBudget.Limit.MEMORY_LIMIT) throw limit;
+            if (limit.limit() != PlanningStatus.Stop.MEMORY_LIMIT) throw limit;
             budget.failureDetail(before);
             return complete = true;
         }
@@ -434,7 +434,7 @@ final class CountFunding<K> implements AutoCloseable {
             if (hint != null) {
                 if (!hint.step()) return false;
                 candidate = hint.plan;
-                if (candidate == null || !candidate.feasible()) {
+                if (candidate == null || !candidate.status().executable()) {
                     hint.close();
                     hint = null;
                     startCounts();
@@ -443,7 +443,7 @@ final class CountFunding<K> implements AutoCloseable {
             } else {
                 if (!bounded.step()) return false;
                 candidate = bounded.result();
-                if (candidate == null || !candidate.feasible()) return true;
+                if (candidate == null || !candidate.status().executable()) return true;
             }
             long bytes = 1024L + 512L * candidate.recipes().size() +
                     320L * (candidate.initialExact().size() + candidate.seeds().size() + caps.size());
@@ -460,8 +460,8 @@ final class CountFunding<K> implements AutoCloseable {
             do {
                 if (!opening.hasNext()) {
                     proposal = GraphPlan.ownedRefill(word, word.steps(), word.recipes(), word.initialExact(),
-                            bill, bill.isEmpty() ? GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL :
-                                    GraphPlan.Result.MISSING_INPUT, budget.nodes());
+                            bill, bill.isEmpty() ? PlanningStatus.funded() :
+                                    PlanningStatus.refill(false), budget.nodes());
                     check = new RefillWitnessCheck<>(compiler, stock, external, seeds, excluded, force, budget);
                     opening = null;
                     return false;

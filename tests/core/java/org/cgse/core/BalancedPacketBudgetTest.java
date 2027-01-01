@@ -39,7 +39,7 @@ public final class BalancedPacketBudgetTest {
                 rule("split", outputs, "C"), rule("other", outputs, "C"), rule("refill", Map.of("C", 1L), "D"));
         var b = budget();
         var plan = new GraphPlanner<>(new GraphCompiler<>(rules)).plan("T", 2, Map.of("C", 1L), false, true, b);
-        if (!plan.feasible()) throw new AssertionError("Wide join exhausted the request: " + plan.result());
+        if (!plan.status().executable()) throw new AssertionError("Wide join exhausted the request: " + plan.status());
         PlanVerifier.verify(plan);
         if (!plan.initialExact().equals(Map.of("C", BigInteger.ONE))) throw new AssertionError("Borrowed startup");
         if (b.reservedBytes() != 0) throw new AssertionError("Wide join memory");
@@ -79,7 +79,7 @@ public final class BalancedPacketBudgetTest {
                 if (!expected) throw new AssertionError("Exceeded shared budget");
                 paid(packet);
             } catch (PlanningBudget.Exhausted limitReached) {
-                if (expected || limitReached.limit() != PlanningBudget.Limit.SEARCH_LIMIT) throw limitReached;
+                if (expected || limitReached.limit() != PlanningStatus.Stop.SEARCH_LIMIT) throw limitReached;
                 if (packet.proposal != null) throw new AssertionError("Interrupted prefix escaped");
             }
         } finally {

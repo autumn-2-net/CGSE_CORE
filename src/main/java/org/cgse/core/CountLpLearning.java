@@ -29,9 +29,12 @@ final class CountLpLearning {
         private PlanningBudget budget;
         private long prepared, structureHits;
         private final boolean integerDomains;
-        private Projection projection;
+        private Projection projection, input;
+        private CountLpProjection.Size sizing;
+        private CountLpProjection.Build building;
         private long projectionMemory, liftMemory;
         private CountNumericRelaxation.Result ready;
+        private Lift lifting;
 
         Session(boolean integerDomains) {
             this.integerDomains = integerDomains;
@@ -55,8 +58,9 @@ final class CountLpLearning {
                     return null;
                 }
                 var helper = new CountLpLearning(budget, integerDomains);
-                if (projection != null) {
-                    if (projection.matches(rows, lower, upper, budget)) return resume();
+                if (pending()) {
+                    var active = input != null ? input : projection;
+                    if (active.matches(rows, lower, upper, budget)) return resume();
                     // Even if preparation of the new model fails, no old cold
                     // state may keep its owner waiting for a different scope.
                     numerical.close();
@@ -70,7 +74,12 @@ final class CountLpLearning {
                         if (structure != null) prepared++;
                     }
                 } else clearStructure();
-                var result = helper.prepare(rows, lower, upper, structure, this);
+                // Freeze the source *before* the first partial coefficient.
+                // Mutating the caller's box must invalidate even a size scan.
+                if (!reserveProjection(CountLpProjection.bytes(rows.size(), lower.length, 0))) return null;
+                input = new Projection(List.copyOf(rows), lower.clone(), upper.clone(), null);
+                sizing = new CountLpProjection.Size(input.rows(), lower.length);
+                var result = prepare(helper);
                 if (!pending()) clearProjection();
                 return result;
             } catch (RuntimeException | Error failure) {
@@ -84,10 +93,11 @@ final class CountLpLearning {
         /** Continue the immutable projected problem, without rescanning caller-owned arrays.
          * Clients with mutable inputs must use solve() to check for a changed problem. */
         Result resume() {
-            if (projection == null || !pending()) throw new IllegalStateException("No suspended LP");
+            if (!pending()) throw new IllegalStateException("No suspended LP");
             try {
                 budget.checkpoint();
-                return new CountLpLearning(budget, integerDomains).solveProjected(projection, this);
+                var helper = new CountLpLearning(budget, integerDomains);
+                return input != null ? prepare(helper) : helper.solveProjected(projection, this);
             } catch (RuntimeException | Error failure) {
                 numerical.close();
                 clearProjection();
@@ -98,7 +108,37 @@ final class CountLpLearning {
             }
         }
 
-        boolean pending() { return numerical.pending() || sparse != null || ready != null; }
+        private boolean reserveProjection(long bytes) {
+            if (bytes == Long.MAX_VALUE) return false;
+            if (grow(bytes)) return true;
+            if (structure == null) return false;
+            clearStructure();
+            return grow(bytes);
+        }
+
+        private Result prepare(CountLpLearning helper) {
+            if (building == null) {
+                if (structure == null && !sizing.step(budget, true)) return null;
+                long bytes = structure == null ? sizing.bytes() :
+                        CountLpProjection.bytes(input.rows(), input.low().length, structure, budget);
+                if (!reserveProjection(bytes)) {
+                    clearProjection();
+                    return null;
+                }
+                building = new CountLpProjection.Build(input.rows(), input.low(), input.high(),
+                        integerDomains, structure, budget);
+                sizing = null;
+            }
+            if (!building.step(true)) return null;
+            var matrix = building.result();
+            var frozen = input;
+            building = null;
+            input = null;
+            if (matrix == null) return null;
+            return helper.solveProjected(new Projection(frozen.rows(), frozen.low(), frozen.high(), matrix), this);
+        }
+
+        boolean pending() { return input != null || numerical.pending() || sparse != null || ready != null || lifting != null; }
 
         private CountNumericRelaxation.Result advance(CountLpProjection p) {
             var rows = p.reduced();
@@ -135,7 +175,7 @@ final class CountLpLearning {
                 // space for lifting than an uninterrupted solve.
                 long bytes = 4096L + 192L * next.low().length + 128L * next.rows().size();
                 liftMemory = Math.min(projectionMemory, 4096L + 1024L * next.low().length + 640L * next.rows().size());
-                projection = next.snapshot(proposal == null);
+                projection = proposal == null ? next : next.withoutMatrix();
                 if (sparse == null && !numerical.borrowing() && projectionMemory > bytes) {
                     budget.release(projectionMemory - bytes);
                     projectionMemory = bytes;
@@ -149,8 +189,11 @@ final class CountLpLearning {
         private void clearProjection() {
             if (sparse != null) sparse.close();
             sparse = null;
-            projection = null;
+            input = projection = null;
+            sizing = null;
+            building = null;
             ready = null;
+            lifting = null;
             if (budget != null) budget.release(projectionMemory);
             projectionMemory = liftMemory = 0;
         }
@@ -191,11 +234,6 @@ final class CountLpLearning {
 
     private record Projection(List<ExactLinearProgram.Constraint> rows, BigInteger[] low, BigInteger[] high,
                               CountLpProjection matrix) {
-        Projection snapshot(boolean keepRows) {
-            return new Projection(List.copyOf(rows), low.clone(), high.clone(),
-                    keepRows ? matrix : matrix.withoutMatrix());
-        }
-
         Projection withoutMatrix() {
             return new Projection(rows, low, high, matrix.withoutMatrix());
         }
@@ -205,7 +243,7 @@ final class CountLpLearning {
             if (!CountLpMatch.sources(rows, next, budget) || lower.length != low.length || upper.length != high.length) return false;
             for (int i = 0; i < low.length; i++) {
                 budget.cacheScan();
-                if (!low[i].equals(lower[i]) || !high[i].equals(upper[i])) return false;
+                if (!Objects.equals(low[i], lower[i]) || !Objects.equals(high[i], upper[i])) return false;
             }
             return true;
         }
@@ -251,25 +289,10 @@ final class CountLpLearning {
         this.integerDomains = integerDomains;
     }
 
-    private Result prepare(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower, BigInteger[] upper,
-                           CountLpStructure structure, Session owner) {
-        long requested = CountLpProjection.bytes(rows, lower.length, structure, budget);
-        if (requested == Long.MAX_VALUE) return null;
-        if (!owner.grow(requested)) {
-            if (structure == null) return null;
-            // Evict optional structure before constructing any numerical state.
-            owner.clearStructure();
-            structure = null;
-            if (!owner.grow(requested)) return null;
-        }
-        var matrix = CountLpProjection.create(rows, lower, upper, integerDomains, structure, budget);
-        if (matrix == null) return null;
-        return solveProjected(new Projection(rows, lower, upper, matrix), owner);
-    }
-
     /** Projection, suspended tableau and exact lifting are successive uses of
      * the same paid workspace. A pause never requires a second full admission. */
     private Result solveProjected(Projection projection, Session owner) {
+        if (owner.lifting != null) return owner.lifting.advance(owner);
         var numerical = owner.ready;
         if (numerical == null) {
             numerical = owner.advance(projection.matrix());
@@ -284,101 +307,132 @@ final class CountLpLearning {
         }
         owner.ready = null;
         if (owner.projection != null && !owner.grow(owner.liftMemory)) return null;
-        var result = lift(projection.rows(), projection.low(), projection.high(), owner.projectionMemory,
-                projection.matrix(), numerical);
-        owner.projectionMemory = 0;
-        return result;
+        if (owner.projection == null) owner.projection = projection.withoutMatrix();
+        owner.lifting = new Lift(owner.projection, numerical);
+        return owner.lifting.advance(owner);
     }
 
-    private Result lift(List<ExactLinearProgram.Constraint> rows, BigInteger[] low, BigInteger[] high, long bytes,
-                        CountLpProjection projection, CountNumericRelaxation.Result numerical) {
-        int variables = low.length, originals = projection.source().size(), objective = projection.objective();
-        int[] map = projection.map();
-        var source = projection.source();
-        double[] point = null;
-        BigInteger[] integerPoint = null;
-        if (numerical.point() != null) {
-            point = new double[variables];
-            if (integerDomains) integerPoint = new BigInteger[variables];
-            for (int i = 0; i < variables; i++) {
+    /** The numerical result remains private until all parents and coefficients
+     * of the proposed cut have been reconstructed in original coordinates. */
+    private final class Lift {
+        private final Projection problem;
+        private final CountNumericRelaxation.Result proposal;
+        private final List<Integer> source;
+        private final int objective;
+        private final double[] point;
+        private BigInteger[] integerPoint;
+        private int variable, dual, row, precision;
+        private double maximum, minimum = Double.POSITIVE_INFINITY;
+        private int[] scales;
+        private final Map<Integer, long[]> fractions = new TreeMap<>();
+        private Iterator<Map.Entry<Integer, long[]>> rational;
+        private BigInteger denominator = BigInteger.ONE;
+        private final Map<Integer, BigInteger> weights = new TreeMap<>();
+        private Combination combination;
+
+        Lift(Projection problem, CountNumericRelaxation.Result proposal) {
+            this.problem = problem;
+            this.proposal = proposal;
+            source = problem.matrix().source();
+            objective = proposal.phaseOneInfeasible() ? -1 : problem.matrix().objective();
+            maximum = proposal.phaseOneInfeasible() ? 0 : 1;
+            point = proposal.point() == null ? null : new double[problem.low().length];
+            if (point != null && integerDomains) integerPoint = new BigInteger[point.length];
+        }
+
+        Result advance(Session owner) {
+            while (point != null && variable < point.length) {
                 check();
-                point[i] = map[i] < 0 ? low[i].doubleValue() : low[i].doubleValue() + numerical.point()[map[i]];
+                int i = variable++, column = problem.matrix().map()[i];
+                var low = problem.low()[i];
+                double offset = column < 0 ? 0 : proposal.point()[column];
+                point[i] = low.doubleValue() + offset;
                 if (integerPoint != null) {
-                    if (map[i] < 0) integerPoint[i] = low[i];
-                    else if (!Double.isFinite(numerical.point()[map[i]])) integerPoint = null;
+                    if (column < 0) integerPoint[i] = low;
+                    else if (!Double.isFinite(offset)) integerPoint = null;
                     else {
-                        // Round z before adding the exact offset. Converting l+z
-                        // through double loses whole units above 2^53.
-                        var rounded = BigDecimal.valueOf(numerical.point()[map[i]]).setScale(0, RoundingMode.HALF_EVEN).toBigIntegerExact();
-                        integerPoint[i] = add(low[i], rounded);
+                        // Round before adding an exact offset above 2^53.
+                        var rounded = BigDecimal.valueOf(offset).setScale(0, RoundingMode.HALF_EVEN).toBigIntegerExact();
+                        integerPoint[i] = add(low, rounded);
                     }
                 }
+                if (budget.workerYieldRequested()) return null;
             }
-        }
-        double maximumDual = numerical.phaseOneInfeasible() ? 0 : 1, minimumDual = Double.POSITIVE_INFINITY;
-        for (int i = 0; i < originals; i++) {
-            check();
-            double value = numerical.dual()[i];
-            if (value > 0 && Double.isFinite(value)) {
-                maximumDual = Math.max(maximumDual, value);
-                minimumDual = Math.min(minimumDual, value);
+            while (dual < source.size()) {
+                check();
+                double value = proposal.dual()[dual++];
+                if (value > 0 && Double.isFinite(value)) {
+                    maximum = Math.max(maximum, value);
+                    minimum = Math.min(minimum, value);
+                }
+                if (budget.workerYieldRequested()) return null;
             }
-        }
-        if (!numerical.phaseOneInfeasible() && objective >= 0) minimumDual = Math.min(minimumDual, 1);
-        Cut cut = null;
-        var rational = rationalWeights(numerical.dual(), source,
-                numerical.phaseOneInfeasible() ? -1 : objective);
-        if (rational != null) cut = combine(rows, rational, low, high);
-        if (cut == null && maximumDual > 0 && Double.isFinite(maximumDual)) {
-            int span = Double.isFinite(minimumDual) ? Math.max(0, Math.getExponent(maximumDual) - Math.getExponent(minimumDual)) : 0;
-            // Coarse proposals are cheap. A bounded extra precision adapts to
-            // mixed row scales instead of silently losing every small weight.
-            int last = Math.min(512, 30 + span);
-            int[] precisions = last > 30 ? new int[] { 10, 20, 30, last } : new int[] { 10, 20, 30 };
-            for (int precision : precisions) {
-                Map<Integer, BigInteger> weights = new TreeMap<>();
-                for (int i = 0; i < originals; i++) {
-                    check();
-                    BigInteger weight = weight(numerical.dual()[i], maximumDual, precision);
-                    if (weight.signum() > 0) weights.merge(source.get(i), weight, this::add);
+            if (scales == null) {
+                if (objective >= 0) minimum = Math.min(minimum, 1);
+                int span = Double.isFinite(minimum) ? Math.max(0, Math.getExponent(maximum) - Math.getExponent(minimum)) : 0;
+                int last = Math.min(512, 30 + span);
+                // Zero denotes the rational proposal, followed by binary scales.
+                scales = maximum <= 0 ? new int[]{0} : last > 30 ? new int[]{0, 10, 20, 30, last} : new int[]{0, 10, 20, 30};
+            }
+            Cut cut = null;
+            while (precision < scales.length) {
+                if (combination == null) {
+                    if (!propose(scales[precision])) return null;
+                    combination = new Combination(problem, weights);
                 }
-                if (!numerical.phaseOneInfeasible() && objective >= 0) {
-                    BigInteger weight = weight(1, maximumDual, precision);
-                    if (weight.signum() > 0) weights.merge(objective, weight, this::add);
-                }
-                cut = combine(rows, weights, low, high);
+                if (!combination.step()) return null;
+                cut = combination.cut;
                 if (cut != null) break;
+                combination = null;
+                weights.clear();
+                row = 0;
+                precision++;
+                if (budget.workerYieldRequested()) return null;
             }
+            var result = new Result(point, cut, proposal.phaseOneInfeasible(), proposal.work(), budget,
+                    owner.projectionMemory, integerPoint);
+            owner.projectionMemory = 0;
+            owner.lifting = null;
+            return result;
         }
-        return new Result(point, cut, numerical.phaseOneInfeasible(), numerical.work(), budget, bytes, integerPoint);
-    }
 
-    /** Small rational multipliers are proposals; only the exact row sum below can prove anything. */
-    private Map<Integer, BigInteger> rationalWeights(double[] dual, List<Integer> source, int objective) {
-        Map<Integer, long[]> fractions = new TreeMap<>();
-        BigInteger denominator = BigInteger.ONE;
-        for (int i = 0; i < source.size(); i++) {
-            check();
-            double value = dual[i];
-            if (!(value > 0) || !Double.isFinite(value)) continue;
-            long[] fraction = approximate(value);
-            if (fraction == null) return null;
-            if (fraction[0] == 0) continue;
-            fractions.put(source.get(i), fraction);
-            var next = BigInteger.valueOf(fraction[1]);
-            integer(Math.max(denominator.bitLength(), next.bitLength()));
-            denominator = multiply(denominator.divide(denominator.gcd(next)), next);
-            if (denominator.bitLength() > 256) return null;
+        private boolean propose(int bits) {
+            while (row < source.size()) {
+                check();
+                double value = proposal.dual()[row];
+                int parent = source.get(row++);
+                if (bits != 0) merge(parent, weight(value, maximum, bits));
+                else if (value > 0 && Double.isFinite(value)) {
+                    long[] fraction = approximate(value);
+                    if (fraction == null) return true; // Empty weights reject this proposal.
+                    if (fraction[0] != 0) {
+                        fractions.put(parent, fraction);
+                        var next = BigInteger.valueOf(fraction[1]);
+                        integer(Math.max(denominator.bitLength(), next.bitLength()));
+                        denominator = multiply(denominator.divide(denominator.gcd(next)), next);
+                        if (denominator.bitLength() > 256) return true;
+                    }
+                }
+                if (budget.workerYieldRequested()) return false;
+            }
+            if (bits == 0) {
+                if (rational == null) rational = fractions.entrySet().iterator();
+                while (rational.hasNext()) {
+                    check();
+                    var entry = rational.next();
+                    var fraction = entry.getValue();
+                    integer(denominator.bitLength());
+                    weights.put(entry.getKey(), multiply(BigInteger.valueOf(fraction[0]), denominator.divide(BigInteger.valueOf(fraction[1]))));
+                    if (budget.workerYieldRequested()) return false;
+                }
+            }
+            if (objective >= 0) merge(objective, bits == 0 ? denominator : weight(1, maximum, bits));
+            return true;
         }
-        Map<Integer, BigInteger> weights = new TreeMap<>();
-        for (var entry : fractions.entrySet()) {
-            check();
-            var fraction = entry.getValue();
-            integer(denominator.bitLength());
-            weights.put(entry.getKey(), multiply(BigInteger.valueOf(fraction[0]), denominator.divide(BigInteger.valueOf(fraction[1]))));
+
+        private void merge(int parent, BigInteger value) {
+            if (value.signum() > 0) weights.merge(parent, value, CountLpLearning.this::add);
         }
-        if (objective >= 0) weights.merge(objective, denominator, this::add);
-        return weights;
     }
 
     private long[] approximate(double value) {
@@ -411,54 +465,115 @@ final class CountLpLearning {
         return ratio.multiply(new BigDecimal(BigInteger.ONE.shiftLeft(precision))).setScale(0, RoundingMode.HALF_UP).toBigIntegerExact();
     }
 
-    private Cut combine(List<ExactLinearProgram.Constraint> rows, Map<Integer, BigInteger> weights, BigInteger[] low, BigInteger[] high) {
-        if (weights.isEmpty()) return null;
-        Map<Integer, BigInteger> terms = new TreeMap<>();
-        BigInteger bound = BigInteger.ZERO;
-        for (var weight : weights.entrySet()) {
-            var row = rows.get(weight.getKey());
-            bound = add(bound, multiply(row.upper(), weight.getValue()));
-            for (var term : row.terms().entrySet()) {
-                check();
-                terms.merge(term.getKey(), multiply(term.getValue(), weight.getValue()), this::add);
-            }
+    /** Accumulate exact nonnegative parent combinations, divide by their
+     * common coefficient divisor, and round the upper bound down. Only the
+     * usefulness test depends on the branch box. */
+    private final class Combination {
+        private final Projection problem;
+        private final Map<Integer, BigInteger> weights;
+        private final Map<Integer, BigInteger> terms = new TreeMap<>();
+        private final Iterator<Map.Entry<Integer, BigInteger>> parents;
+        private Iterator<Map.Entry<Integer, BigInteger>> entries = Collections.emptyIterator();
+        private BigInteger factor, bound = BigInteger.ZERO, divisor = BigInteger.ZERO, minimum = BigInteger.ZERO, slack;
+        private boolean useful;
+        private Cut cut;
+        private int duplicate;
+        private enum Pass { SUM, GCD, DIVIDE, MINIMUM, USEFUL, DISTINCT }
+        private Pass pass = Pass.SUM;
+        private ExactLinearProgram.Constraint consequence;
+
+        Combination(Projection problem, Map<Integer, BigInteger> weights) {
+            this.problem = problem;
+            this.weights = weights;
+            parents = weights.entrySet().iterator();
         }
-        terms.values().removeIf(value -> value.signum() == 0);
-        BigInteger divisor = BigInteger.ZERO;
-        for (var coefficient : terms.values()) {
-            integer(Math.max(divisor.bitLength(), coefficient.bitLength()));
-            divisor = divisor.gcd(coefficient);
+
+        private void next(Pass next) {
+            pass = next;
+            entries = terms.entrySet().iterator();
         }
-        if (divisor.signum() == 0) divisor = BigInteger.ONE;
-        final BigInteger common = divisor;
-        terms.replaceAll((id, value) -> {
-            integer(Math.max(value.bitLength(), common.bitLength()));
-            return value.divide(common);
-        });
-        integer(Math.max(bound.bitLength(), divisor.bitLength()));
-        bound = IntegerBounds.floor(bound, divisor);
-        var consequence = new ExactLinearProgram.Constraint(terms, bound);
-        BigInteger minimum = BigInteger.ZERO;
-        for (var term : terms.entrySet()) {
-            check();
-            var endpoint = term.getValue().signum() > 0 ? low[term.getKey()] : high[term.getKey()];
-            if (endpoint.signum() != 0)
-                minimum = add(minimum, integerDomains ? multiply(term.getValue(), endpoint) : term.getValue());
+
+        boolean step() {
+            if (weights.isEmpty()) return true;
+            do {
+                switch (pass) {
+                    case SUM -> {
+                        if (entries.hasNext()) {
+                            check();
+                            var term = entries.next();
+                            terms.merge(term.getKey(), multiply(term.getValue(), factor), CountLpLearning.this::add);
+                        } else if (parents.hasNext()) {
+                            var parent = parents.next();
+                            var row = problem.rows().get(parent.getKey());
+                            factor = parent.getValue();
+                            bound = add(bound, multiply(row.upper(), factor));
+                            entries = row.terms().entrySet().iterator();
+                        } else next(Pass.GCD);
+                    }
+                    case GCD -> {
+                        if (entries.hasNext()) {
+                            var value = entries.next().getValue();
+                            if (value.signum() == 0) entries.remove();
+                            else {
+                                integer(Math.max(divisor.bitLength(), value.bitLength()));
+                                divisor = divisor.gcd(value);
+                            }
+                        } else {
+                            if (divisor.signum() == 0) divisor = BigInteger.ONE;
+                            next(Pass.DIVIDE);
+                        }
+                    }
+                    case DIVIDE -> {
+                        if (entries.hasNext()) {
+                            var term = entries.next();
+                            integer(Math.max(term.getValue().bitLength(), divisor.bitLength()));
+                            term.setValue(term.getValue().divide(divisor));
+                        } else {
+                            integer(Math.max(bound.bitLength(), divisor.bitLength()));
+                            bound = IntegerBounds.floor(bound, divisor);
+                            next(Pass.MINIMUM);
+                        }
+                    }
+                    case MINIMUM -> {
+                        if (entries.hasNext()) {
+                            check();
+                            var term = entries.next();
+                            var endpoint = (term.getValue().signum() > 0 ? problem.low() : problem.high())[term.getKey()];
+                            if (endpoint.signum() != 0)
+                                minimum = add(minimum, integerDomains ? multiply(term.getValue(), endpoint) : term.getValue());
+                        } else {
+                            slack = subtract(bound, minimum);
+                            useful = slack.signum() < 0;
+                            next(Pass.USEFUL);
+                        }
+                    }
+                    case USEFUL -> {
+                        if (!useful && entries.hasNext()) {
+                            check();
+                            var term = entries.next();
+                            int id = term.getKey();
+                            var low = problem.low()[id];
+                            var high = problem.high()[id];
+                            useful = !low.equals(high) && (integerDomains ? multiply(term.getValue().abs(), subtract(high, low)) :
+                                    term.getValue().abs()).compareTo(slack) > 0;
+                        } else {
+                            if (!useful) return true;
+                            consequence = new ExactLinearProgram.Constraint(terms, bound);
+                            pass = Pass.DISTINCT;
+                        }
+                    }
+                    case DISTINCT -> {
+                        if (duplicate == problem.rows().size()) {
+                            cut = new Cut(consequence, weights, divisor);
+                            return true;
+                        }
+                        check();
+                        if (consequence.equals(problem.rows().get(duplicate++))) return true;
+                    }
+                }
+            } while (!budget.workerYieldRequested());
+            return false;
         }
-        BigInteger slack = subtract(bound, minimum);
-        boolean useful = slack.signum() < 0;
-        if (!useful) for (var term : terms.entrySet()) {
-            check();
-            int id = term.getKey();
-            if (!low[id].equals(high[id]) && (integerDomains ? multiply(term.getValue().abs(), subtract(high[id], low[id])) :
-                    term.getValue().abs()).compareTo(slack) > 0) useful = true;
-        }
-        if (!useful || rows.contains(consequence)) return null;
-        // This is the certificate construction itself: every weight is an
-        // explicit nonnegative integer and the only division is exact on all
-        // coefficients, with the right-hand side rounded down. Current branch
-        // bounds affected proposal selection only, never the consequence.
-        return new Cut(consequence, weights, divisor);
     }
 
     private BigInteger multiply(BigInteger a, BigInteger b) {

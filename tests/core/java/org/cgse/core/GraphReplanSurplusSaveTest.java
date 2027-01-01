@@ -21,7 +21,7 @@ public final class GraphReplanSurplusSaveTest implements GraphJobRuntime.Adapter
                 byproduct ? Map.of("P", 1L, "X", 1L) : Map.of("P", 1L));
         return new GraphPlan<>("P", 1L, false, new PlanStep.Batch(id, 1L), Map.of(id, recipe),
                 extra ? Map.of("Y", 1L, "X", MAX) : Map.of("Y", 1L),
-                Map.of(), Map.of(), GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL, 0, 0);
+                Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
     }
 
     private static void check(boolean ok, String why) { if (!ok) throw new AssertionError(why); }
@@ -50,7 +50,7 @@ public final class GraphReplanSurplusSaveTest implements GraphJobRuntime.Adapter
         var saved = job.snapshot();
         check(saved.deferredExternal().equals(Map.of("X", BigInteger.ONE)), "fixture did not spill one external unit");
         job = new GraphJobRuntime<>(saved);
-        check(job.plan().result() == next.result(), "changed proof class");
+        check(job.plan().status().equals(next.status()), "changed proof class");
         check(job.inFlight().equals(Map.of("P", 1L, "X", 1L)), "physical tickets");
         check(job.accept("P", 1, false) == 1 && job.accept("X", MAX, false) == MAX, "first window");
         job.tick(this, 1, 8, () -> 0L);

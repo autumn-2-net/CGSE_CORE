@@ -27,7 +27,7 @@ public final class RefillInterruptedOrderTest {
         var target = new Key(-1);
         var r = new GraphRecipe<>("job" + price, "job", slots, Map.of(target, 1L));
         var p = new GraphPlan<>(target, 1, false, new PlanStep.Batch(r.id(), 1),
-                Map.of(r.id(), r), inputs, Map.of(), inputs, GraphPlan.Result.INCOMPLETE_MODEL, 1, 1);
+                Map.of(r.id(), r), inputs, Map.of(), inputs, PlanningStatus.refill(false).in(PlanningStatus.Model.INCOMPLETE), 1, 1);
         PlanVerifier.verify(p.fundedForVerification());
         return owned ? p.restrictedChoice() : p;
     }

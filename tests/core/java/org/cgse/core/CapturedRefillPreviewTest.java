@@ -33,9 +33,9 @@ public final class CapturedRefillPreviewTest {
                     while (!work.step()) {}
                     var p = work.result().plan();
                     check(!work.coverage().complete(), "Opaque tool became a complete proof");
-                    check(!p.feasible(), "Unfunded plan became executable");
+                    check(!p.status().executable(), "Unfunded plan became executable");
                     if (enabled) verify(p, stock(false));
-                    else check(p.result() == GraphPlan.Result.UNKNOWN && p.missingExact().isEmpty(), "Internal view exported a refill");
+                    else check(p.status().unresolved() && p.missingExact().isEmpty(), "Internal view exported a refill");
                 }
                 check(b.reservedBytes() == 0, "Refill work leaked workspace");
             }
@@ -45,7 +45,7 @@ public final class CapturedRefillPreviewTest {
                     var request = request(catalog, stock(supplied), false, b);
                     var p = scheduler.submit(request, b).get(30, TimeUnit.SECONDS);
                     check(!request.fallbackMode(), "Conditional preview entered ordinary fallback");
-                    check(p.feasible() == supplied, "Request cached stale missing stock");
+                    check(p.status().executable() == supplied, "Request cached stale missing stock");
                     check(request.reuseCandidate() != null == supplied, "Unfunded preview became a reusable feasible plan");
                     if (!supplied) verify(p, stock(false));
                     else PlanVerifier.verify(p);
@@ -75,10 +75,10 @@ public final class CapturedRefillPreviewTest {
                 var references = view.rows().stream().filter(r -> r.kind() == PlanRingView.Kind.RECIPE &&
                         r.count().signum() == 0).map(PlanRingView.Row::id).toList();
                 if (mode == GraphMode.ACYCLIC) {
-                    check(references.isEmpty() && p.refillCycles().isEmpty() && !work.latest().originalInfeasible(), "Restored ACYCLIC sources");
+                    check(references.isEmpty() && p.refillCycles().isEmpty() && !work.latest().status().originalInfeasible(), "Restored ACYCLIC sources");
                     continue;
                 }
-                check(p.conditionalPreview(), "Lost the supported physical preview");
+                check(p.status().conditionalPreview(), "Lost the supported physical preview");
                 verifyFunded(p, Map.of("tool:3", 1L));
                 check(p.missingExact().equals(Map.of("B", BigInteger.valueOf(amount).multiply(BigInteger.TWO))) &&
                         p.missingBoundary("B").source() == GraphPlan.MissingSource.CYCLE_BOUNDARY, "Lost physical refill boundary");
@@ -95,7 +95,7 @@ public final class CapturedRefillPreviewTest {
         var make = new GraphRecipe<>("make", "make", List.of(new GraphRecipe.Slot<>("B", 1)), Map.of("A", 1L));
         var back = new GraphRecipe<>("back", "back", List.of(new GraphRecipe.Slot<>("A", 1)), Map.of("B", 1L));
         var original = new GraphPlan<>("A", 1, false, new PlanStep.Batch("make", 1), Map.of("make", make),
-                make.inputs(), Map.of(), make.inputs(), GraphPlan.Result.MISSING_INPUT, 0, 0)
+                make.inputs(), Map.of(), make.inputs(), PlanningStatus.refill(false), 0, 0)
                 .withMissingSources(GraphPlan.MissingSource.CYCLE_BOUNDARY, Map.of()).withRefillCycles(List.of(List.of(make, back)));
         for (String reason : List.of("key", "amount", "slot", "output", "collision", "traceMemory", "memory")) {
             long bytes = reason.equals("memory") ? 192L : reason.equals("traceMemory") ? 416L : 64L << 20;
@@ -104,7 +104,7 @@ public final class CapturedRefillPreviewTest {
             var replacement = new GraphRecipe<>(id, "make", List.of(new GraphRecipe.Slot<>(reason.equals("key") ? "ore" : "B",
                     reason.equals("amount") ? 2 : 1, reason.equals("slot") ? 3 : -1)), Map.of("A", reason.equals("output") ? 2L : 1L));
             var retry = new GraphPlan<>("A", 1, false, new PlanStep.Batch(id, 1), Map.of(id, replacement), replacement.inputs(),
-                    Map.of(), replacement.inputs(), GraphPlan.Result.INCOMPLETE_MODEL, 0, 0);
+                    Map.of(), replacement.inputs(), PlanningStatus.refill(false).in(PlanningStatus.Model.INCOMPLETE), 0, 0);
             try (var sources = new CapturedRefillSources<>(original, retry, b)) {
                 while (!sources.step()) {}
                 check(sources.result() == retry && retry.refillCycles().isEmpty(), "Invalid remap " + reason);
@@ -121,7 +121,7 @@ public final class CapturedRefillPreviewTest {
         var b = budget();
         try (var work = catalog.begin("book", 1, Map.of("raw299", 1L), false, true, b).conditionalPreviews(true)) {
             while (!work.step()) {}
-            check(work.result().plan().feasible(), "Refill preview preempted a funded later candidate");
+            check(work.result().plan().status().executable(), "Refill preview preempted a funded later candidate");
             check(work.result().plan().missingExact().isEmpty(), "Omitted candidate was charged as missing");
             PlanVerifier.verify(work.result().plan());
         }
@@ -146,13 +146,13 @@ public final class CapturedRefillPreviewTest {
                     while (!work.step()) {}
                     answer = work.result();
                 } catch (PlanningBudget.Exhausted stop) {
-                    check(stop.limit() == PlanningBudget.Limit.SEARCH_LIMIT, "Unexpected resource limit");
+                    check(stop.limit() == PlanningStatus.Stop.SEARCH_LIMIT, "Unexpected resource limit");
                     answer = work.limited(stop);
                 }
-                check(!answer.coverage().complete() && !work.latest().originalInfeasible(), "Limit promoted a partial proof");
+                check(!answer.coverage().complete() && !work.latest().status().originalInfeasible(), "Limit promoted a partial proof");
                 var plan = answer.plan();
-                if (cap >= first || plan.conditionalPreview()) verify(plan, stock(false));
-                else check(!plan.feasible() && plan.missingExact().isEmpty() && plan.result() != GraphPlan.Result.INFEASIBLE,
+                if (cap >= first || plan.status().conditionalPreview()) verify(plan, stock(false));
+                else check(!plan.status().executable() && plan.missingExact().isEmpty() && plan.status().proof() != PlanningStatus.Proof.INFEASIBLE,
                         "Unpaid preview escaped before the handoff");
                 check(limited.workRejected() && limited.remainingWork() == 0, "Missed the hard search boundary");
             }
@@ -167,13 +167,13 @@ public final class CapturedRefillPreviewTest {
     }
 
     private static void verify(GraphPlan<String> p, Map<String, Long> stock) {
-        check(p.conditionalPreview() && p.result() == GraphPlan.Result.INCOMPLETE_MODEL, "Lost conditional scope: " + p.result());
+        check(p.status().conditionalPreview() && p.status().proof() == PlanningStatus.Proof.OPEN, "Lost conditional scope: " + p.status());
         check(p.missing().equals(Map.of("raw", 2L, "other", 1L)), "Changed refill quantities: " + p.missing());
         verifyFunded(p, stock);
     }
 
     private static void verifyFunded(GraphPlan<String> p, Map<String, Long> stock) {
-        check(p.conditionalPreview() && p.seedOptimality() == null && p.refillOptimality() == null,
+        check(p.status().conditionalPreview() && p.seedOptimality() == null && p.refillOptimality() == null,
                 "Exported unsupported optimality");
         for (var other : p.alternatives()) {
             check(other.alternatives().isEmpty() && other.target().equals(p.target()) && other.amount() == p.amount()
@@ -187,7 +187,7 @@ public final class CapturedRefillPreviewTest {
         }
         check(gaps.equals(p.missingExact()), "Unaccounted initial stock");
         var funded = new GraphPlan<>(p.target(), p.amount(), p.preserveSeeds(), p.steps(), p.recipes(), p.initialExact(),
-                p.seeds(), Map.of(), GraphPlan.Result.FEASIBLE, p.searchNodes(), p.planningNanos());
+                p.seeds(), Map.of(), PlanningStatus.funded(), p.searchNodes(), p.planningNanos());
         PlanVerifier.verify(funded);
         if (funded.initialExact().values().stream().anyMatch(n -> n.bitLength() > 63)) {
             try { PlanVerifier.verifyRuntimeInventory(funded); throw new AssertionError("Truncated wide first payment"); }
@@ -221,7 +221,7 @@ public final class CapturedRefillPreviewTest {
             try (var scheduler = new PlanningScheduler(1, 1, 32, 2_000_000)) {
                 var request = request(catalog, stock, false, b);
                 var plan = scheduler.submit(request, b).get(30, TimeUnit.SECONDS);
-                check(plan.conditionalPreview() && !request.fallbackMode(), "Tool refill lost its scope");
+                check(plan.status().conditionalPreview() && !request.fallbackMode(), "Tool refill lost its scope");
                 verifyFunded(plan, stock);
                 if (scenario != 3) check(plan.missing().keySet().stream().noneMatch(rule::accepts), "Counted tool uses as missing entities: " + scenario + "/" + plan.missing());
                 if (scenario == 2) check(plan.missing().getOrDefault("metal", 0L) == 2, "Failed to manufacture exactly one replacement tool: " + plan.missing());
@@ -230,7 +230,7 @@ public final class CapturedRefillPreviewTest {
                 plan.missing().forEach((key, count) -> supplied.merge(key, count, Math::addExact));
                 var retryBudget = budget();
                 var retried = scheduler.submit(request(catalog, supplied, false, retryBudget), retryBudget).get(30, TimeUnit.SECONDS);
-                check(retried.feasible(), "The advertised refill did not solve on a fresh request");
+                check(retried.status().executable(), "The advertised refill did not solve on a fresh request");
                 PlanVerifier.verify(retried);
                 check(retryBudget.reservedBytes() == 0, "Funded request leaked");
             }
@@ -264,7 +264,7 @@ public final class CapturedRefillPreviewTest {
                     var published = work.latest().plan();
                     if (stop && published != null && bothLoans(published)) {
                         verifyFunded(published, held);
-                        work.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT));
+                        work.limited(new PlanningBudget.Exhausted(PlanningStatus.Stop.SEARCH_LIMIT));
                         cut = true;
                         break;
                     }
@@ -285,11 +285,11 @@ public final class CapturedRefillPreviewTest {
     }
 
     private static void interruptedRecovery() {
-        for (var limit : List.of(PlanningBudget.Limit.SEARCH_LIMIT, PlanningBudget.Limit.MEMORY_LIMIT, PlanningBudget.Limit.TIMEOUT)) {
+        for (var limit : List.of(PlanningStatus.Stop.SEARCH_LIMIT, PlanningStatus.Stop.MEMORY_LIMIT, PlanningStatus.Stop.TIMEOUT)) {
             var clock = new AtomicLong();
             var b = new PlanningBudget(1, 4_000_000, 64L << 20, () -> false, clock::get);
             try (var work = new CapturedCatalog<>(entries()).begin("book", 1, stock(false), false, true, b).conditionalPreviews(true)) {
-                while (work.latest().plan() == null || !work.latest().plan().conditionalPreview())
+                while (work.latest().plan() == null || !work.latest().plan().status().conditionalPreview())
                     check(!work.step(), "No published preview before completion");
                 var stop = SupportRetentionTest.exhaust(b, clock, limit);
                 long spent = b.nodes();
@@ -303,10 +303,10 @@ public final class CapturedRefillPreviewTest {
         var cancelled = new java.util.concurrent.atomic.AtomicBoolean();
         var b = new PlanningBudget(0, 4_000_000, 64L << 20, cancelled::get, System::nanoTime);
         try (var work = new CapturedCatalog<>(entries()).begin("book", 1, stock(false), false, true, b).conditionalPreviews(true)) {
-            while (work.latest().plan() == null || !work.latest().plan().conditionalPreview())
+            while (work.latest().plan() == null || !work.latest().plan().status().conditionalPreview())
                 check(!work.step(), "No cancellation boundary");
             cancelled.set(true);
-            try { work.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT)); throw new AssertionError("Cancellation returned a refill"); }
+            try { work.limited(new PlanningBudget.Exhausted(PlanningStatus.Stop.SEARCH_LIMIT)); throw new AssertionError("Cancellation returned a refill"); }
             catch (java.util.concurrent.CancellationException expected) { checks++; }
         }
         check(b.reservedBytes() == 0, "Cancelled refill leaked");

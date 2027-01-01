@@ -60,7 +60,7 @@ public final class LoopFrontierTest {
                 RefillWordPruningTest.literalVerify(offer, stock, Set.of());
                 if (Set.of("B","ore").containsAll(offer.missing().keySet())) visible.add(offer.missing());
             }
-            if (!explore && !answer.feasible()) expected.removeIf(p -> p.size() > 1);
+            if (!explore && !answer.status().executable()) expected.removeIf(p -> p.size() > 1);
             if (!visible.containsAll(expected) || answer.alternativesLimited())
                 throw new AssertionError("Missing exchange " + n + "/" + held + "/" + reverse + "/" + force +
                         "/" + explore + " expected " + expected + " among " + visible);

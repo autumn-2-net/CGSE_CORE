@@ -73,7 +73,7 @@ public final class CountPackingFixedColumnsTest {
                 try (var refused = CountPackingChecks.structure(view, scope, small)) {
                     if (refused != null) throw new AssertionError("Unfunded projection");
             } catch (PlanningBudget.Exhausted ex) {
-                if (memory == 1 || ex.limit() != PlanningBudget.Limit.SEARCH_LIMIT) throw ex;
+                if (memory == 1 || ex.limit() != PlanningStatus.Stop.SEARCH_LIMIT) throw ex;
             }
                 if (small.reservedBytes() != 0) throw new AssertionError("Refusal leaked");
             }

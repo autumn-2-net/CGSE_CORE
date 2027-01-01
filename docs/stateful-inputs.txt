@@ -433,8 +433,8 @@ retry_same_counts and order_candidates identify state-feedback order attempts;
 their scheduling cost remains separate from physical restoration and verification.
 
 A failed auxiliary solve or failed restoration is not a global negative proof.
-Family domains remain incomplete; a verified witness is
-FEASIBLE_NOT_PROVEN_OPTIMAL, while restricted failure cannot become INFEASIBLE.
+Family domains remain incomplete. A verified full-quantity witness establishes
+FEASIBLE, while restricted failure cannot become INFEASIBLE.
 Other captured paths may continue. The existing finite-domain CapturedProof
 export rejects family catalogs because it cannot serialize this algebra.
 General custom dynamic outputs, arbitrary world-dependent transitions and

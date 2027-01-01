@@ -36,19 +36,18 @@ public final class EmittedReserveCreditTest {
         try {
             while (!task.step()) {
                 if (force && !make) check(task.latest().plan() == null, task.latest());
-                if (mode == GraphMode.ACYCLIC) check(!task.latest().originalInfeasible(), task.latest());
+                if (mode == GraphMode.ACYCLIC) check(!task.latest().status().originalInfeasible(), task.latest());
             }
             var p = task.result();
             var x = task.latest();
             check(!budget.diagnostics().contains("failure=java.lang.IllegalStateException"), budget.diagnostics());
             if (force && !make) {
                 check(x.plan() == null && x.receipt() == null && p.missingExact().isEmpty(), x);
-                check(x.originalInfeasible() == (mode == GraphMode.FULL), x);
-                check(p.result() == (mode == GraphMode.FULL ? GraphPlan.Result.INFEASIBLE :
-                        GraphPlan.Result.INCOMPLETE_MODEL), p.result());
+                check(x.status().originalInfeasible() == (mode == GraphMode.FULL), x);
+                check(p.status().originalInfeasible() == (mode == GraphMode.FULL), p.status());
                 return;
             }
-            check(p.feasible() && !x.originalInfeasible() && x.receipt() != null, x);
+            check(p.status().executable() && !x.status().originalInfeasible() && x.receipt() != null, x);
             PlanVerifier.verify(p);
             var replay = CapturedProof.verifyAgainst(x.receipt().certificate(WORK, BYTES), target, WORK, BYTES);
             check(replay.anchored() && replay.execution() == VERIFIED && replay.checked().isEmpty(), replay);

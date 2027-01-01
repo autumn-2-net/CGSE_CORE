@@ -97,7 +97,7 @@ final class ProgramPortfolio<K> implements AutoCloseable {
         boolean predecessor = superseded(plan);
         if (incumbent || predecessor) remember(plan);
         if (incumbent) return withOptions(plan);
-        if (best.feasible() && !plan.feasible()) return withOptions(best);
+        if (best.status().executable() && !plan.status().executable()) return withOptions(best);
         return predecessor ? decorate(best, plan) : plan;
     }
 
@@ -146,7 +146,7 @@ final class ProgramPortfolio<K> implements AutoCloseable {
     }
 
     private GraphPlan<K> withOptions(GraphPlan<K> plan) {
-        var siblings = plan.feasible() ? options.deliveries() : options;
+        var siblings = plan.status().executable() ? options.deliveries() : options;
         var kept = siblings == plan.alternatives() ? plan : plan.withAlternatives(siblings);
         if (limited) kept = kept.withLimitedAlternatives();
         if (kept != plan) budget.inherit(kept, plan);
@@ -154,11 +154,11 @@ final class ProgramPortfolio<K> implements AutoCloseable {
     }
 
     private GraphPlan<K> decorate(GraphPlan<K> plan, GraphPlan<K> source) {
-        if (plan.feasible()) return withOptions(plan);
+        if (plan.status().executable()) return withOptions(plan);
         var generated = plan;
         if (plan.missingExact().size() == source.missingExact().size()) plan = plan.withMissingSourcesFrom(source);
-        if (!source.conditionalPreview() && outcomes.latest().originalInfeasible())
-            plan = plan.reportedInDomain(source.result(), plan.searchNodes(), plan.planningNanos());
+        if (!source.status().conditionalPreview() && outcomes.latest().status().originalInfeasible())
+            plan = plan.reportedInDomain(source.status(), plan.searchNodes(), plan.planningNanos());
         if (generated != plan) budget.inherit(plan, generated);
         return withOptions(plan);
     }
@@ -300,7 +300,7 @@ final class ProgramPortfolio<K> implements AutoCloseable {
                 case FACTOR -> new PlanFactor(root, budget);
                 case ORDER -> new PlanSourceCycles<>(root, recipes, budget, parent.target(), parent.amount(),
                         parent.seeds(), parent.preserveSeeds(), parent.knownPatternTimes(),
-                        parent.feasible() ? size : Long.MAX_VALUE);
+                        parent.status().executable() ? size : Long.MAX_VALUE);
             };
             ticket = queue.add(move, move.id, Math.max(PlanningBudget.WORK_SCALE, size), 0);
         }
@@ -317,7 +317,7 @@ final class ProgramPortfolio<K> implements AutoCloseable {
                 } while (!retired && budget.continueTurn());
                 return false;
             } catch (PlanningBudget.Exhausted stop) {
-                if (stop.limit() != PlanningBudget.Limit.MEMORY_LIMIT) throw stop;
+                if (stop.limit() != PlanningStatus.Stop.MEMORY_LIMIT) throw stop;
                 close();
                 return true;
             }
@@ -340,7 +340,7 @@ final class ProgramPortfolio<K> implements AutoCloseable {
             if (proposal == null) {
                 if (!assembly.step()) return false;
                 proposal = assembly.result();
-                if (move == Move.ORDER && policy.parallelism() > 1 && parent.feasible() &&
+                if (move == Move.ORDER && policy.parallelism() > 1 && parent.status().executable() &&
                         parent.preserveSeeds() && !parent.seeds().isEmpty())
                     startup = parent.seeds().entrySet().iterator();
                 return false;
@@ -400,8 +400,7 @@ final class ProgramPortfolio<K> implements AutoCloseable {
         if (retired) return true;
         if (best != trial.compared) return false;
         var plan = trial.proposal;
-        var status = plan.feasible() ? GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL :
-                outcomes.latest().originalInfeasible() ? plan.result() : GraphPlan.Result.INCOMPLETE_MODEL;
+        var status = outcomes.latest().status().originalInfeasible() ? plan.status() : plan.status().conditional();
         plan = plan.reportedInDomain(status, budget.nodes(), System.nanoTime() - started);
         plan = decorate(plan, parent);
         budget.attribute(plan, trial.ticket);

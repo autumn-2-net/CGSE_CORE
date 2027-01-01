@@ -57,7 +57,7 @@ public final class CapturedStateCapacityChoiceTest {
             try (var work = new CapturedCatalog<>(fixture.entries()).begin("product", fixture.n(), fixture.stock(), Set.of(), seeds, false, force, budget)) {
                 while (!work.step()) {}
                 plan = work.result().plan();
-                check(plan.feasible() && !work.result().coverage().complete(), "Lost supported physical request: " + plan.result() + "; " + budget.diagnostics());
+                check(plan.status().executable() && !work.result().coverage().complete(), "Lost supported physical request: " + plan.status() + "; " + budget.diagnostics());
             }
         } else {
             try (var work = new CapturedStatePlanning<>(fixture.entries(), "product", fixture.n(), fixture.stock(), Set.of(), seeds, false, force, budget)) {
@@ -190,7 +190,7 @@ public final class CapturedStateCapacityChoiceTest {
             var budget = budget(40_000_000);
             try (var work = new CapturedCatalog<>(f.entries()).begin("product", 7, stock, Set.of(), seeds, false, false, budget)) {
                 while (!work.step()) {}
-                check(!work.result().plan().feasible() && work.result().plan().result() != GraphPlan.Result.INFEASIBLE,
+                check(!work.result().plan().status().executable() && work.result().plan().status().proof() != PlanningStatus.Proof.INFEASIBLE,
                         "Preference invented a missing resource or exported a family-domain negative proof");
             }
             check(budget.reservedBytes() == 0, "Declined physical request leaked");

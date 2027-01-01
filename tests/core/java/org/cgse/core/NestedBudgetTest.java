@@ -68,12 +68,12 @@ public final class NestedBudgetTest {
                 release.complete(null);
                 holding.get(5, TimeUnit.SECONDS);
                 var answer = owner.get(5, TimeUnit.SECONDS);
-                if (!answer.feasible()) throw new AssertionError(answer.result());
+                if (!answer.status().executable()) throw new AssertionError(answer.status());
                 PlanVerifier.verify(answer);
                 PlanVerifier.verifyRuntimeInventory(answer);
                 if (calls.get() < (late ? 2 : 1)) throw new AssertionError("trial not reached");
                 if (fresh) {
-                    if (denial != null || guest == null || !guest.feasible()) throw new AssertionError("fresh request", denial);
+                    if (denial != null || guest == null || !guest.status().executable()) throw new AssertionError("fresh request", denial);
                     PlanVerifier.verify(guest);
                     PlanVerifier.verifyRuntimeInventory(guest);
                 } else if (!late && !(denial instanceof IllegalArgumentException || denial instanceof IllegalStateException)) {

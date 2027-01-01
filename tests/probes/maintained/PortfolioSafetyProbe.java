@@ -50,8 +50,8 @@ public final class PortfolioSafetyProbe {
                         " lower=" + Arrays.toString(lo) + " upper=" + Arrays.toString(hi) + " rows=" + rows);
             if (x != null || impossible) answers[mode]++;
         } catch (PlanningBudget.Exhausted limit) {
-            if (limit.limit() != PlanningBudget.Limit.SEARCH_LIMIT &&
-                    limit.limit() != PlanningBudget.Limit.MEMORY_LIMIT) throw limit;
+            if (limit.limit() != PlanningStatus.Stop.SEARCH_LIMIT &&
+                    limit.limit() != PlanningStatus.Stop.MEMORY_LIMIT) throw limit;
             stopped++;
         } catch (CancellationException stop) {
             cancelled++;

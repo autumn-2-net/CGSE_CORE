@@ -88,7 +88,7 @@ public final class JitUnspentReleaseTest {
         providers.put("feed", new Provider("one", 1));
         steps.add(0, new PlanStep.Batch("feed", ore));
         var plan = new GraphPlan<>("finish", 32, false, new PlanStep.Sequence(steps), recipes, Map.of("ore", ore),
-                Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
         PlanVerifier.verify(plan);
         var sim = new JitMachineSimulation(plan, Backend.JIT_GRAPH, providers);
         var result = sim.run(4, 2048, resume, false, Costs.ZERO, JitMachineSimulation.Pump.AFTER, 2);

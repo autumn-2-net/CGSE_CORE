@@ -57,7 +57,7 @@ public final class CanonicalTradeTest {
         if(mode.startsWith("reverse"))catalog.add(0,shortcut);else catalog.add(shortcut);
         var c=new GraphCompiler<>(catalog);
         var incumbent=new GraphPlan<>("G",1,false,new PlanStep.Batch("shortcut",1),Map.of("shortcut",shortcut),
-                shortcut.inputs(),Map.<String,Long>of(),Map.of("B",shortcut.inputs().get("B")),GraphPlan.Result.MISSING_INPUT,0,0);
+                shortcut.inputs(),Map.<String,Long>of(),Map.of("B",shortcut.inputs().get("B")),PlanningStatus.refill(false),0,0);
         var fresh=canonical(c);
         var union=rows(fresh); union.add(incumbent);
         for(var p:union) {
@@ -95,9 +95,9 @@ public final class CanonicalTradeTest {
         PlanStep finish=new PlanStep.Batch("finish",1);
         var ring=new PlanStep.Sequence(List.of(new PlanStep.Batch("return",5),finish));
         var first=new GraphPlan<>("G",1,false,ring,Map.of("return",CATALOG.get(1),"finish",CATALOG.get(2)),
-                B5,Map.of(),B5,GraphPlan.Result.MISSING_SEED,0,0);
+                B5,Map.of(),B5,PlanningStatus.refill(true),0,0);
         var other=new GraphPlan<>("G",1,false,new PlanStep.Batch("shortcut",1),Map.of("shortcut",shortRoute),
-                shortRoute.inputs(),Map.of(),Map.of("B",4L),GraphPlan.Result.MISSING_INPUT,0,0);
+                shortRoute.inputs(),Map.of(),Map.of("B",4L),PlanningStatus.refill(false),0,0);
         for(var p:List.of(first,other)) {
             PlanVerifier.verify(p.fundedForVerification());
             if(!check(p,source,Set.of())) throw new AssertionError("bad source");
@@ -132,9 +132,9 @@ public final class CanonicalTradeTest {
         var compiler = new GraphCompiler<>(catalog);
         var incumbent = new GraphPlan<>("G", 1, false, new PlanStep.Batch("shortcut", 1), Map.of("shortcut", route),
                 route.inputs(), Map.<String,Long>of(), Map.of("B", route.inputs().get("B")),
-                GraphPlan.Result.MISSING_INPUT, 0, 0);
+                PlanningStatus.refill(false), 0, 0);
         var direct = new GraphPlan<>("G", 1, false, new PlanStep.Batch("finish", 1), Map.of("finish", CATALOG.get(2)),
-                A10, Map.<String,Long>of(), A10, GraphPlan.Result.MISSING_INPUT, 0, 0);
+                A10, Map.<String,Long>of(), A10, PlanningStatus.refill(false), 0, 0);
         var original = incumbent.withAlternatives(List.of(direct));
         var fresh = canonical(compiler);
         var required = rows(fresh);
@@ -159,13 +159,13 @@ public final class CanonicalTradeTest {
                     if (mode.equals("cut")) end[0] = true;
                 }
             } catch (PlanningBudget.Exhausted ex) {
-                if (!end[0] || ex.limit() != PlanningBudget.Limit.TIMEOUT) throw ex;
+                if (!end[0] || ex.limit() != PlanningStatus.Stop.TIMEOUT) throw ex;
             }
             var result = work.result();
             if (!admitted || !work.checkedOptions(result))
                 throw new AssertionError("Incomplete archive handoff");
             for (var p : rows(result)) {
-                if (!check(p, compiler, Set.of()) || p.feasible()) throw new AssertionError("Invalid import");
+                if (!check(p, compiler, Set.of()) || p.status().executable()) throw new AssertionError("Invalid import");
                 PlanVerifier.verify(p.fundedForVerification());
             }
             for (var p : required) if (rows(result).stream().noneMatch(q -> SeedPortfolio.dominates(q, p)))
@@ -232,7 +232,7 @@ public final class CanonicalTradeTest {
         boolean loan = false, trade = false;
         for (var p : words) {
             AnytimeCaptureChecks.replay(p, Map.of(), "G", 1);
-            if (p.feasible()) throw new AssertionError("No stock");
+            if (p.status().executable()) throw new AssertionError("No stock");
             loan |= p.missing().equals(Map.of("B", 5L));
             trade |= p.missing().containsKey("ore");
         }

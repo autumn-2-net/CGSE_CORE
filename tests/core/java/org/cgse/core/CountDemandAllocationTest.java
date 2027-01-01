@@ -89,7 +89,8 @@ public final class CountDemandAllocationTest {
         var limited = new PlanningBudget(0, 2_000_000, 128L << 10, () -> false, System::nanoTime);
         long occupied;
         try (var search = new CountDemandAllocation(6, rows, producers, limited)) {
-            check(limited.reservedBytes() > 0, "Memory control did not reach the allocation phase");
+            while (limited.reservedBytes() == 0)
+                check(!search.step(), "Memory control did not reach the allocation phase");
             long base = limited.reservedBytes();
             while (limited.reservedBytes() == base)
                 check(!search.step(), "Memory control did not enter a reversible decision");
@@ -158,7 +159,7 @@ public final class CountDemandAllocationTest {
                     boolean funded = gain > 1 || held + (raw ? 1 : 0) >= 3;
                     check(funded == (answer != null), "Incorrect return loop proposal for " + stock + "/" + gain);
                     if (answer == null) continue;
-                    check(answer.feasible() && answer.seeds().equals(Map.of("A", 1L)) &&
+                    check(answer.status().executable() && answer.seeds().equals(Map.of("A", 1L)) &&
                             answer.missingExact().isEmpty(), "Lost a mandatory reserve or borrowed material");
                     answer.initialExact().forEach((key, n) -> check(
                             n.compareTo(BigInteger.valueOf(stock.getOrDefault(key, 0L))) <= 0, "Unfunded input"));

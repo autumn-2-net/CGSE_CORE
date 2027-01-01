@@ -67,7 +67,7 @@ public final class RefillSupplySearchTest {
         var original = RefillWordPruningTest.literalPlan(List.of(finish), new PlanStep.Batch("finish", 1), Map.of(), stock, Set.of());
         var f = new Fixture(List.of(first, second, finish), original);
         var funded = improve(f, stock, Set.of(), Set.of(), false);
-        check(funded.feasible() && funded.patternTimes().isEmpty() && funded.initial().equals(stock), "Missed stocked target");
+        check(funded.status().executable() && funded.patternTimes().isEmpty() && funded.initial().equals(stock), "Missed stocked target");
         improve(f, stock, Set.of(), Set.of(), true);
         improve(f, Map.of(), Set.of(), Set.of(), false);
         improve(f, Map.of(), Set.of(), Set.of("G"), true);
@@ -84,7 +84,7 @@ public final class RefillSupplySearchTest {
             } finally { work.close(); }
             check(b.reservedBytes() == 0, "Main lifecycle");
             b = MissingMaterialExpansionTest.budget(4_000_000);
-            var p = GraphFallback.plan(new GraphCompiler<>(f.recipes), "G", 1, stock, Set.of(), mandatory, seed > 0, true, b);
+            var p = GraphPlanner.plan(GraphMode.ACYCLIC, new GraphCompiler<>(f.recipes), "G", 1, stock, Set.of(), mandatory, seed > 0, true, b);
             check(p.missing().equals(Map.of("B", seed == 0 ? 5L : 6L)), "Fallback started full cyclic search");
             check(b.reservedBytes() == 0 && !p.patternTimes().containsKey("make"), "Fallback used feedback");
         }
@@ -95,10 +95,10 @@ public final class RefillSupplySearchTest {
         var slots = List.of(new GraphRecipe.Slot<>("A", 1), new GraphRecipe.Slot<>("feed", 1, 0, true, false));
         var sensitive = new GraphRecipe<>("make", "machine", slots, Map.of("B", 1L));
         improve(new Fixture(List.of(sensitive, f.recipes.get(1), f.recipes.get(2)), f.original), stock, Set.of(), Set.of(), true);
-        var conditional = GraphPlan.ownedRefill(f.original, f.original.steps(), f.original.recipes(), f.original.initialExact(), f.original.missingExact(), GraphPlan.Result.INCOMPLETE_MODEL, 0);
-        check(improve(new Fixture(f.recipes, conditional), stock, Set.of(), Set.of(), true).conditionalPreview(), "Upgraded incomplete-model proof");
+        var conditional = GraphPlan.ownedRefill(f.original, f.original.steps(), f.original.recipes(), f.original.initialExact(), f.original.missingExact(), PlanningStatus.refill(false).in(PlanningStatus.Model.INCOMPLETE), 0);
+        check(improve(new Fixture(f.recipes, conditional), stock, Set.of(), Set.of(), true).status().conditionalPreview(), "Upgraded incomplete-model proof");
         var conflict = new LinkedHashMap<>(f.original.recipes()); conflict.put("make", r("make", Map.of("bad", 1L), Map.of("B", 1L)));
-        var bound = GraphPlan.ownedRefill(f.original, f.original.steps(), conflict, f.original.initialExact(), f.original.missingExact(), f.original.result(), 0);
+        var bound = GraphPlan.ownedRefill(f.original, f.original.steps(), conflict, f.original.initialExact(), f.original.missingExact(), f.original.status(), 0);
         OpeningLifecycle.rejectStale(f.recipes, bound, stock);
         var wide = new LinkedHashMap<String, Long>(); wide.put("A", 1L); for (int i = 0; i < 4096; i++) wide.put("raw" + i, 1L);
         var rs = List.of(r("make", wide, Map.of("B", 1L)), f.recipes.get(1), f.recipes.get(2));
@@ -118,7 +118,7 @@ public final class RefillSupplySearchTest {
         long units = demand.shiftRight(1).longValueExact();
         var word = new PlanStep.Sequence(List.of(PlanStep.batch("finish", demand), new PlanStep.Batch("pair", units)));
         var original = new GraphPlan<>("G", units, false, word, Map.of("finish", recipes.get(2), "pair", recipes.get(3)),
-                Map.of("B", demand), Map.of(), Map.of("B", demand), GraphPlan.Result.MISSING_INPUT, 0, 0);
+                Map.of("B", demand), Map.of(), Map.of("B", demand), PlanningStatus.refill(false), 0, 0);
         var b = MissingMaterialExpansionTest.budget(100_000); var stock = Map.of("feed", Long.MAX_VALUE);
         try (var search = new CountPayments<>(new GraphCompiler<>(recipes), original, stock, Set.of(), Set.of(), true, false, b)) {
             while (!search.step()) {}
@@ -129,7 +129,7 @@ public final class RefillSupplySearchTest {
             check(p.initialExact().get("B").add(net).equals(demand), "Large B balance");
             check(p.initialExact().getOrDefault("feed", ZERO).equals(p.patternTimesExact().get("make")) &&
                     p.initialExact().get("feed").compareTo(BigInteger.valueOf(Long.MAX_VALUE)) <= 0, "Large feed balance");
-            try (var verification = new PlanVerification<>(GraphPlan.ownedRefill(p, p.steps(), p.recipes(), p.initialExact(), Map.of(), GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL, 0), b)) {
+            try (var verification = new PlanVerification<>(GraphPlan.ownedRefill(p, p.steps(), p.recipes(), p.initialExact(), Map.of(), PlanningStatus.funded(), 0), b)) {
                 while (!verification.step()) {}
             }
         }
@@ -190,7 +190,7 @@ public final class RefillSupplySearchTest {
                             .withRefillCycles(List.of()).withAlternatives(List.of());
                     check(display.netProductionVerified(), "Pure display metadata erased a physical proof");
                     var changed = GraphPlan.ownedRefill(display, new PlanStep.Sequence(List.of()), display.recipes(),
-                            display.initialExact(), display.missingExact(), display.result(), display.searchNodes());
+                            display.initialExact(), display.missingExact(), display.status(), display.searchNodes());
                     check(!changed.netProductionVerified(), "Changed physical word inherited a stale production proof");
                     b.charge(b.remainingWork());
                 try { while (!work.step()) {} }

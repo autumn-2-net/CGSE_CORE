@@ -61,7 +61,7 @@ public class FlowPrefixReplayTest {
                 var paid = ProgramChecks.prune(turn, recipes, boundary);
                 check(paid.equals(reference), "Budget changed a completed proposal");
             } catch (PlanningBudget.Exhausted stop) {
-                check(stop.limit() == PlanningBudget.Limit.SEARCH_LIMIT && work < meter.searchWork(),
+                check(stop.limit() == PlanningStatus.Stop.SEARCH_LIMIT && work < meter.searchWork(),
                         "Unexpected refusal " + work);
             }
             check(boundary.reservedBytes() == 0, "Interrupted reduction leaked");

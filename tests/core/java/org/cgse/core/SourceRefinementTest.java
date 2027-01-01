@@ -55,9 +55,9 @@ public final class SourceRefinementTest {
         var closed = selectedOnly(seedCompiler(order, need), stock, preserve).plan();
         // The closed recipe pair preserves A+B. Only one A is stocked.
         var bill = closed.missingExact();
-        check(closed.result() == GraphPlan.Result.MISSING_SEED && Set.of("A", "B").containsAll(bill.keySet()) &&
+        check(closed.status().plan() == PlanningStatus.Plan.SEED_REFILL && Set.of("A", "B").containsAll(bill.keySet()) &&
                 bill.values().stream().reduce(BigInteger.ZERO, BigInteger::add).equals(BigInteger.valueOf(need - 1)),
-                "Wrong startup debt " + closed.result() + " " + bill);
+                "Wrong startup debt " + closed.status() + " " + bill);
         AnytimeCaptureChecks.replay(closed, stock, "T", 1);
         var budget = budget();
         try (var view = view(compiler, stock, Set.of(), preserve, budget)) {
@@ -120,7 +120,7 @@ public final class SourceRefinementTest {
         var stock = Map.of("ore", 1000L);
         var closed = selectedOnly(new GraphCompiler<>(recipes), stock, preserve);
         var region = closed.region();
-        check(closed.plan().result() == GraphPlan.Result.UNKNOWN && closed.plan().missingExact().isEmpty() &&
+        check(closed.plan().status().unresolved() && closed.plan().missingExact().isEmpty() &&
                 region != null && region.cyclic() && region.recipes().size() == 8 &&
                 region.recipes().stream().allMatch(r -> r.id().startsWith("cycle")),
                 "Lost the unresolved region or charged an unrelated branch");
@@ -163,7 +163,7 @@ public final class SourceRefinementTest {
     }
 
     private static void verify(GraphPlan<String> plan, Map<String, Long> stock, PlanningBudget budget) {
-        check(plan != null && plan.feasible(), "Missing funded witness: " + budget.diagnostics());
+        check(plan != null && plan.status().executable(), "Missing funded witness: " + budget.diagnostics());
         PlanVerifier.verify(plan);
         PlanVerifier.verifyRuntimeInventory(plan);
         for (var entry : plan.initialExact().entrySet())

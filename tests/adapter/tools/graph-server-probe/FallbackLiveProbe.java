@@ -81,14 +81,14 @@ public final class FallbackLiveProbe implements ICraftingProvider {
             catch(ExecutionException e) {
                 Throwable cause=e.getCause(); while(cause.getCause()!=null)cause=cause.getCause();
                 check(cause instanceof PlanningBudget.Exhausted,"wrong original failure "+cause);
-                check(((PlanningBudget.Exhausted)cause).limit()==PlanningBudget.Limit.SEARCH_LIMIT,"wrong original limit "+cause);
+                check(((PlanningBudget.Exhausted)cause).limit()==PlanningStatus.Stop.SEARCH_LIMIT,"wrong original limit "+cause);
                 System.out.println("[Fallback Live] PASS disabled preserves SEARCH_LIMIT");
             }
             ConfigHolder.INSTANCE.ae.ae2GraphFallback=true; future=calculate(); phase=1; return false;
         }
         var plan=future.get(); check(plan instanceof AeGraphPlan,"wrong engine result"); var graph=(AeGraphPlan)plan;
         check(graph.fallback(),"actual router lost fallback marker"); check(graph.simulation(),"expected conservative missing preview");
-        var p=graph.graph(); var funded=new GraphPlan<>(p.target(),p.amount(),p.preserveSeeds(),p.steps(),p.recipes(),p.initialExact(),p.seeds(),Map.of(),GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL,0,0);
+        var p=graph.graph(); var funded=new GraphPlan<>(p.target(),p.amount(),p.preserveSeeds(),p.steps(),p.recipes(),p.initialExact(),p.seeds(),Map.of(),PlanningStatus.funded(),0,0);
         PlanVerifier.verify(funded);
         var summary=CraftingPlanSummary.fromJob(network,action,graph); var copy=GraphPacketProbe.roundTrip(summary);
         check(((GraphPlanSummaryView)summary).gtlcore$fallback()&&((GraphPlanSummaryView)copy).gtlcore$fallback(),"actual AE2CT packet lost fallback marker");

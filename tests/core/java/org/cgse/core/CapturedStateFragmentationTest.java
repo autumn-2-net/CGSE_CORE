@@ -33,7 +33,7 @@ public final class CapturedStateFragmentationTest {
                     while (!task.step()) {} plan = task.result();
                     check(task.outcome().status() == CapturedStatePlanning.Status.VERIFIED, "Lost shared whole-key replacement: " + task.outcome());
                 } else plan = new CapturedCatalog<>(entries).plan("out", amount, stock, false, false, budget).plan();
-                check(plan != null && plan.feasible(), "Lost another slot's manufactured tool: " + budget.diagnostics());
+                check(plan != null && plan.status().executable(), "Lost another slot's manufactured tool: " + budget.diagnostics());
                 replay(plan, entries, stock, amount);
                 check(budget.searchWork() < 200_000 && budget.peakBytes() < (16L << 20), "Small fragmentation exhausted the main allowance");
                 check(budget.reservedBytes() == 0, "Replacement workspace leak");
@@ -55,7 +55,7 @@ public final class CapturedStateFragmentationTest {
             if (direct) try (var task = new CapturedStatePlanning<>(entries, "out", 4, stock, Set.of(), Map.of(), false, false, budget)) {
                 while (!task.step()) {} plan = task.result();
             } else plan = new CapturedCatalog<>(entries).plan("out", 4, stock, false, false, budget).plan();
-            check(plan != null && plan.feasible(), "Lost replacement with identical eligibility");
+            check(plan != null && plan.status().executable(), "Lost replacement with identical eligibility");
             replay(plan, entries, stock, 4);
             check(budget.reservedBytes() == 0 && budget.searchWork() < 200_000, "Common eligibility recovery ballooned"); requests++;
         }
@@ -74,9 +74,9 @@ public final class CapturedStateFragmentationTest {
                     // Without forging, A must use a:100 once and s:100 once.
                     // That is permitted exactly when A's slot allows mixing;
                     // B can then fill its two slots with b:100 and s:100 pairs.
-                    check(plan.feasible() == (funded || (mixed & 1) != 0), "Stale stock, missed mixed allocation or split a whole slot");
-                    if (plan.feasible()) replay(plan, entries, stock, 4);
-                    else check(!task.result().coverage().complete() && plan.result() != GraphPlan.Result.INFEASIBLE,
+                    check(plan.status().executable() == (funded || (mixed & 1) != 0), "Stale stock, missed mixed allocation or split a whole slot");
+                    if (plan.status().executable()) replay(plan, entries, stock, 4);
+                    else check(!task.result().coverage().complete() && plan.status().proof() != PlanningStatus.Proof.INFEASIBLE,
                             "Restricted fragmentation became a global negative proof");
                 }
                 check(budget.reservedBytes() == 0, "Warm request retained a union floor"); requests++;
@@ -93,7 +93,7 @@ public final class CapturedStateFragmentationTest {
             try (var task = new CapturedCatalog<>(entries).begin("out", 4, stock, Set.of(), seeds, true, true, budget)) {
                 while (!task.step()) {}
                 var plan = task.result().plan();
-                check(plan.feasible() == possible, "Lost an exact final seed across union refinement");
+                check(plan.status().executable() == possible, "Lost an exact final seed across union refinement");
                 if (possible) check(replay(plan, entries, stock, 4).getOrDefault("a:96", 0L) >= 2, "Seed was only a capacity token");
             }
             check(budget.reservedBytes() == 0, "Seed restoration leaked"); requests++;

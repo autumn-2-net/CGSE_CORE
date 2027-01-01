@@ -75,8 +75,8 @@ public final class RefillWordPruningTest {
             } finally { work.close(); }
             check(b.reservedBytes() == 0, "Main workspace");
             b = MissingMaterialExpansionTest.budget(100_000);
-            var fallback = GraphFallback.plan(compiler, "G", 1, Map.of(), Set.of(), Map.of(), false, force, b);
-            check(fallback.result() == GraphPlan.Result.INCOMPLETE_MODEL &&
+            var fallback = GraphPlanner.plan(GraphMode.ACYCLIC, compiler, "G", 1, Map.of(), Set.of(), Map.of(), false, force, b);
+            check(fallback.status().model() == PlanningStatus.Model.RESTRICTED &&
                     fallback.missing().equals(Map.of("A", 1001L)) && !fallback.patternTimes().containsKey("grow"),
                     "ACYCLIC executed physical growth or transferred its suffix bill");
             literalVerify(fallback, Map.of(), Set.of()); check(b.reservedBytes() == 0, "Fallback workspace");
@@ -95,7 +95,7 @@ public final class RefillWordPruningTest {
         check(prune(original, Map.of(), Set.of(), true) == original, "Discarded existing forced-production credit");
         check(prune(original, Map.of(), Set.of(), false).patternTimesExact().get("grow").equals(ONE), "Ordinary target surplus not pruned");
         var complexForce = new GraphPlan<>("G", 200, false, original.steps(), original.recipes(),
-                Map.of("A", 10L, "raw", 100L, "G", 99L), Map.of(), Map.of("A", 10L, "raw", 100L, "G", 99L), GraphPlan.Result.MISSING_INPUT, 0, 0);
+                Map.of("A", 10L, "raw", 100L, "G", 99L), Map.of(), Map.of("A", 10L, "raw", 100L, "G", 99L), PlanningStatus.refill(false), 0, 0);
         check(prune(complexForce, Map.of(), Set.of(), true) == complexForce, "Rewrote a forced plan needing a separate count proof");
     }
     private static void nestedAndLarge() {
@@ -112,13 +112,13 @@ public final class RefillWordPruningTest {
         var recipes = growthRecipes(); PlanStep deep = word(1001);
         for (int i = 0; i < 300; i++) deep = new PlanStep.Sequence(List.of(deep));
         var base = literalPlan(recipes, word(1001), Map.of(), Map.of(), Set.of());
-        var deepPlan = new GraphPlan<>("G", 1, false, deep, base.recipes(), base.initialExact(), Map.of(), base.missingExact(), GraphPlan.Result.MISSING_INPUT, 0, 0);
+        var deepPlan = new GraphPlan<>("G", 1, false, deep, base.recipes(), base.initialExact(), Map.of(), base.missingExact(), PlanningStatus.refill(false), 0, 0);
         p = prune(deepPlan, Map.of(), Set.of(), true);
         check(p.patternTimesExact().get("grow").equals(ONE), "Deep sequence was not traversed");
         var huge = BigInteger.valueOf(Long.MAX_VALUE).pow(2).add(BigInteger.valueOf(17));
         var large = new PlanStep.Sequence(List.of(PlanStep.batch("grow", huge), new PlanStep.Batch("finish", 1)));
         var initial = Map.of("A", BigInteger.valueOf(1000), "raw", huge);
-        var largePlan = new GraphPlan<>("G", 1, false, large, base.recipes(), initial, Map.of(), initial, GraphPlan.Result.MISSING_INPUT, 0, 0);
+        var largePlan = new GraphPlan<>("G", 1, false, large, base.recipes(), initial, Map.of(), initial, PlanningStatus.refill(false), 0, 0);
         p = prune(largePlan, Map.of(), Set.of(), true);
         check(p.patternTimesExact().equals(Map.of("grow", ONE, "finish", ONE)), "Exact nested counts clipped or unrolled");
         literalVerify(p, Map.of(), Set.of());
@@ -128,8 +128,8 @@ public final class RefillWordPruningTest {
         var original = literalPlan(recipes, word(1001), Map.of("raw", 5L, "G", 2L), Map.of(), Set.of("raw"));
         var p = prune(original, Map.of(), Set.of("raw"), true);
         check(!p.missingExact().containsKey("raw") && p.seeds().equals(original.seeds()), "External supply or final seed changed");
-        var incomplete = new GraphPlan<>("G", 1, true, original.steps(), original.recipes(), original.initialExact(), original.seeds(), original.missingExact(), GraphPlan.Result.INCOMPLETE_MODEL, 0, 0);
-        check(prune(incomplete, Map.of(), Set.of("raw"), true).result() == GraphPlan.Result.INCOMPLETE_MODEL, "Local rewrite promoted incomplete coverage");
+        var incomplete = new GraphPlan<>("G", 1, true, original.steps(), original.recipes(), original.initialExact(), original.seeds(), original.missingExact(), PlanningStatus.refill(false).in(PlanningStatus.Model.INCOMPLETE), 0, 0);
+        check(prune(incomplete, Map.of(), Set.of("raw"), true).status().model() == PlanningStatus.Model.INCOMPLETE, "Local rewrite promoted incomplete coverage");
         var slots = List.of(new GraphRecipe.Slot<>("A", 10L), new GraphRecipe.Slot<>("tool", 1L, 0, true));
         var sensitive = new GraphRecipe<>("grow", "physical", slots, Map.of("A", 11L));
         var finish = r("finish", Map.of("A", 11L), Map.of("G", 1L));
@@ -184,7 +184,7 @@ public final class RefillWordPruningTest {
         GraphPlan<String> expected;
         var cuts = new TreeSet<Integer>();
         var funded = GraphPlan.ownedRefill(original, original.steps(), original.recipes(), original.initialExact(), Map.of(),
-                GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL, 0);
+                PlanningStatus.funded(), 0);
         try (var owner = PlanVerification.refill(funded, baseline)) {
             while (!owner.step()) {}
             long held = baseline.reservedBytes();
@@ -244,8 +244,8 @@ public final class RefillWordPruningTest {
                             check(mode.equals("memory") && b.failureDetail().equals("verified incumbent"), "Limit was lost");
                         }
                     } catch (PlanningBudget.Exhausted stop) {
-                        check(mode.equals("work") && stop.limit() == PlanningBudget.Limit.SEARCH_LIMIT ||
-                                mode.equals("time") && stop.limit() == PlanningBudget.Limit.TIMEOUT, "Wrong global cutoff");
+                        check(mode.equals("work") && stop.limit() == PlanningStatus.Stop.SEARCH_LIMIT ||
+                                mode.equals("time") && stop.limit() == PlanningStatus.Stop.TIMEOUT, "Wrong global cutoff");
                     } catch (CancellationException interrupted) {
                         check(mode.equals("cancel"), "Unexpected cancellation");
                     } finally { b.release(pressure); }
@@ -281,7 +281,7 @@ public final class RefillWordPruningTest {
         try (var expansion = new CountPayments<>(compiler, terminal, stock, Set.of(), Set.of(), true, false, b)) {
             expansion.retainUnchanged(false);
             try { while (!expansion.step()) {} }
-            catch (PlanningBudget.Exhausted e) { check(e.limit() == PlanningBudget.Limit.SEARCH_LIMIT, "Wrong terminal cutoff"); }
+            catch (PlanningBudget.Exhausted e) { check(e.limit() == PlanningStatus.Stop.SEARCH_LIMIT, "Wrong terminal cutoff"); }
             check(expansion.result().steps() == terminal.steps() &&
                     expansion.result().missingExact() == terminal.missingExact(), "Terminal bill lost at an exhausted entry boundary");
         }
@@ -293,7 +293,7 @@ public final class RefillWordPruningTest {
         for (boolean reuse : List.of(false, true)) {
             var b = MissingMaterialExpansionTest.budget(100_000);
             var funded = new GraphPlan<>(original.target(), original.amount(), original.preserveSeeds(), original.steps(), original.recipes(),
-                    original.initialExact(), original.seeds(), Map.of(), GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL, 0, 0);
+                    original.initialExact(), original.seeds(), Map.of(), PlanningStatus.funded(), 0, 0);
             try (var verification = new PlanVerification<>(funded, b)) {
                 while (!verification.step()) {}
                 long before = b.nodes();
@@ -370,12 +370,12 @@ public final class RefillWordPruningTest {
         goals.forEach((k, n) -> need.merge(k, BigInteger.valueOf(n).subtract(balance.getOrDefault(k, ZERO)).max(ZERO), BigInteger::max));
         need.values().removeIf(n -> n.signum() == 0); var missing = new LinkedHashMap<String, BigInteger>();
         need.forEach((k, n) -> { var d = n.subtract(BigInteger.valueOf(stock.getOrDefault(k, 0L))); if (d.signum() > 0 && !external.contains(k)) missing.put(k, d); });
-        return new GraphPlan<>("G", 1, !seeds.isEmpty(), word, bindings, need, seeds, missing, GraphPlan.Result.MISSING_INPUT, 0, 0);
+        return new GraphPlan<>("G", 1, !seeds.isEmpty(), word, bindings, need, seeds, missing, PlanningStatus.refill(false), 0, 0);
     }
     /** Automatic cycle preservation is independent of explicit final reserves. */
     static GraphPlan<String> preservation(GraphPlan<String> plan, boolean preserve) {
         return new GraphPlan<>(plan.target(), plan.amount(), preserve, plan.steps(), plan.recipes(),
-                plan.initialExact(), plan.seeds(), plan.missingExact(), plan.result(), 0, 0);
+                plan.initialExact(), plan.seeds(), plan.missingExact(), plan.status(), 0, 0);
     }
     static List<String> literalWord(PlanStep word) {
         var result = new ArrayList<String>(); var todo = new ArrayDeque<PlanStep>(); todo.push(word);
@@ -402,7 +402,7 @@ public final class RefillWordPruningTest {
         try {
             while (!work.step()) {}
         } catch (PlanningBudget.Exhausted stop) {
-            if (stop.limit() != PlanningBudget.Limit.SEARCH_LIMIT) throw stop;
+            if (stop.limit() != PlanningStatus.Stop.SEARCH_LIMIT) throw stop;
         }
         var primary = work.result();
         if (!primary.missingExact().equals(expected) && expected.entrySet().stream().noneMatch(e ->

@@ -3,7 +3,6 @@
 
 package org.cgse.core;
 
-import java.math.BigInteger;
 import java.util.*;
 
 /**
@@ -16,6 +15,10 @@ final class GraphViewBounds<K> implements AutoCloseable {
     private long memory;
     private RecipeCountModel<K> model;
     private CountBounds bounds;
+    private RecipeCountModel.Shell<K> building;
+    private RecipeCountModel<K>.Production production;
+    private K forced;
+    private long amount;
     private boolean complete, blocked;
 
     static <K> GraphViewBounds<K> create(GraphCompiler.Compiled<K> graph, K target, long amount,
@@ -26,21 +29,12 @@ final class GraphViewBounds<K> implements AutoCloseable {
         if (!budget.tryReserve(bytes)) return null;
         var check = new GraphViewBounds<K>(budget, bytes);
         try {
-            Map<K, BigInteger> goals = new LinkedHashMap<>();
-            for (var seed : seeds.entrySet()) {
-                budget.check();
-                goals.put(seed.getKey(), BigInteger.valueOf(seed.getValue()));
+            check.building = new RecipeCountModel.Shell<>(graph.recipes().values(), target, amount, seeds,
+                    stock, external, budget);
+            if (force && !external.contains(target)) {
+                check.forced = target;
+                check.amount = amount;
             }
-            // Existing target stock may fund startup, including forced orders.
-            // This relaxation never replaces the final production proof.
-            goals.merge(target, BigInteger.valueOf(amount), BigInteger::add);
-            check.model = RecipeCountModel.forShell(List.copyOf(graph.recipes().values()), goals, stock, external, budget);
-            if (check.model != null && force && !external.contains(target)) check.model.requireProduction(target, amount);
-            if (check.model == null) {
-                check.close();
-                return null;
-            }
-            check.bounds = CountBounds.propagationOnly(check.model.recipes.size(), check.model.constraints, budget);
             return check;
         } catch (RuntimeException | Error failure) {
             check.close();
@@ -56,6 +50,22 @@ final class GraphViewBounds<K> implements AutoCloseable {
     boolean step() {
         if (complete) return true;
         budget.checkpoint();
+        if (building != null) {
+            if (!building.step()) return false;
+            model = building.take();
+            building.close();
+            building = null;
+            if (model == null) return complete = true;
+            if (forced != null) production = model.new Production(forced, amount);
+            if (budget.yieldRequested()) return false;
+        }
+        if (production != null) {
+            if (!production.step()) return false;
+            production.close();
+            production = null;
+            if (budget.yieldRequested()) return false;
+        }
+        if (bounds == null) bounds = CountBounds.propagationOnly(model.recipes.size(), model.constraints, budget);
         if (!bounds.blocked() && !bounds.step()) return false;
         blocked = bounds.blocked();
         return complete = true;
@@ -64,6 +74,10 @@ final class GraphViewBounds<K> implements AutoCloseable {
     boolean blocked() { return blocked; }
 
     @Override public void close() {
+        if (building != null) building.close();
+        building = null;
+        if (production != null) production.close();
+        production = null;
         if (bounds != null) bounds.close();
         if (model != null) model.close();
         bounds = null;

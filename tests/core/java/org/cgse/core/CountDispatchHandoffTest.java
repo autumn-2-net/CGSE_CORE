@@ -65,7 +65,7 @@ public final class CountDispatchHandoffTest {
                 if (!branch.learnedChoices.isEmpty() || branch.proofContradiction)
                     throw new AssertionError("Local schedule escaped its scope");
             } else {
-                if (branch.state != IntegerCountBranch.State.FOUND || branch.plan == null || !branch.plan.feasible())
+                if (branch.state != IntegerCountBranch.State.FOUND || branch.plan == null || !branch.plan.status().executable())
                     throw new AssertionError("lost first scan at " + quantum + " / " + branch.state);
                 if (!branch.plan.initial().equals(stock) || branch.plan.patternTimesExact().size() != actions)
                     throw new AssertionError("stock or counts");

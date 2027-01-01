@@ -17,7 +17,7 @@ public final class PrimaryPositiveRefillTest {
 
     private static void verify(GraphPlan<String> plan, Map<String, Long> stock) {
         check(plan != null && !plan.patternTimes().isEmpty(), "missing production word");
-        var funded = plan.feasible() ? plan : plan.fundedForVerification();
+        var funded = plan.status().executable() ? plan : plan.fundedForVerification();
         PlanVerifier.verify(funded);
         PlanVerifier.verifyRuntimeInventory(funded);
         var flow = PrimitivePlanOracle.summary(plan.steps(), plan.recipes(), new IdentityHashMap<>());
@@ -57,20 +57,20 @@ public final class PrimaryPositiveRefillTest {
                     revision = state.revision();
                     if (state.plan() == null) continue;
                     verify(state.plan(), stock);
-                    check(!paid || state.plan().feasible(), "bill displaced a paid word");
-                    paid |= state.plan().feasible();
+                    check(!paid || state.plan().status().executable(), "bill displaced a paid word");
+                    paid |= state.plan().status().executable();
                 }
                 var answer = work.result();
                 verify(answer, stock);
-                check(!paid || answer.feasible(), "lost paid result at terminal handoff");
+                check(!paid || answer.status().executable(), "lost paid result at terminal handoff");
                 check(b.metrics().workLimitPerAccount() == 131072, "changed global work");
-                if (answer.feasible()) {
+                if (answer.status().executable()) {
                     check(answer.missingExact().isEmpty() && !work.originalProofComplete(), "contradictory funded answer");
                 } else if (!work.originalProofComplete()) {
-                    check(answer.conditionalPreview() && answer.result() == GraphPlan.Result.INCOMPLETE_MODEL,
+                    check(answer.status().conditionalPreview() && answer.status().proof() == PlanningStatus.Proof.OPEN,
                             "unproved source failure became a proof");
                     var stop = b.nextMetrics().lastLimit();
-                    check(stop != null && stop.limit() == PlanningBudget.Limit.SEARCH_LIMIT && b.remainingWork() == 0,
+                    check(stop != null && stop.limit() == PlanningStatus.Stop.SEARCH_LIMIT && b.remainingWork() == 0,
                             "abandoned the original stock frontier before its cap");
                 }
             } finally { work.close(); }
@@ -91,12 +91,12 @@ public final class PrimaryPositiveRefillTest {
             var plan = work.result();
             verify(plan, stock);
             check(plan.seeds().equals(Map.of("reserve", 1L)), "explicit final reserve changed");
-            check(plan.feasible() == supplied && plan.missing().equals(supplied ? Map.of() : Map.of("raw", 1L)),
+            check(plan.status().executable() == supplied && plan.missing().equals(supplied ? Map.of() : Map.of("raw", 1L)),
                     "incorrect paid or unpaid coproduct");
             boolean proof = !supplied && mode == GraphMode.FULL;
             settled = work.latest();
-            check(work.originalProofComplete() == proof && settled.originalInfeasible() == proof, "wrong proof scope");
-            if (!supplied) check(plan.conditionalPreview() != proof, "unscoped bill");
+            check(work.originalProofComplete() == proof && settled.status().originalInfeasible() == proof, "wrong proof scope");
+            if (!supplied) check(plan.status().conditionalPreview() != proof, "unscoped bill");
         } finally { work.close(); }
         check(work.latest() == settled && b.reservedBytes() == 0, "closed owner lost evidence or leaked");
     }
@@ -105,7 +105,7 @@ public final class PrimaryPositiveRefillTest {
         var b = budget(131072); var work = new GraphPlanningWork<>(new GraphCompiler<String>(List.of()), "T", 1, Map.of(), Set.of(), Map.of(), false, true, b).catalysts(CatalystPolicy.MINIMAL);
         try {
             while (!work.step()) {}
-            check(!work.result().conditionalPreview() && work.latest().plan() == null, "target-only supply became manufacturing");
+            check(!work.result().status().conditionalPreview() && work.latest().plan() == null, "target-only supply became manufacturing");
         } finally { work.close(); }
         check(b.reservedBytes() == 0, "empty domain leaked workspace");
     }
@@ -144,7 +144,7 @@ public final class PrimaryPositiveRefillTest {
             var work = new GraphPlanningWork<>(new GraphCompiler<>(List.of(bad, good)), "T", 1, stock, preserve, true, b).catalysts(CatalystPolicy.MINIMAL);
             try {
                 while (!work.step()) {}
-                check(work.result().feasible() && work.result().patternTimes().equals(Map.of("good", 1L)),
+                check(work.result().status().executable() && work.result().patternTimes().equals(Map.of("good", 1L)),
                         "fully funded normalized production was lost behind the first missing source");
                 verify(work.result(), stock);
             } finally { work.close(); }
@@ -175,7 +175,7 @@ public final class PrimaryPositiveRefillTest {
                 Map.of("Q", 20L, "R", 9L), true, true, b);
         try {
             while (!work.step()) {}
-            check(work.result().feasible(), "default stock policy lost its existing bootstrap path");
+            check(work.result().status().executable(), "default stock policy lost its existing bootstrap path");
             check(work.result().initial().getOrDefault("Q", 0L) == 1L, "manufactured extra catalysts");
             verify(work.result(), Map.of("Q", 20L, "R", 9L));
         } finally { work.close(); }

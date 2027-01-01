@@ -58,7 +58,7 @@ public final class CapturedCacheFailureTest {
         try (var work = catalog.begin(current, 1, stock, false, false, b)) {
             while (!work.step()) {}
             var result = work.result().plan();
-            if (!result.feasible() || b.searchWork() == 0 || b.compilationWork() == 0)
+            if (!result.status().executable() || b.searchWork() == 0 || b.compilationWork() == 0)
                 throw new AssertionError(b.diagnostics());
             PlanVerifier.verify(result);
             PlanVerifier.verifyRuntimeInventory(result);
@@ -80,7 +80,7 @@ public final class CapturedCacheFailureTest {
         previous.fault = new IllegalStateException("stale key");
         solve(catalog, new Key(0), true);
         for (var stop : List.of(new CancellationException(), new PlanChannel.Conflict(),
-                new PlanningBudget.Exhausted(PlanningBudget.Limit.MEMORY_LIMIT))) {
+                new PlanningBudget.Exhausted(PlanningStatus.Stop.MEMORY_LIMIT))) {
             previous.fault = new CompletionException(stop);
             try {
                 solve(catalog, new Key(0), false);

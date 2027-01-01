@@ -89,7 +89,7 @@ public final class NextRefillBatchCountsTest {
                 }
                 catch (CancellationException ex) { if (!cancel) throw ex; }
                 catch (PlanningBudget.Exhausted ex) {
-                    if (cancel || ex.limit() != PlanningBudget.Limit.SEARCH_LIMIT) throw ex;
+                    if (cancel || ex.limit() != PlanningStatus.Stop.SEARCH_LIMIT) throw ex;
                 }
                 if (work.summary() != null || work.word() != null) throw new AssertionError("Published partial cover");
             }
@@ -108,13 +108,13 @@ public final class NextRefillBatchCountsTest {
         try (var scheduler = new PlanningScheduler(1, 2, 4096, 2_000_000)) {
             var plan = scheduler.submit(request, budget).get(20, TimeUnit.SECONDS);
             if (!plan.missing().equals(Map.of("raw", raw)) ||
-                    !(mode == GraphMode.FULL ? plan.result() == GraphPlan.Result.MISSING_INPUT : plan.conditionalPreview()))
-                throw new AssertionError(mode + " " + count + " got " + plan.result() + " " + plan.missing());
+                    !(mode == GraphMode.FULL ? plan.status().plan() == PlanningStatus.Plan.REFILL : plan.status().conditionalPreview()))
+                throw new AssertionError(mode + " " + count + " got " + plan.status() + " " + plan.missing());
             var times = plan.patternTimes();
             long x = times.getOrDefault("A", 0L), y = times.getOrDefault("B", 0L);
             if (ai * x + bi * y != raw || ao * x + bo * y < count) throw new AssertionError("Unfunded cover " + times);
             var funded = new GraphPlan<>("G", count, false, plan.steps(), plan.recipes(), plan.initialExact(),
-                    plan.seeds(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                    plan.seeds(), Map.of(), PlanningStatus.funded(), 0, 0);
             PlanVerifier.verify(funded);
             PlanVerifier.verifyRuntimeInventory(funded);
         } finally { request.close(); }

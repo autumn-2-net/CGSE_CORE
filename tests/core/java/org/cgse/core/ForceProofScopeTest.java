@@ -41,11 +41,11 @@ public final class ForceProofScopeTest {
         if (have) {
             // Omitting all seed firings and the third make still gains two T.
             var smaller = new GraphPlan<>("T", 3, false, new PlanStep.Batch("make", 2), catalog,
-                    stock, Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                    stock, Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
             PlanVerifier.verify(smaller);
         }
         return new GraphPlan<>("T", 3, false, new PlanStep.Sequence(word), catalog,
-                stock, Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                stock, Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
     }
 
     private static void check(int length, int readers, boolean have) {
@@ -72,14 +72,14 @@ public final class ForceProofScopeTest {
             var extra = new LinkedHashMap<>(plan.initialExact());
             extra.put("a0", BigInteger.ONE);
             var changed = GraphPlan.ownedRefill(plan, plan.steps(), plan.recipes(), extra, Map.of(),
-                    GraphPlan.Result.FEASIBLE, 0);
+                    PlanningStatus.funded(), 0);
             for (var foreign : List.of(order(1, 0, false), changed)) {
                 try (var ignored = new ForceCraftProof<>(foreign, verified, Map.of(), main)) {
                     throw new AssertionError("Foreign word or opening accepted the same verification");
                 } catch (IllegalArgumentException expected) {}
             }
             var bill = GraphPlan.ownedRefill(plan, plan.steps(), plan.recipes(), plan.initialExact(),
-                    Map.of("ore", BigInteger.ONE), GraphPlan.Result.MISSING_INPUT, 0);
+                    Map.of("ore", BigInteger.ONE), PlanningStatus.refill(false), 0);
             try (var paid = new PlanVerification<>(bill.fundedForVerification(), main)) {
                 while (!paid.step()) {}
                 try (var proof = new ForceCraftProof<>(bill, paid, Map.of(), main)) {
@@ -108,12 +108,12 @@ public final class ForceProofScopeTest {
             var shorter = new PlanStep.Sequence(List.of(new PlanStep.Batch("out", 1), new PlanStep.Batch("make", 1),
                     new PlanStep.Batch("turn", 1)));
             PlanVerifier.verify(new GraphPlan<>("C", 3, false, shorter, recipes, stock,
-                    Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0));
+                    Map.of(), Map.of(), PlanningStatus.funded(), 0, 0));
             var word = new PlanStep.Sequence(List.of(new PlanStep.Batch("out", repeat), new PlanStep.Batch("make", 1),
                     new PlanStep.Batch("turn", repeat)));
             for (boolean infer : new boolean[]{false, true}) {
                 var plan = new GraphPlan<>("C", 3, false, word, recipes, stock, infer ? Map.of("bonus", repeat) : Map.of(),
-                        Map.of(), GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL, 0, 0);
+                        Map.of(), PlanningStatus.funded(), 0, 0);
                 var main = new PlanningBudget(0, 100_000, 32L << 20, () -> false, System::nanoTime);
                 try (var verified = new PlanVerification<>(plan, main)) {
                     while (!verified.step()) {}
@@ -125,7 +125,7 @@ public final class ForceProofScopeTest {
                                 while (!proof.step()) {}
                                 settled |= proof.outcome() != ForceCraftProof.Outcome.MEMORY_LIMIT;
                             } catch (PlanningBudget.Exhausted stop) {
-                                if (stop.limit() != PlanningBudget.Limit.SEARCH_LIMIT) throw stop;
+                                if (stop.limit() != PlanningStatus.Stop.SEARCH_LIMIT) throw stop;
                             }
                             if (proof.proved()) throw new AssertionError("Avoidable repeated conversions accepted");
                         }

@@ -37,7 +37,7 @@ public final class SupplyClosureTest {
             } catch (PlanningBudget.Exhausted exhausted) {
                 p = work.limited(exhausted);
             }
-            if (p.feasible() || !p.missingExact().isEmpty()) {
+            if (p.status().executable() || !p.missingExact().isEmpty()) {
                 var funded = p.fundedForVerification();
                 PlanVerifier.verify(funded);
                 PlanVerifier.verifyRuntimeInventory(funded);
@@ -49,9 +49,9 @@ public final class SupplyClosureTest {
                 check(gap.equals(p.missingExact()), p.missingExact());
             }
             if (reachable)
-                check(!work.originalProofComplete() && p.result() != GraphPlan.Result.INFEASIBLE &&
-                        p.result() != GraphPlan.Result.MISSING_INPUT, budget.diagnostics());
-            else check(!p.feasible(), budget.diagnostics());
+                check(!work.originalProofComplete() && p.status().proof() != PlanningStatus.Proof.INFEASIBLE &&
+                        p.status().plan() != PlanningStatus.Plan.REFILL, budget.diagnostics());
+            else check(!p.status().executable(), budget.diagnostics());
             return p;
         } finally {
             work.close();
@@ -65,16 +65,16 @@ public final class SupplyClosureTest {
             recipes.add(ordinal, transfer("return", "y", 1, "x", 2));
             recipes.add(new GraphRecipe<>("pair", "pair",
                     List.of(new GraphRecipe.Slot<>("raw", 1), new GraphRecipe.Slot<>("x", 1)), Map.of("y", 1L)));
-            check(plan(recipes, Map.of("x", 1L, "raw", 3L), true, 8192, true).feasible(), ordinal);
+            check(plan(recipes, Map.of("x", 1L, "raw", 3L), true, 8192, true).status().executable(), ordinal);
             var bill = plan(recipes, Map.of("x", 1L, "raw", 2L), true, 8192, false);
-            check(bill.result() == GraphPlan.Result.MISSING_INPUT &&
-                    bill.missingExact().equals(Map.of("raw", BigInteger.ONE)), bill.result());
+            check(bill.status().plan() == PlanningStatus.Plan.REFILL &&
+                    bill.missingExact().equals(Map.of("raw", BigInteger.ONE)), bill.status());
             // A free input dormant in the first graph can still enable the other route.
             recipes.add(transfer("partial", "alt", 1, "x", 1));
             var both = Map.of("x", 1L, "raw", 2L, "alt", 1L);
             for (boolean preview : List.of(false, true)) {
                 plan(recipes, both, preview, 8192, true);
-                if (n == 13) check(plan(recipes, both, preview, 900_000, true).feasible(), ordinal);
+                if (n == 13) check(plan(recipes, both, preview, 900_000, true).status().executable(), ordinal);
             }
         }
     }
@@ -125,8 +125,8 @@ public final class SupplyClosureTest {
                 Collections.shuffle(recipes, random);
                 var p = plan(recipes, stock, true, 12000, expected);
                 if (expected) feasible++;
-                if (p.feasible()) sat++;
-                if (p.result() == GraphPlan.Result.MISSING_INPUT) shortfall++;
+                if (p.status().executable()) sat++;
+                if (p.status().plan() == PlanningStatus.Plan.REFILL) shortfall++;
             }
         }
         check(feasible > 0 && feasible < count * 2, feasible);

@@ -113,7 +113,7 @@ public final class SourceRankingProbe {
         try (var ranking = GraphSourceRanking.create(big, stock, Set.of(), "t", true, limited)) {
             while (!ranking.step()) {}
         } catch (PlanningBudget.Exhausted stop) {
-            if (stop.limit() != PlanningBudget.Limit.SEARCH_LIMIT) throw stop;
+            if (stop.limit() != PlanningStatus.Stop.SEARCH_LIMIT) throw stop;
         }
         if (limited.reservedBytes() != 0 || big.producers("t").size() != 2) throw new AssertionError("Cutoff leak");
         verify(big, stock, Set.of(), "t", "good");

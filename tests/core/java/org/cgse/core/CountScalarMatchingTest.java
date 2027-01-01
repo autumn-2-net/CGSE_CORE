@@ -169,7 +169,7 @@ public final class CountScalarMatchingTest {
                 check(!matching.infeasible() && (matching.counts() == null || valid(model, matching.counts())),
                         "Cutoff exposed an invalid conclusion");
             } catch (PlanningBudget.Exhausted expected) {
-                check((mode == 0 || mode == 3) && expected.limit() == PlanningBudget.Limit.SEARCH_LIMIT, "Unexpected request limit");
+                check((mode == 0 || mode == 3) && expected.limit() == PlanningStatus.Stop.SEARCH_LIMIT, "Unexpected request limit");
                 interrupted = true;
             } catch (CancellationException expected) {
                 check(mode == 2, "Unexpected cancellation");
@@ -204,7 +204,7 @@ public final class CountScalarMatchingTest {
         try (var matching = new CountMeetInMiddle(model.rows, model.low, model.high, budget)) {
             try { while (!matching.step()) {} }
             catch (PlanningBudget.Exhausted stop) {
-                if (stop.limit() != PlanningBudget.Limit.SEARCH_LIMIT) throw stop;
+                if (stop.limit() != PlanningStatus.Stop.SEARCH_LIMIT) throw stop;
             }
             check(!matching.infeasible(), "Scout rejected a planted witness");
             if (matching.counts() != null) check(valid(model, matching.counts()), "Invalid scout witness");
@@ -234,7 +234,7 @@ public final class CountScalarMatchingTest {
                         if (matching.counts() != null) check(valid(model, matching.counts()), "Invalid concurrent witness");
                         return matching.counts() != null;
                     } catch (PlanningBudget.Exhausted exhausted) {
-                        check(exhausted.limit() == PlanningBudget.Limit.SEARCH_LIMIT, "Wrong concurrent limit");
+                        check(exhausted.limit() == PlanningStatus.Stop.SEARCH_LIMIT, "Wrong concurrent limit");
                         return false;
                     }
                 });

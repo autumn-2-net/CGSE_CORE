@@ -143,8 +143,8 @@ public final class DatasetReplay {
             } catch (PlanningBudget.Exhausted exhausted) {
                 plan = work.value.limited(exhausted);
             }
-            result = plan.result().name();
-            feasible = plan.feasible();
+            result = plan.status().toString();
+            feasible = plan.status().executable();
             selectedRecipes = plan.patternTimesExact().size();
             selectedJei = plan.patternTimesExact().keySet().stream().filter(id -> id.startsWith("jei:")).count();
             seeds = plan.seeds().size();

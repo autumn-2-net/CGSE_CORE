@@ -44,17 +44,17 @@ public final class CapturedStockSlackTest {
             var bill = p.missingExact().values().stream().reduce(BigInteger.ZERO, BigInteger::add);
             // Production still fits after removing one. With two removed,
             // adding one back is a feasible upper bound, not a lower bound.
-            if (!PlanRetention.usable(p) || p.feasible() != (bill.signum() == 0)
+            if (!PlanRetention.usable(p) || p.status().executable() != (bill.signum() == 0)
                     || bill.intValueExact() > Math.max(0, removed - 1))
-                throw new AssertionError(p.result() + " " + p.missingExact());
+                throw new AssertionError(p.status() + " " + p.missingExact());
             PlanVerifier.verify(p.fundedForVerification());
             PlanVerifier.verifyRuntimeInventory(p.fundedForVerification());
             var proof = work.certificate(1_000_000, 64L << 20);
             var target = new CapturedProof.Target(proof.snapshot(), proof.request(), GraphMode.FULL);
             var replay = CapturedProof.verifyAgainst(proof, target, 1_000_000, 64L << 20);
             if (!replay.anchored() || replay.coverage() != VERIFIED ||
-                    (p.feasible() ? replay.execution() : replay.conditional()) != VERIFIED ||
-                    (p.feasible() && replay.checked().contains(CapturedProof.Claim.ORIGINAL_INFEASIBLE)))
+                    (p.status().executable() ? replay.execution() : replay.conditional()) != VERIFIED ||
+                    (p.status().executable() && replay.checked().contains(CapturedProof.Claim.ORIGINAL_INFEASIBLE)))
                 throw new AssertionError(replay);
         }
         if (b.reservedBytes() != 0) throw new AssertionError("memory " + b.reservedBytes());

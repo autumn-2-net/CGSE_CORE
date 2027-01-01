@@ -123,7 +123,7 @@ public final class CapturedInputAllocationTest {
         var catalog = new CapturedCatalog<>(List.of(new CapturedCatalog.Entry<>("r", "binding", recipe)));
         var budget = budget();
         var result = catalog.plan("out", 1, stock, false, true, budget);
-        check(result.plan().feasible(), "factorized stock view could not recover huge-domain candidate: " + result.plan().result() + "/" + budget.failureDetail() + "/" + budget.diagnostics());
+        check(result.plan().status().executable(), "factorized stock view could not recover huge-domain candidate: " + result.plan().status() + "/" + budget.failureDetail() + "/" + budget.diagnostics());
         PlanVerifier.verify(result.plan());
         var coverage = result.coverage().domains().get(0);
         var total = BigInteger.valueOf(300).pow(12);

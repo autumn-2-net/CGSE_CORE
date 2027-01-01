@@ -92,14 +92,14 @@ public final class CapturedStateChoiceTest {
         budget = budget(40_000_000);
         try (var work = new CapturedCatalog<>(impossible).begin("product", 1, stock(1, 1, false, 1, 0), false, false, budget)) {
             while (!work.step()) {}
-            check(!work.result().plan().feasible() && !work.result().coverage().complete() &&
-                    work.result().plan().result() != GraphPlan.Result.INFEASIBLE, "Private preference failure escaped its scope");
+            check(!work.result().plan().status().executable() && !work.result().coverage().complete() &&
+                    work.result().plan().status().proof() != PlanningStatus.Proof.INFEASIBLE, "Private preference failure escaped its scope");
         }
         check(budget.reservedBytes() == 0, "Public failure leaked");
         budget = budget(40_000_000);
         try (var work = new CapturedCatalog<>(entries).begin("product", 7, stock, false, true, budget)) {
             while (!work.step()) {}
-            check(work.result().plan().feasible(), "Choice restoration not connected to public requests");
+            check(work.result().plan().status().executable(), "Choice restoration not connected to public requests");
             verify(work.result().plan(), entries, stock, 7);
         }
         check(budget.reservedBytes() == 0, "Public success leaked");

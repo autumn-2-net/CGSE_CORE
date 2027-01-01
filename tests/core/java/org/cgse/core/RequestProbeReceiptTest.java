@@ -10,7 +10,7 @@ import java.util.function.LongSupplier;
 
 /** Interrupt the true request owner's optional quantity probes. No search result is manufactured. */
 public final class RequestProbeReceiptTest {
-    static final PlanningBudget.Exhausted STOP = new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT);
+    static final PlanningBudget.Exhausted STOP = new PlanningBudget.Exhausted(PlanningStatus.Stop.SEARCH_LIMIT);
     static class Clock implements LongSupplier {
         final String test;
         RequestPlanningWork<String> req;
@@ -21,12 +21,12 @@ public final class RequestProbeReceiptTest {
                 // The public getter intentionally hides provisional results.
                 // Inject at the actual handoff, before the next quantity probe.
                 var selected = req.updates().latest().plan();
-                  if (selected != null && selected.feasible() == test.contains("paid")) {
+                  if (selected != null && selected.status().executable() == test.contains("paid")) {
                       fired=true;
-                      if (!selected.feasible() && (selected.amount()!=10 ||
+                      if (!selected.status().executable() && (selected.amount()!=10 ||
                               !selected.missingExact().equals(Map.of("R", BigInteger.valueOf(7)))))
                           throw new AssertionError("incorrect provisional shortfall");
-                      PlanVerifier.verify(selected.feasible() ? selected : selected.fundedForVerification());
+                      PlanVerifier.verify(selected.status().executable() ? selected : selected.fundedForVerification());
                     if (test.endsWith("Cancel")) throw new CancellationException("explicit probe cancellation");
                     if (test.endsWith("Limit")) throw STOP;
                     if (test.endsWith("Wrapped")) throw new CompletionException(new IllegalStateException("optional probe"));
@@ -51,7 +51,7 @@ public final class RequestProbeReceiptTest {
               public boolean getAsBoolean() {
                   if (request == null || paid != null || request.attempts().primary() != null) return false;
                   var p = request.latest().plan();
-                  if (p == null || !p.feasible() || p.amount() != 100) return false;
+                  if (p == null || !p.status().executable() || p.amount() != 100) return false;
                   if (!bounded && (p.seedOptimality() == null || !p.seedOptimality().quantitiesParetoProven())) return false;
                   paid = p;
                   throw STOP;
@@ -65,16 +65,16 @@ public final class RequestProbeReceiptTest {
         try (var scheduler=new PlanningScheduler(1,2,1,1000000)) {
               var plan=scheduler.submit(owner,b).get(10,TimeUnit.SECONDS);
               if (run.paid == null) throw new AssertionError("boundary missed");
-              if (owner.attempts().primary().stoppedBy() != PlanningBudget.Limit.SEARCH_LIMIT)
+              if (owner.attempts().primary().status().stop() != PlanningStatus.Stop.SEARCH_LIMIT)
                   throw new AssertionError("limit arrived after the handoff");
               PlanVerifier.verifyRuntimeInventory(plan);
               PlanVerifier.verify(plan);
-            if (!plan.feasible() || plan.amount()!=100) throw new AssertionError("full witness lost");
+            if (!plan.status().executable() || plan.amount()!=100) throw new AssertionError("full witness lost");
             if (bounded) {
-                if (plan.seedOptimality()!=null || plan.result()!=GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL)
+                if (plan.seedOptimality()!=null || plan.status().plan() != PlanningStatus.Plan.FUNDED)
                     throw new AssertionError("restricted result promoted");
             } else if (run.paid.seedOptimality()==null || !run.paid.seedOptimality().equals(plan.seedOptimality()) ||
-                    run.paid.result()!=plan.result() || owner.attempts().primary().result()!=GraphPlan.Result.FEASIBLE)
+                    !run.paid.status().withRun(PlanningStatus.Stop.SEARCH_LIMIT).equals(plan.status()) || owner.attempts().primary().status().plan() != PlanningStatus.Plan.FUNDED)
                 throw new AssertionError("full paid proof missing or reported as a quantity reduction");
         }
         if (b.reservedBytes()!=0) throw new AssertionError("certificate leak");
@@ -95,11 +95,11 @@ public final class RequestProbeReceiptTest {
             else try (var scheduler=new PlanningScheduler(1,2,32,1_000_000)) {
                 plan=scheduler.submit(owner,b).get(12,TimeUnit.SECONDS);
             }
-            System.out.println(test+" fired="+clock.fired+" fallback="+owner.fallbackMode()+" result="+plan.result()+
+            System.out.println(test+" fired="+clock.fired+" fallback="+owner.fallbackMode()+" result="+plan.status()+
                     " amount="+plan.amount()+" bill="+plan.missingExact()+" attempts="+owner.attempts());
             if (!clock.fired && !test.equals("control")) throw new AssertionError("probe not reached");
             if (test.endsWith("Cancel") || test.endsWith("Fatal")) throw new AssertionError("interruption hidden");
-            if (plan.feasible()) {
+            if (plan.status().executable()) {
                 if (plan.amount()<1 || plan.amount()>3 || test.equals("control") && plan.amount()!=3)
                     throw new AssertionError("invalid reduced amount");
                 PlanVerifier.verify(plan);

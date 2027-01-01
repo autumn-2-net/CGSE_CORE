@@ -20,7 +20,7 @@ public final class RejectedReplayTest {
         PlanStep word = delivery ? new PlanStep.Sequence(List.of()) : new PlanStep.Batch("press",1);
         var plan = new GraphPlan<>("plate", 1, finalSeed, word, delivery ? Map.of() : Map.of("press",press),
                 valid || finalSeed ? Map.of("ore",1L) : Map.of(), finalSeed ? Map.of("tool",1L) : Map.of(),
-                Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of(), PlanningStatus.funded(), 0, 0);
         boolean rejected = false;
         try { PlanVerifier.verify(plan); }
         catch (IllegalArgumentException expected) { rejected = true; }

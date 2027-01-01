@@ -40,7 +40,7 @@ public final class CapturedStateProducerReuseTest {
                 long n = 7 + run % 2; String target = "product:" + Math.max(0, run - 1);
                 var stock = manufacture ? Map.of("raw", n, "metal", 1L) : Map.of("raw", n, "tool:16", 1L);
                 var b = budget(cap, 64L << 20); var plan = solve(catalog, target, n, stock, Set.of(), Map.of(), false, false, b).plan();
-                check(plan.feasible(), "Cross-target state request lost a funded witness: " + b.diagnostics());
+                check(plan.status().executable(), "Cross-target state request lost a funded witness: " + b.diagnostics());
                 verify(plan, stock, target, n, Set.of(), Map.of(), false); feasible++;
                 if (run == 0) check(catalog.stateProducerMetrics().entries() == 0 && b.cachePreparationWork() == 0, "One-off capture retained a rule projection");
                 if (run >= 2) {
@@ -63,35 +63,35 @@ public final class CapturedStateProducerReuseTest {
             var stock = Map.of("raw", 8L, "metal", 1L, "gold", 2L, target, 2L); var seeds = Map.of("token", 2L);
             var b = budget(40_000_000, 64L << 20);
             var plan = solve(catalog, target, 8, stock, Set.of(), seeds, preserve, force, b).plan();
-            check(plan.feasible() && b.diagnostics().contains("candidate_state_producers"), "Changed flags/seeds lost the compatible producer boundary");
+            check(plan.status().executable() && b.diagnostics().contains("candidate_state_producers"), "Changed flags/seeds lost the compatible producer boundary");
             verify(plan, stock, target, 8, Set.of(), seeds, force);
         }
         var stocks = List.of(Map.of("raw", 8L), Map.of("raw", 8L, "tool:1", 1L), Map.of("metal", 1L));
         int id = 5;
         for (var stock : stocks) {
             var b = budget(40_000_000, 64L << 20); var result = solve(catalog, "product:" + id++, 8, stock, Set.of(), Map.of(), false, false, b);
-            check(!result.plan().feasible() && !result.coverage().complete(), "Old stock or restricted coverage manufactured a result");
+            check(!result.plan().status().executable() && !result.coverage().complete(), "Old stock or restricted coverage manufactured a result");
             check(!b.failureDetail().startsWith("PROVEN_INFEASIBLE"), "Private state selection exported a global negative proof");
         }
         var stock = Map.of("metal", 1L); var b = budget(40_000_000, 64L << 20);
         var plan = solve(catalog, "product:8", 8, stock, Set.of("raw"), Map.of(), false, false, b).plan();
-        check(plan.feasible(), "Current external input was dropped"); verify(plan, stock, "product:8", 8, Set.of("raw"), Map.of(), false);
-        check(!solve(catalog, "product:8", 8, stock, Set.of(), Map.of(), false, false, budget(40_000_000, 64L << 20)).plan().feasible(), "Removed external input survived cache reuse");
+        check(plan.status().executable(), "Current external input was dropped"); verify(plan, stock, "product:8", 8, Set.of("raw"), Map.of(), false);
+        check(!solve(catalog, "product:8", 8, stock, Set.of(), Map.of(), false, false, budget(40_000_000, 64L << 20)).plan().status().executable(), "Removed external input survived cache reuse");
         // Identical source IDs and rule objects do not identify a replaced catalog.
         var changed = entries(256, 20, true); changed.set(1, entry("forge", List.of(ordinary("other-metal")), "tool:16"));
         var replacement = new CapturedCatalog<>(changed);
-        check(!solve(replacement, "product:1", 8, Map.of("raw", 8L, "metal", 1L), Set.of(), Map.of(), false, false, budget(40_000_000, 64L << 20)).plan().feasible(),
+        check(!solve(replacement, "product:1", 8, Map.of("raw", 8L, "metal", 1L), Set.of(), Map.of(), false, false, budget(40_000_000, 64L << 20)).plan().status().executable(),
                 "Replacement capture reused obsolete supply semantics");
         check(replacement.stateProducerMetrics().hits() == 0, "Producer projection crossed capture replacement");
         // A newly supplied worn key was not present in the previous producer projection.
         changed.add(entry("extra-forge", List.of(ordinary("metal")), "tool:24")); replacement = new CapturedCatalog<>(changed);
         plan = solve(replacement, "product:2", 8, Map.of("raw", 8L, "metal", 1L), Set.of(), Map.of(), false, false, budget(40_000_000, 64L << 20)).plan();
-        check(plan.feasible() && plan.recipes().values().stream().anyMatch(r -> r.binding().equals("extra-forge")), "New producer was hidden by an old finite projection");
+        check(plan.status().executable() && plan.recipes().values().stream().anyMatch(r -> r.binding().equals("extra-forge")), "New producer was hidden by an old finite projection");
         verify(plan, Map.of("raw", 8L, "metal", 1L), "product:2", 8, Set.of(), Map.of(), false);
         for (long cap : new long[]{1, 64, 512, 4096, 16384, 40000}) for (long memory : new long[]{2048, 4096, 16384, 64L << 20}) {
             b = budget(cap, memory); stock = Map.of("raw", 8L, "metal", 1L);
             var result = solve(catalog, "product:9", 8, stock, Set.of(), Map.of(), false, false, b);
-            if (result.plan().feasible()) verify(result.plan(), stock, "product:9", 8, Set.of(), Map.of(), false);
+            if (result.plan().status().executable()) verify(result.plan(), stock, "product:9", 8, Set.of(), Map.of(), false);
             check(b.searchWork() <= cap + 1 && b.compilationWork() <= cap + 1 && b.peakBytes() <= memory, "Reuse bypassed request limits");
         }
     }
@@ -110,7 +110,7 @@ public final class CapturedStateProducerReuseTest {
         try (var work = CapturedStateSupport.create(sources, index, "product:0", Set.of(), b, cache)) {
             try { while (!work.step()) {} throw new AssertionError("Accepted partial index"); }
             catch (PlanningBudget.Exhausted stop) {
-                check(stop.limit() == PlanningBudget.Limit.SEARCH_LIMIT && b.remainingCompilationWork() == 0 &&
+                check(stop.limit() == PlanningStatus.Stop.SEARCH_LIMIT && b.remainingCompilationWork() == 0 &&
                         work.result() == null && cache.metrics().entries() == 0, "Interrupted scan published truncated rule support");
             }
         }
@@ -128,7 +128,7 @@ public final class CapturedStateProducerReuseTest {
                     String target = "product:" + targetIndex; long n = 5 + targetIndex;
                     var stock = Map.of("raw", n, "metal", 1L); var b = budget(20_000, 64L << 20);
                     var plan = solve(catalog, target, n, stock, Set.of(), Map.of(), false, false, b).plan();
-                    check(plan.feasible(), "Concurrent cross-target request lost its witness");
+                    check(plan.status().executable(), "Concurrent cross-target request lost its witness");
                     verify(plan, stock, target, n, Set.of(), Map.of(), false); return null;
                 });
             }
@@ -138,7 +138,7 @@ public final class CapturedStateProducerReuseTest {
 
     private static void warm(CapturedCatalog<String> catalog) {
         for (int i = 0; i < 2; i++) check(solve(catalog, "product:0", 8, Map.of("raw", 8L, "metal", 1L), Set.of(), Map.of(), false, false,
-                budget(40_000_000, 64L << 20)).plan().feasible(), "Cannot prepare shared capture");
+                budget(40_000_000, 64L << 20)).plan().status().executable(), "Cannot prepare shared capture");
     }
     private static CapturedCatalog.Result<String> solve(CapturedCatalog<String> catalog, String target, long n, Map<String, Long> stock,
             Set<String> external, Map<String, Long> seeds, boolean preserve, boolean force, PlanningBudget b) {

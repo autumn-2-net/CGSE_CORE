@@ -60,7 +60,7 @@ public final class CountSupplyReadTest {
                 throw new AssertionError("Expected exactly " + minimum + " key, got " +
                         (result == null ? "no invoice" : result.missingExact()) + " " + budget.diagnostics());
             if (result != null) {
-                PlanVerifier.verify(result.feasible() ? result : result.fundedForVerification());
+                PlanVerifier.verify(result.status().executable() ? result : result.fundedForVerification());
                 budget.release(search.takeCharge());
             }
         }

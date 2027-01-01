@@ -18,7 +18,7 @@ public final class CountChainReceiptTest {
                 run(paid - 1, reverse);
                 throw new AssertionError("Accepted an unpaid suffix");
             } catch (PlanningBudget.Exhausted stop) {
-                if (stop.limit() != PlanningBudget.Limit.SEARCH_LIMIT) throw stop;
+                if (stop.limit() != PlanningStatus.Stop.SEARCH_LIMIT) throw stop;
             }
         }
         System.out.println("CountChainReceiptTest PASS");

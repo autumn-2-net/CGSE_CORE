@@ -105,7 +105,7 @@ public final class CountDemandReuseTest {
             work += projection.work();
             checks++;
         } catch (PlanningBudget.Exhausted limit) {
-            if (required || limit.limit() != PlanningBudget.Limit.SEARCH_LIMIT || budget.searchWork() <= allowance)
+            if (required || limit.limit() != PlanningStatus.Stop.SEARCH_LIMIT || budget.searchWork() <= allowance)
                 throw limit;
             checks++;
         }

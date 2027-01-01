@@ -22,7 +22,7 @@ public final class MissingMaterialExpansionTest {
         var missing = new LinkedHashMap<String, Long>();
         finish.inputs().forEach((k,v) -> { if (v > stock.getOrDefault(k, 0L)) missing.put(k, v - stock.getOrDefault(k, 0L)); });
         return new GraphPlan<>("G", 1, preserve, new PlanStep.Batch(finish.id(), 1), Map.of(finish.id(), finish),
-                finish.inputs(), Map.of(), missing, GraphPlan.Result.MISSING_INPUT, 0, 0);
+                finish.inputs(), Map.of(), missing, PlanningStatus.refill(false), 0, 0);
     }
     static GraphPlan<String> expand(List<GraphRecipe<String>> recipes, GraphPlan<String> plan, Map<String, Long> stock) {
         var b = budget(4_000_000); GraphPlan<String> result;
@@ -55,7 +55,7 @@ public final class MissingMaterialExpansionTest {
         var recipes = List.of(recipe("goal",inputs,Map.of("G",1L)), recipe("A",Map.of("raw",1L),Map.of("A",1L)),recipe("B",Map.of("A",1L),Map.of("B",1L)));
         for (long amount : new long[]{1,4,100}) {
             var stock=Map.of("raw",amount);var b=budget(262_144);
-            var plan=GraphFallback.plan(new GraphCompiler<>(recipes),"G",amount,stock,Set.of(),Map.of(),true,true,b);
+            var plan=GraphPlanner.plan(GraphMode.ACYCLIC, new GraphCompiler<>(recipes),"G",amount,stock,Set.of(),Map.of(),true,true,b);
             check(plan.missing().equals(Map.of("raw",amount)),"shared prerequisite stopped at intermediate: "+plan.missing());
             check(b.reservedBytes()==0,"fallback workspace");verify(plan,stock);
         }
@@ -108,7 +108,7 @@ public final class MissingMaterialExpansionTest {
         var recipes=List.of(finish,tool,make);var plan=expand(recipes,partial(finish,Map.of()),Map.of());
         check(plan.missing().equals(Map.of("iron",2L,"raw",5L)),"tool multiplied or coproduct ignored: "+plan.missing());
         var stock=Map.of("iron",2L,"raw",5L);plan=expand(recipes,partial(finish,stock),stock);
-        check(plan.feasible(),"fully funded expanded preview not feasible");
+        check(plan.status().executable(),"fully funded expanded preview not feasible");
     }
     static void forcedProduction() {
         var finish=recipe("finish",Map.of("A",1L),Map.of("G",1L));
@@ -138,7 +138,7 @@ public final class MissingMaterialExpansionTest {
             var work=new GraphPlanningWork<>(new GraphCompiler<>(recipes),"G",1,stock,true,true,mainBudget);
             try{
                 while(!work.step()){}var main=work.result();verify(main,stock);
-                check(main.feasible()||main.missingExact().keySet().equals(Set.of("raw")),"main left intermediate "+main.missing());
+                check(main.status().executable()||main.missingExact().keySet().equals(Set.of("raw")),"main left intermediate "+main.missing());
             } finally { work.close(); }
             check(mainBudget.reservedBytes()==0,"main workspace leaked");
         }
@@ -183,7 +183,7 @@ public final class MissingMaterialExpansionTest {
         var finish=recipe("finish",Map.of("A",Long.MAX_VALUE),Map.of("G",1L));
         var make=recipe("make",Map.of("raw",2L),Map.of("A",1L));
         var count=BigInteger.valueOf(Long.MAX_VALUE).multiply(BigInteger.TWO);
-        var plan=new GraphPlan<>("G",2,true,new PlanStep.Batch("finish",2),Map.of("finish",finish),Map.of("A",count),Map.of(),Map.of("A",count),GraphPlan.Result.MISSING_INPUT,0,0);
+        var plan=new GraphPlan<>("G",2,true,new PlanStep.Batch("finish",2),Map.of("finish",finish),Map.of("A",count),Map.of(),Map.of("A",count),PlanningStatus.refill(false),0,0);
         var b=budget(5000);
         try(var e=new CountPayments<>(new GraphCompiler<>(List.of(finish,make)),plan,Map.of(),Set.of(),Set.of(),true,false,b)){
             while(!e.step()){}

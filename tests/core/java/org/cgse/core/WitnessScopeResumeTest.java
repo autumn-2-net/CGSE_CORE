@@ -13,8 +13,8 @@ public final class WitnessScopeResumeTest {
 
     private static GraphPlan<String> bill(boolean gap) {
         return new GraphPlan<>("G", 1, false, STEP, Map.of("p", R), R.inputs(), Map.of(),
-                gap ? R.inputs() : Map.of(), gap ? GraphPlan.Result.MISSING_INPUT :
-                        GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL, 0, 0);
+                gap ? R.inputs() : Map.of(), gap ? PlanningStatus.refill(false) :
+                        PlanningStatus.funded(), 0, 0);
     }
 
     private static void run(String mode) {

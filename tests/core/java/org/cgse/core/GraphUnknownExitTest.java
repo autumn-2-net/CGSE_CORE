@@ -29,7 +29,7 @@ public final class GraphUnknownExitTest {
                 }
             } else {
                 var answer = work.limited(searchCut(b));
-                require(answer.result() == GraphPlan.Result.SEARCH_LIMIT && answer.missingExact().isEmpty(),
+                require(answer.status().stop() == PlanningStatus.Stop.SEARCH_LIMIT && answer.missingExact().isEmpty(),
                         "empty trial invented a paid result");
             }
             require(work.latest().plan() == null && !work.originalProofComplete(), "premature proof");
@@ -60,13 +60,13 @@ public final class GraphUnknownExitTest {
             require(bill.missingExact().equals(Map.of("R", BigInteger.ONE)), "wrong first bill");
             boolean proof = work.originalProofComplete();
             require(!proof || mode == GraphMode.FULL, "restricted proof");
-            require(!proof || bill.result() == GraphPlan.Result.MISSING_INPUT, "unreported stock obstruction");
+            require(!proof || bill.status().plan() == PlanningStatus.Plan.REFILL, "unreported stock obstruction");
             if (stop == Stop.CANCEL) b.cancel();
             try {
                 var plan = stop == Stop.LIMIT ? work.limited(searchCut(b))
                         : work.afterFailure(new IllegalStateException("inconclusive"));
                 require(stop != Stop.CANCEL, "cancel ignored");
-                require(plan.conditionalPreview() != proof && work.originalProofComplete() == proof,
+                require(plan.status().conditionalPreview() != proof && work.originalProofComplete() == proof,
                         "changed proof scope");
                 require(plan.missingExact().equals(bill.missingExact()) &&
                         plan.patternTimesExact().equals(bill.patternTimesExact()) && plan.seeds().equals(seeds),

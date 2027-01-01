@@ -67,14 +67,14 @@ final class RefillFrontier<K> {
         kept = ReceiptOptions.empty();
         promote = replace = preferSeed = false;
         comparison = compare(primary);
-        if (primary.conditionalPreview() && !candidate.conditionalPreview()) comparison.sources = sources;
+        if (primary.status().conditionalPreview() && !candidate.status().conditionalPreview()) comparison.sources = sources;
     }
 
     // Two independent proofs can arrive on metadata copies of one paid
     // word. Compare the joined evidence, otherwise the final sweep could
     // split a certificate that was already visible during the handoff.
     private Comparison<K> compare(GraphPlan<K> right) {
-        if (candidate.conditionalPreview() != right.conditionalPreview() ||
+        if (candidate.status().conditionalPreview() != right.status().conditionalPreview() ||
                 !PlanRetention.sameWitness(candidate, right)) return new Comparison<>(candidate, right, budget);
         var joined = PlanRetention.join(candidate, right);
         if (joined != candidate) budget.inherit(joined, candidate);
@@ -134,21 +134,21 @@ final class RefillFrontier<K> {
 
     void priced(Relation price) {
         if (price == null || comparison.price != null || comparison.sources != null ||
-                comparison.left.feasible() != comparison.right.feasible()) return;
+                comparison.left.status().executable() != comparison.right.status().executable()) return;
         comparison.price = price;
     }
 
     private boolean discard() {
         // Equal vectors are one family. Retain its proof-bearing representative.
         boolean equivalent = comparison.leftDominates() && comparison.rightDominates();
-        boolean stronger = comparison.right.conditionalPreview() && !candidate.conditionalPreview();
-        boolean equalScope = comparison.right.conditionalPreview() == candidate.conditionalPreview();
+        boolean stronger = comparison.right.status().conditionalPreview() && !candidate.status().conditionalPreview();
+        boolean equalScope = comparison.right.status().conditionalPreview() == candidate.status().conditionalPreview();
         if (comparison.rightDominates() && !(equivalent &&
                 (stronger || equalScope && (at < 0 ? preferTrade || preferSeed : promote)))) return true;
 
         if (at < 0) {
             replace = comparison.leftDominates();
-            promote = replace || comparison.improvesMissing() || candidate.feasible() && !primary.feasible() ||
+            promote = replace || comparison.improvesMissing() || candidate.status().executable() && !primary.status().executable() ||
                     comparison.price.prefer(preferSeed ||
                             (preferTrade || comparison.replacesIntermediateBill()) && !comparison.worsensMissing());
         } else if (comparison.leftDominates()) {
@@ -206,7 +206,7 @@ final class RefillFrontier<K> {
         Comparison(GraphPlan<K> left, GraphPlan<K> right, PlanningBudget budget) {
             super(left, right, budget);
             this.left = left; this.right = right;
-            leftBetter = left.feasible() && !right.feasible(); rightBetter = right.feasible() && !left.feasible();
+            leftBetter = left.status().executable() && !right.status().executable(); rightBetter = right.status().executable() && !left.status().executable();
         }
 
         boolean step() {

@@ -77,7 +77,7 @@ public final class CountStructurePaidCloseTest {
                     throw new AssertionError("Missing or unpaid proof for " + mode);
                 return paid - initial;
             } catch (PlanningBudget.Exhausted failure) {
-                if (expectProof || failure.limit() != PlanningBudget.Limit.SEARCH_LIMIT ||
+                if (expectProof || failure.limit() != PlanningStatus.Stop.SEARCH_LIMIT ||
                         search.infeasible() || search.counts() != null)
                     throw new AssertionError("Bad proof at boundary for " + mode, failure);
                 return b.searchWork() - initial;

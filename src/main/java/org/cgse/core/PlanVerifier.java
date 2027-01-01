@@ -32,7 +32,7 @@ public final class PlanVerifier {
     }
 
     static <K> void checkFunding(GraphPlan<K> plan) {
-        if (!plan.feasible() || !plan.missingExact().isEmpty()) throw new IllegalArgumentException("Unverified plan");
+        if (!plan.status().executable() || !plan.missingExact().isEmpty()) throw new IllegalArgumentException("Unverified plan");
         if (fundedBatches(plan)) return;
         SequenceSummary.funding(plan.steps(), plan.recipes(), plan.target(), plan.amount(), plan.seeds(), (key, amount) -> {
             if (plan.initialExact().getOrDefault(key, BigInteger.ZERO).compareTo(amount) < 0) throw new IllegalArgumentException("Unfunded prefix: " + key);
@@ -61,7 +61,7 @@ public final class PlanVerifier {
      * Unlike a composable summary, this needs only one live balance per key.
      */
     static <K> boolean fundedBatches(GraphPlan<K> plan) {
-        if (!plan.feasible() || !plan.missingExact().isEmpty() ||
+        if (!plan.status().executable() || !plan.missingExact().isEmpty() ||
                 !(plan.steps() instanceof PlanStep.Sequence sequence)) return false;
         // Avoid building (and then discarding) a payment ledger for
         // nested words. The exact prefix verifier handles them as a unit.

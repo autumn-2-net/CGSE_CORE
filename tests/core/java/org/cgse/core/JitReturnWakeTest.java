@@ -138,7 +138,7 @@ public final class JitReturnWakeTest {
         var b = recipe("b", Map.of("out", 1L));
         var steps = new PlanStep.Sequence(List.of(new PlanStep.Batch("a", 2), new PlanStep.Batch("b", 2)));
         var h = new Host(new GraphPlan<>("out", 4, false, steps, Map.of("a", a, "b", b),
-                Map.of("raw", 4L), Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0));
+                Map.of("raw", 4L), Map.of(), Map.of(), PlanningStatus.funded(), 0, 0));
         require(h.tick(0, 8, "a", "b") == 2 && h.probes.size() == 4, "two busy providers");
         h.receive("out", 1);
         h.tick(1, 8);
@@ -182,7 +182,7 @@ public final class JitReturnWakeTest {
 
     private static GraphPlan<String> single(long runs, Map<String, Long> outputs, Map<String, Long> initial) {
         return new GraphPlan<>("out", runs * outputs.get("out"), false, new PlanStep.Batch("a", runs),
-                Map.of("a", recipe("a", outputs)), initial, Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of("a", recipe("a", outputs)), initial, Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
     }
 
     private static final class Host implements GraphJobRuntime.Adapter<String> {

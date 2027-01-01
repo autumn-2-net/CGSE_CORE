@@ -68,7 +68,7 @@ public final class CatalogEvictionTest {
                 try {
                     while (!work.step()) {}
                     var result = work.result();
-                    if (result.feasible() || !Map.of(R, BigInteger.ONE).equals(result.missingExact()))
+                    if (result.status().executable() || !Map.of(R, BigInteger.ONE).equals(result.missingExact()))
                         throw new AssertionError("lost exact supply witness");
                 } finally { work.close(); }
             } else if (mode.equals("search") && i == cap) {
@@ -76,7 +76,7 @@ public final class CatalogEvictionTest {
                         Set.of(), Set.of(), false, false, b, System.nanoTime())) {
                     while (!work.step(null)) {}
                     var result = work.result();
-                    if (result == null || !result.feasible()) throw new AssertionError("missing paid word");
+                    if (result == null || !result.status().executable()) throw new AssertionError("missing paid word");
                     PlanVerifier.verify(result);
                     PlanVerifier.verifyRuntimeInventory(result);
                 }

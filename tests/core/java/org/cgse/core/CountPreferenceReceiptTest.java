@@ -62,8 +62,8 @@ public final class CountPreferenceReceiptTest {
                         mode.equals("early") && issue instanceof Fault && result == null) return;
                 throw new AssertionError("signal or mandatory error lost", issue);
             }
-            if (issue != null || owner.infeasible() || result == null || !result.feasible() ||
-                    result.result() != GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL ||
+            if (issue != null || owner.infeasible() || result == null || !result.status().executable() ||
+                    result.status().plan() != PlanningStatus.Plan.FUNDED ||
                     !result.patternTimesExact().equals(Map.of("smelt", BigInteger.ONE)) ||
                     !result.initialExact().equals(Map.of(ore, BigInteger.ONE)))
                 throw new AssertionError("pricing failure discarded a verified plan", issue);

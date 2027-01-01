@@ -73,7 +73,7 @@ public final class CountProposalMemoryTest {
             } finally { b.release(held); }
             if (mode == Mode.RESUME) {
                 for (int i = 0; !job.step(); i++) check(i < 5_000, "Stalled resumption");
-                check(job.result() != null && job.result().feasible(), "No verified result after release");
+                check(job.result() != null && job.result().status().executable(), "No verified result after release");
                 PlanVerifier.verify(job.result());
             } else if (mode != Mode.NO_ROOM) {
                 if (mode == Mode.CANCEL) b.cancel();
@@ -84,7 +84,7 @@ public final class CountProposalMemoryTest {
                 } catch (CancellationException expected) {
                     check(mode == Mode.CANCEL, "Wrong stop");
                 } catch (PlanningBudget.Exhausted expected) {
-                    check(mode == Mode.LIMIT && expected.limit() == PlanningBudget.Limit.SEARCH_LIMIT, "Lost work limit");
+                    check(mode == Mode.LIMIT && expected.limit() == PlanningStatus.Stop.SEARCH_LIMIT, "Lost work limit");
                 }
                 check(job.result() == null, "Unchecked candidate escaped on interruption");
             }

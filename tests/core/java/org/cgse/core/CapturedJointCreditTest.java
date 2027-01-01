@@ -13,7 +13,7 @@ public final class CapturedJointCreditTest {
     static void check(String name, boolean reverse, boolean ready) {
         var make = new GraphRecipe<>("make#0","make",List.of(new GraphRecipe.Slot<>("A",1)),Map.of("T",1L));
         var word = new GraphPlan<>("T",1,true,new PlanStep.Batch(make.id(),1),Map.of(make.id(),make),
-                Map.of("A",1L), Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0,0);
+                Map.of("A",1L), Map.of(), Map.of(), PlanningStatus.funded(), 0,0);
         PlanVerifier.verify(word);
         var entries = new ArrayList<CapturedCatalog.Entry<String>>();
         var byOutput = new HashMap<String,List<Integer>>();

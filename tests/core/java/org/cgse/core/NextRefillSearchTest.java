@@ -93,7 +93,7 @@ public final class NextRefillSearchTest {
                 var invalid = GraphPlan.ownedRefill(plan, mode == 0 ? new PlanStep.Batch("press", 4) : plan.steps(),
                         mode == 1 ? Map.of("press", rebound) : plan.recipes(),
                         mode == 2 ? Map.of("sheet", BigInteger.valueOf(5)) : plan.initialExact(),
-                        Map.of(), GraphPlan.Result.FEASIBLE, 0);
+                        Map.of(), PlanningStatus.funded(), 0);
                 try (var verify = fold.verify(invalid, b)) {
                     while (!verify.step()) {}
                     throw new AssertionError("accepted changed contract " + mode);

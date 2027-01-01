@@ -8,7 +8,7 @@ import java.util.concurrent.CancellationException;
 
 /** The previous feasible catalyst policy must not win over a completed higher policy. */
 public final class CatalystPositiveRetentionTest {
-    static final PlanningBudget.Exhausted LIMIT = new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT);
+    static final PlanningBudget.Exhausted LIMIT = new PlanningBudget.Exhausted(PlanningStatus.Stop.SEARCH_LIMIT);
     static final class Job implements AutoCloseable {
         final PlanningBudget budget;
         final List<GraphPlanningWork<String>> children = new ArrayList<>();
@@ -40,9 +40,9 @@ public final class CatalystPositiveRetentionTest {
     }
 
     private static void paid(GraphPlan<String> plan, long seeds) {
-        if (!plan.feasible() || !Objects.equals(plan.seeds().get("C"), seeds)
+        if (!plan.status().executable() || !Objects.equals(plan.seeds().get("C"), seeds)
                 || !plan.missingExact().isEmpty() || !Objects.equals(plan.patternTimes().get("grow"), 99L + seeds))
-            throw new AssertionError("lost " + seeds + " paid seeds: " + plan.result() + " " + plan.seeds());
+            throw new AssertionError("lost " + seeds + " paid seeds: " + plan.status() + " " + plan.seeds());
         PlanVerifier.verify(plan);
     }
 

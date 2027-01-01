@@ -24,18 +24,18 @@ public final class RequestFallbackContinuationTest {
     private static void stableAcrossSlices() throws Exception {
         Map<String, BigInteger> expected = null;
         for (boolean funded : List.of(false, true)) for (long delay : new long[]{0, 100_000_000L}) {
-            var scenario = new Scenario(0, 0, delay, funded, false);
+            var scenario = new Scenario(0, delay, funded, false);
             var plan = scenario.run();
             check(scenario.request.fallbackMode(), "Ordinary fallback was not exercised");
             check(scenario.fallbackAdvances > 3, "Fallback ran synchronously instead of retaining slices");
-            check(plan.feasible() == funded, "Funded/missing result changed under scheduler delay");
+            check(plan.status().executable() == funded, "Funded/missing result changed under scheduler delay");
             if (!funded) {
                 check(plan.missingExact().equals(Map.of("x0", BigInteger.valueOf(2))), "Incomplete ordinary supply bill");
                 if (expected == null) expected = plan.missingExact();
                 else check(expected.equals(plan.missingExact()), "Same input changed with scheduler delay");
             }
             verify(plan);
-            check(scenario.request.attempts().primary().stoppedBy() == PlanningBudget.Limit.SEARCH_LIMIT &&
+            check(scenario.request.attempts().primary().status().stop() == PlanningStatus.Stop.SEARCH_LIMIT &&
                     scenario.budget.workRejected() && scenario.budget.searchWork() == scenario.primarySearch &&
                     scenario.budget.compilationWork() == scenario.primaryCompilation, "Recovery charged the independent primary search account");
             check(scenario.request.costs().fallback().searchWork() <= 1_000_000, "Recovery exceeded the primary configured work cap");
@@ -46,8 +46,8 @@ public final class RequestFallbackContinuationTest {
     }
 
     private static void deadlines() throws Exception {
-        for (long[] caps : new long[][]{{250, 0}, {250, 150}, {250, 10_000}}) {
-            var scenario = new Scenario(caps[0], caps[1], 100_000_000L, false, false);
+        for (long deadline : new long[]{150, 250, 350}) {
+            var scenario = new Scenario(deadline, 100_000_000L, false, false);
             try { scenario.run(); throw new AssertionError("Recovery ignored its independently configured time allowance"); }
             catch (ExecutionException failure) {
                 check(failure.getCause() instanceof PlanningBudget.Exhausted, "Wrong deadline failure " + failure.getCause());
@@ -62,7 +62,7 @@ public final class RequestFallbackContinuationTest {
     }
 
     private static void cancellation() throws Exception {
-        var scenario = new Scenario(0, 0, 0, false, true);
+        var scenario = new Scenario(0, 0, false, true);
         try { scenario.run(); throw new AssertionError("Cancelled fallback completed"); }
         catch (CancellationException expected) { checks++; }
         catch (ExecutionException failure) { check(failure.getCause() instanceof CancellationException, "Cancellation became proof/failure"); }
@@ -81,7 +81,7 @@ public final class RequestFallbackContinuationTest {
         int fallbackAdvances;
         long primarySearch = -1, primaryCompilation = -1;
 
-        Scenario(long deadline, long fallbackMillis, long delay, boolean funded, boolean cancel) {
+        Scenario(long deadline, long delay, boolean funded, boolean cancel) {
             this.delay = delay; this.cancel = cancel;
             budget = new PlanningBudget(deadline, 1_000_000, 16L << 20, cancelled::get, clock::get);
             var recipes = new ArrayList<GraphRecipe<String>>();
@@ -90,7 +90,6 @@ public final class RequestFallbackContinuationTest {
                     funded ? Map.of("x0", 2L) : Map.of(), Set.of(), null, false, false,
                     "REPORT_MISSING_ITEMS", CatalystPolicy.MINIMAL, true, false, budget, cancelled::get,
                     ignored -> reports.incrementAndGet());
-            if (fallbackMillis != 0) request.fallbackLimits(new RequestPlanningWork.FallbackLimits(fallbackMillis, 131_072, 16L << 20));
             // Spend only the primary compilation budget. Recovery then
             // runs the real solver through the scheduler with a fresh account.
             budget.compilationCharge(budget.remainingCompilationWork());
@@ -137,18 +136,18 @@ public final class RequestFallbackContinuationTest {
             while (true) {
                 boolean done = request.advance(null);
                 var event = request.latest().plan();
-                if (event != null && event.feasible() && event.amount() == 8) break;
+                if (event != null && event.status().executable() && event.amount() == 8) break;
                 check(!done, "did not reach the available quantity");
             }
-            var retained = request.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT));
-            check(retained.feasible() && retained.amount() == 8, "Lost largest verified incumbent");
+            var retained = request.limited(new PlanningBudget.Exhausted(PlanningStatus.Stop.SEARCH_LIMIT));
+            check(retained.status().executable() && retained.amount() == 8, "Lost largest verified incumbent");
             PlanVerifier.verify(retained);
             PlanVerifier.verifyRuntimeInventory(retained);
 
             var smallBudget = new PlanningBudget(0, 1000, () -> false);
             var smaller = new GraphPlanner<>(compiler).plan("G", 2, Map.of("raw", 8L), false, true, smallBudget);
             PlanVerifier.verify(smaller);
-            check(smaller.amount() == 2 && smaller.feasible() && smallBudget.reservedBytes() == 0, "invalid small probe");
+            check(smaller.amount() == 2 && smaller.status().executable() && smallBudget.reservedBytes() == 0, "invalid small probe");
             check(PlanRetention.interrupted(retained, smaller) == retained &&
                     PlanRetention.interrupted(smaller, retained) == retained, "Smaller probe displaced larger incumbent");
         } finally { request.close(); }
@@ -166,7 +165,7 @@ public final class RequestFallbackContinuationTest {
                 var result = scheduler.submit(work, b).get(20, TimeUnit.SECONDS);
                 check(result.missingExact().equals(Map.of("raw", BigInteger.TWO)) &&
                         result.patternTimes().equals(Map.of("make1", 2L)), "Erased cheaper verified word");
-                check(work.latest().originalInfeasible(), "Missing original-stock proof");
+                check(work.latest().status().originalInfeasible(), "Missing original-stock proof");
                 verify(result);
             }
             check(b.reservedBytes() == 0, "Proof handoff leaked workspace");
@@ -178,14 +177,14 @@ public final class RequestFallbackContinuationTest {
     }
 
     private static void verify(GraphPlan<String> plan) {
-        var paid = plan.feasible() ? plan : plan.fundedForVerification();
+        var paid = plan.status().executable() ? plan : plan.fundedForVerification();
         PlanVerifier.verify(paid);
         PlanVerifier.verifyRuntimeInventory(paid);
         checks++;
     }
 
     private static boolean noWitness(GraphPlan<String> plan) {
-        return plan == null || !plan.feasible() && plan.missingExact().isEmpty();
+        return plan == null || !plan.status().executable() && plan.missingExact().isEmpty();
     }
 
     private static void check(boolean condition, String detail) { checks++; if (!condition) throw new AssertionError(detail); }

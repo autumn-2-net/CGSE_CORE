@@ -217,7 +217,7 @@ public final class CountSessionReuseTest {
                         128L << 10, () -> false, System::nanoTime);
                 try { check(CountReceiptChecks.replay(cache, model, restricted).isEmpty(), "Partial replay published an assumption"); }
                 catch (PlanningBudget.Exhausted stopped) {
-                    check(raw == 0 && stopped.limit() == PlanningBudget.Limit.SEARCH_LIMIT, "Unexpected replay stop");
+                    check(raw == 0 && stopped.limit() == PlanningStatus.Stop.SEARCH_LIMIT, "Unexpected replay stop");
                 }
                 check(restricted.cachePreparationWork() == 0 && restricted.reservedBytes() == 0 &&
                         product.reservedBytes() == 0, "Cache boundary leaked replay work");

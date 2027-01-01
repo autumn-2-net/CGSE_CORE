@@ -52,7 +52,7 @@ public final class SeedScopeTest {
         var only = pure("only", cap, false);
         var stock = Map.of("A", 1L);
         var p = new GraphPlan<>("T", 1, true, new PlanStep.Batch("both", 1), Map.of("both", both), both.inputs(),
-                both.inputs(), Map.of("X", 1L), GraphPlan.Result.MISSING_INPUT, 0, 0);
+                both.inputs(), Map.of("X", 1L), PlanningStatus.refill(false), 0, 0);
         // No X is required if we borrow cap-1 more A. All A are returned.
         var plan = optimize(reverse ? List.of(only, both) : List.of(both, only), p, stock, stock, flexible, 1);
         var cert = plan.seedOptimality();
@@ -65,9 +65,9 @@ public final class SeedScopeTest {
         var pair = pure("pair", 2, false);
         var stock = Map.of("A", 2L);
         var p = new GraphPlan<>("T", 1, true, new PlanStep.Batch("pair", 1), Map.of("pair", pair), stock, stock,
-                Map.of(), GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL, 0, 0);
+                Map.of(), PlanningStatus.funded(), 0, 0);
         var plan = optimize(List.of(pair, pure("single", 1, false)), p, stock, Map.of("A", 1L), false, 1);
-        if (!plan.feasible() || !plan.seeds().equals(Map.of("A", 1L))
+        if (!plan.status().executable() || !plan.seeds().equals(Map.of("A", 1L))
                 || !plan.seedOptimality().quantitiesParetoProven())
             throw new AssertionError("Fixed type trial");
     }
@@ -80,12 +80,12 @@ public final class SeedScopeTest {
         var loan = Map.of("T", 3L);
         var word = new PlanStep.Sequence(List.of(new PlanStep.Batch("prep", 1), new PlanStep.Batch("fire", 1)));
         var p = new GraphPlan<>("T", 2, true, word, Map.of("prep", prep, "fire", fire), loan, loan, Map.of(),
-                GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL, 0, 0);
+                PlanningStatus.funded(), 0, 0);
         // With A in stock, fire alone leaves at least 3 T after delivery
         // and can replenish A. Without A, 2 T still cannot start both.
         var plan = optimize(List.of(prep, fire), p, stock, Map.of(), false, 1);
         var bound = plan.seedOptimality();
-        if (!plan.feasible() || bound == null || !bound.cardinalityProven() || !bound.quantitiesParetoProven()
+        if (!plan.status().executable() || bound == null || !bound.cardinalityProven() || !bound.quantitiesParetoProven()
                 || !plan.seeds().equals(Map.of("T", supplied ? 1L : 3L)))
             throw new AssertionError("Changed debit domain");
     }
@@ -103,7 +103,7 @@ public final class SeedScopeTest {
             Map<String, Long> seeds, Map<String, Long> missing) {
         return new GraphPlan<>("T", amount, true, new PlanStep.Batch(r.id(), 1), Map.of(r.id(), r), initial, seeds,
                 missing,
-                missing.isEmpty() ? GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL : GraphPlan.Result.MISSING_INPUT, 0,
+                missing.isEmpty() ? PlanningStatus.funded() : PlanningStatus.refill(false), 0,
                 0);
     }
 
@@ -140,7 +140,7 @@ public final class SeedScopeTest {
                 throw new AssertionError("False Pareto bound");
         });
         if (!plan.seeds().equals(Map.of("T", 1L)) || plan.initial().get("T") != 2L
-                || !plan.patternTimesExact().equals(Map.of("grow", BigInteger.ONE)) || force != plan.feasible())
+                || !plan.patternTimesExact().equals(Map.of("grow", BigInteger.ONE)) || force != plan.status().executable())
             throw new AssertionError("Overstated required target gain");
     }
 
@@ -228,7 +228,7 @@ public final class SeedScopeTest {
         var plan = optimize(List.of(old, other, waste), p, Map.of("A", 1L, "U", 1L), Map.of(), false, 0, true,
                 Set.of("T"), x -> {});
         if (!plan.seeds().isEmpty() || !plan.patternTimesExact().equals(Map.of("feed", BigInteger.ONE))
-                || plan.initial().getOrDefault("T", 0L) != (input ? 3 : 0) || !plan.feasible())
+                || plan.initial().getOrDefault("T", 0L) != (input ? 3 : 0) || !plan.status().executable())
             throw new AssertionError("External input and forced output are independent");
     }
 

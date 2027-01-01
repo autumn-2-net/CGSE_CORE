@@ -57,11 +57,11 @@ public final class SupplyOpeningTest {
             do {
                 done = work.step();
                 snapshot = work.latest();
-                if (snapshot.originalInfeasible()) throw new AssertionError("Unfounded stock proof");
+                if (snapshot.status().originalInfeasible()) throw new AssertionError("Unfounded stock proof");
                 var plan = snapshot.plan();
                 if (plan == null) continue;
-                if (!plan.feasible() && (!previews || !plan.conditionalPreview()))
-                    throw new AssertionError("unexpected payment " + plan.result());
+                if (!plan.status().executable() && (!previews || !plan.status().conditionalPreview()))
+                    throw new AssertionError("unexpected payment " + plan.status());
                 break;
             } while (!done);
             if (previews && snapshot.plan() == null) throw new AssertionError("no checked bill or paid word");
@@ -94,6 +94,6 @@ public final class SupplyOpeningTest {
             if (gap.signum() > 0) bill.put(key, gap);
         });
         if (!bill.equals(plan.missingExact())) throw new AssertionError("incorrect opening bill");
-        PlanVerifier.verifyRuntimeInventory(plan.feasible() ? plan : plan.fundedForVerification());
+        PlanVerifier.verifyRuntimeInventory(plan.status().executable() ? plan : plan.fundedForVerification());
     }
 }

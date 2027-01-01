@@ -102,11 +102,11 @@ final class GraphPlanReuseIntegrationTest {
         var partial = new GtlPatternCatalog.Snapshot(structure, Map.of(input, 1L, log, 2L), Set.of(), 0, true);
         var noise = new GtlPatternCatalog.Snapshot(structure, Map.of(input, 1L, log, 1L, unrelated, 9L), Set.of(), 0, true);
         var preview = new GraphPlan<>(output, 1, true, new PlanStep.Sequence(List.of()), Map.of(),
-                Map.of(input, 2L), Map.of(), Map.of(input, 1L), GraphPlan.Result.MISSING_INPUT, 0, 0);
+                Map.of(input, 2L), Map.of(), Map.of(input, 1L), PlanningStatus.refill(false), 0, 0);
         check(initial.sameSources(enough) && initial.affectsPreview(enough, preview), "existing alternative grew from 1 to 3");
         check(!enough.affectsPreview(initial, preview) && !initial.affectsPreview(noise, preview), "unselected shrink or noise");
         var shared = new GraphPlan<>(output, 1, true, new PlanStep.Sequence(List.of()), Map.of(),
-                Map.of(input, 2L, log, 1L), Map.of(), Map.of(input, 1L), GraphPlan.Result.MISSING_INPUT, 0, 0);
+                Map.of(input, 2L, log, 1L), Map.of(), Map.of(input, 1L), PlanningStatus.refill(false), 0, 0);
         check(initial.affectsPreview(enough, shared) && !enough.affectsPreview(initial, shared),
                 "the second route needs more of the same already-funded input");
         var max = BigInteger.valueOf(Long.MAX_VALUE);
@@ -139,7 +139,7 @@ final class GraphPlanReuseIntegrationTest {
                 if (update == noise) check(plan.missingItems().get(input) == 1, "initial bill must miss an ingot");
                 var order = plan.graph();
                 PlanVerifier.verify(new GraphPlan<>(order.target(), order.amount(), order.preserveSeeds(), order.steps(),
-                        order.recipes(), order.initialExact(), order.seeds(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0));
+                        order.recipes(), order.initialExact(), order.seeds(), Map.of(), PlanningStatus.funded(), 0, 0));
                 for (var entry : order.initialExact().entrySet()) {
                     BigInteger funded = BigInteger.valueOf(update.stock().getOrDefault(entry.getKey(), 0L));
                     check(entry.getValue().subtract(funded).max(BigInteger.ZERO)

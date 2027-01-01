@@ -65,7 +65,7 @@ public final class AcyclicGraphCompilationTest {
             var plan = work.result();
             check(plan.missingExact().equals(Map.of("raw", BigInteger.TWO)), "Shared raw inventory or coproduct supply was counted twice: " + plan.patternTimesExact() + "; missing=" + plan.missingExact() + "; " + budget.diagnostics());
             check(plan.patternTimesExact().equals(Map.of("a", BigInteger.ONE, "b", BigInteger.ONE, "finish", BigInteger.ONE)), "Shared dependency word changed");
-            PlanVerifier.verify(new GraphPlan<>("T", 1, false, plan.steps(), plan.recipes(), plan.initialExact(), plan.seeds(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0));
+            PlanVerifier.verify(new GraphPlan<>("T", 1, false, plan.steps(), plan.recipes(), plan.initialExact(), plan.seeds(), Map.of(), PlanningStatus.funded(), 0, 0));
         } finally { work.close(); }
         check(budget.reservedBytes() == 0, "Primary DAG workspace leaked");
     }

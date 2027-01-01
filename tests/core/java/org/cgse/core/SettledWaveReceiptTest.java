@@ -43,12 +43,12 @@ public final class SettledWaveReceiptTest {
             // coordinator visit. Check service ownership across thread changes.
             if (worker == coordinator.get()) return 1;
             var retained = owner.latest().plan();
-            boolean receipt = retained != null && retained.conditionalPreview();
+            boolean receipt = retained != null && retained.status().conditionalPreview();
             if (!receipt && !mode.startsWith("early")) return 1;
             if (fired.compareAndSet(false, true)) {
                 paid = receipt;
                 if (mode.startsWith("control")) return 1;
-                if (mode.startsWith("memory")) throw new PlanningBudget.Exhausted(PlanningBudget.Limit.MEMORY_LIMIT);
+                if (mode.startsWith("memory")) throw new PlanningBudget.Exhausted(PlanningStatus.Stop.MEMORY_LIMIT);
                 if (mode.startsWith("cancel")) throw new CompletionException(new CancellationException("wave"));
                 if (mode.startsWith("fatal")) throw new CompletionException(new Fatal());
                 if (mode.startsWith("wrapped")) throw new CompletionException(new Probe());
@@ -94,21 +94,21 @@ public final class SettledWaveReceiptTest {
             if (!clock.fired.get() || !clock.paid)
                 throw new AssertionError("No paid wave boundary " + b.diagnostics());
             if (mode.startsWith("control")) {
-                if (plan.conditionalPreview()) {
+                if (plan.status().conditionalPreview()) {
                     PlanVerifier.verify(plan.fundedForVerification());
-                    throw new AssertionError("Expected funded route for " + mode + ", got " + plan.result() +
+                    throw new AssertionError("Expected funded route for " + mode + ", got " + plan.status() +
                             " with " + plan.missingExact());
                 }
                 PlanVerifier.verifyRuntimeInventory(plan);
                 var expected = pinned ? Map.of("ore", BigInteger.ONE, "kept", BigInteger.ONE) : Map.of("ore", BigInteger.ONE);
-                if (!plan.feasible() || !plan.initialExact().equals(expected))
-                    throw new AssertionError("Normal route not recovered: " + plan.result());
+                if (!plan.status().executable() || !plan.initialExact().equals(expected))
+                    throw new AssertionError("Normal route not recovered: " + plan.status());
             } else {
                 if (mode.startsWith("cancel") || mode.startsWith("fatal") || mode.startsWith("early"))
                     throw new AssertionError("Mandatory failure hidden");
-                if (!plan.conditionalPreview() || !plan.missingExact().equals(Map.of("raw",BigInteger.ONE))
+                if (!plan.status().conditionalPreview() || !plan.missingExact().equals(Map.of("raw",BigInteger.ONE))
                     || !plan.patternTimesExact().equals(Map.of("direct",BigInteger.ONE)) || work.originalProofComplete())
-                    throw new AssertionError("Lost or overstated preview " + plan.result() + " " + plan.missingExact());
+                    throw new AssertionError("Lost or overstated preview " + plan.status() + " " + plan.missingExact());
                 PlanVerifier.verify(plan.fundedForVerification());
                 if (work.result() != plan) throw new AssertionError("Receipt not stable");
             }

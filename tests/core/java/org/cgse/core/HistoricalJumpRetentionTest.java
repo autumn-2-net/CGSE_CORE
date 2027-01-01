@@ -122,8 +122,8 @@ public final class HistoricalJumpRetentionTest {
                 walk.resume();
             }
         } catch (PlanningBudget.Exhausted stop) {
-            if (stop.limit() != PlanningBudget.Limit.SEARCH_LIMIT &&
-                    stop.limit() != PlanningBudget.Limit.MEMORY_LIMIT) throw stop;
+            if (stop.limit() != PlanningStatus.Stop.SEARCH_LIMIT &&
+                    stop.limit() != PlanningStatus.Stop.MEMORY_LIMIT) throw stop;
             exhausted++;
         } catch (CancellationException stop) {
             cancelled++;
@@ -146,7 +146,7 @@ public final class HistoricalJumpRetentionTest {
                     walk.step();
                     throw new AssertionError("Zero-quota search continued");
                 } catch (PlanningBudget.Exhausted stop) {
-                    if (stop.limit() != PlanningBudget.Limit.SEARCH_LIMIT ||
+                    if (stop.limit() != PlanningStatus.Stop.SEARCH_LIMIT ||
                             !Arrays.equals(saved, point.values) || walk.counts() != null)
                         throw new AssertionError("Movement without work");
                 }

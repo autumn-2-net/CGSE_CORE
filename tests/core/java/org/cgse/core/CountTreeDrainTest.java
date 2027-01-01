@@ -42,7 +42,7 @@ public final class CountTreeDrainTest {
              var scheduler = new PlanningScheduler(2, 1, 4096, 2_000_000)) {
             var closed = new CountDownLatch(1);
             var clean = new AtomicBoolean();
-            var work = new PlanningScheduler.Work<PlanningBudget.Limit>() {
+            var work = new PlanningScheduler.Work<PlanningStatus.Stop>() {
                 public boolean advance(PlanningScheduler.Slice slice) {
                     gate.coordinator = Thread.currentThread();
                     gate.active = true;
@@ -55,8 +55,8 @@ public final class CountTreeDrainTest {
                     }
                 }
                 public CompletableFuture<?> waitingFor() { return search.waitingFor(); }
-                public PlanningBudget.Limit result() { throw new AssertionError("lost interruption"); }
-                public PlanningBudget.Limit limited(PlanningBudget.Exhausted stop) { return stop.limit(); }
+                public PlanningStatus.Stop result() { throw new AssertionError("lost interruption"); }
+                public PlanningStatus.Stop limited(PlanningBudget.Exhausted stop) { return stop.limit(); }
                 public void close() {
                     try {
                         search.close();
@@ -79,7 +79,7 @@ public final class CountTreeDrainTest {
             await(closed);
             check(clean.get(), "owner cleanup failed or returned before tree release");
             if (cancel) check(future.isCancelled(), "cancellation downgraded");
-            else check(future.get(8, TimeUnit.SECONDS) == PlanningBudget.Limit.TIMEOUT, "wrong limit");
+            else check(future.get(8, TimeUnit.SECONDS) == PlanningStatus.Stop.TIMEOUT, "wrong limit");
             check(!search.infeasible() && search.result() == null, "interrupted split became a conclusion");
         }
     }

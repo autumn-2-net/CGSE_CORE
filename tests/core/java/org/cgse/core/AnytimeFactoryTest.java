@@ -49,23 +49,23 @@ public final class AnytimeFactoryTest {
             } while (!done);
             require(children.size() == 2, label + " expected stock and minimum policies " + children.size());
             var first = children.get(0);
-            require(first.originalProofComplete() && first.result().result() == GraphPlan.Result.INFEASIBLE,
+            require(first.originalProofComplete() && first.result().status().proof() == PlanningStatus.Proof.INFEASIBLE,
                     label + " missing first-domain control proof");
             var answer = owner.result();
-            System.out.println(label + " child1=" + first.result().result() + " result=" + answer.result()
+            System.out.println(label + " child1=" + first.result().status() + " result=" + answer.status()
                     + (" latestProof=" + tracker.previous.proof()
-                    + " latestPlan=" + (tracker.previous.plan() == null ? "none" : tracker.previous.plan().result())));
+                    + " latestPlan=" + (tracker.previous.plan() == null ? "none" : tracker.previous.plan().status())));
             if (test == Case.FIXED_REQUEST) {
-                require(answer.result() == GraphPlan.Result.INFEASIBLE && owner.originalProofComplete(),
+                require(answer.status().proof() == PlanningStatus.Proof.INFEASIBLE && owner.originalProofComplete(),
                         label + " dropped exact request proof");
                 require(tracker.previous.proof() && tracker.previous.plan() == null,
                         label + " wrong exact snapshot");
             } else {
-                require(answer.feasible() && !owner.originalProofComplete(), label + " first-domain negative vetoed second word");
+                require(answer.status().executable() && !owner.originalProofComplete(), label + " first-domain negative vetoed second word");
                 replay(answer, secondStock);
                 require(answer.recipes().get("make") == secondRule, label + " stale binding");
                 var current = tracker.previous;
-                require(!current.proof() && current.plan() != null && current.plan().feasible(),
+                require(!current.proof() && current.plan() != null && current.plan().status().executable(),
                         label + " foreign proof poisoned the channel");
                 replay(current.plan(), secondStock);
                 require(current.plan().recipes().get("make") == secondRule, label + " wrong snapshot binding");

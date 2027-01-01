@@ -119,7 +119,7 @@ public final class DisjointSupplyStealTest {
             throw new AssertionError("Unpaid cover completed");
         } catch (ExecutionException stop) {
             check(PlanRetention.cause(stop) instanceof PlanningBudget.Exhausted ex
-                    && ex.limit() == PlanningBudget.Limit.SEARCH_LIMIT, "Expected a global work interruption");
+                    && ex.limit() == PlanningStatus.Stop.SEARCH_LIMIT, "Expected a global work interruption");
         }
         check(b.reservedBytes() == 0 && cover.supply.selection().isEmpty(), "Interrupted cut exposed a choice");
         check(!cover.supply.exhaustedStock(), "interrupted tree exposed a proof");

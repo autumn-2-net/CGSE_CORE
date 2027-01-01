@@ -40,23 +40,23 @@ public final class DualModeRefillTest {
             var extra = required.subtract(BigInteger.valueOf(stock.getOrDefault(key, 0L)));
             if (extra.signum() > 0) gap.put(key, extra);
         });
-        if (p.feasible() || !p.missingExact().equals(gap) || gap.isEmpty() || !p.initialExact().equals(need)
+        if (p.status().executable() || !p.missingExact().equals(gap) || gap.isEmpty() || !p.initialExact().equals(need)
                 || !Set.of("A", "B", "C").containsAll(need.keySet()) || !p.target().equals("P") || p.amount() != 1)
-            throw new AssertionError("wrong scope or bill " + p.result() + " " + p.missingExact() + " " + need);
+            throw new AssertionError("wrong scope or bill " + p.status() + " " + p.missingExact() + " " + need);
         PlanVerifier.verify(new GraphPlan<>(p.target(), p.amount(), p.preserveSeeds(), p.steps(), p.recipes(),
-                need, p.seeds(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0));
+                need, p.seeds(), Map.of(), PlanningStatus.funded(), 0, 0));
     }
 
     private static void check(GraphPlan<String> plan, Map<String, Long> stock, boolean restricted) {
         replay(plan, stock);
         checked++;
-        if (restricted && !plan.conditionalPreview()) throw new AssertionError("restricted proof leakage");
+        if (restricted && !plan.status().conditionalPreview()) throw new AssertionError("restricted proof leakage");
         if (plan.missingExact().size() != 1 || !plan.missingExact().containsValue(BigInteger.ONE)) failures++;
         var seen = new HashSet<Object>();
         seen.add(List.of(plan.initialExact(), plan.missingExact(), plan.seeds()));
         for (var choice : plan.alternatives()) {
             replay(choice, stock);
-            if (!choice.alternatives().isEmpty() || restricted && (!choice.conditionalPreview() || choice.seedOptimality() != null)
+            if (!choice.alternatives().isEmpty() || restricted && (!choice.status().conditionalPreview() || choice.seedOptimality() != null)
                     || !seen.add(List.of(choice.initialExact(), choice.missingExact(), choice.seeds())))
                 throw new AssertionError("nested, duplicate or unscoped bill");
         }
@@ -87,8 +87,8 @@ public final class DualModeRefillTest {
             boolean complete = false;
             try {
                 for (int n = 0; n < cut && !complete; n++) complete = work.step();
-                var plan = complete ? work.result() : work.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT));
-                if (plan.feasible()) throw new AssertionError("nine units cannot come from eight");
+                var plan = complete ? work.result() : work.limited(new PlanningBudget.Exhausted(PlanningStatus.Stop.SEARCH_LIMIT));
+                if (plan.status().executable()) throw new AssertionError("nine units cannot come from eight");
                 if (!plan.missingExact().isEmpty()) replay(plan, stock);
                 boolean unit = plan.missingExact().values().stream().reduce(BigInteger.ZERO, BigInteger::add).equals(BigInteger.ONE);
                 if (minimum && !unit) throw new AssertionError("lost primary during replay at " + cut);
@@ -142,7 +142,7 @@ public final class DualModeRefillTest {
                             budget, () -> false, report -> {});
                     try {
                         if (captured) work.capturedCatalog(new CapturedCatalog<>(catalog.stream().map(DualModeRefillTest::capture).toList()));
-                        var plan = trigger ? work.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT))
+                        var plan = trigger ? work.limited(new PlanningBudget.Exhausted(PlanningStatus.Stop.SEARCH_LIMIT))
                                 : scheduler.submit(work, budget).get();
                         if (work.fallbackMode() != trigger) throw new AssertionError("incorrect fallback");
                         requests++;

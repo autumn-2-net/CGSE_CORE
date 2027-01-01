@@ -39,13 +39,13 @@ public final class OrderUnionTest {
             for(var q:rows) {
                 if(!PlanRetention.preview(q) || !q.missingExact().equals(q.initialExact())
                         || !q.target().equals("G") || q.amount()!=1 || !q.seeds().isEmpty()
-                        || !w.originalProofComplete() && !q.conditionalPreview()
+                        || !w.originalProofComplete() && !q.status().conditionalPreview()
                         || q!=p && !q.alternatives().isEmpty())
-                    throw new AssertionError("Scope error "+q.result()+" "+q.missing());
+                    throw new AssertionError("Scope error "+q.status()+" "+q.missing());
                 PlanVerifier.verify(q.fundedForVerification());
                 if(!seen.add(q.missing())) throw new AssertionError("Duplicate funded bill "+q.missing());
             }
-            if (cut && (now.get() == 0 || w.domainStop() != PlanningBudget.Limit.TIMEOUT))
+            if (cut && (now.get() == 0 || w.latest().status().stop() != PlanningStatus.Stop.TIMEOUT))
                 throw new AssertionError("Deadline not exercised after publication");
             if (!seen.containsAll(EXPECTED)) throw new AssertionError("Lost a verified option " + seen);
         } finally {

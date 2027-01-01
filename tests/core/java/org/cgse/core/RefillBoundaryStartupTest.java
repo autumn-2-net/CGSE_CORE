@@ -48,7 +48,7 @@ public final class RefillBoundaryStartupTest {
                 var stock=Map.of("A",3L);
                 var missing=new LinkedHashMap<>(inputs);missing.remove("A");
                 var original=new GraphPlan<>("T",1,true,new PlanStep.Batch("finish",1),Map.of("finish",finish),
-                        inputs,Map.of(),missing,GraphPlan.Result.MISSING_INPUT,0,0);
+                        inputs,Map.of(),missing,PlanningStatus.refill(false),0,0);
                 var budget=new PlanningBudget(0,100_000,16L<<20,()->false,System::nanoTime);
                 GraphPlan<String> result;
                 try (var expansion=new CountPayments<>(new GraphCompiler<>(catalog),original,
@@ -83,7 +83,7 @@ public final class RefillBoundaryStartupTest {
         recipes.add(0,recipe("alternate",Map.of("A",4L),Map.of("T",1L)));
         var indexed=new LinkedHashMap<String,GraphRecipe<String>>();recipes.forEach(r->indexed.put(r.id(),r));
         var original=new GraphPlan<>("T",1,preserve,new PlanStep.Batch("finish",1),indexed,
-                Map.of("A",3L,"X",1L),Map.of(),Map.of("X",1L),GraphPlan.Result.MISSING_INPUT,0,0);
+                Map.of("A",3L,"X",1L),Map.of(),Map.of("X",1L),PlanningStatus.refill(false),0,0);
         var compiler=new GraphCompiler<>(recipes);var stock=Map.of("A",available);
         var budget=new PlanningBudget(0,limit,16L<<20,()->false,System::nanoTime);
         GraphPlan<String> result=original;
@@ -94,7 +94,7 @@ public final class RefillBoundaryStartupTest {
             }
         } catch(PlanningBudget.Exhausted expected) { check(limit<100_000,"unexpected full-budget limit"); }
         check(budget.reservedBytes()==0,"boundary startup workspace leaked");
-        if(limit==100_000 && (!preserve || available>4 || gain==1))check(result.feasible(),"safe boundary proposal rejected");
+        if(limit==100_000 && (!preserve || available>4 || gain==1))check(result.status().executable(),"safe boundary proposal rejected");
         var options=new ArrayList<GraphPlan<String>>();options.add(result);options.addAll(result.alternatives());
         for(var plan:options) {
             var held=new HashMap<String,BigInteger>();held.put("A",BigInteger.valueOf(available));

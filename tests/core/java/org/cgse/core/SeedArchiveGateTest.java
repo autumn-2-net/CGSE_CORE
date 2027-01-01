@@ -15,7 +15,7 @@ public final class SeedArchiveGateTest {
     private enum Inventory { FUNDED, RAW, SECONDARY }
 
     private static void order(Inventory inventory, boolean direct, boolean force, boolean reverse,
-                              PlanningBudget.Limit cut) {
+                              PlanningStatus.Stop cut) {
         var mode = List.of("force=" + force, "direct=" + direct, "reverse=" + reverse, "cut=" + cut);
         boolean funded = inventory == Inventory.FUNDED;
         boolean alternate = inventory == Inventory.SECONDARY;
@@ -46,7 +46,7 @@ public final class SeedArchiveGateTest {
                 loans.add(latest.initial().get("S"));
                 for (var row : latest.alternatives()) loans.add(row.initial().get("S"));
                 if (!loans.containsAll(List.of(4L, 8L))) continue;
-                if (cut == PlanningBudget.Limit.TIMEOUT) {
+                if (cut == PlanningStatus.Stop.TIMEOUT) {
                     clock.set(2_000_000_000L);
                     while (!w.step()) { }
                     answer = w.result();
@@ -62,7 +62,7 @@ public final class SeedArchiveGateTest {
             for (var p : rows) {
                 PlanVerifier.verify(funded ? p : p.fundedForVerification());
                 Map<String,Long> expected = funded ? Map.of() : Map.of("R", p.initial().get("R"));
-                if (p.feasible() != funded || !funded && !PlanRetention.preview(p) ||
+                if (p.status().executable() != funded || !funded && !PlanRetention.preview(p) ||
                         !p.missing().equals(expected) || !p.target().equals("T") || p.amount() != 1 ||
                         !actual.add(p.initial()) || p != answer && !p.alternatives().isEmpty() ||
                         SequenceSummary.of(p.steps(), p.recipes()).delta("T").longValueExact() != 1)
@@ -91,8 +91,8 @@ public final class SeedArchiveGateTest {
                 for (boolean reverse : inventory == Inventory.FUNDED ? List.of(false) : List.of(false, true))
                     for (boolean force : List.of(false, true)) {
                         order(inventory, direct, force, reverse, null);
-                        order(inventory, direct, force, reverse, PlanningBudget.Limit.TIMEOUT);
-                        order(inventory, direct, force, reverse, PlanningBudget.Limit.MEMORY_LIMIT);
+                        order(inventory, direct, force, reverse, PlanningStatus.Stop.TIMEOUT);
+                        order(inventory, direct, force, reverse, PlanningStatus.Stop.MEMORY_LIMIT);
                     }
         }
     }

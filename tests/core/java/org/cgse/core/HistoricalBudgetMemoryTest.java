@@ -74,7 +74,7 @@ public class HistoricalBudgetMemoryTest {
         b.checkpoint();
         clock.incrementAndGet();
         try { b.checkpoint(); throw new AssertionError("timeout missing"); }
-        catch (PlanningBudget.Exhausted expected) { check(expected.limit() == PlanningBudget.Limit.TIMEOUT, "timeout kind"); }
+        catch (PlanningBudget.Exhausted expected) { check(expected.limit() == PlanningStatus.Stop.TIMEOUT, "timeout kind"); }
         var m = budget(0, Long.MAX_VALUE, new AtomicLong());
         check(m.tryReserve(Long.MAX_VALUE), "reserve LongMAX exact");
         check(!m.tryReserve(1), "try reserve overflow declines");

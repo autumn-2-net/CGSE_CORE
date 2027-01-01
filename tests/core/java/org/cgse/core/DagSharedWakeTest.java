@@ -101,7 +101,7 @@ public final class DagSharedWakeTest {
             steps.add(new PlanStep.Batch(id, runs));
         }
         return new GraphPlan<>("product", size * runs, false, new PlanStep.Sequence(steps), recipes,
-                Map.of("tool", (long) tools, "raw", size * runs), Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of("tool", (long) tools, "raw", size * runs), Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
     }
 
     private static void check(boolean condition, String message) {

@@ -30,7 +30,7 @@ public final class PlanningInputOwnershipTest {
             if (!initiallyFunded) stock.put("ore", 1L);
             try {
                 while (!work.step()) {}
-                check(work.result().feasible() == initiallyFunded, "begin() observed later caller stock mutation");
+                check(work.result().status().executable() == initiallyFunded, "begin() observed later caller stock mutation");
             } finally {
                 work.close();
             }
@@ -59,7 +59,7 @@ public final class PlanningInputOwnershipTest {
         expect(UnsupportedOperationException.class, () -> view.values().clear());
         check(PlanningInventory.snapshot(view) == view, "request probes recapture immutable inventory");
         try (var scheduler = new PlanningScheduler(2, 4, 16, 2_000_000)) {
-            check(scheduler.submit(work, b).get(30, TimeUnit.SECONDS).feasible(), "request changed between capture and worker execution");
+            check(scheduler.submit(work, b).get(30, TimeUnit.SECONDS).status().executable(), "request changed between capture and worker execution");
         }
         check(view.equals(Map.of("ore", 1L)), "solver mutated owned inventory");
     }

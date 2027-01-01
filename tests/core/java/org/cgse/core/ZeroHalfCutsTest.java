@@ -228,7 +228,7 @@ public final class ZeroHalfCutsTest {
                 while (!search.step()) {}
                 throw new AssertionError("Missing request stop");
             } catch (PlanningBudget.Exhausted stop) {
-                check(stop.limit() == PlanningBudget.Limit.SEARCH_LIMIT && search.cuts().isEmpty(),
+                check(stop.limit() == PlanningStatus.Stop.SEARCH_LIMIT && search.cuts().isEmpty(),
                         "An incomplete odd cycle escaped");
             }
         }

@@ -33,8 +33,8 @@ public final class NextForwardExchangeTest {
     }
 
     private static void verify(GraphPlan<String> plan, Map<String, Long> stock) {
-        if (!plan.feasible() || plan.conditionalPreview() || !plan.missingExact().isEmpty())
-            throw new AssertionError(plan.result() + " " + plan.missingExact());
+        if (!plan.status().executable() || plan.status().conditionalPreview() || !plan.missingExact().isEmpty())
+            throw new AssertionError(plan.status() + " " + plan.missingExact());
         PlanVerifier.verify(plan);
         PlanVerifier.verifyRuntimeInventory(plan);
         plan.initialExact().forEach((k, n) -> {

@@ -38,11 +38,11 @@ final class VerifiedChoices<K> {
     boolean advance(GraphPlan<K> verified) {
         if (PlanRetention.usable(verified)) {
             var word = RefillFrontier.flat(verified);
-            if (checked == null || word.feasible() && !checked.feasible()) {
+            if (checked == null || word.status().executable() && !checked.status().executable()) {
                 checked = source.alternativesLimited() ? word.withLimitedAlternatives() : word;
                 budget.inherit(checked, verified);
                 publish(true);
-            } else if (word.feasible() == checked.feasible()) {
+            } else if (word.status().executable() == checked.status().executable()) {
                 var previous = checked;
                 var options = ReceiptOptions.copy(previous.alternatives()).append(word);
                 checked = source.alternativesCompared() ? previous.comparedAlternatives(options)
@@ -57,7 +57,7 @@ final class VerifiedChoices<K> {
 
     private void publish(boolean primary) {
         if (channel == null) return;
-        if (prior != null && !checked.feasible()) {
+        if (prior != null && !checked.status().executable()) {
             // Keep a settled choice until the owner compares the full bills.
             // The early estimate can rank two provisional prefixes, but a
             // narrower invoice alone cannot supersede a priced incumbent.

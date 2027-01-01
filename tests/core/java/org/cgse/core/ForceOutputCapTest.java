@@ -30,7 +30,7 @@ public final class ForceOutputCapTest {
                 List.of(new GraphRecipe.Slot<>(0, redundant ? 1 : 2, 0)), Map.of(0, redundant ? 1L : 3L)));
         recipes.keySet().forEach(id -> steps.add(new PlanStep.Batch(id, 1)));
         var plan = new GraphPlan<>(0, amount, false, new PlanStep.Sequence(steps), recipes, stock, Map.of(), Map.of(),
-                GraphPlan.Result.FEASIBLE, 0, 0);
+                PlanningStatus.funded(), 0, 0);
         var budget = new PlanningBudget(0, 262144, MEMORY, () -> false, System::nanoTime);
         budget.start();
         try (var verified = new PlanVerification<>(plan, budget)) {
@@ -53,7 +53,7 @@ public final class ForceOutputCapTest {
         if (atomic) {
             var graph = new PlanningBudget(0, 262144, MEMORY, () -> false, System::nanoTime);
             var result = new GraphPlanner<>(compiler).plan(0, amount, stock, false, true, graph);
-            check(result.feasible() && result.patternTimesExact().equals(plan.patternTimesExact()), "Lost physical chain");
+            check(result.status().executable() && result.patternTimesExact().equals(plan.patternTimesExact()), "Lost physical chain");
             check(graph.reservedBytes() == 0, "Leaked graph workspace");
         }
     }

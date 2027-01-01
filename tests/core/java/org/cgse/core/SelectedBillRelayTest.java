@@ -14,7 +14,7 @@ public final class SelectedBillRelayTest {
         return new GraphRecipe<>(id, id, List.of(new GraphRecipe.Slot<>(key, copies)), Map.of(target, out));
     }
     static long paid(GraphPlan<String> p) {
-        check(p != null && !p.feasible() && p.amount() == 2 && p.target().equals("G"), "missing full-order bill");
+        check(p != null && !p.status().executable() && p.amount() == 2 && p.target().equals("G"), "missing full-order bill");
         check(p.initialExact().equals(p.missingExact()) && p.missing().keySet().equals(Set.of("raw")), "wrong invoice");
         PlanVerifier.verifyRuntimeInventory(p.fundedForVerification());
         check(SequenceSummary.of(p.steps(), p.recipes()).delta("G").compareTo(BigInteger.TWO) >= 0,
@@ -49,7 +49,7 @@ public final class SelectedBillRelayTest {
                 check(chosenCost <= observed && observed <= best, "worse invoice " + observed + " after " + best);
                 best = observed;
                 if (observed != chosenCost) { check(!done, "lost cheaper producer " + name); continue; }
-                if (bounded) check(!live.originalInfeasible() && live.plan().conditionalPreview(), "scope escape");
+                if (bounded) check(!live.status().originalInfeasible() && live.plan().status().conditionalPreview(), "scope escape");
                 check(live.requestedAmount() == 2 && paid(first.plan()) == firstCost, "mutated previous bill");
                 GraphPlan<String> terminal;
                 if (exit == Exit.COMPLETE) {
@@ -64,7 +64,7 @@ public final class SelectedBillRelayTest {
                     if (exit == Exit.CANCEL) b.cancel();
                     long work = b.nodes();
                     try {
-                        terminal = request.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT));
+                        terminal = request.limited(new PlanningBudget.Exhausted(PlanningStatus.Stop.SEARCH_LIMIT));
                         check(exit != Exit.CANCEL, "cancel was ignored");
                     } catch (java.util.concurrent.CancellationException cancellation) {
                         if (exit != Exit.CANCEL) throw cancellation;

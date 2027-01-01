@@ -61,7 +61,7 @@ public final class CountTurnReachabilityTest {
                     check(ExecutionProof.verify(proof, 1_000_000) == CountProof.Verdict.VERIFIED, "unverified proof");
                 }
             } else {
-                check(!search.infeasible() && search.result() != null && search.result().feasible(), "lost P7");
+                check(!search.infeasible() && search.result() != null && search.result().status().executable(), "lost P7");
                 PlanVerifier.verify(search.result());
             }
         }

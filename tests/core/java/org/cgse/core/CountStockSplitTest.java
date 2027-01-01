@@ -54,7 +54,7 @@ public final class CountStockSplitTest {
             try (var trial = new BalanceTrial<>(compiler, "goal", 1, stock, Set.of(), false, false, b, System.nanoTime())) {
                 while (!trial.step()) {}
                 var plan = trial.result();
-                check(plan != null && plan.feasible());
+                check(plan != null && plan.status().executable());
                 check(plan.initialExact().equals(Map.of("raw0", BigInteger.valueOf(cost * 4))));
                 PlanVerifier.verify(plan);
                 PlanVerifier.verifyRuntimeInventory(plan);

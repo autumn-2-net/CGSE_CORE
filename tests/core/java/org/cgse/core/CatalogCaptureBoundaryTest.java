@@ -59,10 +59,10 @@ public final class CatalogCaptureBoundaryTest {
         check(source.edited.get(), "no provider edit");
         var request = catalog.plan("T",1,Map.of("B",1L),false,true,budget());
         var control = new CapturedCatalog<>(List.of(original)).plan("T",1,Map.of("B",1L),false,true,budget());
-        System.out.println("actual=" + request.coverage() + " result=" + request.plan().result() +
-                           " stable=" + control.coverage() + " result=" + control.plan().result());
+        System.out.println("actual=" + request.coverage() + " result=" + request.plan().status() +
+                           " stable=" + control.coverage() + " result=" + control.plan().status());
         check(!control.coverage().complete(), "test control must stay partial");
-        check(!request.coverage().complete() && control.plan().result() == request.plan().result(),
+        check(!request.coverage().complete() && control.plan().status().equals(request.plan().status()),
                 "an incomplete recipe was promoted by a later provider revision");
     }
 

@@ -39,7 +39,7 @@ public final class RequestExactBillTest {
                 request.capturedCatalog(new CapturedCatalog<>(List.of(new CapturedCatalog.Entry<>("make", "make", recipe))));
             }
             try {
-                if (fallback) request.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT));
+                if (fallback) request.limited(new PlanningBudget.Exhausted(PlanningStatus.Stop.SEARCH_LIMIT));
                 else while (!request.advance(null)) {}
             } finally {
             }
@@ -47,7 +47,7 @@ public final class RequestExactBillTest {
             if (answer == null || !goal.equals(answer.target()) || request.fallbackMode() != fallback)
                 throw new AssertionError("missing request result");
             if (less) {
-                if (!answer.feasible() || answer.amount() != 1 || answer.result() != GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL)
+                if (!answer.status().executable() || answer.amount() != 1 || answer.status().plan() != PlanningStatus.Plan.FUNDED)
                     throw new AssertionError("wrong smaller order");
             } else {
                 if (answer.amount() != 2 || !answer.missingExact().equals(Map.of(raw, BigInteger.valueOf(unit).shiftLeft(1))))
@@ -55,16 +55,16 @@ public final class RequestExactBillTest {
                   long presented = unit == Long.MAX_VALUE ? Long.MAX_VALUE : 2;
                   if (!answer.missing().equals(Map.of(raw, presented)))
                       throw new AssertionError("wrong bounded view " + answer.missing());
-                if ((bounded || acyclic || fallback) && !answer.conditionalPreview())
+                if ((bounded || acyclic || fallback) && !answer.status().conditionalPreview())
                     throw new AssertionError("restricted bill was promoted to a global proof");
             }
             var retained = request.latest().plan();
               if (retained == null || retained.amount() != answer.amount() ||
                       !retained.missingExact().equals(answer.missingExact()))
                   throw new AssertionError("published request lost the exact amount");
-              var funded = answer.feasible() ? answer : answer.fundedForVerification();
+              var funded = answer.status().executable() ? answer : answer.fundedForVerification();
             PlanVerifier.verify(funded);
-            if (unit == Long.MAX_VALUE && !answer.feasible()) {
+            if (unit == Long.MAX_VALUE && !answer.status().executable()) {
                   try {
                       PlanVerifier.verifyRuntimeInventory(funded);
                       throw new AssertionError("wide stock was silently narrowed");
@@ -72,7 +72,7 @@ public final class RequestExactBillTest {
                       // The finite runtime inventory cannot represent the full exact bill.
                   }
               } else PlanVerifier.verifyRuntimeInventory(funded);
-            if (request.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT)) != answer)
+            if (request.limited(new PlanningBudget.Exhausted(PlanningStatus.Stop.SEARCH_LIMIT)) != answer)
                 throw new AssertionError("result replaced after publication");
         } finally {
             request.close();

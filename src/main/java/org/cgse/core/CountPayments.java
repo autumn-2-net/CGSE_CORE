@@ -85,7 +85,7 @@ final class CountPayments<K> implements AutoCloseable {
     }
 
     static <K> boolean needed(GraphCompiler<K> compiler, GraphPlan<K> plan) {
-        if (plan.feasible() || plan.missingExact().isEmpty()) return false;
+        if (plan.status().executable() || plan.missingExact().isEmpty()) return false;
         return !(plan.steps() instanceof PlanStep.Batch) || compiler.producers(plan.target()).size() > 1 ||
                 CountPrefix.hasProducibleMissing(compiler, plan);
     }
@@ -317,7 +317,7 @@ final class CountPayments<K> implements AutoCloseable {
     // continuation, feed its verified outcome into opening repair once,
     // instead of solving the provisional debt again in every strategy.
     private void paymentMoves(GraphPlan<K> paid) {
-        if (paid.feasible()) return;
+        if (paid.status().executable()) return;
         adjust(paid, null);
         if (order != null) add(Task.OPENINGS, paid);
     }
@@ -328,7 +328,7 @@ final class CountPayments<K> implements AutoCloseable {
     // An ordering never starts another source search or orders itself.
     private boolean feed, surplus, carrier;
     private boolean changedAllocation(Trial origin, GraphPlan<K> paid) {
-        if (!feedback || paid.feasible() || origin.exchangeOnly && !book.addedChoice()) return true;
+        if (!feedback || paid.status().executable() || origin.exchangeOnly && !book.addedChoice()) return true;
         var transfer = origin.transfers;
         var summary = transfer == null ? sources.offeredSummary() : transfer.proposal().summary;
         if (summary == null && (transfer != null || !cyclic || !book.addedChoice())) return true;
@@ -375,7 +375,7 @@ final class CountPayments<K> implements AutoCloseable {
     }
 
     private void adjust(GraphPlan<K> paid, Task origin) {
-        if (paid.feasible() || minimum && PlanRetention.sameWitness(paid, request)) return;
+        if (paid.status().executable() || minimum && PlanRetention.sameWitness(paid, request)) return;
         if (origin == Task.MASKS || origin == Task.ENTRY || origin == Task.BALANCE ||
                 origin == null || origin == Task.FRESH || origin == Task.MIX) {
             add(Task.PRUNE, paid);
@@ -390,7 +390,7 @@ final class CountPayments<K> implements AutoCloseable {
     private void reorder(GraphPlan<K> plan) {
         // A producer outside the chosen support can give every material a
         // finite rank. The selected word may still borrow before it returns.
-        if (feedback && !plan.feasible() && plan.recipes().size() > 1 &&
+        if (feedback && !plan.status().executable() && plan.recipes().size() > 1 &&
                 CountPrefix.hasProducibleMissing(compiler, plan)) add(Task.ORDER, plan);
     }
 
@@ -640,7 +640,7 @@ final class CountPayments<K> implements AutoCloseable {
 
     private boolean describe() {
         var paid = book.result();
-        if (paid == null || paid.feasible()) return finish(paid);
+        if (paid == null || paid.status().executable()) return finish(paid);
         if (order == null) return finish(PlanRetention.terminalResult(paid));
         // When policy selection defers full diagnostics, classify only
         // the winning bill. A terminal payment cannot close a frontier.

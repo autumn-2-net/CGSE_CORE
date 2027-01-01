@@ -64,7 +64,7 @@ public final class SupplySettlementTest {
                     while (!arm.step()) {}
                     throw new AssertionError("ignored request stop");
                 } catch (PlanningBudget.Exhausted limit) {
-                    check(stop == Stop.CHARGE && limit.limit() == PlanningBudget.Limit.SEARCH_LIMIT, "wrong limit");
+                    check(stop == Stop.CHARGE && limit.limit() == PlanningStatus.Stop.SEARCH_LIMIT, "wrong limit");
                 } catch (CancellationException cancelled) {
                     check(stop == Stop.CANCEL, "unexpected cancellation");
                 }

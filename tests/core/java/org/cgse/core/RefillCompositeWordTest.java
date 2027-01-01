@@ -39,7 +39,7 @@ public final class RefillCompositeWordTest {
   word.add(new PlanStep.Batch("finish",1));var seeds=new LinkedHashMap<String,Long>();seeds.put("tool",(long)factor);if(seed>0)seeds.put("A",seed*factor);
   var stock=new LinkedHashMap<String,Long>();stock.put("feed",(long)factor);stock.put("tool",(long)factor);
   var plan=RefillWordPruningTest.literalPlan(recipes,new PlanStep.Sequence(word),seeds,stock,Set.of());
-  if(!preserve)plan=new GraphPlan<>(plan.target(),plan.amount(),false,plan.steps(),plan.recipes(),plan.initialExact(),plan.seeds(),plan.missingExact(),plan.result(),0,0);
+  if(!preserve)plan=new GraphPlan<>(plan.target(),plan.amount(),false,plan.steps(),plan.recipes(),plan.initialExact(),plan.seeds(),plan.missingExact(),plan.status(),0,0);
   return new Fixture(plan,stock,needed,factor);
  }
  public static void main(String[] args) throws Exception {
@@ -105,8 +105,8 @@ public final class RefillCompositeWordTest {
   original=RefillWordPruningTest.literalPlan(new ArrayList<>(f.plan.recipes().values()),f.plan.steps(),f.plan.seeds(),f.stock,Set.of("feed"));b=budget();
   var supplied=reduce(original,f.stock,Set.of("feed"),true,b,null);
   check(!supplied.missingExact().containsKey("feed"),"Invented external shortage");check(b.reservedBytes()==0,"External workspace");
-  original=new GraphPlan<>(f.plan.target(),f.plan.amount(),f.plan.preserveSeeds(),f.plan.steps(),f.plan.recipes(),f.plan.initialExact(),f.plan.seeds(),f.plan.missingExact(),GraphPlan.Result.INCOMPLETE_MODEL,0,0);b=budget();
-  check(reduce(original,f.stock,Set.of(),true,b,null).result()==GraphPlan.Result.INCOMPLETE_MODEL,"Promoted incomplete coverage");check(b.reservedBytes()==0,"Conditional workspace");
+  original=new GraphPlan<>(f.plan.target(),f.plan.amount(),f.plan.preserveSeeds(),f.plan.steps(),f.plan.recipes(),f.plan.initialExact(),f.plan.seeds(),f.plan.missingExact(),PlanningStatus.refill(false).in(PlanningStatus.Model.INCOMPLETE),0,0);b=budget();
+  check(reduce(original,f.stock,Set.of(),true,b,null).status().model() == PlanningStatus.Model.INCOMPLETE,"Promoted incomplete coverage");check(b.reservedBytes()==0,"Conditional workspace");
  }
  private static void cutoffs() throws Exception {
   var f=fixture(4,3,2,3,2,3,false,false,1);
@@ -124,7 +124,7 @@ public final class RefillCompositeWordTest {
   result.missingExact().forEach((k,n)->check(n.compareTo(original.missingExact().getOrDefault(k,BigInteger.ZERO))<=0,"Increased shortage"));
   check(result.seeds().equals(original.seeds())&&result.recipes().equals(original.recipes()),"Changed binding/seeds");
  }
- private static PlanVerification<String> owner(GraphPlan<String> p,PlanningBudget b) {return PlanVerification.refill(GraphPlan.ownedRefill(p,p.steps(),p.recipes(),p.initialExact(),Map.of(),GraphPlan.Result.FEASIBLE,0),b);}
+ private static PlanVerification<String> owner(GraphPlan<String> p,PlanningBudget b) {return PlanVerification.refill(GraphPlan.ownedRefill(p,p.steps(),p.recipes(),p.initialExact(),Map.of(),PlanningStatus.funded(),0),b);}
  private static PlanningBudget budget(){return MissingMaterialExpansionTest.budget(100000);}
  private static void check(boolean condition,String why){checks++;if(!condition)throw new AssertionError(why);}
 }

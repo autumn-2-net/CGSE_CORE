@@ -3,11 +3,10 @@
 
 package org.cgse.core;
 
-import java.lang.reflect.*;
 import java.math.BigInteger;
 import java.util.*;
 
-/** Identical specialist-only budget campaign, compilable before the continuation API existed. */
+/** Compare shared-scheduler quanta under one fixed order limit. */
 public final class ContinuationComparison {
     private record Model(List<ExactLinearProgram.Constraint> rows, BigInteger[] low, BigInteger[] high) {}
 
@@ -18,39 +17,26 @@ public final class ContinuationComparison {
             for (int seed = 0; seed < 32; seed++) for (int order = 0; order < 2; order++) {
                 Model model = model(engine, seed, order);
                 var budget = new PlanningBudget(0, 2_000_000, 64L << 20, () -> false, System::nanoTime);
-                Object search = switch (engine) {
-                    case "mitm" -> new CountMeetInMiddle(model.rows, model.low, model.high, budget, quantum);
-                    case "separator" -> new CountSeparator(model.rows, model.low, model.high, budget, quantum);
-                    case "diagram" -> new CountDecisionDiagram(model.rows, model.low, model.high, budget, quantum);
-                    default -> new CountDomainSearch(model.rows, model.low, model.high, budget, quantum);
+                CountContinuation.WithProof search = switch (engine) {
+                    case "mitm" -> new CountMeetInMiddle(model.rows, model.low, model.high, budget);
+                    case "separator" -> new CountSeparator(model.rows, model.low, model.high, budget);
+                    case "diagram" -> new CountDecisionDiagram(model.rows, model.low, model.high, budget);
+                    default -> new CountDomainSearch(model.rows, model.low, model.high, budget);
                 };
                 int pauses = 0;
                 BigInteger[] values = null;
-                try {
-                    boolean retained;
-                    try { call(search, "retained"); retained = true; }
-                    catch (NoSuchMethodException oldRevision) { retained = false; }
-                    for (;;) {
-                        while (!(boolean) call(search, "step")) {}
-                        values = (BigInteger[]) call(search, "counts");
-                        if (values != null) break;
-                        if ((boolean) call(search, "infeasible")) throw new AssertionError("Planted model classified infeasible");
-                        if (!retained || !(boolean) call(search, "paused")) break;
-                        search.getClass().getDeclaredMethod("resume", long.class).invoke(search, quantum);
-                        pauses++;
-                    }
-                } catch (InvocationTargetException failure) {
-                    if (!(failure.getCause() instanceof PlanningBudget.Exhausted)) throw failure;
-                } finally { ((AutoCloseable) search).close(); }
+                try (search) {
+                    pauses = CountFrontierChecks.finish(search, budget, quantum, null);
+                    values = search.counts();
+                    if (search.infeasible()) throw new AssertionError("Planted model classified infeasible");
+                } catch (PlanningBudget.Exhausted failure) {
+                    if (failure.limit() != PlanningStatus.Stop.SEARCH_LIMIT) throw failure;
+                }
                 if (values != null && !valid(model, values)) throw new AssertionError("Invalid original-coordinate witness");
                 if (budget.reservedBytes() != 0) throw new AssertionError("Leaked continuation memory");
                 System.out.println(engine + "," + seed + "," + order + "," + (values != null) + "," + pauses + "," +
                         budget.searchWork() + "," + budget.peakBytes());
             }
-    }
-
-    private static Object call(Object search, String name) throws Exception {
-        return search.getClass().getDeclaredMethod(name).invoke(search);
     }
 
     private static Model model(String engine, int seed, int order) {

@@ -60,7 +60,7 @@ public final class JitMachineContentionTest {
         PlanStep steps = new PlanStep.Sequence(word);
         if (repeat) steps = new PlanStep.Repeat(steps, RUNS);
         plan = new GraphPlan<>("out", join.isEmpty() ? RUNS * LANES : RUNS, false, steps,
-                recipes, initial, Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                recipes, initial, Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
     }
 
     private void add(String id, List<GraphRecipe.Slot<String>> slots, String output, boolean a, int limit, int delay) {

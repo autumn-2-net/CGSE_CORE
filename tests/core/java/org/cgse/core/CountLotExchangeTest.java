@@ -373,7 +373,7 @@ public final class CountLotExchangeTest {
                 opening.forEach((key, need) -> check(need.compareTo(valueOf(held.getOrDefault(key, 0L))
                         .add(plan.missingExact().getOrDefault(key, ZERO))) <= 0, "hidden credit " + key));
                 var funded = new GraphPlan<>("T", n, false, plan.steps(), plan.recipes(), opening, plan.seeds(),
-                        Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                        Map.of(), PlanningStatus.funded(), 0, 0);
                 PlanVerifier.verify(funded);
                 PlanVerifier.verifyRuntimeInventory(funded);
                 checked++;

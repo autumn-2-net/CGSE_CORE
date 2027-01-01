@@ -61,9 +61,9 @@ public final class PlanningUiProbe {
         // Script its first failure, then forward the retry to the actual AE planner.
         var constructor = GraphPlanningRequest.class.getDeclaredConstructor(PlanningBudget.class);
         constructor.setAccessible(true);
-        for (var error : List.of(new GraphPlanningFailure(GraphPlan.Result.INFEASIBLE, "checked"),
-                new GraphPlanningFailure(GraphPlan.Result.UNKNOWN, "unresolved"),
-                new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT))) {
+        for (var error : List.of(new GraphPlanningFailure(PlanningStatus.infeasible(), "checked"),
+                new GraphPlanningFailure(PlanningStatus.unresolved(PlanningStatus.Model.COMPLETE), "unresolved"),
+                new PlanningBudget.Exhausted(PlanningStatus.Stop.SEARCH_LIMIT))) {
             var host = new Host(player, fixture);
             var menu = new CraftConfirmMenu(991, player.m_150109_(), host);
             var budget = new PlanningBudget(0, 1_000_000, () -> false);
@@ -98,7 +98,7 @@ public final class PlanningUiProbe {
         var pattern = fixture.patterns.get(0);
         String binding = PatternFingerprint.of(pattern);
         var recipe = new GraphRecipe<>(binding, binding, List.of(new GraphRecipe.Slot<>(fixture.raw, 1)), Map.of(fixture.plate, 1L, fixture.target, 1L));
-        var original = new GraphPlan<>(fixture.target, 1, true, new PlanStep.Batch(binding, 1), Map.of(binding, recipe), Map.of(fixture.raw, 1L), Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+        var original = new GraphPlan<>(fixture.target, 1, true, new PlanStep.Batch(binding, 1), Map.of(binding, recipe), Map.of(fixture.raw, 1L), Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
         com.neuvillette.ae2ct.Config.CONFIG.setConfig(com.electronwill.nightconfig.core.CommentedConfig.inMemory());
         for (boolean fallback : new boolean[]{false,true}) for (var proof : Arrays.asList(null, new GraphPlan.SeedOptimality(0, 0, true, true, false), new GraphPlan.SeedOptimality(0, 0, false, false, true))) {
             var plan = new AeGraphPlan(original.withSeedOptimality(proof), Map.of(binding, pattern), Set.of(), Map.of(fixture.raw, 1L), fallback);

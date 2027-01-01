@@ -66,10 +66,10 @@ public final class CountScopeIsolationTest {
             var negative = search.confirmedInfeasible();
             var plan = search.confirmedPlan();
             check(!negative || !sat && plan == null, "A failed multiset closed the full order");
-            check(channel.latest().originalInfeasible() == (scope == PlanChannel.Scope.EXACT && negative),
+            check(channel.latest().status().originalInfeasible() == (scope == PlanChannel.Scope.EXACT && negative),
                     "Local certificate escaped or completed certificate lost");
             if (plan != null) {
-                check(sat && plan.feasible() && plan.missingExact().isEmpty(), "Unfunded solution");
+                check(sat && plan.status().executable() && plan.missingExact().isEmpty(), "Unfunded solution");
                 PlanVerifier.verify(plan);
                 PlanVerifier.verifyRuntimeInventory(plan);
                 check(channel.latest().plan() != null, "Lost verified original-stock delivery");

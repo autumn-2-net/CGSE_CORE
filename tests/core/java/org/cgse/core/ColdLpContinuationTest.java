@@ -101,7 +101,7 @@ public final class ColdLpContinuationTest {
                 while (!owner.step()) {}
                 throw new AssertionError("Exhaustion converted to completion");
             } catch (PlanningBudget.Exhausted stop) {
-                check(stop.limit() == PlanningBudget.Limit.SEARCH_LIMIT && !owner.infeasible()
+                check(stop.limit() == PlanningStatus.Stop.SEARCH_LIMIT && !owner.infeasible()
                         && owner.counts() == null, "Exhausted LP claimed a result");
             }
         }

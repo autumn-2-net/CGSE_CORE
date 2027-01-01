@@ -30,7 +30,7 @@ public final class ApiPostReceiptTest {
                 if (mode.startsWith("deadline")) return 2_000_000;
                 if (mode.startsWith("cancel")) throw new CompletionException(new CancellationException("order-cancel"));
                 if (mode.startsWith("fatal")) throw new CompletionException(new AssertionError("order-fatal"));
-                if (mode.startsWith("limit")) throw new CompletionException(new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT));
+                if (mode.startsWith("limit")) throw new CompletionException(new PlanningBudget.Exhausted(PlanningStatus.Stop.SEARCH_LIMIT));
                 if (mode.startsWith("wrapped")) throw new CompletionException(new Probe());
                 throw new Probe();
             }
@@ -62,20 +62,20 @@ public final class ApiPostReceiptTest {
                 var catalog=new CapturedCatalog<>(List.of(entry("a","ore","mid"),entry("b","mid","goal")));
                 plan=catalog.plan("goal",1,stock,false,true,b).plan();
             } else if (dag) {
-                plan=GraphFallback.plan(compiler,"goal",1,stock,Set.of(),Map.of(),false,true,b);
+                plan=GraphPlanner.plan(GraphMode.ACYCLIC, compiler,"goal",1,stock,Set.of(),Map.of(),false,true,b);
             } else {
                 plan=new GraphPlanner<>(compiler).plan("goal",1,stock,false,true,b);
             }
             if (!clock.fired) throw new AssertionError("did not encounter paid receipt");
             if (mode.startsWith("before") || mode.startsWith("fatal") || mode.startsWith("cancel"))
                 throw new AssertionError("non-secondary failure was lost");
-            if (!plan.feasible() || !plan.target().equals("goal") || plan.amount()!=1 ||
+            if (!plan.status().executable() || !plan.target().equals("goal") || plan.amount()!=1 ||
                     !plan.initialExact().equals(Map.of("ore",BigInteger.ONE)) ||
                     !plan.missingExact().isEmpty() || !plan.seeds().isEmpty())
-                throw new AssertionError("wrong physical receipt "+plan.result());
+                throw new AssertionError("wrong physical receipt "+plan.status());
             if (!captured && !plan.patternTimesExact().equals(Map.of("a",BigInteger.ONE,"b",BigInteger.ONE)))
                 throw new AssertionError("wrong physical count");
-            if (dag && plan.result()!=GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL)
+            if (dag && plan.status().plan() != PlanningStatus.Plan.FUNDED)
                 throw new AssertionError("acyclic proof escaped");
             PlanVerifier.verify(plan);
         } catch (RuntimeException | AssertionError error) {

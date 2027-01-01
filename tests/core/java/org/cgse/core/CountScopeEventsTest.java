@@ -185,7 +185,7 @@ public final class CountScopeEventsTest {
                     check(pool.version() == 1 && bytes == budget.reservedBytes() && work == budget.searchWork(),
                             "Replayed a completed cut");
                 } catch (PlanningBudget.Exhausted stop) {
-                    check(stop.limit() == PlanningBudget.Limit.SEARCH_LIMIT && limit < 256, "Unexpected lift cutoff");
+                    check(stop.limit() == PlanningStatus.Stop.SEARCH_LIMIT && limit < 256, "Unexpected lift cutoff");
                     check(pool.version() == 0 && cursor.next == 0, "Interrupted publication skipped its row");
                     check(budget.peakBytes() > before && budget.reservedBytes() == before, "Partial lift retained workspace");
                 }

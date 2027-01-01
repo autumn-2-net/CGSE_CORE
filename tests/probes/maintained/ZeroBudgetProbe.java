@@ -58,7 +58,7 @@ public final class ZeroBudgetProbe {
                     while (!search.step()) {}
                     throw new AssertionError("exhausted search reported completion");
                 } catch (PlanningBudget.Exhausted expected) {
-                    check(expected.limit() == PlanningBudget.Limit.SEARCH_LIMIT, "wrong limit");
+                    check(expected.limit() == PlanningStatus.Stop.SEARCH_LIMIT, "wrong limit");
                 }
                 check(budget.workRejected() && search.counts() == null && !search.infeasible(),
                         "rejected work produced a conclusion");
@@ -68,7 +68,7 @@ public final class ZeroBudgetProbe {
                         budget.checkPartition(PlanningBudget.Phase.SOLVE);
                         throw new AssertionError("zero work readmitted");
                     } catch (PlanningBudget.Exhausted expected) {
-                        check(expected.limit() == PlanningBudget.Limit.SEARCH_LIMIT, "wrong retry limit");
+                        check(expected.limit() == PlanningStatus.Stop.SEARCH_LIMIT, "wrong retry limit");
                     }
                     check(attempted == budget.searchTicks(), "readmission spent work");
                 }

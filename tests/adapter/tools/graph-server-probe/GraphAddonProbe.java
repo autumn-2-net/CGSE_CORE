@@ -39,7 +39,7 @@ public final class GraphAddonProbe {
         adapter.services((appeng.me.service.CraftingService)grid.getCraftingService(),grid.getEnergyService());
         long output=Math.multiplyExact(count,recipe.outputs().get(lava)),input=Math.multiplyExact(count,recipe.inputs().get(water));
         var plan=new GraphPlan<AEKey>(lava,output,false,new PlanStep.Repeat(new PlanStep.Batch(recipe.id(),1),count),
-                Map.of(recipe.id(),recipe),Map.of(water,input),Map.of(),Map.of(),GraphPlan.Result.FEASIBLE,0,0);
+                Map.of(recipe.id(),recipe),Map.of(water,input),Map.of(),Map.of(),PlanningStatus.funded(),0,0);
         var runtime=new GraphJobRuntime<>(plan,plan.initial(),Map.of());
         long before=machine.getMergedInternalSlot().right().getLong(net.minecraftforge.registries.ForgeRegistries.FLUIDS.getValue(new net.minecraft.resources.ResourceLocation("minecraft:water")));
         runtime.tick(adapter,0,1);
@@ -80,7 +80,7 @@ public final class GraphAddonProbe {
         var work = new GraphPlanningWork<>(new GraphCompiler<>(List.of(recipe)), product, 8, stock, true, true,
                 new PlanningBudget(5000, 1_000_000, 1_000_000, 8192, 64L << 20, () -> false, System::nanoTime));
         while (!work.step()) {}
-        check(work.result().feasible(), "Final effective FOA pattern did not plan");
+        check(work.result().status().executable(), "Final effective FOA pattern did not plan");
         PlanVerifier.verify(work.result());
         check(work.result().patternTimes().get(recipe.id()) == 2L, "Graph planned raw output instead of effective output");
         System.out.println("[Graph ADD] PASS effective FOA=4/8, container input=4 return=1, NBT identity, input=3000000000, runs=2 container=" + container);
@@ -101,7 +101,7 @@ public final class GraphAddonProbe {
 
     public static void inspectPlan(appeng.api.networking.crafting.ICraftingPlan value, int multiplier, AEKey input) {
         var plan = ((AeGraphPlan)value).graph();
-        check(plan.feasible(), "Real provider plan not feasible");
+        check(plan.status().executable(), "Real provider plan not feasible");
         check(plan.initial().get(input) == 8 / multiplier, "Planning used wrong effective input total");
         PlanVerifier.verify(plan);
         System.out.println("[Graph ADD] PASS real provider plan multiplier=" + multiplier + " input=" + plan.initial().get(input) + " target=" + plan.amount());

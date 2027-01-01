@@ -38,7 +38,7 @@ public final class ReplanReceiptFailureTest
         var finish=recipe("old",intermediate,goal);
         var plan=new GraphPlan<>(goal,1,false,new PlanStep.Sequence(List.of(new PlanStep.Batch("prefix",1),
                 new PlanStep.Batch("old",1))),Map.of("prefix",source,"old",finish),Map.of(raw,1L),
-                Map.of(),Map.of(),GraphPlan.Result.FEASIBLE,0,0);
+                Map.of(),Map.of(),PlanningStatus.funded(),0,0);
         PlanVerifier.verify(plan);
         job=new GraphJobRuntime<>(plan,plan.initial(),Map.of(),Map.of(),
                 jit?GraphJobRuntime.Backend.JIT_GRAPH:GraphJobRuntime.Backend.GRAPH);
@@ -54,7 +54,7 @@ public final class ReplanReceiptFailureTest
             return "REPLAN_MISSING_INPUT";
         }
         var next=new GraphPlan<>(goal,1,false,new PlanStep.Batch("new",1),Map.of("new",recipe("new",intermediate,goal)),
-                Map.of(intermediate,1L),Map.of(),Map.of(),GraphPlan.Result.FEASIBLE,0,0);
+                Map.of(intermediate,1L),Map.of(),Map.of(),PlanningStatus.funded(),0,0);
         if (!job.replaceSuffix(coordinator.checkpoint().epoch(),next,Map.of(),Map.of())) return "STALE";
         if (mode.equals("installed")) throw new IllegalStateException("diagnostic after installation");
         if (mode.equals("late")) return "failure after installation";

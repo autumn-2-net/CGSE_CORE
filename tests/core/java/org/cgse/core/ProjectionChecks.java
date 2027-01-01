@@ -55,7 +55,7 @@ final class ProjectionChecks {
             point = p.result();
             if (budget.searchWork() > work) throw new AssertionError("Request limit bypassed");
         } catch (PlanningBudget.Exhausted stop) {
-            if (stop.limit() != PlanningBudget.Limit.SEARCH_LIMIT || budget.searchWork() <= work) throw stop;
+            if (stop.limit() != PlanningStatus.Stop.SEARCH_LIMIT || budget.searchWork() <= work) throw stop;
         }
         if (!rows.equals(original)) throw new AssertionError("Original inequalities modified");
         if (budget.reservedBytes() != 0 || budget.peakBytes() > bytes) throw new AssertionError("Workspace accounting");

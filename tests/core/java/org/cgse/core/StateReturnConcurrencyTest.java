@@ -27,7 +27,7 @@ public final class StateReturnConcurrencyTest {
         var recipe = new GraphRecipe<>("wear", "wear", List.of(new GraphRecipe.Slot<>("tool", 1, 0)),
                 Map.of("product", 1L, "next", 1L));
         var plan = new GraphPlan<>("product", owners, true, new PlanStep.Batch("wear", owners), Map.of("wear", recipe),
-                Map.of("tool", (long) owners), Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of("tool", (long) owners), Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
         var runtime = new GraphJobRuntime<>(plan, plan.initial(), Map.of(), Map.of(), backend);
         var adapter = new Adapter(runtime, List.of(choice(0, "next", Set.of("next", "tool"), 1)));
         for (int tick = 0; tick < 4 && adapter.pushes < owners; tick++)
@@ -46,7 +46,7 @@ public final class StateReturnConcurrencyTest {
     private static void olderFlightsReserveActualHeadroom() {
         var recipe = new GraphRecipe<>("use", "use", List.of(new GraphRecipe.Slot<>("tool", 1, 0)), Map.of("product", 1L, "next", 1L));
         var plan = new GraphPlan<>("product", 2, false, new PlanStep.Batch("use", 2), Map.of("use", recipe),
-                Map.of("tool", 2L, "alternative", Long.MAX_VALUE - 1), Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of("tool", 2L, "alternative", Long.MAX_VALUE - 1), Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
         var runtime = new GraphJobRuntime<>(plan, plan.initial(), Map.of());
         var adapter = new Adapter(runtime, List.of(choice(0, "next", Set.of("next", "alternative"), 1)));
         check(runtime.tick(adapter, 0, 2, () -> 0) == 1, "Two flights overbooked one actual return slot");
@@ -62,7 +62,7 @@ public final class StateReturnConcurrencyTest {
         var recipe = new GraphRecipe<>("pair", "pair", List.of(new GraphRecipe.Slot<>("a", 1, 0), new GraphRecipe.Slot<>("b", 1, 1)),
                 Map.of("product", 1L, "next", 2L));
         var plan = new GraphPlan<>("product", 1, false, new PlanStep.Batch("pair", 1), Map.of("pair", recipe),
-                Map.of("a", 1L, "b", 1L, "alternative", Long.MAX_VALUE - 1), Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of("a", 1L, "b", 1L, "alternative", Long.MAX_VALUE - 1), Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
         var runtime = new GraphJobRuntime<>(plan, plan.initial(), Map.of());
         var allowed = Set.of("next", "alternative");
         var adapter = new Adapter(runtime, List.of(choice(0, "next", allowed, 1), choice(1, "next", allowed, 1)));
@@ -75,7 +75,7 @@ public final class StateReturnConcurrencyTest {
         for (boolean synchronous : new boolean[]{false, true}) {
             var recipe = new GraphRecipe<>("use", "use", List.of(new GraphRecipe.Slot<>("tool", 1, 0)), Map.of("product", 1L, "next", 1L));
             var plan = new GraphPlan<>("product", 1, false, new PlanStep.Batch("use", 1), Map.of("use", recipe),
-                    Map.of("tool", 1L), Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                    Map.of("tool", 1L), Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
             var runtime = new GraphJobRuntime<>(plan, plan.initial(), Map.of());
             runtime.drainChangedKeys();
             var adapter = new Adapter(runtime, List.of(choice(0, "next", Set.of("next", "tool", "third-state"), 1)));

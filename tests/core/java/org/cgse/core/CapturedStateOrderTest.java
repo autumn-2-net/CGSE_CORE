@@ -98,15 +98,15 @@ public final class CapturedStateOrderTest {
         budget = budget(40_000_000);
         try (var work = new CapturedCatalog<>(gated).begin("product", 1, stock(2, 1, 1, false), false, false, budget)) {
             while (!work.step()) {}
-            check(!work.result().plan().feasible() && !work.result().coverage().complete() &&
-                    work.result().plan().result() != GraphPlan.Result.INFEASIBLE, "Order failure escaped its positive-only scope");
+            check(!work.result().plan().status().executable() && !work.result().coverage().complete() &&
+                    work.result().plan().status().proof() != PlanningStatus.Proof.INFEASIBLE, "Order failure escaped its positive-only scope");
         }
         check(budget.reservedBytes() == 0, "Unrepairable public request leaked");
         budget = budget(400_000);
         var requestStock = stock(2, 7, 1, false);
         try (var work = new CapturedCatalog<>(entries).begin("product", 7, requestStock, false, true, budget)) {
             while (!work.step()) {}
-            check(work.result().plan().feasible(), "Repair not connected to public request planning");
+            check(work.result().plan().status().executable(), "Repair not connected to public request planning");
             verify(work.result().plan(), entries, requestStock, 7);
         }
         check(budget.reservedBytes() == 0, "Public request leaked");

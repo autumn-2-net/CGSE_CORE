@@ -162,7 +162,7 @@ public final class RefillProducerOrderTest {
             var b = budget(1_000_000, bytes, new AtomicBoolean());
             try (var order = new RefillProducerOrder<>(compiler, List.of("k0"), Set.of(), Set.of(), b)) {
                 try { finish(order, b); }
-                catch (PlanningBudget.Exhausted exhausted) { check(exhausted.limit() == PlanningBudget.Limit.MEMORY_LIMIT, "Unexpected budget exit"); }
+                catch (PlanningBudget.Exhausted exhausted) { check(exhausted.limit() == PlanningStatus.Stop.MEMORY_LIMIT, "Unexpected budget exit"); }
                 order.close();
             }
             check(b.reservedBytes() == 0 && b.peakBytes() <= bytes, "Source memory escaped its account");

@@ -66,7 +66,7 @@ public final class StateReturnPlaceholderTest {
         Host(GraphRecipe<String> recipe, OutputObligations.ReturnChoice<String> choice) {
             this.choice = choice;
             var plan = new GraphPlan<>("marker", 1, false, new PlanStep.Batch(recipe.id(), 1), Map.of(recipe.id(), recipe),
-                    Map.of("tool", 1L), Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                    Map.of("tool", 1L), Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
             runtime = new GraphJobRuntime<>(plan, plan.initial(), Map.of());
         }
 

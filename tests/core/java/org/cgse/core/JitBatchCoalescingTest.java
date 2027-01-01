@@ -42,7 +42,7 @@ public final class JitBatchCoalescingTest {
             recipes.keySet().forEach(id -> steps.add(new PlanStep.Batch(id, runs)));
             var initial = Map.of("raw", (long) runs, "other", (long) runs);
             var plan = new GraphPlan<>("out", runs, false, new PlanStep.Sequence(steps), recipes, initial,
-                    Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                    Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
             stock = new LinkedHashMap<>(initial);
             job = new GraphJobRuntime<>(plan, initial, Map.of(), Map.of(), GraphJobRuntime.Backend.JIT_GRAPH);
         }

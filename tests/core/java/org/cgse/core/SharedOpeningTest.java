@@ -29,7 +29,7 @@ public final class SharedOpeningTest {
         var recipes = Map.of("left", left, "right", right, "goal", GOAL);
         var initial = PlanVerifier.initialExact(steps, recipes, "T", 37, Map.of());
         var old = new GraphPlan<>("T", 37, true, steps, recipes, initial, Map.of(),
-                Map.of("R", 1, "X", 8), GraphPlan.Result.MISSING_INPUT, 0, 0);
+                Map.of("R", 1, "X", 8), PlanningStatus.refill(false), 0, 0);
         var budget = new PlanningBudget(0, 1 << 18, () -> false);
         try (var attempt = CountFunding.entry(compiler, old, GOAL, stock, Set.of(),
                 Map.of(), Set.of(), true, budget)) {
@@ -44,7 +44,7 @@ public final class SharedOpeningTest {
             if (plan == null || !plan.missingExact().equals(Map.of("R", BigInteger.ONE)))
                 throw new AssertionError("Missed single starter");
             var paid = new GraphPlan<>("T", 37, true, plan.steps(), plan.recipes(), plan.initialExact(),
-                    plan.seeds(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                    plan.seeds(), Map.of(), PlanningStatus.funded(), 0, 0);
             PlanVerifier.verify(paid);
             PlanVerifier.verifyRuntimeInventory(paid);
             paid.initialExact().forEach((key, q) -> {

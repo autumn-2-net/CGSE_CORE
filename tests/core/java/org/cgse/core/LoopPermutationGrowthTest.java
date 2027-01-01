@@ -43,7 +43,7 @@ public final class LoopPermutationGrowthTest {
         PlanStep steps = new PlanStep.Sequence(List.of(new PlanStep.Repeat(body, runs / seed), tail));
         var initial = Map.of("P", seed, "I", seed, "C", seed, "R", runs);
         var seeds = Map.of("P", seed, "I", seed, "C", seed);
-        var plan = new GraphPlan<>("P", amount, true, steps, recipes, initial, seeds, Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+        var plan = new GraphPlan<>("P", amount, true, steps, recipes, initial, seeds, Map.of(), PlanningStatus.funded(), 0, 0);
         class Machines implements GraphJobRuntime.Adapter<String> {
             GraphJobRuntime<String> runtime = new GraphJobRuntime<>(plan, initial, Map.of());
             final Map<String, Long> stock = new HashMap<>(initial), refunds = new HashMap<>(), peaks = new HashMap<>();

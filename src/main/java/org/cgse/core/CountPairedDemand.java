@@ -30,7 +30,11 @@ final class CountPairedDemand<K> implements AutoCloseable {
     private final Deque<Frame> path = new ArrayDeque<>();
     private final List<Change> undo = new ArrayList<>();
     private final List<PlanStep> suffix = new ArrayList<>();
-    private final BigInteger[] need, stock, point;
+    private BigInteger[] need, stock, point;
+    private final int columns;
+    private int measured;
+    private long arcs;
+    private boolean closed;
     private record Change(int row, BigInteger before) {}
     private boolean descend = true;
     private long branches;
@@ -59,17 +63,7 @@ final class CountPairedDemand<K> implements AutoCloseable {
         // Rows close at most once along a path. The supplier cursors are
         // bounded by their incidences; the undo log contains one entry per
         // affected column/row pair. Do not materialize combinations.
-        long arcs = 0;
-        for (var row : rows) { budget.check(); arcs += row.terms.size(); }
-        long bytes = 3072L + 1248L * rows.size() + 176L * columns + 208L * arcs;
-        if (!budget.tryReserve(bytes)) {
-            stock = need = point = null;
-            return;
-        }
-        memory = bytes;
-        need = new BigInteger[rows.size()];
-        stock = new BigInteger[rows.size()];
-        point = new BigInteger[columns];
+        this.columns = columns;
     }
 
     private void update(int i, BigInteger v) {
@@ -268,7 +262,21 @@ final class CountPairedDemand<K> implements AutoCloseable {
     }
 
     boolean step() {
-        if (memory == 0) return true;
+        if (closed) return true;
+        if (memory == 0) {
+            while (measured < order.size()) {
+                budget.check();
+                arcs += order.get(measured++).terms.size();
+                if (budget.yieldRequested()) return false;
+            }
+            long base = 3072L + 1248L * order.size() + 176L * columns;
+            if (arcs > (Long.MAX_VALUE - base) / 208L || !budget.tryReserve(base + 208L * arcs))
+                return closed = true;
+            memory = base + 208L * arcs;
+            need = new BigInteger[order.size()];
+            stock = new BigInteger[order.size()];
+            point = new BigInteger[columns];
+        }
         if (initialized < order.size()) {
             var m = order.get(initialized++);
             stock[m.index] = m.index == 0 ? ZERO : PlanningInventory.exactAmount(available, m.key);
@@ -379,6 +387,7 @@ final class CountPairedDemand<K> implements AutoCloseable {
     Map<K, BigInteger> gaps() { return bill; }
 
     @Override public void close() {
+        closed = true;
         if (proof != null) proof.close();
         budget.release(memory);
         memory = 0;

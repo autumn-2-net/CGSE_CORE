@@ -554,7 +554,8 @@ final class CountLcg implements CountCursor.Learning {
         this.ownCertificate = retainProof;
         this.retainProof = retainProof || journal != null;
         if (source != null && source.journal() != journal) source = null;
-        boolean admitted = CountModelViews.representable(box.size(), rows.size(), terms);
+        boolean admitted = (purpose != Purpose.PROPOSAL && !flowBranching || budget.algorithmEnabled(CountRequests.LCG))
+                && CountModelViews.representable(box.size(), rows.size(), terms);
         long bytes = admitted ? workspaceBytes(box.size(), rows.size(), terms) : 0;
         admissionMemoryLimited = admitted && !budget.tryReserve(bytes);
         admitted &= !admissionMemoryLimited;
@@ -641,6 +642,14 @@ final class CountLcg implements CountCursor.Learning {
         if (indexed < originalRows && !index()) return false;
         indexingStarted = true;
         if (peers == null) return advance();
+        // Do not let a peer inspect an intermediate trail/box. Charge the
+        // continuation to the original tree, including on worker migration.
+        if (undoTo >= 0) {
+            long start = budget.serviceTicks();
+            try (var observation = budget.algorithm("count_lcg_tree")) {
+                return advance();
+            } finally { treeTicket.account(budget.serviceTicks() - start); }
+        }
         // A pending witness is already at a fixed point. Finish checking it
         // under the outer grant before another optional cycle probe. Account
         // that continuation to its producing tree, even on a different worker.
@@ -707,6 +716,7 @@ final class CountLcg implements CountCursor.Learning {
         // from charge() used to lose a dequeued row or half of an explanation.
         // A suspended search retains its queue, trail, activities and clauses.
         try {
+            if (undoTo >= 0) { resumeUndo(); return complete; }
             if (supporting()) {
                 propagateSupport();
                 return false;
@@ -793,8 +803,7 @@ final class CountLcg implements CountCursor.Learning {
         if (!checking.rejected) return verifiedPoint();
         checking = null;
         if (conflicts >= nextRestart && level > 0) {
-            backtrack(0);
-            if (rowPool != null) rowPool.restart(decisions, this::wakeRow);
+            backtrack(0, Resume.RESTART);
             restarts++;
             nextRestart = conflicts + Math.min(2048, 64 << Math.min(5, Integer.numberOfTrailingZeros(restarts + 1)));
             return false;
@@ -1093,7 +1102,7 @@ final class CountLcg implements CountCursor.Learning {
                 charge();
                 if (high[id] != null || low[id].equals(levelZeroLow[id])) continue;
                 cycleRestart = true;
-                backtrack(0);
+                backtrack(0, Resume.CYCLE);
                 restarts++;
                 budget.note("count_flow_restart", "rising_conversion=" + id);
                 return true;
@@ -2060,7 +2069,10 @@ final class CountLcg implements CountCursor.Learning {
         addClause(literals, levels.cardinality());
         learnedProgress++;
         if (back + 1 < level) jumps++;
-        backtrack(back);
+        backtrack(back, Resume.LEARNED);
+    }
+
+    private void finishConflict() {
         conflict = null;
         increment /= 0.95;
         if (increment > 1e80) {
@@ -2148,9 +2160,20 @@ final class CountLcg implements CountCursor.Learning {
         throw new IllegalStateException("Lost integer implication antecedent");
     }
 
-    private void backtrack(int to) {
+    private enum Resume { RESTART, CYCLE, LEARNED }
+    private int undoTo = -1;
+    private Resume resume;
+
+    private void backtrack(int to, Resume next) {
+        undoTo = to;
+        resume = next;
         if (cycling != null && trail.get(cycleStart).level > to) dropCycle();
         splitVariable = -1;
+        resumeUndo();
+    }
+
+    private void resumeUndo() {
+        int to = undoTo;
         while (!trail.isEmpty() && trail.get(trail.size() - 1).level > to) {
             charge();
             Change change = trail.remove(trail.size() - 1);
@@ -2166,6 +2189,7 @@ final class CountLcg implements CountCursor.Learning {
                 holePending.set(change.literal.variable);
             memory -= change.bytes;
             budget.release(change.bytes);
+            if (budget.yieldRequested()) return;
         }
         if (holeTrail != null) while (!holeTrail.isEmpty() && holeTrail.get(holeTrail.size() - 1).level > to) {
             charge();
@@ -2179,8 +2203,12 @@ final class CountLcg implements CountCursor.Learning {
             wakeHoles(hole.variable);
             memory -= hole.bytes;
             budget.release(hole.bytes);
+            if (budget.yieldRequested()) return;
         }
         level = to;
+        undoTo = -1;
+        if (resume == Resume.LEARNED) finishConflict();
+        else if (resume == Resume.RESTART && rowPool != null) rowPool.restart(decisions, this::wakeRow);
     }
 
     private boolean rootTrue(Literal literal) {

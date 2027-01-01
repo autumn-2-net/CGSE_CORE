@@ -23,8 +23,8 @@ public final class CountRecoveryAdmissionTest {
             for (long available : new long[] {2, 0, 2}) {
                 var budget = budget(() -> false);
                 var plan = new GraphPlanner<>(compiler).plan("G", 1, inventory(8, available), true, true, budget);
-                check(plan.feasible() == (available != 0), "stock update changed the oracle: " + plan.result());
-                if (plan.feasible()) {
+                check(plan.status().executable() == (available != 0), "stock update changed the oracle: " + plan.status());
+                if (plan.status().executable()) {
                     PlanVerifier.verify(plan);
                     PlanVerifier.verifyRuntimeInventory(plan);
                 }

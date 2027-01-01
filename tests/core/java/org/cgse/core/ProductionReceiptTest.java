@@ -11,7 +11,7 @@ public final class ProductionReceiptTest {
     private static void verify(long output, long goal, long initial, ForceCraftProof.Outcome expected) {
         var r = MissingMaterialExpansionTest.recipe("loop", Map.of("G", 1L), Map.of("G", output));
         var p = new GraphPlan<>("G", goal, false, new PlanStep.Batch("loop", 1), Map.of("loop", r),
-                Map.of("G", initial), Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of("G", initial), Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
         PlanVerifier.verify(p);
         for (boolean full : new boolean[]{true, false}) {
             var b = MissingMaterialExpansionTest.budget(100_000);

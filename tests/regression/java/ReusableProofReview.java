@@ -92,7 +92,7 @@ public final class ReusableProofReview {
         try(var opt=new SeedOptimization<>(new GraphCompiler<>(recipes),incumbent,stock,Map.of(),Set.of(),Set.of(),true,budget)) {
             while(!opt.step()){}
             var p=opt.result();
-            check(p.feasible() && p.preserveSeeds() && p.missingExact().isEmpty(),"lost funded plan");
+            check(p.status().executable() && p.preserveSeeds() && p.missingExact().isEmpty(),"lost funded plan");
             check(p.seeds().equals(expectedSeeds),"wrong global minimum "+p.seeds()+" expected "+expectedSeeds);
             check(opt.cardinalityProven() && opt.amountsProven(),"optimality not proved "+budget.diagnostics());
             var proof=p.seedOptimality();

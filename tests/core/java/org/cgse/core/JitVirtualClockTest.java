@@ -31,7 +31,7 @@ public final class JitVirtualClockTest {
         var steps = new PlanStep.Sequence(List.of(new PlanStep.Batch("a", runs), new PlanStep.Batch("b", runs)));
         return new GraphPlan<>("out", runs, false, steps,
                 Map.of("a", recipe("a", "raw", Map.of("part", 1L)), "b", recipe("b", "part", Map.of("out", 1L))),
-                Map.of("raw", (long) runs), Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of("raw", (long) runs), Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
     }
 
     private static void waiting(Backend backend) {
@@ -59,7 +59,7 @@ public final class JitVirtualClockTest {
     private static GraphPlan<String> single(int runs) {
         return new GraphPlan<>("out", runs, false, new PlanStep.Batch("a", runs),
                 Map.of("a", recipe("a", "raw", Map.of("out", 1L))), Map.of("raw", (long) runs),
-                Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
     }
 
     private static void deadline(Backend backend) {
@@ -106,7 +106,7 @@ public final class JitVirtualClockTest {
         var plan = new GraphPlan<>("out", 8, true, new PlanStep.Repeat(body, 8),
                 Map.of("a", recipe("a", "raw", Map.of("part", 1L)),
                         "b", recipe("b", "part", Map.of("out", 1L, "raw", 1L))),
-                Map.of("raw", 1L), Map.of("raw", 1L), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of("raw", 1L), Map.of("raw", 1L), Map.of(), PlanningStatus.funded(), 0, 0);
         var providers = Map.of("a", new Provider("a", 1, 1, n -> 43, 17), "b", new Provider("b", 6));
         for (var pump : Pump.values()) {
             var result = compare(plan, Backend.JIT_GRAPH, providers, 8, -1, COSTS, pump, 7);

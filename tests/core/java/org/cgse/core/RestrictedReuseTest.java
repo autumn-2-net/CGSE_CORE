@@ -21,10 +21,10 @@ public final class RestrictedReuseTest {
         boolean preserve = !mode.equals("spend");
         var stock = Map.of("A",1L);
         var paid = new GraphPlan<>("T",1,preserve,new PlanStep.Batch(consume.id(),1),Map.of(consume.id(),consume),
-                stock,Map.of(),Map.of(),GraphPlan.Result.FEASIBLE,0,0);
+                stock,Map.of(),Map.of(),PlanningStatus.funded(),0,0);
         PlanVerifier.verify(paid);
         var request = mode.equals("mandatory") ? new GraphPlan<>("T",1,true,paid.steps(),paid.recipes(),
-                Map.of("A",2L),stock,stock,GraphPlan.Result.MISSING_SEED,0,0) : paid;
+                Map.of("A",2L),stock,stock,PlanningStatus.refill(true),0,0) : paid;
         PlanVerifier.verify(request.fundedForVerification());
         boolean valid=Set.of("all","raw","spend").contains(mode);
         var b = new PlanningBudget(0,2_000_000,64L<<20,()->false,System::nanoTime);
@@ -34,7 +34,7 @@ public final class RestrictedReuseTest {
             var answer = replay.result();
             if ((answer != null) != valid) throw new AssertionError("wrong stock or restart contract " + mode);
             if (answer != null) {
-                if (!answer.feasible() || !answer.patternTimes().equals(Map.of("consume", 1L)) ||
+                if (!answer.status().executable() || !answer.patternTimes().equals(Map.of("consume", 1L)) ||
                         !answer.initial().equals(stock) || !answer.seeds().equals(request.seeds()))
                     throw new AssertionError("Unpriced replay " + mode);
                 PlanVerifier.verify(answer);

@@ -48,7 +48,7 @@ public final class CapturedStateCapacityOrderTest {
             try (var work = new CapturedCatalog<>(fixture.entries()).begin("product", 1, fixture.stock(), Set.of(), seeds, false, force, budget)) {
                 while (!work.step()) {}
                 plan = work.result().plan();
-                check(plan.feasible() && !work.result().coverage().complete(), "Known ordering lost: " + plan.result() + "; " + budget.diagnostics());
+                check(plan.status().executable() && !work.result().coverage().complete(), "Known ordering lost: " + plan.status() + "; " + budget.diagnostics());
             }
         } else {
             try (var work = new CapturedStatePlanning<>(fixture.entries(), "product", 1, fixture.stock(), Set.of(), seeds, false, force, budget)) {
@@ -161,9 +161,9 @@ public final class CapturedStateCapacityOrderTest {
             var budget = budget(40_000_000); budget.enableMetrics();
             try (var work = new CapturedCatalog<>(f.entries()).begin("product", 1, stock, false, false, budget)) {
                 while (!work.step()) {}
-                check(!work.result().plan().feasible() && work.result().plan().result() != GraphPlan.Result.INFEASIBLE,
+                check(!work.result().plan().status().executable() && work.result().plan().status().proof() != PlanningStatus.Proof.INFEASIBLE,
                         "Forced heavy-first order invented a tool or became a global negative proof");
-                check(!work.latest().originalInfeasible(), "Limited order failure leaked a proof");
+                check(!work.latest().status().originalInfeasible(), "Limited order failure leaked a proof");
             }
             check(budget.reservedBytes() == 0 && budget.searchWork() < 100_000, "Impossible order renewed allowance or leaked");
         }
@@ -172,7 +172,7 @@ public final class CapturedStateCapacityOrderTest {
         var budget = budget(40_000_000);
         try (var work = new CapturedCatalog<>(f.entries()).begin("product", 1, stock, false, false, budget)) {
             while (!work.step()) {}
-            check(!work.result().plan().feasible(), "Reordering supplied missing raw material");
+            check(!work.result().plan().status().executable(), "Reordering supplied missing raw material");
         }
         check(budget.reservedBytes() == 0, "Missing ordinary input leaked");
         for (long cap : new long[]{1024, 4096, 20_000}) {

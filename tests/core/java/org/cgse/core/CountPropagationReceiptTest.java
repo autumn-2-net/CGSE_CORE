@@ -24,7 +24,7 @@ public final class CountPropagationReceiptTest {
                 if (learned) propagation.learn(List.of(new CountConflict(List.of(BAN))));
                 while (!propagation.step()) {}
             } catch (PlanningBudget.Exhausted e) {
-                if (e.limit() != PlanningBudget.Limit.SEARCH_LIMIT || propagation.blocked() ||
+                if (e.limit() != PlanningStatus.Stop.SEARCH_LIMIT || propagation.blocked() ||
                         propagation.conflictingAssumptions() != null)
                     throw new AssertionError("inconsistent interrupted proof " + limit, e);
                 return -1;
@@ -34,7 +34,7 @@ public final class CountPropagationReceiptTest {
                 throw new AssertionError("contradiction lost its local premise " + reason);
             return budget.searchWork();
         } catch (PlanningBudget.Exhausted assembling) {
-            if (assembling.limit() != PlanningBudget.Limit.SEARCH_LIMIT) throw assembling;
+            if (assembling.limit() != PlanningStatus.Stop.SEARCH_LIMIT) throw assembling;
             return -1;
         } finally {
             if (budget.reservedBytes() != 0) throw new AssertionError("free bounds");

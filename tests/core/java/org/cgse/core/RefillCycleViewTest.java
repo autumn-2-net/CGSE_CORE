@@ -15,7 +15,7 @@ public final class RefillCycleViewTest {
     }
     private static GraphPlan<String> partial(GraphRecipe<String> finish) {
         return new GraphPlan<>("G", 1, false, new PlanStep.Batch(finish.id(), 1), Map.of(finish.id(), finish),
-                finish.inputs(), Map.of(), finish.inputs(), GraphPlan.Result.MISSING_INPUT, 0, 0);
+                finish.inputs(), Map.of(), finish.inputs(), PlanningStatus.refill(false), 0, 0);
     }
     private static List<GraphRecipe<String>> pair() {
         return new ArrayList<>(List.of(r("finish", Map.of("A", 2L), Map.of("G", 1L)),
@@ -57,7 +57,7 @@ public final class RefillCycleViewTest {
                 var result = d.result();
                 check(result.steps() == original.steps() && result.recipes() == original.recipes() &&
                         result.initialExact() == original.initialExact() && result.missingExact() == original.missingExact() &&
-                        result.result() == original.result(), "Display changed executable plan or refill bill");
+                        result.status().equals(original.status()), "Display changed executable plan or refill bill");
                 return result;
             }
         } finally { check(b.reservedBytes() == 0 && diagnostics.reservedBytes() == 0, "Display workspace leaked"); }
@@ -65,7 +65,7 @@ public final class RefillCycleViewTest {
     private static void publicPaths() {
         for (boolean fallback : List.of(false, true)) for (long amount : new long[]{1, Long.MAX_VALUE}) {
             var recipes = pair(); var compiler = new GraphCompiler<>(recipes); var b = budget();
-            var plan = fallback ? GraphFallback.plan(compiler, "G", amount, Map.of(), Set.of(), Map.of(), false, true, b) :
+            var plan = fallback ? GraphPlanner.plan(GraphMode.ACYCLIC, compiler, "G", amount, Map.of(), Set.of(), Map.of(), false, true, b) :
                     new GraphPlanner<>(compiler).plan("G", amount, Map.of(), false, true, b);
             check(!plan.missingExact().isEmpty(), "Missing bill vanished");
             var topology = topology(plan, recipes);
@@ -73,7 +73,7 @@ public final class RefillCycleViewTest {
                 check(plan.missingBoundary(key).source() == (fallback ? GraphPlan.MissingSource.EXCLUDED_SOURCES :
                         GraphPlan.MissingSource.CYCLE_BOUNDARY), "Missing boundary annotation");
                 if (fallback) {
-                    check(plan.result() == GraphPlan.Result.INCOMPLETE_MODEL, "Restricted view became a global proof");
+                    check(plan.status().model() == PlanningStatus.Model.RESTRICTED, "Restricted view became a global proof");
                     check(topology.groups().stream().noneMatch(PlanTopology.Group::cyclic), "ACYCLIC view restored a production cycle");
                 } else cyclic(topology, key);
             }
@@ -216,7 +216,7 @@ public final class RefillCycleViewTest {
                 r("grind", Map.of("gem", 1L), Map.of("dust", 1L)));
         for (boolean fallback : List.of(false, true)) for (long amount : new long[]{6, 7, Long.MAX_VALUE - 1, Long.MAX_VALUE}) {
             var compiler = new GraphCompiler<>(recipes); var b = budget();
-            var plan = fallback ? GraphFallback.plan(compiler, "gem", amount, Map.of("gem", 1L), Set.of(), Map.of(), true, true, b) :
+            var plan = fallback ? GraphPlanner.plan(GraphMode.ACYCLIC, compiler, "gem", amount, Map.of("gem", 1L), Set.of(), Map.of(), true, true, b) :
                     new GraphPlanner<>(compiler).plan("gem", amount, Map.of("gem", 1L), true, true, b);
             var runs = BigInteger.valueOf(amount).add(BigInteger.TWO).divide(BigInteger.valueOf(3));
             // Only a rounded-up final batch can pay for grinding. The executable
@@ -230,7 +230,7 @@ public final class RefillCycleViewTest {
                     "Lossy source trace changed the exact material balance");
             var view = new PlanRingView<>(plan, plan.patternTimesExact().keySet());
             if (fallback) {
-                check(ground.signum() == 0 && plan.result() == GraphPlan.Result.INCOMPLETE_MODEL,
+                check(ground.signum() == 0 && plan.status().model() == PlanningStatus.Model.RESTRICTED,
                         "Restricted plan gained a cyclic recipe or full proof");
                 check(plan.missingBoundary("dust").source() == GraphPlan.MissingSource.EXCLUDED_SOURCES,
                         "Restricted lossy return was classified as raw supply");
@@ -248,7 +248,7 @@ public final class RefillCycleViewTest {
             check(SequenceSummary.of(plan.steps(), plan.recipes()).delta("gem").compareTo(BigInteger.valueOf(amount)) >= 0,
                     "Lossy refill substituted supplied target for actual manufacturing");
             PlanVerifier.verify(new GraphPlan<>(plan.target(), plan.amount(), plan.preserveSeeds(), plan.steps(), plan.recipes(),
-                    plan.initialExact(), plan.seeds(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0));
+                    plan.initialExact(), plan.seeds(), Map.of(), PlanningStatus.funded(), 0, 0));
             check(b.reservedBytes() == 0, "Lossy reference workspace leaked");
         }
     }

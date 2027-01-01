@@ -12,7 +12,7 @@ public final class GlobalPlanningMemoryTest {
         a.reserve(60);
         check(!b.tryReserve(50) && b.reservedBytes() == 0 && pool.used() == 60, "Failed optional admission debited another request");
         try { b.reserve(50); throw new AssertionError("Global cap bypassed"); }
-        catch (PlanningBudget.Exhausted expected) { check(expected.limit() == PlanningBudget.Limit.MEMORY_LIMIT, "Wrong limit"); }
+        catch (PlanningBudget.Exhausted expected) { check(expected.limit() == PlanningStatus.Stop.MEMORY_LIMIT, "Wrong limit"); }
         a.release(20); b.reserve(60);
         var fallback = budget().shareMemory(a);
         a.cancel(); b.release(20); fallback.reserve(20);

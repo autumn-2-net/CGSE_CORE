@@ -27,7 +27,7 @@ public final class FallbackSummaryReuseTest {
     private static GraphPlan<String> plan(PlanStep word, Map<String, GraphRecipe<String>> recipes,
             Map<String, BigInteger> initial, Map<String, Long> seeds, long amount, boolean missing) {
         return new GraphPlan<>("G", amount, true, word, recipes, initial, seeds, missing ? initial : Map.of(),
-                missing ? GraphPlan.Result.MISSING_INPUT : GraphPlan.Result.FEASIBLE, 0, 0);
+                missing ? PlanningStatus.refill(false) : PlanningStatus.funded(), 0, 0);
     }
     private static void foldedVerification() {
         for (boolean tool : List.of(false, true)) for (BigInteger count : List.of(BigInteger.valueOf(300), ONE.shiftLeft(80)))
@@ -150,7 +150,7 @@ public final class FallbackSummaryReuseTest {
             var recipes = new ArrayList<GraphRecipe<String>>(); var inputs = new LinkedHashMap<String, Long>();
             for (int i = 0; i < leaves; i++) { inputs.put("p" + i, 1L); recipes.add(r("r" + i, Map.of("raw", 1L), Map.of("p" + i, 1L))); }
             recipes.add(r("join", inputs, Map.of("G", 1L))); var b = budget(1_000_000);
-            var p = GraphFallback.plan(new GraphCompiler<>(recipes), "G", 1, Map.of(), Set.of(), Map.of(), false, true, b);
+            var p = GraphPlanner.plan(GraphMode.ACYCLIC, new GraphCompiler<>(recipes), "G", 1, Map.of(), Set.of(), Map.of(), false, true, b);
             check(p.missingExact().equals(Map.of("raw", BigInteger.valueOf(leaves))), "Changed admission-boundary bill");
             check(p.patternTimesExact().size() == leaves + 1 && p.patternTimesExact().values().stream().allMatch(ONE::equals), "Lost branch counts");
             verify(p); check(b.reservedBytes() == 0, "Admission boundary leaked");
@@ -169,7 +169,7 @@ public final class FallbackSummaryReuseTest {
             try (var expansion = new CountPayments<>(compiler, source, Map.of("tool", 1L), Set.of(), Set.of(), true, true, b)) {
                 expansion.reuseSuffix(source, summary);
                 try { while (!expansion.step()) {} verify(expansion.result()); }
-                catch (PlanningBudget.Exhausted e) { check(e.limit() == (mode.equals("time") ? PlanningBudget.Limit.TIMEOUT : PlanningBudget.Limit.SEARCH_LIMIT), "Wrong interruption reason"); }
+                catch (PlanningBudget.Exhausted e) { check(e.limit() == (mode.equals("time") ? PlanningStatus.Stop.TIMEOUT : PlanningStatus.Stop.SEARCH_LIMIT), "Wrong interruption reason"); }
                 catch (CancellationException expected) { check(mode.equals("cancel"), "Unexpected cancellation"); }
             }
             check(b.reservedBytes() == 0, "Interrupted suffix retained workspace");

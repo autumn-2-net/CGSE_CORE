@@ -132,7 +132,7 @@ public final class CachePreparationBudgetTest {
             interrupted.start(); if (timeout) clock.set(1_000_000);
             try { save(interruptedCompiler, interrupted); throw new AssertionError("Interruption ignored"); }
             catch (CancellationException expected) { check(!timeout, "Wrong interruption"); }
-            catch (PlanningBudget.Exhausted expected) { check(timeout && expected.limit() == PlanningBudget.Limit.TIMEOUT, "Wrong timeout"); }
+            catch (PlanningBudget.Exhausted expected) { check(timeout && expected.limit() == PlanningStatus.Stop.TIMEOUT, "Wrong timeout"); }
             check(interruptedCompiler.cacheMetrics().caches().get("conservation_preparation").entries() == 0 &&
                     ConservationCacheChecks.read(interruptedCompiler, "A") == null && interrupted.searchWork() == 0, "Interrupted preparation leaked or published");
             save(interruptedCompiler, budget());

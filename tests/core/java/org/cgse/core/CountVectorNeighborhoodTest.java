@@ -122,7 +122,7 @@ public final class CountVectorNeighborhoodTest {
             check(search != null, "Small request denied by work heuristic");
             try { CountFrontierChecks.finish(tiny, 113, search::step); }
             catch (PlanningBudget.Exhausted e) {
-                check(e.limit() == PlanningBudget.Limit.SEARCH_LIMIT, "Unexpected small request rejection");
+                check(e.limit() == PlanningStatus.Stop.SEARCH_LIMIT, "Unexpected small request rejection");
             }
             if (search.counts() != null) check(valid(input, search.counts()), "Small request escaped projection");
         }

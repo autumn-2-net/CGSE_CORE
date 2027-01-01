@@ -33,7 +33,7 @@ public final class JitProviderPoolTest implements GraphJobRuntime.Adapter<String
             steps.add(new PlanStep.Batch(id, 1));
         }
         var plan = new GraphPlan<>("out", width, false, new PlanStep.Sequence(steps), rules,
-                Map.of("raw", (long) width), Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of("raw", (long) width), Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
         job = new GraphJobRuntime<>(plan, plan.initial(), Map.of(), Map.of(), GraphJobRuntime.Backend.JIT_GRAPH);
     }
 
@@ -162,7 +162,7 @@ public final class JitProviderPoolTest implements GraphJobRuntime.Adapter<String
         var recipes = new LinkedHashMap<String, GraphRecipe<String>>();
         for (var rule : List.of(finish, source, renew)) recipes.put(rule.id(), rule);
         var plan = new GraphPlan<>("out", 4, false, steps, recipes,
-                Map.of("x", 2L), Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of("x", 2L), Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
         PlanVerifier.verify(plan);
         PlanVerifier.verifyRuntimeInventory(plan);
         var pool = new Object();
@@ -205,7 +205,7 @@ public final class JitProviderPoolTest implements GraphJobRuntime.Adapter<String
         var steps = new PlanStep.Sequence(List.of(new PlanStep.Batch("source", 1), new PlanStep.Batch("join", 2)));
         var stock = Map.of("feed", 1L, "raw", 1L, "side", 2L);
         var plan = new GraphPlan<>("out", 2, false, steps, Map.of("source", source, "join", join),
-                stock, Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                stock, Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
         ToLongFunction<String> held = key -> stock.getOrDefault(key, 0L);
         var scheduler = new JitGraphScheduler<>(plan, steps, plan.patternTimesExact(), held);
         scheduler.timing.tick(0, intelligent);

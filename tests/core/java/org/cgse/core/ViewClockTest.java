@@ -28,7 +28,7 @@ public final class ViewClockTest {
                     throw new AssertionError("step " + i + " expected " + measured.search() + " recorded " + p.searchWork());
                 if (!done) continue;
                 var result = p.result();
-                if (result == null || !result.feasible()) throw new AssertionError("missing view proposal");
+                if (result == null || !result.status().executable()) throw new AssertionError("missing view proposal");
                 PlanVerifier.verify(result);
                 for (int q = 1; q <= 8; q++) {
                     try (var validation = measured.enter(budget)) { budget.operation(PlanningBudget.Operation.SCAN, 0); }

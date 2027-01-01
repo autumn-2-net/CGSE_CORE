@@ -21,7 +21,7 @@ public final class ZeroCreditSettlementTest implements GraphJobRuntime.Adapter<S
         var recipe = new GraphRecipe<>("mix", "machine", List.of(new GraphRecipe.Slot<>("raw", 1)),
                 Map.of("item", 2L, "side", 1L));
         var plan = new GraphPlan<>("item", 2L * runs, false, new PlanStep.Batch("mix", runs),
-                Map.of("mix", recipe), input, Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of("mix", recipe), input, Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
         job = new GraphJobRuntime<>(plan, input, Map.of(), Map.of(), backend);
     }
 

@@ -40,19 +40,19 @@ public final class CapturedPlanReuseTest {
             check(old.retryCandidate(now) == null, "unfinished retry");
             var preview = PlanRetention.solve(old, account);
             check(preview.missingExact().equals(Map.of("ore", BigInteger.ONE)) && old.reuseCandidate() == null &&
-                    (mode != 2 || preview.conditionalPreview()), "unfunded handoff " + mode + " " + preview.result());
+                    (mode != 2 || preview.status().conditionalPreview()), "unfunded handoff " + mode + " " + preview.status());
             check(old.retryCandidate(was) == null && old.retryCandidate(Map.of("ore", 2L)) == null,
                     "must also cover previously available inputs");
             var retry = old.retryCandidate(now);
-            check(retry != null && !preview.feasible() && old.reuseCandidate() == null, "preview was promoted in place");
+            check(retry != null && !preview.status().executable() && old.reuseCandidate() == null, "preview was promoted in place");
             var next = new RequestPlanningWork<>(fixed, capture, "out", 1, now, Set.of(), null, false, false,
                     "DEFAULT", CatalystPolicy.MINIMAL, false, false, account, () -> false, ignored -> {}).reuseCandidate(retry);
             var verified = PlanRetention.solve(next, account);
-            check(verified.feasible() && accepted(account) && !next.latest().originalInfeasible() &&
+            check(verified.status().executable() && accepted(account) && !next.latest().status().originalInfeasible() &&
                     next.latest().originalReceipt() == null && next.retryCandidate(now) == null &&
                     next.reuseCandidate() != null, "retry failed " + mode + " " + account.diagnostics());
             check(!account.failureDetail().startsWith("PROVEN_INFEASIBLE"), "stale diagnosis " + mode + " " + account.failureDetail());
-            check(account.reservedBytes() == 0 && !preview.feasible() && !preview.missingExact().isEmpty(), "retry ownership");
+            check(account.reservedBytes() == 0 && !preview.status().executable() && !preview.missingExact().isEmpty(), "retry ownership");
 
             // Reusing a proposal is optional. Its removal must not skip
             // validation of a fresh order or keep a replay cursor alive.
@@ -61,7 +61,7 @@ public final class CapturedPlanReuseTest {
             var fresh = new RequestPlanningWork<>(fixed, capture, "out", 1, now, Set.of(), null, false, false,
                     "DEFAULT", CatalystPolicy.MINIMAL, false, false, disabled, () -> false, ignored -> {}).reuseCandidate(retry);
             var direct = PlanRetention.solve(fresh, disabled);
-            check(direct.feasible() && !accepted(disabled) && !fresh.latest().originalInfeasible() &&
+            check(direct.status().executable() && !accepted(disabled) && !fresh.latest().status().originalInfeasible() &&
                     !disabled.algorithmMetrics().algorithms().containsKey("graph.replay") && disabled.reservedBytes() == 0,
                     "Replay consumed disabled service " + mode);
             PlanVerifier.verify(direct);
@@ -72,7 +72,7 @@ public final class CapturedPlanReuseTest {
             var stale = new RequestPlanningWork<>(fixed, capture, "out", 1, was, Set.of(), null, false, false,
                     "DEFAULT", CatalystPolicy.MINIMAL, false, false, lost, () -> false, ignored -> {}).reuseCandidate(retry);
             var blocked = PlanRetention.solve(stale, lost);
-            check(!blocked.feasible() && !accepted(lost) && lost.reservedBytes() == 0, "retry skipped fresh funding");
+            check(!blocked.status().executable() && !accepted(lost) && lost.reservedBytes() == 0, "retry skipped fresh funding");
         }
     }
 
@@ -84,7 +84,7 @@ public final class CapturedPlanReuseTest {
         var first = budget();
         var original = request(catalog, Map.of("ore299", 1L), Set.of(), first);
         var plan = PlanRetention.solve(original, first);
-        check(plan.feasible() && plan.recipes().containsKey("source#nested#299"), "late witness");
+        check(plan.status().executable() && plan.recipes().containsKey("source#nested#299"), "late witness");
         var handle = original.reuseCandidate();
         check(handle != null && first.reservedBytes() == 0, "first ownership");
         for (long stock : List.of(1L, 2L, 3L)) {
@@ -92,8 +92,8 @@ public final class CapturedPlanReuseTest {
             var current = Map.of("ore299", stock);
             var refresh = request(catalog, current, Set.of(), budget).reuseCandidate(handle);
             var result = PlanRetention.solve(refresh, budget);
-            check(result.result() == GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL && result.steps() == plan.steps() &&
-                    accepted(budget) && !refresh.latest().originalInfeasible(), "current funding " + budget.diagnostics());
+            check(result.status().plan() == PlanningStatus.Plan.FUNDED && result.steps() == plan.steps() &&
+                    accepted(budget) && !refresh.latest().status().originalInfeasible(), "current funding " + budget.diagnostics());
             var receipt = refresh.latest().receipt();
             check(receipt != null && receipt.claims().isEmpty(), "stale claim");
             try (var anchor = catalog.begin("out", 1, current, false, true, budget())) {
@@ -109,22 +109,22 @@ public final class CapturedPlanReuseTest {
         var changed = budget();
         var other = request(catalog, Map.of("ore0", 1L), Set.of(), changed).reuseCandidate(handle);
         var replacement = PlanRetention.solve(other, changed);
-        check(!accepted(changed) && replacement.feasible() && replacement.recipes().containsKey("source#nested#0") &&
-                !other.latest().originalInfeasible() && changed.reservedBytes() == 0, "stale proposal narrowed discovery");
+        check(!accepted(changed) && replacement.status().executable() && replacement.recipes().containsKey("source#nested#0") &&
+                !other.latest().status().originalInfeasible() && changed.reservedBytes() == 0, "stale proposal narrowed discovery");
 
         var policy = budget();
         var external = request(catalog, Map.of("ore299", 1L), Set.of("ore299"), policy).reuseCandidate(handle);
-        check(PlanRetention.solve(external, policy).feasible() && !accepted(policy) &&
+        check(PlanRetention.solve(external, policy).status().executable() && !accepted(policy) &&
                 !policy.candidates().origins().containsKey(PlanningBudget.CandidateOrigin.PLAN_REUSE), "policy mismatch");
 
         var emitted = new CapturedCatalog<String>(List.of());
         var directBudget = budget();
         var direct = request(emitted, Map.of(), Set.of("out"), directBudget);
-        check(PlanRetention.solve(direct, directBudget).feasible() && direct.reuseCandidate() != null, "direct emission");
+        check(PlanRetention.solve(direct, directBudget).status().executable() && direct.reuseCandidate() != null, "direct emission");
         var replaced = budget();
         var nowForced = request(emitted, Map.of("ore299", 1L), Set.of("out"), replaced)
                 .reuseCandidate(direct.reuseCandidate()).capturedCatalog(catalog);
-        check(replaced.diagnostics().contains("request_configuration") && PlanRetention.solve(nowForced, replaced).feasible()
+        check(replaced.diagnostics().contains("request_configuration") && PlanRetention.solve(nowForced, replaced).status().executable()
                 && !accepted(replaced), "catalog reattachment bypassed force");
     }
 
@@ -138,7 +138,7 @@ public final class CapturedPlanReuseTest {
         recipes.put(pair.id(), pair);
         var stock = Map.of("a", 3L, "b", 1L);
         var sequence = new PlanStep.Sequence(List.of(new PlanStep.Batch(pair.id(), 1), new PlanStep.Batch(a.id(), 1)));
-        var base = new GraphPlan<>("out", 2, false, sequence, recipes, stock, Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+        var base = new GraphPlan<>("out", 2, false, sequence, recipes, stock, Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
         var old = base.withSeedOptimality(new GraphPlan.SeedOptimality(0, 0, true, true, false)).withAlternatives(List.of(base));
         var budget = budget();
         var work = new CapturedCatalog<>(List.of(source), false).begin("out", 2, stock, false, true, budget).reuseCandidate(old);
@@ -146,7 +146,7 @@ public final class CapturedPlanReuseTest {
         check(accepted(budget) && !result.coverage().complete() && result.coverage().domains().size() == 1 &&
                 result.coverage().domains().get(0).additional().equals(List.of(BigInteger.ZERO, BigInteger.TWO)), "sparse coverage");
         check(result.plan().alternatives().isEmpty() && result.plan().seedOptimality() == null &&
-                result.plan().result() == GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL, "stale alternatives or optimum");
+                result.plan().status().plan() == PlanningStatus.Plan.FUNDED, "stale alternatives or optimum");
         var replay = CapturedProof.verifyAgainst(work.certificate(WORK, MEMORY), work.proofTarget(WORK, MEMORY), WORK, MEMORY);
         check(replay.anchored() && replay.execution() == CountProof.Verdict.VERIFIED &&
                 replay.coverage() == CountProof.Verdict.VERIFIED && replay.checked().isEmpty(), "mixed ordinal receipt " + replay);
@@ -183,7 +183,7 @@ public final class CapturedPlanReuseTest {
         var replacement = entry("make", List.of(new Input<>(1, List.of(changed)), configuration), "out", 1);
         probe(proposal, List.of(replacement), stock, "recipe_semantics");
         var wrongMap = new GraphPlan<>("out", 1, false, proposal.steps(), Map.of("alias", recipe), stock,
-                Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
         probe(wrongMap, List.of(entry), stock, "recipe_id");
     }
 
@@ -196,31 +196,31 @@ public final class CapturedPlanReuseTest {
         var total = BigInteger.valueOf(Long.MAX_VALUE).multiply(BigInteger.TWO);
         var wide = new GraphPlan<>("out", Long.MAX_VALUE, false, new PlanStep.Repeat(
                 new PlanStep.Batch("make#0", Long.MAX_VALUE), 2), proposal.recipes(), Map.of("ore", total),
-                Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
         probe(wide, List.of(make), PlanningInventory.exactSnapshot(Map.of("ore", total)), "accepted");
         probe(wide, List.of(make), PlanningInventory.exactSnapshot(Map.of("ore", total.subtract(BigInteger.ONE))), "stock");
         probe(wide, List.of(make), Map.of(), Set.of("ore"), Map.of(), true, "accepted");
         probe(proposal, List.of(make), stock, Set.of(), Map.of("ore", 1L), true, "required_seeds");
         var shortSeed = new GraphPlan<>("out", 1, false, proposal.steps(), proposal.recipes(), stock,
-                Map.of("ore", 1L), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of("ore", 1L), Map.of(), PlanningStatus.funded(), 0, 0);
         probe(shortSeed, List.of(make), stock, Set.of(), Map.of("ore", 1L), true, "invalid_witness");
         var held = Map.of("out", 1L);
         var empty = new GraphPlan<>("out", 1, false, new PlanStep.Sequence(List.of()), Map.of(), held,
-                Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
         probe(empty, List.of(make), held, Set.of(), Map.of(), false, "accepted");
         probe(empty, List.of(make), held, "force_craft_NON_PRODUCTIVE");
         var grow = entry("grow", List.of(new Input<>(1, List.of(candidate("out")))), "out", 2);
         var batch = bind(grow, 0);
         var gross = new GraphPlan<>("out", 2, false, new PlanStep.Batch(batch.id(), 1), Map.of(batch.id(), batch),
-                held, Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                held, Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
         probe(gross, List.of(grow), held, "accepted");
         var smelt = simple("smelt", "raw", "ore");
         var reversed = new GraphPlan<>("out", 1, false, new PlanStep.Sequence(List.of(new PlanStep.Batch("make#0", 1),
                 new PlanStep.Batch("smelt#0", 1))), Map.of("make#0", bind(make, 0), "smelt#0", bind(smelt, 0)),
-                Map.of("raw", 1L), Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of("raw", 1L), Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
         probe(reversed, List.of(smelt, make), Map.of("raw", 1L), "invalid_witness");
         probe(new GraphPlan<>("out", 1, false, reversed.steps(), proposal.recipes(), stock, Map.of(), Map.of(),
-                GraphPlan.Result.FEASIBLE, 0, 0), List.of(make), stock, "invalid_witness");
+                PlanningStatus.funded(), 0, 0), List.of(make), stock, "invalid_witness");
     }
 
     private static void startup() {
@@ -243,11 +243,11 @@ public final class CapturedPlanReuseTest {
             var task = catalog.begin("out", 1, stock, false, true, tiny).reuseCandidate(proposal);
             var answer = PlanRetention.solve(task, tiny).plan();
             if (limit == 1) {
-                check(tiny.workRejected() && !answer.feasible() && task.latest().plan() == null &&
-                        !task.latest().originalInfeasible(), "unverified reuse verdict " + answer.result());
+                check(tiny.workRejected() && !answer.status().executable() && task.latest().plan() == null &&
+                        !task.latest().status().originalInfeasible(), "unverified reuse verdict " + answer.status());
             } else {
-                check(answer.feasible() && answer.initialExact().equals(proposal.initialExact()) &&
-                        tiny.searchWork() > 0 && !tiny.workRejected(), "unfunded reuse " + answer.result());
+                check(answer.status().executable() && answer.initialExact().equals(proposal.initialExact()) &&
+                        tiny.searchWork() > 0 && !tiny.workRejected(), "unfunded reuse " + answer.status());
                 PlanVerifier.verifyRuntimeInventory(answer);
             }
             check(tiny.reservedBytes() == 0, "tiny ownership");
@@ -286,17 +286,17 @@ public final class CapturedPlanReuseTest {
         try (var work = catalog.begin("out", 1, stock, false, true, lowMemory).reuseCandidate(proposal)) {
             while (!lowMemory.diagnostics().contains("plan_reuse")) check(!work.step(), "early answer");
             check(lowMemory.diagnostics().contains("memory_admission") && work.latest().plan() == null &&
-                    !work.latest().originalInfeasible(), "memory denial broadened scope");
+                    !work.latest().status().originalInfeasible(), "memory denial broadened scope");
         }
         check(lowMemory.reservedBytes() == 0, "memory denial leaked");
         var repeated = new GraphPlan<>("out", 1, false, new PlanStep.Sequence(
                 Collections.nCopies(1000, new PlanStep.Batch("make#0", 1))), proposal.recipes(), Map.of("ore", 1000L),
-                Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
         var shortBudget = new PlanningBudget(0, 512, MEMORY, () -> false, System::nanoTime);
         shortBudget.enableMetrics();
         var trial = catalog.begin("out", 1, Map.of("ore", 1000L), false, true, shortBudget).reuseCandidate(repeated);
         var solved = PlanRetention.solve(trial, shortBudget).plan();
-        check(!accepted(shortBudget) && solved.feasible() && solved.initialExact().equals(Map.of("ore", BigInteger.ONE)) &&
+        check(!accepted(shortBudget) && solved.status().executable() && solved.initialExact().equals(Map.of("ore", BigInteger.ONE)) &&
                 shortBudget.reservedBytes() == 0,
                 "optional replay consumed normal solve " + shortBudget.diagnostics());
     }
@@ -319,7 +319,7 @@ public final class CapturedPlanReuseTest {
             }
             boolean success = expected.equals("accepted");
             check(done == success && accepted(budget) == success && budget.diagnostics().contains(expected) &&
-                    (work.latest().plan() != null) == success && !work.latest().originalInfeasible(),
+                    (work.latest().plan() != null) == success && !work.latest().status().originalInfeasible(),
                     "expected " + expected + " got " + budget.diagnostics());
         }
         check(budget.reservedBytes() == 0, "probe ownership");
@@ -344,7 +344,7 @@ public final class CapturedPlanReuseTest {
 
     private static GraphPlan<String> word(GraphRecipe<String> recipe, Map<String, Long> stock, boolean preserve) {
         return new GraphPlan<>("out", 1, preserve, new PlanStep.Batch(recipe.id(), 1), Map.of(recipe.id(), recipe),
-                stock, Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                stock, Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
     }
 
     private static RequestPlanningWork<String> request(CapturedCatalog<String> catalog, Map<String, Long> stock,

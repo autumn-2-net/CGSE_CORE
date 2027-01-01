@@ -25,9 +25,9 @@ public final class NextPreviewPriorityTest {
             }
         }
         configuredPaid();
-        for (var limit : List.of(PlanningBudget.Limit.SEARCH_LIMIT, PlanningBudget.Limit.MEMORY_LIMIT,
-                PlanningBudget.Limit.TIMEOUT)) handoff(limit, false);
-        handoff(PlanningBudget.Limit.SEARCH_LIMIT, true);
+        for (var limit : List.of(PlanningStatus.Stop.SEARCH_LIMIT, PlanningStatus.Stop.MEMORY_LIMIT,
+                PlanningStatus.Stop.TIMEOUT)) handoff(limit, false);
+        handoff(PlanningStatus.Stop.SEARCH_LIMIT, true);
         handoff(null, false);
     }
 
@@ -80,7 +80,7 @@ public final class NextPreviewPriorityTest {
                 .graphMode(mode).conditionalPreviews(preview)) {
             while (!w.step()) {}
             var plan = w.result().plan();
-            if (!plan.feasible() || !plan.missingExact().isEmpty()) throw new AssertionError(b.diagnostics());
+            if (!plan.status().executable() || !plan.missingExact().isEmpty()) throw new AssertionError(b.diagnostics());
             PlanVerifier.verifyRuntimeInventory(plan);
             PlanVerifier.verify(plan);
             PlanVerifier.initialExact(plan.steps(), plan.recipes(), "T", amount, plan.seeds()).forEach((key, value) -> {
@@ -105,14 +105,14 @@ public final class NextPreviewPriorityTest {
             do {
                 done = work.step();
                 var update = work.latest();
-                if (update.originalInfeasible() || mode == GraphMode.ACYCLIC && update.plan() != null &&
+                if (update.status().originalInfeasible() || mode == GraphMode.ACYCLIC && update.plan() != null &&
                         update.plan().patternTimesExact().containsKey("P#0"))
                     throw new AssertionError("Cycle or negative claim escaped into a restricted order");
             } while (!done);
             var plan = work.result().plan();
             boolean funded = mode == GraphMode.FULL || raw == 2;
-            if (plan.feasible() != funded || plan.conditionalPreview() != (preview && !funded))
-                throw new AssertionError(mode + " " + raw + " " + plan.result());
+            if (plan.status().executable() != funded || plan.status().conditionalPreview() != (preview && !funded))
+                throw new AssertionError(mode + " " + raw + " " + plan.status());
             if (funded || preview) {
                 AnytimeCaptureChecks.replay(plan, stock, "T", 2);
                 if (mode == GraphMode.ACYCLIC && (!plan.initialExact().equals(Map.of("raw", BigInteger.TWO)) ||
@@ -136,15 +136,15 @@ public final class NextPreviewPriorityTest {
             do {
                 finished = w.step();
                 var observed = w.latest();
-                if (observed.originalInfeasible() || observed.plan() != null && !observed.plan().feasible())
+                if (observed.status().originalInfeasible() || observed.plan() != null && !observed.plan().status().executable())
                     throw new AssertionError("offered credit despite available D " + b.diagnostics());
             } while (!finished);
             var p = w.result().plan();
-            if (p.result() != GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL || !p.feasible() ||
+            if (p.status().plan() != PlanningStatus.Plan.FUNDED || !p.status().executable() ||
                     !p.missingExact().isEmpty() || !p.initial().equals(stock) ||
                     !p.patternTimesExact().equals(Map.of("P#0", BigInteger.ONE)) ||
-                    w.latest().plan() == null || !w.latest().plan().feasible())
-                throw new AssertionError(p.result() + " " + p.patternTimesExact() + " " + p.initial());
+                    w.latest().plan() == null || !w.latest().plan().status().executable())
+                throw new AssertionError(p.status() + " " + p.patternTimesExact() + " " + p.initial());
             PlanVerifier.verify(p);
             PlanVerifier.verifyRuntimeInventory(p);
             NextBindingSessionTest.evidence(w, GraphMode.FULL, false, false);
@@ -153,7 +153,7 @@ public final class NextPreviewPriorityTest {
         }
     }
 
-    private static void handoff(PlanningBudget.Limit limit, boolean cancel) {
+    private static void handoff(PlanningStatus.Stop limit, boolean cancel) {
         var cancelled = new AtomicBoolean();
         var b = new PlanningBudget(0, WORK, WORK, 8192, MEMORY, cancelled::get, System::nanoTime);
         var stock = limit == null ? Map.of("A", 1L) : Map.of("A", 1L, "D", 1L, "T", 2L);
@@ -164,7 +164,7 @@ public final class NextPreviewPriorityTest {
                 if (w.step() && w.latest().plan() == null) throw new AssertionError(b.diagnostics());
             }
             var first = w.latest().plan();
-            if (first.feasible() || first.missingExact().isEmpty())
+            if (first.status().executable() || first.missingExact().isEmpty())
                 throw new AssertionError("missing paid handoff");
             AnytimeCaptureChecks.replay(first, stock, "T", limit == null ? 1 : 2);
             if (limit == null) {
@@ -183,11 +183,10 @@ public final class NextPreviewPriorityTest {
             // A cut exports only the conditional receipt. Completing the
             // original shortage proves the stock obstruction independently.
             boolean complete = limit == null;
-            if (p.conditionalPreview() == complete || p.result() != (complete ?
-                    GraphPlan.Result.MISSING_INPUT : GraphPlan.Result.INCOMPLETE_MODEL) ||
+            if (p.status().conditionalPreview() == complete || p.status().originalInfeasible() != (complete) ||
                     p.missingExact().size() != 1 || !Set.of("Z", "Y").containsAll(p.missingExact().keySet()) ||
                     !p.missingExact().equals(p.initialExact()) || !p.missingExact().containsValue(BigInteger.ONE))
-                throw new AssertionError(p.result() + " " + p.missingExact());
+                throw new AssertionError(p.status() + " " + p.missingExact());
             AnytimeCaptureChecks.replay(p, stock, "T", limit == null ? 1 : 2);
             NextBindingSessionTest.evidence(w, GraphMode.FULL, complete, complete);
         } finally {

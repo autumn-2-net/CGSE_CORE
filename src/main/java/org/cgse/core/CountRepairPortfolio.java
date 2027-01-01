@@ -85,8 +85,7 @@ final class CountRepairPortfolio implements CountCursor, PlanningBudget.Reclaima
     // faces can change its traversal order, never its share of outer service.
     private boolean advanceLattice() {
         if (variants == null) {
-            prepare();
-            return views.isEmpty();
+            return prepare() && views.isEmpty();
         }
         var ticket = variants.select();
         try (var turn = ticket.begin()) {
@@ -115,18 +114,26 @@ final class CountRepairPortfolio implements CountCursor, PlanningBudget.Reclaima
         return false;
     }
 
-    private void prepare() {
-        for (var high : upper) {
+    private int endpoint;
+    private CountLatticeStructure.Build building;
+
+    private boolean prepare() {
+        while (endpoint < upper.length) {
             budget.check();
-            if (high == null) return;
+            if (upper[endpoint++] == null) return true;
+            if (budget.yieldRequested()) return false;
         }
-        lattice = CountLatticeStructure.create(rows, budget);
-        if (lattice == null || !lattice.usable()) return;
+        if (building == null) building = new CountLatticeStructure.Build(rows, budget);
+        if (!building.step()) return false;
+        lattice = building.take();
+        building = null;
+        if (lattice == null || !lattice.usable()) return true;
         variants = AnytimeQueue.variants(budget);
         for (var face : lattice.faces()) {
             add(primary, face);
             if (alternative != null) add(alternative, face);
         }
+        return true;
     }
 
     private void add(ExactRational[] point, CountLatticeStructure.Face face) {
@@ -159,6 +166,8 @@ final class CountRepairPortfolio implements CountCursor, PlanningBudget.Reclaima
         if (variants != null) variants.finish();
         variants = null;
         alternative = null;
+        if (building != null) building.close();
+        building = null;
         if (lattice != null) lattice.close();
         lattice = null;
         budget.release(memory);

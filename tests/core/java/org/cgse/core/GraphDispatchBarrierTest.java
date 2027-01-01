@@ -27,7 +27,7 @@ public final class GraphDispatchBarrierTest implements GraphJobRuntime.Adapter<S
     private static GraphPlan<String> plan(String id) {
         var recipe = new GraphRecipe<>(id, id, List.of(new GraphRecipe.Slot<>("R", 1L, 0)), Map.of("P", 1L));
         return new GraphPlan<>("P", 2L, false, new PlanStep.Batch(id, 2L), Map.of(id, recipe),
-                Map.of("R", 2L), Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of("R", 2L), Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
     }
 
     private void check(boolean ok, String message) {

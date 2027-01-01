@@ -20,7 +20,7 @@ public final class ReceiptAntichainTest {
         String name = "word" + id;
         var r = new GraphRecipe<>(name, name, inputs, Map.of(goal, 1L));
         var p = new GraphPlan<>(goal, 1, false, new PlanStep.Batch(name, 1), Map.of(name, r),
-                r.inputs(), Map.of(), r.inputs(), GraphPlan.Result.MISSING_INPUT, 0, 0);
+                r.inputs(), Map.of(), r.inputs(), PlanningStatus.refill(false), 0, 0);
         PlanVerifier.verify(p.fundedForVerification());
         return p;
     }

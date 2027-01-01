@@ -133,7 +133,7 @@ final class GraphOutputView<K> implements AutoCloseable {
                 var plan = solving.result();
                 solving.close();
                 solving = null;
-                if (plan.feasible()) {
+                if (plan.status().executable()) {
                     // Discard the projected inventory/seed summaries. Rebuild
                     // and verify every prefix against the original recipes,
                     // including the omitted outputs and physical amount limits.
@@ -196,7 +196,7 @@ final class GraphOutputView<K> implements AutoCloseable {
             budget.note("output_view", "restricted_credit; trial=" + next + "; no_negative_transfer");
             return false;
         } catch (PlanningBudget.Exhausted failure) {
-            if (failure.limit() != PlanningBudget.Limit.MEMORY_LIMIT) throw failure;
+            if (failure.limit() != PlanningStatus.Stop.MEMORY_LIMIT) throw failure;
             budget.failureDetail(failureBefore);
             complete = true;
             return true;

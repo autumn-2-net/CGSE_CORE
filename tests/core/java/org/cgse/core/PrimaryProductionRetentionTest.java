@@ -29,18 +29,18 @@ public final class PrimaryProductionRetentionTest {
         var work = new GraphPlanningWork<>(compiler, "goal", 2, stock, Set.of(), seeds, preserve, true, budget, mode);
         try {
             boolean done = false;
-            while (!done && (work.latest().plan() == null || !work.latest().plan().feasible())) done = work.step();
+            while (!done && (work.latest().plan() == null || !work.latest().plan().status().executable())) done = work.step();
             var receipt = work.latest().plan();
-            check(receipt != null && receipt.feasible(), "producer failed to publish a real two-source witness");
+            check(receipt != null && receipt.status().executable(), "producer failed to publish a real two-source witness");
             var limit = exhaust(budget);
             long consumed = budget.nodes();
             for (int export = 0; export < 2; export++) {
                 var retained = work.limited(limit);
-                check(retained.feasible() && retained.missingExact().isEmpty(), "verified incumbent lost at limit");
+                check(retained.status().executable() && retained.missingExact().isEmpty(), "verified incumbent lost at limit");
                 check(retained.patternTimes().equals(Map.of("craft", 1L, "alt", 1L)) &&
                         retained.steps().equals(receipt.steps()) && retained.recipes().equals(receipt.recipes()), "two-source witness changed");
                 check(retained.preserveSeeds() == preserve && retained.seeds().equals(seeds), "seed scope lost");
-                check(mode == GraphMode.FULL || retained.result() == GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL,
+                check(mode == GraphMode.FULL || retained.status().plan() == PlanningStatus.Plan.FUNDED,
                         "restricted incumbent retained full proof scope");
                 PlanVerifier.verify(retained);
                 PlanVerifier.verifyRuntimeInventory(retained);
@@ -57,7 +57,7 @@ public final class PrimaryProductionRetentionTest {
         var payments = new java.util.ArrayList<>(plan.alternatives());
         payments.add(plan);
         for (var payment : payments) {
-            check(payment.conditionalPreview() && payment.preserveSeeds() && payment.seeds().equals(SEEDS),
+            check(payment.status().conditionalPreview() && payment.preserveSeeds() && payment.seeds().equals(SEEDS),
                     "Invalid domain or seed evidence");
             String input = payment.missing().keySet().iterator().next();
             check(Set.of("raw", "other").contains(input) && bills.add(input), "Repeated or invalid payment");
@@ -77,7 +77,7 @@ public final class PrimaryProductionRetentionTest {
             do {
                 done = work.step();
                 var head = work.latest();
-                check(!head.originalInfeasible(), "Restricted domain exported a proof");
+                check(!head.status().originalInfeasible(), "Restricted domain exported a proof");
                 if (head.plan() == null) continue;
                 int size = head.plan().alternatives().size();
                 verifyBill(head.plan(), size);
@@ -106,7 +106,7 @@ public final class PrimaryProductionRetentionTest {
         var initial = new java.util.HashMap<>(seeds);
         initial.put(paid, 1L);
         return new GraphPlan<>("T", 1, preserve, new PlanStep.Batch(recipe.id(), 1), Map.of(recipe.id(), recipe),
-                initial, seeds, Map.of(paid, 1L), GraphPlan.Result.INCOMPLETE_MODEL, 0, 0);
+                initial, seeds, Map.of(paid, 1L), PlanningStatus.refill(false).in(PlanningStatus.Model.INCOMPLETE), 0, 0);
     }
 
     private static void invalidOptions() {
@@ -116,7 +116,7 @@ public final class PrimaryProductionRetentionTest {
         var retained = bill(main, "raw", true, SEEDS);
         verifyBill(retained, 0);
         var targetSupply = new GraphPlan<>("T", 1, true, new PlanStep.Sequence(List.of()), Map.<String, GraphRecipe<String>>of(),
-                Map.of("T", 1L, "seed", 1L), SEEDS, Map.of("T", 1L), GraphPlan.Result.INCOMPLETE_MODEL, 0, 0);
+                Map.of("T", 1L, "seed", 1L), SEEDS, Map.of("T", 1L), PlanningStatus.refill(false).in(PlanningStatus.Model.INCOMPLETE), 0, 0);
         var proposed = targetSupply.withAlternatives(List.of(
                 bill(bad, "bad", false, SEEDS), bill(bad, "bad", true, Map.of()),
                 bill(bad, "unfunded", true, SEEDS), bill(other, "other", true, SEEDS)));
@@ -143,15 +143,15 @@ public final class PrimaryProductionRetentionTest {
                         if (work.step()) break;
                         if (work.latest().plan() == null) visits++;
                     }
-                    check(visits > 0 && work.latest().plan() != null && work.latest().plan().feasible(), "No physical control");
+                    check(visits > 0 && work.latest().plan() != null && work.latest().plan().status().executable(), "No physical control");
                     PlanVerifier.verify(work.latest().plan());
                 } else {
                     for (int i = 0; i < visits; i++) check(!work.step(), "Evidence changed before verification");
                     check(work.latest().revision() == 0, "Unchecked production published");
                     var answer = work.limited(exhaust(budget));
-                    check((answer.result() == GraphPlan.Result.INCOMPLETE_MODEL || answer.result() == GraphPlan.Result.SEARCH_LIMIT)
+                    check((answer.status().model() == PlanningStatus.Model.INCOMPLETE || answer.status().stop() == PlanningStatus.Stop.SEARCH_LIMIT)
                             && answer.missingExact().isEmpty()
-                            && answer.patternTimes().isEmpty() && !work.latest().originalInfeasible(), "Interrupted proof became conclusive");
+                            && answer.patternTimes().isEmpty() && !work.latest().status().originalInfeasible(), "Interrupted proof became conclusive");
                 }
             } finally { work.close(); }
             check(budget.reservedBytes() == 0, "Interrupted production retained workspace");

@@ -45,9 +45,9 @@ public final class CapturedColdSourceTest {
             check(budget.reservedBytes() == 0, budget.reservedBytes());
             var event = work.latest();
             var answer = event.plan();
-            check(answer != null && answer.feasible() == credit.isEmpty() && answer.missingExact().equals(credit),
+            check(answer != null && answer.status().executable() == credit.isEmpty() && answer.missingExact().equals(credit),
                     "reverse=" + reverse + " " + budget.diagnostics());
-            check(!credit.isEmpty() || !event.originalInfeasible(), "invalid stock refutation");
+            check(!credit.isEmpty() || !event.status().originalInfeasible(), "invalid stock refutation");
             var proof = event.receipt().certificate(REPLAY, MEMORY);
             var checked = CapturedProof.verifyAgainst(proof, anchor, REPLAY, MEMORY);
             check(checked.anchored() && checked.evidence() == VERIFIED &&

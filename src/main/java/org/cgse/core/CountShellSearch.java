@@ -14,7 +14,8 @@ final class CountShellSearch<K> implements CountShellCompilation.Proposal {
     private final CountShellCompilation<K> compilation;
     private final PlanningBudget budget;
     private RecipeCountModel<K> residual;
-    private CountQuickSolve search;
+    private RecipeCountModel.Shell<K> building;
+    private AlgorithmRequests.Handle<BigInteger[]> search;
     private CountSchedule<K> scheduling;
     private BigInteger[] candidate, counts;
     private PlanStep witness;
@@ -24,21 +25,25 @@ final class CountShellSearch<K> implements CountShellCompilation.Proposal {
         this.original = original;
         this.compilation = compilation;
         budget = original.budget;
-        try {
-            residual = compilation.residual(original);
-            if (residual == null) {
-                complete = true;
-                return;
-            }
-            budget.note("count_shell_kernel", "variables=" + original.recipes.size() + "->" + residual.recipes.size() +
-                    "; rows=" + original.constraints.size() + "->" + residual.constraints.size());
-            BigInteger[] lower = new BigInteger[residual.recipes.size()];
-            Arrays.fill(lower, BigInteger.ZERO);
-            search = new CountQuickSolve(residual.constraints, lower, new BigInteger[lower.length], budget);
-        } catch (RuntimeException | Error failure) {
-            close();
-            throw failure;
-        }
+    }
+
+    private boolean compile() {
+        if (building == null) building = new RecipeCountModel.Shell<>(original, compilation);
+        if (!building.step()) return false;
+        residual = building.take();
+        building.close();
+        building = null;
+        if (residual == null) return finish();
+        residual.verificationRecipes = original.verificationRecipes;
+        residual.graphMode = original.graphMode;
+        residual.verificationExcluded = original.verificationExcluded;
+        budget.note("count_shell_kernel", "variables=" + original.recipes.size() + "->" + residual.recipes.size() +
+                "; rows=" + original.constraints.size() + "->" + residual.constraints.size());
+        BigInteger[] lower = new BigInteger[residual.recipes.size()];
+        Arrays.fill(lower, BigInteger.ZERO);
+        search = budget.requests.request(CountRequests.quick(residual.constraints, lower,
+                new BigInteger[lower.length], budget));
+        return false;
     }
 
     @Override public boolean step() {
@@ -58,10 +63,11 @@ final class CountShellSearch<K> implements CountShellCompilation.Proposal {
     }
 
     private boolean advance() {
+        if (residual == null) return compile();
         budget.check();
         if (search != null) {
-            if (search.advance() != TaskState.FINISHED) return false;
-            candidate = search.counts();
+            if (!search.step()) return false;
+            candidate = search.result();
             search.close();
             search = null;
             if (candidate == null) return finish();
@@ -108,6 +114,8 @@ final class CountShellSearch<K> implements CountShellCompilation.Proposal {
     @Override
     public void close() {
         complete = true;
+        if (building != null) building.close();
+        building = null;
         candidate = null;
         if (witness == null) counts = null;
         if (search != null) search.close();

@@ -40,7 +40,7 @@ public final class CountPaidPairTest {
                 false, budget, System.nanoTime())) {
             while (!search.step()) { }
             var result = search.result();
-            if (!search.blocked() || result == null || result.feasible() ||
+            if (!search.blocked() || result == null || result.status().executable() ||
                     !result.missingExact().equals(Map.of("r0", BigInteger.ONE)))
                 throw new AssertionError(result == null ? "no preview" : result.missingExact().toString());
             PlanVerifier.verify(result.fundedForVerification());

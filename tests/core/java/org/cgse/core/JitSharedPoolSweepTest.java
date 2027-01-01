@@ -156,7 +156,7 @@ public final class JitSharedPoolSweepTest {
         long total = (long) lanes * runs;
         return new GraphPlan<>("out", layout == Layout.REVISIT ? total : runs, false,
                 new PlanStep.Sequence(word), recipes, Map.of("raw", layout == Layout.FORK ? (long) runs : total),
-                Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
     }
 
     private static void slotOrder() {

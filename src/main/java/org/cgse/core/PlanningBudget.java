@@ -35,14 +35,6 @@ public final class PlanningBudget {
         }
     }
 
-    public enum Limit {
-        TIMEOUT,
-        SEARCH_LIMIT,
-        MEMORY_LIMIT,
-        GRAPH_LIMIT,
-        QUEUE_LIMIT
-    }
-
     /** Identifies where admission failed without changing the resource limit. */
     public enum LimitSite { OTHER, CATALOG_VARIANTS, LOCAL_EXPANSION, GLOBAL_EXPANSION, GLOBAL_MEMORY }
 
@@ -131,11 +123,12 @@ public final class PlanningBudget {
     private volatile boolean attemptStopped, retiring;
     // Independent ledgers for this request still have a single scheduler owner.
     private Object requestIdentity = new Object();
-    private volatile Limit lastObservedLimit;
+    private volatile PlanningStatus.Stop lastObservedLimit;
     private volatile LimitEvent lastLimit;
     private final WorkLedger searchLedger, compilationLedger;
     private final long maxCachePreparationTicks;
     private final WorkspaceLedger workspace;
+    final AlgorithmRequests requests = new AlgorithmRequests(this);
     private final BooleanSupplier cancelled;
     private final LongSupplier clock;
     private final long submitted;
@@ -256,18 +249,6 @@ public final class PlanningBudget {
         this.cancelled = cancelled;
         this.clock = clock;
         this.submitted = readClock();
-    }
-
-    /**
-     * @deprecated The solver is selected by the model. Kept for hosts compiled
-     * against the 0.5 constructor descriptor. Both arguments use the same pipeline.
-     */
-    @Deprecated
-    public PlanningBudget(long milliseconds, long maxNodes, long maxCompilationNodes, long maxCachePreparationWork,
-                          long maxBytes, BooleanSupplier cancelled, LongSupplier clock, boolean ignoredNext) {
-        this(milliseconds, maxNodes, maxCompilationNodes, maxCachePreparationWork, maxBytes, cancelled, clock);
-        // Older hosts use this descriptor to collect stage and candidate costs.
-        enableMetrics();
     }
 
     /** Scale one allowance once, using the scheduler's admitted width. Every
@@ -510,7 +491,7 @@ public final class PlanningBudget {
                 var scope = currentAlgorithm();
                 if (scope != null) scope.refused(refusal.increment(), compilation);
             }
-            throw exhausted(Limit.SEARCH_LIMIT, rejectionDetail(refusal.total(), compilation));
+            throw exhausted(PlanningStatus.Stop.SEARCH_LIMIT, rejectionDetail(refusal.total(), compilation));
         }
     }
 
@@ -535,7 +516,7 @@ public final class PlanningBudget {
         if (phase != Phase.BUILD && phase != Phase.SOLVE) return;
         boolean compilation = phase == Phase.BUILD;
         var ledger = compilation ? compilationLedger : searchLedger;
-        if (ledger.rejected()) throw new Exhausted(Limit.SEARCH_LIMIT, rejectionDetail(ledger.ticks(), compilation));
+        if (ledger.rejected()) throw new Exhausted(PlanningStatus.Stop.SEARCH_LIMIT, rejectionDetail(ledger.ticks(), compilation));
     }
 
     // The sum of two nonnegative tick counters may need the unsigned high bit.
@@ -713,6 +694,11 @@ public final class PlanningBudget {
         return worker.yielded(worker.turn);
     }
 
+    boolean workerYieldRequested() {
+        var visit = workerWork().visit;
+        return visit != null && visit.shouldYield();
+    }
+
     boolean yieldRequested(AnytimeQueue.Turn turn) {
         return workerWork().yielded(turn);
     }
@@ -740,10 +726,6 @@ public final class PlanningBudget {
 
     long searchSince(long tickMark) { return units(threadSearchTicks() - tickMark); }
 
-    /** @deprecated Compatibility query for 0.5 hosts. There is only one planning engine. */
-    @Deprecated
-    public boolean nextEnabled() { return true; }
-
     /** Optional unit-transfer orientation during acyclic domain compilation. */
     public PlanningBudget acyclicUnitFlow(boolean enabled) {
         acyclicUnitFlow = enabled;
@@ -762,13 +744,13 @@ public final class PlanningBudget {
         return a != null && b != null && compatibleUnits.test(a, b);
     }
 
-    public Exhausted exhausted(Limit limit, String detail) {
+    public Exhausted exhausted(PlanningStatus.Stop limit, String detail) {
         return exhausted(limit, detail, LimitSite.OTHER);
     }
 
-    Limit lastObservedLimit() { return lastObservedLimit; }
+    PlanningStatus.Stop lastObservedLimit() { return lastObservedLimit; }
 
-    public Exhausted exhausted(Limit limit, String detail, LimitSite site) {
+    public Exhausted exhausted(PlanningStatus.Stop limit, String detail, LimitSite site) {
         lastObservedLimit = limit;
         // Snapshot the worker before nested scheduling and validation scopes unwind.
         var current = workerPhase();
@@ -864,7 +846,7 @@ public final class PlanningBudget {
     private void checkDeadline() {
         start();
         if (timeoutNanos != 0 && readClock() - started.get() >= timeoutNanos)
-            throw exhausted(Limit.TIMEOUT, "active_wall_ms=" + runningWallNanos() / 1_000_000L + "/" + timeoutNanos / 1_000_000L);
+            throw exhausted(PlanningStatus.Stop.TIMEOUT, "active_wall_ms=" + runningWallNanos() / 1_000_000L + "/" + timeoutNanos / 1_000_000L);
     }
 
     /** Each attempt starts fresh clocks. Player cancellation and any live
@@ -926,10 +908,10 @@ public final class PlanningBudget {
             if (denied == null) return;
         }
         if (denied == LimitSite.GLOBAL_MEMORY)
-            throw exhausted(Limit.MEMORY_LIMIT, "global_planning_memory; requested_bytes=" + bytes +
+            throw exhausted(PlanningStatus.Stop.MEMORY_LIMIT, "global_planning_memory; requested_bytes=" + bytes +
                     (expansion ? "; site=cartesian_expansion" : ""),
                     expansion ? LimitSite.GLOBAL_EXPANSION : LimitSite.GLOBAL_MEMORY);
-        throw exhausted(Limit.MEMORY_LIMIT, "reserved_bytes=" + workspace.held() + "; requested_bytes=" + bytes +
+        throw exhausted(PlanningStatus.Stop.MEMORY_LIMIT, "reserved_bytes=" + workspace.held() + "; requested_bytes=" + bytes +
                 "; limit_bytes=" + memoryLimitBytes() + (expansion ? "; site=cartesian_expansion" : ""),
                 expansion ? LimitSite.LOCAL_EXPANSION : LimitSite.OTHER);
     }
@@ -1055,8 +1037,14 @@ public final class PlanningBudget {
 
     /** Called after all request workers and temporary workspaces have been disposed. */
     public void closeMemory() {
-        if (algorithmTrace != null) algorithmTrace.seal();
-        workspace.close();
+        var failure = requests.drain();
+        try {
+            if (algorithmTrace != null) algorithmTrace.seal();
+        } finally {
+            workspace.close();
+        }
+        if (failure instanceof Error error) throw error;
+        if (failure instanceof RuntimeException fault) throw fault;
     }
 
     /** Stop only sibling work of the outgoing mode. Public cancellation remains observable while switching. */
@@ -1138,7 +1126,7 @@ public final class PlanningBudget {
         long room = remainingWork();
         if (room > 0) return room;
         checkpoint();
-        throw exhausted(Limit.SEARCH_LIMIT, "search_work=" + searchWork() + "/" + searchLedger.units);
+        throw exhausted(PlanningStatus.Stop.SEARCH_LIMIT, "search_work=" + searchWork() + "/" + searchLedger.units);
     }
 
     long availableBytes() { return workspace.available(); }
@@ -1163,7 +1151,7 @@ public final class PlanningBudget {
     }
 
     /** A limit may be recovered by another strategy. It is not a proof or a final outcome. */
-    public record LimitEvent(Limit limit, Phase phase, PlanningCostTrace.Context context, String detail) {}
+    public record LimitEvent(PlanningStatus.Stop limit, Phase phase, PlanningCostTrace.Context context, String detail) {}
 
     /** Snapshot after a slice. First verified time is -1 until accepted, lastLimit is null until exhaustion. */
     public record NextMetrics(PlanningCostTrace.Snapshot pipeline, long firstVerifiedElapsedNanos,
@@ -1327,23 +1315,24 @@ public final class PlanningBudget {
 
     public static final class Exhausted extends RuntimeException {
 
-        private final Limit limit;
+        private final PlanningStatus.Stop limit;
         private final LimitSite site;
 
         public Exhausted() {
-            this(Limit.SEARCH_LIMIT);
+            this(PlanningStatus.Stop.SEARCH_LIMIT);
         }
 
-        public Exhausted(Limit limit) {
+        public Exhausted(PlanningStatus.Stop limit) {
             this(limit, "");
         }
 
-        public Exhausted(Limit limit, String detail) {
+        public Exhausted(PlanningStatus.Stop limit, String detail) {
             this(limit, detail, LimitSite.OTHER);
         }
 
-        private Exhausted(Limit limit, String detail, LimitSite site) {
+        private Exhausted(PlanningStatus.Stop limit, String detail, LimitSite site) {
             super("GRAPH_" + limit + (detail.isEmpty() ? "" : " (" + detail + ")"));
+            if (!limit.resourceLimit()) throw new IllegalArgumentException("Not a resource limit");
             this.limit = limit;
             this.site = site;
         }
@@ -1352,7 +1341,7 @@ public final class PlanningBudget {
             return site;
         }
 
-        public Limit limit() {
+        public PlanningStatus.Stop limit() {
             return limit;
         }
     }

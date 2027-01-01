@@ -16,8 +16,10 @@ abstract class RefillComparison<K> {
     private boolean reverse;
     private int shared;
 
+    RefillComparison(PlanningBudget budget) { this.budget = budget; }
+
     RefillComparison(GraphPlan<K> left, GraphPlan<K> right, PlanningBudget budget) {
-        this.budget = budget;
+        this(budget);
         compare(left.missingExact(), right.missingExact());
     }
 

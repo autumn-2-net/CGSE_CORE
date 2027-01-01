@@ -34,7 +34,7 @@ public final class ArchiveScopeTest {
         var need=new LinkedHashMap<>(r.inputs());
         held.keySet().forEach(need::remove);
         var p=new GraphPlan<>("T",1,false,new PlanStep.Batch(r.id(),1),Map.of(r.id(),r),r.inputs(),
-                Map.of(),need,GraphPlan.Result.INCOMPLETE_MODEL,0,0);
+                Map.of(),need,PlanningStatus.refill(false).in(PlanningStatus.Model.INCOMPLETE),0,0);
         if(!accepted(p,c,held,Set.of())) throw new AssertionError("invalid source");
         p.markNetProductionVerified();
         return p;
@@ -85,12 +85,12 @@ public final class ArchiveScopeTest {
         var rows=new ArrayList<GraphPlan<String>>();rows.add(result);rows.addAll(result.alternatives());
         for(var p:rows) {
             if(!accepted(p,after,current,excluded)) throw new AssertionError("cross-scope word "+p.recipes().keySet());
-            if(p.feasible()?p.result()!=GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL:!p.conditionalPreview())
+            if(p.status().executable()?p.status().plan() != PlanningStatus.Plan.FUNDED:!p.status().conditionalPreview())
                 throw new AssertionError("upgraded proof");
         }
         if(mode.equals("allowedPaid") && rows.size()!=2) throw new AssertionError("dropped admissible option");
-        if(mode.equals("allowedWinner") && !result.feasible()) throw new AssertionError("dropped admissible winner");
-        if(mode.equals("deniedWinner") && result.feasible()) throw new AssertionError("unauthorized winner");
+        if(mode.equals("allowedWinner") && !result.status().executable()) throw new AssertionError("dropped admissible winner");
+        if(mode.equals("deniedWinner") && result.status().executable()) throw new AssertionError("unauthorized winner");
     }
 
     public static void main(String[] args) {

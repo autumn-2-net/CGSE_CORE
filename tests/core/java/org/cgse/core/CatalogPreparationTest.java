@@ -75,7 +75,7 @@ public final class CatalogPreparationTest {
     private static void unrelated() {
         for (var fault : List.of(new IllegalStateException("stale supplier"),
                 new CompletionException(new CancellationException()),
-                new IllegalArgumentException(new PlanningBudget.Exhausted(PlanningBudget.Limit.TIMEOUT)))) {
+                new IllegalArgumentException(new PlanningBudget.Exhausted(PlanningStatus.Stop.TIMEOUT)))) {
             var expired = new Key(10);
             var goal = new Key(1);
             var valid = new GraphRecipe<>("make", "make", List.of(new GraphRecipe.Slot<>(new Key(2), 1)), Map.of(goal, 1L));

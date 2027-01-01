@@ -48,7 +48,7 @@ public final class CountEqualityProjectionTest {
                 var stopped = run(rows, N, c, refused, journal);
                 check(!stopped.negative && stopped.cuts.isEmpty(), "unpaid projection");
             } catch (PlanningBudget.Exhausted exhausted) {
-                check(exhausted.limit() == PlanningBudget.Limit.SEARCH_LIMIT, "unexpected refusal");
+                check(exhausted.limit() == PlanningStatus.Stop.SEARCH_LIMIT, "unexpected refusal");
             }
             check(journal.divisibility().isEmpty() && journal.derivations().isEmpty() &&
                     refused.reservedBytes() == 0, "interrupted projection retained evidence or memory");

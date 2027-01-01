@@ -100,7 +100,7 @@ public final class CountResidueJoinTest {
                 // An unrepresentable primitive may be attempted by the general
                 // BigInteger enumerator. A budget refusal gives no negative
                 // answer. Planted joins and the finite controls must deliver.
-                if (stop.limit() != PlanningBudget.Limit.SEARCH_LIMIT || !budget.workRejected() ||
+                if (stop.limit() != PlanningStatus.Stop.SEARCH_LIMIT || !budget.workRejected() ||
                         match.counts() != null || match.infeasible()) throw stop;
             }
             check(!match.infeasible(), "Candidate-only join claimed infeasibility");
@@ -171,7 +171,7 @@ public final class CountResidueJoinTest {
                 while (!join.step()) {}
                 check(mode == 1 && join.candidate() < 0, "Refusal exposed a candidate");
             } catch (PlanningBudget.Exhausted limit) {
-                check(mode == 0 && limit.limit() == PlanningBudget.Limit.SEARCH_LIMIT, "Wrong work refusal");
+                check(mode == 0 && limit.limit() == PlanningStatus.Stop.SEARCH_LIMIT, "Wrong work refusal");
                 interrupted = true;
             } catch (CancellationException cancelled) {
                 check(mode == 2, "Unexpected cancellation");
@@ -294,26 +294,34 @@ public final class CountResidueJoinTest {
             var executor = Executors.newFixedThreadPool(4);
             try {
                 var receipts = new java.util.concurrent.atomic.AtomicLong();
+                var refused = new java.util.concurrent.atomic.AtomicLong();
                 var tasks = new ArrayList<Callable<Boolean>>();
                 for (int i = 0; i < 4; i++) tasks.add(() -> {
                     long mark = budget.threadSearchTicks();
+                    long before = budget.measuredWorker().refusedTicks;
                     try (var match = new CountMeetInMiddle(model.rows, model.low, model.high, budget)) {
                         CountFrontierChecks.finish(match, budget, 113);
                         check(!match.infeasible(), "Parallel candidate became a negative proof");
                         if (match.counts() != null) check(valid(model, match.counts()), "Parallel reconstruction failed");
                         return match.counts() != null;
                     } catch (PlanningBudget.Exhausted limit) {
-                        check(limit.limit() == PlanningBudget.Limit.SEARCH_LIMIT, "Wrong parallel limit");
+                        check(limit.limit() == PlanningStatus.Stop.SEARCH_LIMIT, "Wrong parallel limit");
                         return false;
                     } finally {
                         receipts.addAndGet(budget.threadSearchTicks() - mark);
+                        refused.addAndGet(budget.measuredWorker().refusedTicks - before);
                     }
                 });
                 int solved = 0;
                 for (var result : executor.invokeAll(tasks)) if (result.get()) solved++;
                 check(receipts.get() > 0 && PlanningBudget.units(receipts.get()) == budget.searchWork(),
                         "Worker receipts and shared join cost disagree");
-                if (work == 2_000_000) check(solved == 4, "Failed dense join");
+                // A refused join debit can contain a whole batch. Reconcile exact ticks
+                // independently of how many workers happened to hit that boundary.
+                long paid = budget.admittedTicks(false);
+                check(paid <= work * PlanningBudget.WORK_SCALE && receipts.get() == paid + refused.get(),
+                        "Rejected work was admitted or a worker receipt was lost");
+                if (work == 2_000_000) check(solved == 4 && refused.get() == 0, "Failed dense join");
                 else {
                     // Solving all four with less work is legal. Prove the shared cap with
                     // a known, inelastic debit instead of requiring a failed search.
@@ -324,7 +332,7 @@ public final class CountResidueJoinTest {
                 executor.shutdownNow();
                 check(executor.awaitTermination(10, TimeUnit.SECONDS), "Join workers remained live");
             }
-            check(budget.searchWork() <= work + 4 && budget.reservedBytes() == 0, "Shared work/memory cap escaped");
+            check(budget.reservedBytes() == 0, "Shared join memory leaked");
         }
     }
 
@@ -341,7 +349,7 @@ public final class CountResidueJoinTest {
                     paid++;
                 }
             } catch (PlanningBudget.Exhausted e) {
-                check(e.limit() == PlanningBudget.Limit.SEARCH_LIMIT, "Wrong scripted stop");
+                check(e.limit() == PlanningStatus.Stop.SEARCH_LIMIT, "Wrong scripted stop");
             }
             return paid;
         };

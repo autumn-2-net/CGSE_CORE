@@ -171,7 +171,7 @@ public final class StockPriceExhaustionTest {
                 }
                 if (expect==Expect.INTERRUPTED) throw new AssertionError("no interruption at measured boundary");
             } catch (PlanningBudget.Exhausted stop) {
-                if (expect!=Expect.INTERRUPTED || stop.limit()!=PlanningBudget.Limit.SEARCH_LIMIT) throw stop;
+                if (expect!=Expect.INTERRUPTED || stop.limit()!=PlanningStatus.Stop.SEARCH_LIMIT) throw stop;
                 if (!feasible || !b.workRejected() || f.stockExhausted() || !f.path().isEmpty() || f.steps()!=null)
                     throw new AssertionError("invalid conclusion after request exhaustion");
                 stopped++;

@@ -26,7 +26,7 @@ public final class ProviderRetryProgressTest {
             this.refuses = refuses;
             var recipe = new GraphRecipe<>("P", "P", List.of(new GraphRecipe.Slot<>("raw", 1)), Map.of("out", 1L));
             var plan = new GraphPlan<>("out", 1, false, new PlanStep.Batch("P", 1), Map.of("P", recipe),
-                    Map.of("raw", 1L), Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                    Map.of("raw", 1L), Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
             PlanVerifier.verify(plan);
             job = new GraphJobRuntime<>(plan, plan.initial(), Map.of(), Map.of(), backend);
         }
@@ -103,7 +103,7 @@ public final class ProviderRetryProgressTest {
         var steps = new PlanStep.Sequence(List.of(new PlanStep.Batch("A", 1), new PlanStep.Batch("B", n),
                 new PlanStep.Batch("T", 1)));
         var plan = new GraphPlan<>("out", 1, false, steps, Map.of("A", a, "B", b, "T", join),
-                Map.of("ore", 1L, "dust", (long) n), Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of("ore", 1L, "dust", (long) n), Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
         PlanVerifier.verify(plan);
         var job = new GraphJobRuntime<>(plan, plan.initial(), Map.of(), Map.of(), backend);
         job.intelligentScheduling(true);

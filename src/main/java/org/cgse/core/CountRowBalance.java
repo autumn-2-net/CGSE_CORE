@@ -20,18 +20,21 @@ final class CountRowBalance implements AutoCloseable {
     private final boolean projectEndpoints;
     private long memory;
     private long lcm = 1;
-    private final long[] divisor;
+    private long[] divisor;
     private boolean content, normalize;
-    private final int[] first, next, index, group, size, link, tail, touched, lower, upper;
-    private final long[] weight, balance, prefix;
-    private final byte[] signs;
-    private final boolean[] seen, queued;
+    private int[] first, next, index, group, size, link, tail, touched, lower, upper;
+    private long[] weight, balance, prefix;
+    private byte[] signs;
+    private boolean[] seen, queued;
     private final ArrayDeque<Integer> pending = new ArrayDeque<>();
     private int cursor, used, count;
-    private enum Stage { INDEX, PEEL, TRIM, LCM, LIFT, SCALE, SURVEY, PRIORITY, DROP, OWNERS, CAPACITY, DEMAND, END }
-    private Stage stage = Stage.INDEX;
-    private final long[] sum;
-    private final BigInteger[] price;
+    private enum Stage { SIZE, INDEX, CHECK, SUPPORT, ENQUEUE, PEEL, RECHECK, RESET, TRIM, LCM, LIFT, SCALE, SURVEY, PRIORITY, DROP, OWNERS, CAPACITY, DEMAND, END }
+    private Stage stage = Stage.SIZE;
+    private long entries;
+    private BigInteger cost;
+    private boolean supported;
+    private long[] sum;
+    private BigInteger[] price;
     private BigInteger rhs = ZERO;
     private boolean valid;
     private final boolean nonnegative;
@@ -57,30 +60,23 @@ final class CountRowBalance implements AutoCloseable {
     private static CountRowBalance open(List<ExactLinearProgram.Constraint> rows, int n, boolean projectEndpoints,
                                         boolean nonnegative, PlanningBudget budget) {
         int m = rows.size();
-        if (m < 2 || n < 1) return null;
-        long mark = budget.threadTicks(), entries = 0;
-        budget.wordOperations(0, m);
-        for (var row : rows) entries += row.terms().size();
-        if (entries == 0 || entries + m > Integer.MAX_VALUE) return null;
-        long bytes = 8192L + 256L*n + 352L*m + 144L*entries;
-        if (!budget.tryReserve(bytes)) return null;
-        try {
-            var trial = new CountRowBalance(rows,n,(int)entries,projectEndpoints,nonnegative,budget,bytes);
-            trial.service.includeSearchTicks(budget.threadTicks() - mark);
-            return trial;
-        } catch (RuntimeException | Error ex) {
-            budget.release(bytes);
-            throw ex;
-        }
+        if (m < 2 || n < 1 || baseBytes(n, m) > budget.memoryLimitBytes()) return null;
+        return new CountRowBalance(rows, n, projectEndpoints, nonnegative, budget);
     }
 
-    private CountRowBalance(List<ExactLinearProgram.Constraint> rows, int n, int entries, boolean projectEndpoints,
-                            boolean nonnegative, PlanningBudget budget, long bytes) {
+    private static long baseBytes(int n, int m) {
+        return 8192L + 256L * n + 352L * m;
+    }
+
+    private CountRowBalance(List<ExactLinearProgram.Constraint> rows, int n, boolean projectEndpoints,
+                            boolean nonnegative, PlanningBudget budget) {
         this.rows = rows; this.budget = budget; this.n = n; this.m = rows.size();
         this.projectEndpoints = projectEndpoints;
         this.nonnegative = nonnegative;
-        memory = bytes;
         maxBits = 62 - (32 - Integer.numberOfLeadingZeros(m - 1));
+    }
+
+    private void allocate(int entries) {
         first = new int[n]; next = new int[entries]; index = new int[entries]; weight = new long[entries];
         Arrays.fill(first,-1);
         group = new int[m]; size = new int[m]; link = new int[m]; tail = new int[m];
@@ -96,23 +92,95 @@ final class CountRowBalance implements AutoCloseable {
         try (var ignored = service.enter(budget)) {
             budget.checkpoint();
             switch (stage) {
+                case SIZE -> {
+                    while (cursor < m) {
+                        int end = cursor + budget.scanBatch(m - cursor);
+                        budget.wordOperations(0, end - cursor);
+                        while (cursor < end) entries += rows.get(cursor++).terms().size();
+                        if (budget.yieldRequested()) return false;
+                    }
+                    if (entries == 0 || entries + m > Integer.MAX_VALUE) return decline();
+                    long bytes = baseBytes(n, m) + 144L * entries;
+                    if (!budget.tryReserve(bytes)) return decline();
+                    memory = bytes;
+                    allocate((int) entries);
+                    cursor = 0;
+                    stage = Stage.INDEX;
+                }
                 case INDEX -> {
                     if (!add(cursor)) return decline();
-                    if (++cursor == m) {
-                        cursor = 0;
-                        if (balanced() || (residual = affordable())) stage = normalize ? Stage.LCM : Stage.LIFT;
-                        else {
-                            budget.wordOperations(0,n);
-                            for (int j = 0; j < n; j++) enqueue(j);
-                            stage = Stage.PEEL;
+                    if (terms != null) return false;
+                    if (++cursor == m) { cursor = 0; stage = Stage.CHECK; }
+                }
+                case CHECK, RECHECK -> {
+                    while (cursor < n) {
+                        int j = cursor++;
+                        budget.wordOperations(0, 1);
+                        if (sum[j] != 0 && !liftable(j)) {
+                            cursor = 0;
+                            if (stage == Stage.RECHECK) stage = Stage.TRIM;
+                            else if (!nonnegative || count == 0) stage = Stage.ENQUEUE;
+                            else {
+                                stage = Stage.SUPPORT;
+                                cost = rhs;
+                                supported = true;
+                            }
+                            return false;
                         }
+                        if (budget.yieldRequested()) return false;
                     }
+                    cursor = 0;
+                    stage = normalize ? Stage.LCM : Stage.LIFT;
+                }
+                case SUPPORT -> {
+                    while (cursor < n) {
+                        int j = cursor++;
+                        budget.wordOperations(0, 1);
+                        long v = sum[j];
+                        if (!normalize && signs[j] == 3) {
+                            shared++;
+                            if (v == 0) closed++;
+                        }
+                        if (v != 0 && supported) {
+                            int id = (v > 0 ? lower[j] : upper[j]) - 1;
+                            if (id < 0) {
+                                if (v < 0) supported = false;
+                            } else {
+                                budget.wordOperations(3, 1);
+                                cost = cost.add(BigInteger.valueOf(Math.abs(v)).multiply(rows.get(id).upper()));
+                            }
+                        }
+                        if (budget.yieldRequested()) return false;
+                    }
+                    residual = supported && cost.signum() <= 0;
+                    cursor = 0;
+                    stage = residual ? (normalize ? Stage.LCM : Stage.LIFT) : Stage.ENQUEUE;
+                }
+                case ENQUEUE -> {
+                    while (cursor < n) {
+                        int end = cursor + budget.scanBatch(n - cursor);
+                        budget.wordOperations(0, end - cursor);
+                        while (cursor < end) enqueue(cursor++);
+                        if (budget.yieldRequested()) return false;
+                    }
+                    cursor = 0;
+                    stage = Stage.PEEL;
                 }
                 case PEEL -> {
                     if (!pending.isEmpty()) peel(pending.removeFirst());
                     else if (count == 0) return retry();
-                    else if (!balanced()) stage = Stage.TRIM;
-                    else stage = normalize ? Stage.LCM : Stage.LIFT;
+                    else stage = Stage.RECHECK;
+                }
+                case RESET -> {
+                    while (cursor < Math.max(n, m)) {
+                        budget.wordOperations(0, (cursor < n ? 2 : 0) + (cursor < m ? 1 : 0));
+                        if (cursor < n) { first[cursor] = -1; sum[cursor] = 0; }
+                        if (cursor < m) price[cursor] = ZERO;
+                        cursor++;
+                        if (budget.yieldRequested()) return false;
+                    }
+                    cursor = 0;
+                    stage = Stage.INDEX;
                 }
                 case TRIM -> {
                     trim(cursor);
@@ -188,52 +256,74 @@ final class CountRowBalance implements AutoCloseable {
         }
     }
 
+    private Iterator<Map.Entry<Integer, BigInteger>> terms;
+    private long contentDivisor;
+    private int normalizedEdge;
+    private boolean dividing;
+
     private boolean add(int i) {
         var row = rows.get(i);
         var terms = row.terms();
         if (row.upper().bitLength() > maxBits) return false;
-        budget.wordOperations(terms.size()+1, terms.size());
-        if (projectEndpoints && terms.size() == 1) {
-            group[i] = -1;
-            var t = terms.entrySet().iterator().next();
-            int j = t.getKey();
-            // Unit supports lift without any division. Other singleton
-            // rows may be left out, never assumed to constrain the point.
-            if (t.getValue().abs().equals(ONE)) {
-                int[] best = t.getValue().signum() < 0 ? lower : upper;
-                if (best[j] == 0 || row.upper().compareTo(rows.get(best[j]-1).upper()) < 0) best[j] = i+1;
+        if (this.terms == null) {
+            budget.wordOperations(1, 0);
+            if (projectEndpoints && terms.size() == 1) {
+                budget.wordOperations(1, 1);
+                group[i] = -1;
+                var t = terms.entrySet().iterator().next();
+                int j = t.getKey();
+                // Unit supports lift without any division. Other singleton
+                // rows may be left out, never assumed to constrain the point.
+                if (t.getValue().abs().equals(ONE)) {
+                    int[] best = t.getValue().signum() < 0 ? lower : upper;
+                    if (best[j] == 0 || row.upper().compareTo(rows.get(best[j]-1).upper()) < 0) best[j] = i+1;
+                }
+                return true;
             }
-            return true;
+            if (terms.isEmpty() && row.upper().signum() >= 0) { group[i] = -1; return true; }
+            group[i] = tail[i] = i;
+            link[i] = -1;
+            size[i] = terms.size()+1;
+            contentDivisor = content && !normalize ? 1 : Math.abs(row.upper().longValue());
+            this.terms = terms.entrySet().iterator();
+            normalizedEdge = used;
         }
-        if (terms.isEmpty() && row.upper().signum() >= 0) { group[i] = -1; return true; }
-        group[i] = tail[i] = i;
-        link[i] = -1;
-        size[i] = terms.size()+1;
-        long d = content && !normalize ? 1 : Math.abs(row.upper().longValue());
-        for (var term : terms.entrySet()) {
+        while (!dividing && this.terms.hasNext()) {
+            var term = this.terms.next();
+            budget.wordOperations(1, 1);
             int j = term.getKey();
             var a = term.getValue();
             if (a.bitLength() > maxBits) return false;
-            if (a.signum() == 0) continue;
+            if (a.signum() == 0) { if (budget.yieldRequested()) return true; continue; }
             signs[j] |= (byte)(a.signum() < 0 ? 1 : 2);
             next[used] = first[j]; first[j] = used;
             long v = a.longValue();
-            if (d != 1) d = Math.abs(v)==1 ? 1 : gcd(d,Math.abs(v));
+            if (contentDivisor != 1) contentDivisor = Math.abs(v)==1 ? 1 : gcd(contentDivisor,Math.abs(v));
             index[used] = i; weight[used++] = v;
             sum[j] += v;
+            if (budget.yieldRequested()) return true;
         }
-        if (d > 1) {
+        if (contentDivisor > 1) {
             content = true;
             if (normalize) {
-                budget.wordOperations(terms.size()*3+1,terms.size());
-                divisor[i] = d;
-                for (int e=used-1; e>=0 && index[e]==i; e--) weight[e] /= d;
-                for (var term : terms.entrySet()) {
+                if (!dividing) {
+                    budget.wordOperations(1, 0);
+                    dividing = true;
+                    divisor[i] = contentDivisor;
+                    this.terms = terms.entrySet().iterator();
+                }
+                while (this.terms.hasNext()) {
+                    budget.wordOperations(3, 1);
+                    var term = this.terms.next();
                     long v = term.getValue().longValue();
-                    sum[term.getKey()] -= v - v/d;
+                    if (v != 0) weight[normalizedEdge++] /= contentDivisor;
+                    sum[term.getKey()] -= v - v / contentDivisor;
+                    if (budget.yieldRequested()) return true;
                 }
             }
         }
+        this.terms = null;
+        dividing = false;
         price[i] = ONE;
         count++;
         rhs = rhs.add(BigInteger.valueOf(row.upper().longValue() / divisor[i]));
@@ -244,16 +334,10 @@ final class CountRowBalance implements AutoCloseable {
     // common factors. Only a missed discovery can justify a second pass.
     private boolean retry() {
         if (normalize || !content || surveyed) return survey();
-        budget.wordOperations(0,n);
-        Arrays.fill(first,-1);
-        budget.wordOperations(0,n);
-        Arrays.fill(sum,0);
-        budget.wordOperations(0,m);
-        Arrays.fill(price,ZERO);
         rhs = ZERO;
         used = cursor = count = 0;
         normalize = true;
-        stage = Stage.INDEX;
+        stage = Stage.RESET;
         return false;
     }
 
@@ -522,36 +606,6 @@ final class CountRowBalance implements AutoCloseable {
                 sum[e.getKey()] = Math.subtractExact(sum[e.getKey()],e.getValue().longValueExact());
             if (gap <= 0 && count > 0) stage = Stage.LIFT;
         }
-    }
-
-    private boolean affordable() {
-        if (!nonnegative || count == 0) return false;
-        BigInteger d = rhs;
-        boolean supported = true;
-        budget.wordOperations(0,n);
-        for (int j = 0; j < n; j++) {
-            long v = sum[j];
-            if (!normalize && signs[j] == 3) {
-                shared++;
-                if (v == 0) closed++;
-            }
-            if (v == 0 || !supported) continue;
-            int id = (v > 0 ? lower[j] : upper[j])-1;
-            if (id < 0) {
-                if (v < 0) supported = false;
-            } else {
-                budget.wordOperations(3,1);
-                d = d.add(BigInteger.valueOf(Math.abs(v)).multiply(rows.get(id).upper()));
-            }
-        }
-        return supported && d.signum() <= 0;
-    }
-
-    private boolean balanced() {
-        budget.wordOperations(0,n);
-        for (int j = 0; j < n; j++)
-            if (sum[j] != 0 && !liftable(j)) return false;
-        return true;
     }
 
     // No more forced equalities. Try a zero price for one unlinked

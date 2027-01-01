@@ -33,7 +33,7 @@ public final class JitWaitDiagnosticTest implements GraphJobRuntime.Adapter<Stri
                 new PlanStep.Batch("c", 1), new PlanStep.Batch("d", 1))),
                 Map.of("a", recipe("a", "rawA", "x"), "b", recipe("b", "rawB", "y"),
                         "c", recipe("c", "x", "out"), "d", recipe("d", "y", "out")),
-                Map.of("rawA", 1L, "rawB", 1L), Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of("rawA", 1L, "rawB", 1L), Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
         job = new GraphJobRuntime<>(plan, plan.initial(), Map.of(), Map.of(), Backend.JIT_GRAPH);
         check(tick(0) == 2 && job.accept(fast, 1, false) == 1, "branch setup");
         check(tick(1) == 1 && job.accept("out", 1, false) == 1, "other branch");

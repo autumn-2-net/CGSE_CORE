@@ -20,14 +20,14 @@ public class RecoveryViewsReview {
             if((mode&2)!=0)recipes.add(r("burn",Map.of("q",2L),Map.of("g",1L)));
             Map<String,Long> stock=Map.of("c",3L,"f",3*amount,"p",1L);
             var b=budget();var plan=new GraphPlanner<>(new GraphCompiler<>(recipes)).plan("g",amount,stock,false,true,b);
-            check(plan.feasible(),"long recovery "+mode+" "+amount+" "+b.diagnostics());verify(recipes,stock,"g",amount,plan);
+            check(plan.status().executable(),"long recovery "+mode+" "+amount+" "+b.diagnostics());verify(recipes,stock,"g",amount,plan);
             System.out.println("RECOVERY_LONG mode="+mode+" amount="+amount+" work="+b.nodes());
         }
         for(int seed=0;seed<16;seed++) {
             var recipes=new ArrayList<>(base);Collections.shuffle(recipes,new Random(seed));
             var stock=Map.of("c",2L,"f",2L,"p",2L);var b=budget();
             var plan=new GraphPlanner<>(new GraphCompiler<>(recipes)).plan("g",1,stock,false,true,b);
-            check(plan.feasible(),"primitive entry was lost "+b.diagnostics());verify(recipes,stock,"g",1,plan);
+            check(plan.status().executable(),"primitive entry was lost "+b.diagnostics());verify(recipes,stock,"g",1,plan);
         }
         System.out.println("PARTIAL_ENTRY 16 permutations passed");
     }
@@ -73,9 +73,9 @@ public class RecoveryViewsReview {
             if(test%2==0){var first=recipes.get(0);recipes.add(r("alias",first.inputs(),first.outputs()));}
             long amount=1+random.nextInt(4);boolean reference=bfs(recipes,exact(stock),Map.of("k3",z(amount)));
             var b=budget();var plan=new GraphPlanner<>(new GraphCompiler<>(recipes)).plan("k3",amount,stock,false,false,b);
-            check(!Set.of(GraphPlan.Result.UNKNOWN,GraphPlan.Result.TIMEOUT,GraphPlan.Result.SEARCH_LIMIT).contains(plan.result()),"unresolved finite "+test+" "+b.diagnostics());
-            check(plan.feasible()==reference,"finite mismatch "+test+" "+plan.result()+" "+b.diagnostics());
-            if(plan.feasible()||!plan.missingExact().isEmpty())verify(recipes,stock,"k3",amount,plan);
+            check(plan.status().proof() != PlanningStatus.Proof.OPEN,"unresolved finite "+test+" "+b.diagnostics());
+            check(plan.status().executable()==reference,"finite mismatch "+test+" "+plan.status()+" "+b.diagnostics());
+            if(plan.status().executable()||!plan.missingExact().isEmpty())verify(recipes,stock,"k3",amount,plan);
             if(reference)sat++;else unsat++;
         }
         System.out.println("RECOVERY_FINITE networks=1000 sat="+sat+" unsat="+unsat+" mismatches=0");

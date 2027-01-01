@@ -47,7 +47,7 @@ public final class AlgorithmTraceTest {
                     Map.of(1, 1L));
             for (var from : java.util.List.of(approval, lifted)) {
                 var plan = new GraphPlan<>(1, 1, false, new PlanStep.Batch("P", 1), Map.of("P", recipe),
-                        Map.of(0, 1L), Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                        Map.of(0, 1L), Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
                 b.inherit(plan, from);
                 new PlanChannel<Integer>(1, b).select(plan);
             }
@@ -225,7 +225,7 @@ public final class AlgorithmTraceTest {
             b.charge(2);
             throw new AssertionError("missing budget refusal");
         } catch (PlanningBudget.Exhausted ex) {
-            if (ex.limit() != PlanningBudget.Limit.SEARCH_LIMIT) throw ex;
+            if (ex.limit() != PlanningStatus.Stop.SEARCH_LIMIT) throw ex;
         }
         second.finish();
         q.add("unused", "dependency").ready(false);
@@ -258,7 +258,7 @@ public final class AlgorithmTraceTest {
         local.proveOriginal();
         var first = budget.algorithmMetrics().changes();
         if (first.size() != 1 || first.get(0).channelId() != local.channelId() ||
-                !first.get(0).newOriginalProof() || first.get(0).improved() || first.get(0).deliverable())
+                !first.get(0).newOriginalProof() || first.get(0).improved() || first.get(0).status().executable())
             throw new AssertionError("A local contradiction became a plan " + first);
         long owner;
         var catalog = new CapturedCatalog<>(AnytimeCaptureChecks.chain(false));
@@ -267,14 +267,14 @@ public final class AlgorithmTraceTest {
             owner = work.updates().channelId();
             if (owner == 0 || owner == local.channelId()) throw new AssertionError("ambiguous channel");
             while (!work.step()) {}
-            if (!work.result().plan().feasible()) throw new AssertionError();
+            if (!work.result().plan().status().executable()) throw new AssertionError();
         }
         var stats = budget.algorithmMetrics();
         if (stats.changes().isEmpty() || stats.unassignedSearchTicks() != 0 || stats.unassignedCompilationTicks() != 0)
             throw new AssertionError(stats);
         var delivery = stats.changes().get(stats.changes().size() - 1);
-        if (!delivery.deliverable() || !delivery.improved() || delivery.channelId() != owner ||
-                delivery.originalInfeasible() || stats.instances().stream().noneMatch(row ->
+        if (!delivery.status().executable() || !delivery.improved() || delivery.channelId() != owner ||
+                delivery.status().originalInfeasible() || stats.instances().stream().noneMatch(row ->
                 row.id() == delivery.instance() && delivery.algorithm().equals(row.algorithm()) &&
                         row.usage().firstVerifiedNanos() >= 0)) throw new AssertionError(stats.changes());
     }

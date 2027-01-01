@@ -79,7 +79,7 @@ public final class JitRetirementAndFaultTest implements GraphJobRuntime.Adapter<
             blocks.add(new PlanStep.Batch(id, 1));
         }
         var plan = new GraphPlan<>("P", 128, true, new PlanStep.Repeat(new PlanStep.Sequence(blocks), 128),
-                recipes, Map.of("x0", 128L), Map.of("x0", 128L), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                recipes, Map.of("x0", 128L), Map.of("x0", 128L), Map.of(), PlanningStatus.funded(), 0, 0);
         job = new GraphJobRuntime<>(plan, plan.initial(), Map.of(), Map.of(), GraphJobRuntime.Backend.JIT_GRAPH);
         int tick = 0;
         // Async optimization is disabled. Every real token comes back immediately except the final product.

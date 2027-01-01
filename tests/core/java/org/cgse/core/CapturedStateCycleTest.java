@@ -205,7 +205,7 @@ public final class CapturedStateCycleTest {
         var budget = new PlanningBudget(0, 80_000, 64L << 20, () -> false, System::nanoTime);
         try (var work = new CapturedCatalog<>(entries).begin("product", 1_000_000_000L, stock, false, false, budget)) {
             while (!work.step()) {}
-            check(work.result().plan().feasible(), "Request path did not use periodic restoration");
+            check(work.result().plan().status().executable(), "Request path did not use periodic restoration");
             check(!work.result().coverage().complete(), "A closed observed orbit completed the arbitrary family domain");
             verifySource(work.result().plan(), entries, stock, 1_000_000_000L);
         }

@@ -30,7 +30,7 @@ public final class JitCapacityChangeTest {
     private static List<Dispatch> simulate(Backend backend, int restore, boolean fast) {
         var recipe = new GraphRecipe<>("p", "p", List.of(new GraphRecipe.Slot<>("r", 1)), Map.of("out", 1L));
         var plan = new GraphPlan<>("out", 19, false, new PlanStep.Batch("p", 19), Map.of("p", recipe),
-                Map.of("r", 19L), Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of("r", 19L), Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
         var sim = new JitMachineSimulation(plan, backend, Map.of("p", new Provider("pool", 2, 1, n -> 20, 0)));
         var trace = sim.traceDispatches();
         for (int i = 0; i < AT.length; i++) sim.slotsAt("pool", AT[i], SLOTS[i]);

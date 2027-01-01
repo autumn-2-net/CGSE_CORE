@@ -93,7 +93,7 @@ public final class CompilerBoundaryTest {
         try (var ignored = c.beginDomain("T", Set.of("A","B"), GraphMode.ACYCLIC, b)) {
             throw new AssertionError("unadmitted public root copy");
         } catch (PlanningBudget.Exhausted e) {
-            check(e.limit() == PlanningBudget.Limit.MEMORY_LIMIT && b.reservedBytes() == 0, "root memory accounting");
+            check(e.limit() == PlanningStatus.Stop.MEMORY_LIMIT && b.reservedBytes() == 0, "root memory accounting");
         }
         try (var w = c.beginDomain("T", Set.of("A","B"), GraphMode.FULL, budget())) {
             check(w.step(), "FULL needs no traversal");

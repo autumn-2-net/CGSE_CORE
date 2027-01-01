@@ -30,14 +30,14 @@ public final class SeedSupportSubsumptionTest {
         var used = Map.of("r0", rules.get(0), "r1", rules.get(1));
         var word = new PlanStep.Sequence(List.of(new PlanStep.Batch("r0", 1), new PlanStep.Batch("r1", 1)));
         var plan = new GraphPlan<>(-1, 2, true, word, used, Map.of(0, 1L, 1, 1L, 100, 1L, 101, 1L),
-                Map.of(0, 1L, 1, 1L), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of(0, 1L, 1, 1L), Map.of(), PlanningStatus.funded(), 0, 0);
         PlanVerifier.verify(plan);
         var b = new PlanningBudget(0, 60_904, 16L << 20, () -> false, System::nanoTime);
         try (var s = new SeedOptimization<>(new GraphCompiler<>(rules), plan, stock, Map.of(), Set.of(), Set.of(), true, b)) {
             while (!s.step()) check(s.lowerBound() <= 2, "bad lower bound");
             var p = s.result();
             var proof = p.seedOptimality();
-            check(p.feasible() && p.missingExact().isEmpty() && p.seeds().size() == 2, "incumbent");
+            check(p.status().executable() && p.missingExact().isEmpty() && p.seeds().size() == 2, "incumbent");
             check(proof != null && proof.lowerTypeBound() == 2 && proof.cardinalityProven(), "missed bound");
             PlanVerifier.verify(p);
         }
@@ -70,7 +70,7 @@ public final class SeedSupportSubsumptionTest {
         var first = rules.get(0);
         Collections.rotate(rules, rotation);
         var plan = new GraphPlan<>(-1, 1, true, new PlanStep.Batch(first.id(), 1), Map.of(first.id(), first),
-                first.inputs(), first.inputs(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                first.inputs(), first.inputs(), Map.of(), PlanningStatus.funded(), 0, 0);
         PlanVerifier.verify(plan);
         var b = new PlanningBudget(0, 2_000_000, 8L << 20, () -> false, System::nanoTime);
         var choices = new ArrayList<>(stock.keySet());

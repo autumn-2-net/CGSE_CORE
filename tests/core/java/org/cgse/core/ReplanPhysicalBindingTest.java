@@ -27,7 +27,7 @@ public final class ReplanPhysicalBindingTest {
         var old = make("mix", toolFirst);
         var current = make(renamed ? "updated" : "mix", toolFirst);
         var original = new GraphPlan<>("P", 1, false, new PlanStep.Batch(old.id(), 1), Map.of(old.id(), old),
-                STOCK, Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                STOCK, Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
         PlanVerifier.verifyRuntimeInventory(original);
         var job = new GraphJobRuntime<>(original, STOCK, Map.of(), Map.of(), backend);
         if (reload) job = new GraphJobRuntime<>(job.snapshot());

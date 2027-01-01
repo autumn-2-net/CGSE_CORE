@@ -78,14 +78,14 @@ public final class CapturedStateMaterialTest {
         try (var work = catalog.begin(input.target(), amount, input.stock(), Set.of(), input.seeds(), preserve, force, budget)) {
             while (!work.step()) {}
             plan = work.result().plan();
-            check(plan.feasible() == feasible, "Unexpected material state result " + input +
+            check(plan.status().executable() == feasible, "Unexpected material state result " + input +
                     "; slots=" + input.entries().stream().map(e -> e.recipe().inputs()).toList() +
-                    "; force=" + force + "; preserve=" + preserve + "; " + plan.result() + "; " + budget.diagnostics());
+                    "; force=" + force + "; preserve=" + preserve + "; " + plan.status() + "; " + budget.diagnostics());
             check(!work.result().coverage().complete(), "Finite material view certified full state coverage");
-            check(plan.result() != GraphPlan.Result.INFEASIBLE, "Restricted failure became global UNSAT");
+            check(plan.status().proof() != PlanningStatus.Proof.INFEASIBLE, "Restricted failure became global UNSAT");
             if (feasible) {
                 check(work.latest().plan() != null && work.latest().plan().patternTimesExact().equals(plan.patternTimesExact())
-                        && !work.latest().originalInfeasible(), "Missing delivered material state");
+                        && !work.latest().status().originalInfeasible(), "Missing delivered material state");
                 verify(plan, input, amount);
                 try { work.certificate(100_000, 1L << 20); throw new AssertionError("Exported dynamic family as complete proof"); }
                 catch (UnsupportedOperationException expected) { checks++; }

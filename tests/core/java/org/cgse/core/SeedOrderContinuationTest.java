@@ -46,7 +46,7 @@ public final class SeedOrderContinuationTest {
                 initial.values().removeIf(BigInteger.ZERO::equals);
                 if (release) search.trim(Long.MAX_VALUE, PlanningBudget.Pressure.RETIRE);
                 var plan = new GraphPlan<>("part", 1, false, program, rules, initial, Map.of(), Map.of(),
-                        GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL, 0, 0);
+                        PlanningStatus.funded(), 0, 0);
                 PlanVerifier.verify(plan);
                 PlanVerifier.verifyRuntimeInventory(plan);
                 if (initial.size() != 1 || !OPEN.entrySet().containsAll(initial.entrySet()))

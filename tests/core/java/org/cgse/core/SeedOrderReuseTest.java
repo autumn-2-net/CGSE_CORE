@@ -28,7 +28,7 @@ public final class SeedOrderReuseTest {
         var word = new PlanStep.Sequence(List.of(loop, new PlanStep.Batch("finish", 1)));
         return new GraphPlan<>("G", 1, true, word, index(rules), Map.of(place, 1L, "fuel", 11L),
                 Map.of("A", 1L, place, 1L), Map.of(place, 1L, "fuel", 11L - stock.get("fuel")),
-                GraphPlan.Result.MISSING_INPUT, 0, 0);
+                PlanningStatus.refill(false), 0, 0);
     }
 
     private static int rotate(int length, long fuel, boolean reverse, int stop, long limit) {
@@ -58,7 +58,7 @@ public final class SeedOrderReuseTest {
             check(steps == stop, "unexpected cancellation");
             verify(search.result(), stock);
         } catch (PlanningBudget.Exhausted exhausted) {
-            if (limit == 50_000 || exhausted.limit() != PlanningBudget.Limit.SEARCH_LIMIT) throw exhausted;
+            if (limit == 50_000 || exhausted.limit() != PlanningStatus.Stop.SEARCH_LIMIT) throw exhausted;
             verify(search.result(), stock);
         } finally {
             check(b.reservedBytes() == 0, "loan order leaked at " + steps);
@@ -75,7 +75,7 @@ public final class SeedOrderReuseTest {
         var replacement = recipe("new", Map.of("A", 2L), Map.of("A", 2L, "G", 1L));
         var word = new PlanStep.Sequence(List.of(new PlanStep.Batch(old.id(), 1), new PlanStep.Batch(finish.id(), 1)));
         var plan = new GraphPlan<>("G", 1, true, word, index(List.of(old, finish)),
-                seed, seed, seed, GraphPlan.Result.MISSING_INPUT, 0, 0);
+                seed, seed, seed, PlanningStatus.refill(false), 0, 0);
         var b = budget(50_000);
         try (var search = new SeedOptimization<>(new GraphCompiler<>(List.of(old, finish, replacement)), plan,
                 Map.of(), REQUIRED, Set.of(), exclude ? Set.of(replacement.id()) : Set.of(), true, b)) {

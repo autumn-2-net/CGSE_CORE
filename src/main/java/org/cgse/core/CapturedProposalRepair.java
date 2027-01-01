@@ -28,7 +28,10 @@ final class CapturedProposalRepair<K> implements AutoCloseable {
     private List<BigInteger> selected;
     private int hint;
     private RecipeCountModel<K> model;
-    private CountLcg search;
+    private RecipeCountModel.Shell<K> building;
+    private BigInteger[] lower, values;
+    private int column;
+    private AlgorithmRequests.Handle<BigInteger[]> search;
     private CapturedFlowWitness<K> witness;
     private GraphPlan<K> result;
     private long memory;
@@ -86,10 +89,19 @@ final class CapturedProposalRepair<K> implements AutoCloseable {
                 return finish(result == null ? "unexecutable" : "verified");
             }
             if (search != null) {
-                if (!search.step()) return false;
-                var values = search.counts();
-                if (values == null) return finish("restricted_search");
-                for (int i = 0; i < values.length; i++) { budget.check(); counts.put(recipes.get(i).id(), values[i]); }
+                if (values == null) {
+                    if (!search.step()) return false;
+                    values = search.result();
+                    if (values == null) return finish("restricted_search");
+                    column = 0;
+                }
+                while (column < values.length) {
+                    budget.check();
+                    counts.put(recipes.get(column).id(), values[column]);
+                    column++;
+                    if (budget.yieldRequested()) return false;
+                }
+                values = null;
                 search.close(); search = null;
                 model.close(); model = null;
                 witness = new CapturedFlowWitness<>(recipes, counts, target, amount, stock, external, seeds, preserve, force, budget);
@@ -124,19 +136,29 @@ final class CapturedProposalRepair<K> implements AutoCloseable {
                 return false;
             }
             if (matched != previous.size()) return finish("changed_domain");
-            var goals = new LinkedHashMap<K, BigInteger>();
-            seeds.forEach((key, value) -> { budget.check(); goals.put(key, BigInteger.valueOf(value)); });
-            goals.merge(target, BigInteger.valueOf(amount), BigInteger::add);
-            model = RecipeCountModel.forShell(recipes, goals, stock, external, budget);
-            if (model == null) return finish("workspace");
-            BigInteger[] lower = new BigInteger[recipes.size()], upper = new BigInteger[recipes.size()];
-            for (int i = 0; i < lower.length; i++) { budget.check(); lower[i] = previous.getOrDefault(recipes.get(i).id(), BigInteger.ZERO); }
+            if (model == null) {
+                if (building == null)
+                    building = new RecipeCountModel.Shell<>(recipes, target, amount, seeds, stock, external, budget);
+                if (!building.step()) return false;
+                model = building.take();
+                building.close();
+                building = null;
+                if (model == null) return finish("workspace");
+                lower = new BigInteger[recipes.size()];
+            }
+            while (column < lower.length) {
+                budget.check();
+                lower[column] = previous.getOrDefault(recipes.get(column).id(), BigInteger.ZERO);
+                column++;
+                if (budget.yieldRequested()) return false;
+            }
             // Null upper bounds stay unbounded. These speculative lower bounds
             // cannot exclude any canonical solution or enter a later request.
-            search = CountLcg.proposal(model.constraints, lower, upper, budget, false);
+            search = CountRequests.proposal(model.constraints, lower, new BigInteger[lower.length], budget, false);
+            lower = null;
             return false;
         } catch (PlanningBudget.Exhausted limit) {
-            if (limit.limit() != PlanningBudget.Limit.MEMORY_LIMIT) throw limit;
+            if (limit.limit() != PlanningStatus.Stop.MEMORY_LIMIT) throw limit;
             return finish("workspace");
         } catch (ArithmeticException unrepresentable) {
             // This scout also visits unused variants. Their long-valued port
@@ -205,6 +227,9 @@ final class CapturedProposalRepair<K> implements AutoCloseable {
     GraphPlan<K> result() { return result; }
 
     @Override public void close() {
+        if (building != null) building.close();
+        building = null;
+        lower = values = null;
         if (domain != null) domain.close(); domain = null;
         if (search != null) search.close(); search = null;
         if (model != null) model.close(); model = null;

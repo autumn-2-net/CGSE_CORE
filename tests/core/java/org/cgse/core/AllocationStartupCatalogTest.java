@@ -24,12 +24,12 @@ public final class AllocationStartupCatalogTest {
                 check(guarded.initialExact().get("A").equals(BigInteger.valueOf(3)), "Seed loan was not funded");
             }
             var renewable = assemble(finish, catalog, Set.of(), true, preview);
-            check(renewable != null && renewable.feasible() && renewable.seeds().isEmpty(),
+            check(renewable != null && renewable.status().executable() && renewable.seeds().isEmpty(),
                     "Available terminal source was incorrectly treated as a closed loop");
             var raw = assemble(finish, catalog, Set.of("grow", "source"), true, preview);
-            check(raw != null && raw.feasible() && raw.seeds().isEmpty(), "Excluded loops made raw stock unspendable");
+            check(raw != null && raw.status().executable() && raw.seeds().isEmpty(), "Excluded loops made raw stock unspendable");
             var ordinary = assemble(finish, catalog, Set.of("source"), false, preview);
-            check(ordinary != null && ordinary.feasible() && ordinary.seeds().isEmpty(), "Ordinary mode inherited automatic reserves");
+            check(ordinary != null && ordinary.status().executable() && ordinary.seeds().isEmpty(), "Ordinary mode inherited automatic reserves");
         }
         System.out.println("AllocationStartupCatalogTest PASS");
     }

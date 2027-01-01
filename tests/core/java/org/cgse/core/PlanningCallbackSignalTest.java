@@ -40,7 +40,7 @@ public final class PlanningCallbackSignalTest {
     private static GraphPlan<String> plan(Path path, PlanningBudget b) {
         var compiler = new GraphCompiler<>(List.of(ROW));
         var previous = new GraphPlan<>("P", 1, false, new PlanStep.Batch(ROW.id(), 1), Map.of(ROW.id(), ROW),
-                STOCK, Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                STOCK, Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
         return switch (path) {
             case GRAPH, REUSE -> {
                 var work = new GraphPlanningWork<>(compiler, "P", 1, STOCK, false, true, b);
@@ -93,8 +93,8 @@ public final class PlanningCallbackSignalTest {
             b = clock ? budget(() -> false, callback) : budget(callback, () -> 0L);
             var p = plan(path, b);
             if (trip != 0) throw new AssertionError(path + " clock=" + clock + " poll=" + trip +
-                    " returned " + (p == null ? "no receipt" : p.result()) + " after " + signal);
-            if (p == null || !p.feasible()) throw new AssertionError("missing control " + path);
+                    " returned " + (p == null ? "no receipt" : p.status()) + " after " + signal);
+            if (p == null || !p.status().executable()) throw new AssertionError("missing control " + path);
             PlanVerifier.verifyRuntimeInventory(p);
         } catch (RuntimeException | Error failure) {
             if (failure != signal) throw failure;

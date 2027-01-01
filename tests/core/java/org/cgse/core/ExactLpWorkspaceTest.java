@@ -74,7 +74,7 @@ public final class ExactLpWorkspaceTest {
                     verify(lp.point(), lp.optimumDual(), rows, costs, 5);
                 }
             } catch (PlanningBudget.Exhausted stop) {
-                if (completes || stop.limit() != PlanningBudget.Limit.SEARCH_LIMIT ||
+                if (completes || stop.limit() != PlanningStatus.Stop.SEARCH_LIMIT ||
                         lp.point() != null || lp.certificate() != null) throw stop;
             }
         } finally {

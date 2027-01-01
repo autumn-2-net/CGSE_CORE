@@ -28,13 +28,13 @@ public final class CountFlowFirstTest {
                     if (flow.result() != null) throw new AssertionError("premature publication");
                 }
             } catch (PlanningBudget.Exhausted stopped) {
-                if (affordable || stopped.limit() != PlanningBudget.Limit.SEARCH_LIMIT) throw stopped;
+                if (affordable || stopped.limit() != PlanningStatus.Stop.SEARCH_LIMIT) throw stopped;
             }
             var paid = flow.result();
             if (!affordable) {
                 if (paid != null || flow.orderRejected()) throw new AssertionError("unpaid replay decided the order");
             } else {
-                if (paid == null || !paid.feasible() || flow.orderRejected() || paid.netProductionVerified() ||
+                if (paid == null || !paid.status().executable() || flow.orderRejected() || paid.netProductionVerified() ||
                         !paid.patternTimesExact().equals(counts) || walk && !paid.steps().equals(word) ||
                         !paid.initialExact().equals(Map.of("T", BigInteger.TWO, "A", BigInteger.ONE, "B", BigInteger.ONE)))
                     throw new AssertionError("first executable seed word not preserved");

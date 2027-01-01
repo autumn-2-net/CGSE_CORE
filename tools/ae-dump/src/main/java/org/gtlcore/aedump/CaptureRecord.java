@@ -105,7 +105,7 @@ public final class CaptureRecord {
         Map<AEKey, Integer> choices = Reflect.get(work, "choices"); if (choices != null) s.add("choices", keys.amounts(choices));
         for (String field : List.of("candidate", "best", "verified", "result")) {
             GraphPlan<AEKey> p = Reflect.get(work, field);
-            if (p != null) s.add(field, Data.object("result", p.result().name(), "amount", Long.toString(p.amount()), "missing", keys.amounts(p.missingExact())));
+            if (p != null) s.add(field, Data.object("status", p.status(), "amount", Long.toString(p.amount()), "missing", keys.amounts(p.missingExact())));
         }
         if (states.size() == 16) states.removeFirst(); states.addLast(s);
     }
@@ -115,7 +115,7 @@ public final class CaptureRecord {
         if (e != null) result = e instanceof CancellationException ? "CANCELLED" : "ERROR";
         else if (p != null) {
             GraphPlan<AEKey> graph = HostAccess.isGraphPlan(p) ? HostAccess.call(p, "graph") : null;
-            result = graph != null ? graph.result().name() : p.simulation() ? "MISSING_INPUT" : "FEASIBLE";
+            result = graph != null ? graph.status().plan().name() : p.simulation() ? "REFILL" : "FUNDED";
             if (graph != null) { graphPlan = plan(graph); fallback |= HostAccess.<Boolean>call(p, "fallback"); }
             aePlan = Data.object("simulation", p.simulation(), "multiple_paths", p.multiplePaths(), "bytes", Long.toString(p.bytes()),
                     "output", keys.stack(p.finalOutput()), "used", keys.amounts(p.usedItems()), "missing", keys.amounts(p.missingItems()),
@@ -127,9 +127,9 @@ public final class CaptureRecord {
     }
     public boolean autoExport() {
         if (result.equals("CANCELLED") || result.equals("NETWORK_ONLY")) return false;
-        boolean missing = result.equals("MISSING_INPUT") || result.equals("MISSING_SEED");
+        boolean missing = result.equals("REFILL") || result.equals("SEED_REFILL");
         return fallback || trace != null && trace.limited ||
-                !result.startsWith("FEASIBLE") && (!missing || DumpConfig.autoMissing.get());
+                !result.equals("FUNDED") && !result.equals("PARTIAL") && (!missing || DumpConfig.autoMissing.get());
     }
     public JsonObject recipe(GraphRecipe<AEKey> r) {
         var o = Data.object("id", r.id(), "binding", r.binding(), "outputs", keys.amounts(r.outputs()));
@@ -138,7 +138,7 @@ public final class CaptureRecord {
         return o;
     }
     public JsonObject plan(GraphPlan<AEKey> p) {
-        var o = Data.object("result", p.result().name(), "target", keys.id(p.target()), "amount", Long.toString(p.amount()),
+        var o = Data.object("status", p.status(), "target", keys.id(p.target()), "amount", Long.toString(p.amount()),
                 "preserve_seeds", p.preserveSeeds(), "initial", keys.amounts(p.initialExact()), "seeds", keys.amounts(p.seeds()),
                 "missing", keys.amounts(p.missingExact()), "seed_optimality", p.seedOptimality());
         // These describe source coverage, not necessity or minimum refill quantities.

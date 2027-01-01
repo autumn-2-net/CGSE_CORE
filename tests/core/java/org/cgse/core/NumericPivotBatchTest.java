@@ -80,7 +80,7 @@ public final class NumericPivotBatchTest {
             else CountNumericRelaxation.solve(costs.length, rows, costs, budget);
             throw new AssertionError("Insufficient budget accepted");
         } catch (PlanningBudget.Exhausted stop) {
-            if (stop.limit() != PlanningBudget.Limit.SEARCH_LIMIT) throw stop;
+            if (stop.limit() != PlanningStatus.Stop.SEARCH_LIMIT) throw stop;
             if (reads.get() == 0 || reads.get() > limit * scalarsPerUnit)
                 throw new AssertionError("Inconsistent scalar prefix");
         }
@@ -109,7 +109,7 @@ public final class NumericPivotBatchTest {
                     run(model, new PlanningBudget(0, paid - 1, () -> false), true);
                     throw new AssertionError("Unfunded pivot");
                 } catch (PlanningBudget.Exhausted stop) {
-                    if (stop.limit() != PlanningBudget.Limit.SEARCH_LIMIT) throw stop;
+                    if (stop.limit() != PlanningStatus.Stop.SEARCH_LIMIT) throw stop;
                     limited++;
                 }
             }

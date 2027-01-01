@@ -321,7 +321,7 @@ final class CapturedRefillRecovery<K> implements AutoCloseable {
     }
 
     private void accept(GraphPlan<K> plan) {
-        if (!plan.feasible()) return;
+        if (!plan.status().executable()) return;
         Map<K, BigInteger> deficits = new ReceiptAmounts<>();
         for (var value : plan.initialExact().entrySet()) {
             budget.compilationCheck();
@@ -335,8 +335,8 @@ final class CapturedRefillRecovery<K> implements AutoCloseable {
         // word's physical receipt and immutable indices, never a trial's
         // source labels, alternatives or seed-optimality claim.
         result = GraphPlan.ownedRefill(plan, plan.steps(), plan.recipes(), plan.initialExact(), deficits,
-                deficits.isEmpty() ? GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL :
-                        GraphPlan.Result.INCOMPLETE_MODEL, budget.nodes());
+                deficits.isEmpty() ? PlanningStatus.funded() :
+                        PlanningStatus.refill(false), budget.nodes());
         // The outer FULL owner verifies startup against all original
         // producers before publishing either kind of physical retry.
         if (recipient != null) recipient.accept(deficits.isEmpty() ? result :

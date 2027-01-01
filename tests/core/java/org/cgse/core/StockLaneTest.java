@@ -146,7 +146,7 @@ public final class StockLaneTest {
             var budget = new PlanningBudget(0, 50_000, 50_000, 8192, 32L << 20, () -> false, System::nanoTime);
             var planner = new GraphPlanner<>(new GraphCompiler<>(rules));
             var plan = planner.plan("T", 2 * lot.get("T"), stock, false, true, budget);
-            if (!plan.feasible() || !plan.missingExact().isEmpty()) throw new AssertionError(budget.diagnostics());
+            if (!plan.status().executable() || !plan.missingExact().isEmpty()) throw new AssertionError(budget.diagnostics());
             PlanVerifier.verify(plan);
             PlanVerifier.verifyRuntimeInventory(plan);
             plan.initialExact().forEach((k, n) -> {

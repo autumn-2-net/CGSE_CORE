@@ -46,7 +46,7 @@ public final class RegionGainWavesTest {
                 while (!solve.step()) {}
                 var plan = solve.result();
                 var description = cap + "/" + stock + "/" + units + " " + plan.steps();
-                check(plan.feasible() && plan.patternTimes().equals(expected), description);
+                check(plan.status().executable() && plan.patternTimes().equals(expected), description);
                 long width = Math.min(laps, Math.min(cap, stock));
                 check(plan.seeds().equals(Map.of("crystal", width)), description);
                 check(plan.initial().getOrDefault("crystal", 0L) == width, description);

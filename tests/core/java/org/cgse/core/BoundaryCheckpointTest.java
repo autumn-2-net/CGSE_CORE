@@ -15,7 +15,7 @@ public final class BoundaryCheckpointTest {
 
     private static GraphPlan<String> old(GraphRecipe<String> r) {
         var x = new GraphPlan<>("T",1,false,new PlanStep.Batch(r.id(),1),Map.of(r.id(),r),
-                r.inputs(),Map.of(),r.inputs(),GraphPlan.Result.MISSING_INPUT,0,0);
+                r.inputs(),Map.of(),r.inputs(),PlanningStatus.refill(false),0,0);
         PlanVerifier.verify(x.fundedForVerification());
         x.markNetProductionVerified();
         return x;
@@ -48,7 +48,7 @@ public final class BoundaryCheckpointTest {
                     }
                 }
             } catch (PlanningBudget.Exhausted limit) {
-                if (!deadline || limit.limit()!=PlanningBudget.Limit.TIMEOUT || observed==null) throw limit;
+                if (!deadline || limit.limit()!=PlanningStatus.Stop.TIMEOUT || observed==null) throw limit;
             }
             answer=work.result();
         }

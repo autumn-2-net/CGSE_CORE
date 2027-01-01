@@ -38,7 +38,7 @@ public final class CapturedStateReplacementTest {
                         while (!work.step()) {} plan = work.result();
                         check(work.outcome().status() == CapturedStatePlanning.Status.VERIFIED, "Lost single-family recovery: " + work.outcome());
                     } else plan = new CapturedCatalog<>(entries).plan("product", amount, stock, false, false, budget).plan();
-                    check(plan != null && plan.feasible(), "Lost funded fragmented slots: " + budget.diagnostics());
+                    check(plan != null && plan.status().executable(), "Lost funded fragmented slots: " + budget.diagnostics());
                     replay(plan, entries, stock, amount);
                     check(budget.searchWork() < 150_000 && budget.peakBytes() < (16L << 20),
                             "Small replacement consumed the main allowance; slots=" + slots + "; copies=" + copies +
@@ -62,9 +62,9 @@ public final class CapturedStateReplacementTest {
                 try (var work = catalog.begin("product", 4, stock, true, true, budget)) {
                     while (!work.step()) {}
                     var plan = work.result().plan();
-                    check(plan.feasible() == (funded || mixed), "Reused a stale manufactured tool or lost mixed allocation");
-                    if (plan.feasible()) replay(plan, entries, stock, 4);
-                    else check(!work.result().coverage().complete() && plan.result() != GraphPlan.Result.INFEASIBLE,
+                    check(plan.status().executable() == (funded || mixed), "Reused a stale manufactured tool or lost mixed allocation");
+                    if (plan.status().executable()) replay(plan, entries, stock, 4);
+                    else check(!work.result().coverage().complete() && plan.status().proof() != PlanningStatus.Proof.INFEASIBLE,
                             "Restricted count refinement became a global negative proof");
                 }
                 check(budget.reservedBytes() == 0, "Warm request retained entity floors"); requests++;
@@ -79,7 +79,7 @@ public final class CapturedStateReplacementTest {
             try (var work = new CapturedCatalog<>(entries).begin("product", 4, stock, Set.of(), seeds, true, true, budget)) {
                 while (!work.step()) {}
                 var plan = work.result().plan();
-                check(plan.feasible() == possible, "Lost exact remaining tool-state seed");
+                check(plan.status().executable() == possible, "Lost exact remaining tool-state seed");
                 if (possible) {
                     var finalStock = replay(plan, entries, stock, 4);
                     check(finalStock.getOrDefault("tool:96", 0L) >= 4, "Physical seed absent");

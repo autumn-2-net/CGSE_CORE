@@ -41,78 +41,108 @@ final class CountLatticeStructure implements AutoCloseable {
     }
 
     static CountLatticeStructure create(List<ExactLinearProgram.Constraint> rows, PlanningBudget budget) {
-        long bytes = 1024L + 256L * rows.size();
-        long magnitudeBytes = 0;
-        for (var row : rows) {
-            budget.check();
-            long upperBytes = (row.upper().bitLength() + 7L) / 8;
-            bytes += 16L + upperBytes;
-            magnitudeBytes = Math.max(magnitudeBytes, upperBytes);
-            for (var coefficient : row.terms().values()) {
-                budget.check();
-                bytes += 128L + (coefficient.bitLength() + 7L) / 4;
-                magnitudeBytes = Math.max(magnitudeBytes, (coefficient.bitLength() + 7L) / 8);
-            }
-        }
-        if (!budget.tryReserveSpare(bytes)) return null;
-        CountLatticeStructure result = new CountLatticeStructure(rows, budget);
-        result.memory = bytes;
-        result.magnitudeBytes = magnitudeBytes;
-        try {
-            var known = new HashMap<ExactLinearProgram.RowKey, BigInteger>();
-            for (var row : rows) {
-                budget.check();
-                budget.charge(row.terms().size());
-                known.merge(row.key(), row.upper(), BigInteger::min);
-            }
-            Set<ExactLinearProgram.RowKey> included = new HashSet<>();
-            for (var row : rows) {
-                budget.check();
-                budget.charge(row.terms().size());
-                var key = row.key();
-                if (row.terms().size() < 2 || included.contains(key)) continue;
-                var opposite = opposite(row, budget);
-                if (!row.upper().negate().equals(known.get(opposite))) continue;
-                result.equations.add(new Equation(row.terms(), row.upper(), null));
-                included.add(key);
-                included.add(opposite);
-            }
-            // Match the original ordering: exact equations first, then the
-            // first orientation of each remaining interval in input order.
-            if (result.equations.size() < 2) for (var row : rows) {
-                budget.check();
-                budget.charge(row.terms().size());
-                var key = row.key();
-                if (row.terms().size() < 2 || included.contains(key)) continue;
-                var opposite = opposite(row, budget);
-                BigInteger reverse = known.get(opposite);
-                if (reverse == null || row.upper().compareTo(reverse.negate()) < 0) continue;
-                result.equations.add(new Equation(row.terms(), row.upper(), reverse.negate()));
-                result.hasBands = true;
-                included.add(key);
-                included.add(opposite);
-            }
-            long retained = 256L + 64L * result.equations.size();
-            for (var interval : result.equations) if (interval.lower() != null) {
-                budget.check();
-                retained += (interval.lower().bitLength() + 7L) / 8;
-            }
-            budget.release(bytes - retained);
-            result.memory = retained;
-            return result;
-        } catch (RuntimeException | Error failure) {
-            result.close();
-            throw failure;
+        try (var build = new Build(rows, budget)) {
+            while (!build.step()) { /* Direct, non-scheduled callers. */ }
+            return build.take();
         }
     }
 
-    private static ExactLinearProgram.RowKey opposite(ExactLinearProgram.Constraint row, PlanningBudget budget) {
-        Map<Integer, BigInteger> opposite = new HashMap<>();
-        for (var term : row.terms().entrySet()) {
-            budget.check();
-            opposite.put(term.getKey(), term.getValue().negate());
+    /** Pair on the original constraint order. Only after the exact pass is
+     * complete can we tell whether a second pass for intervals is needed. */
+    static final class Build implements AutoCloseable {
+        private final List<ExactLinearProgram.Constraint> rows;
+        private final PlanningBudget budget;
+        private final Map<ExactLinearProgram.RowKey, BigInteger> known = new HashMap<>();
+        private final Set<ExactLinearProgram.RowKey> included = new HashSet<>();
+        private long bytes, magnitude, retained = 256;
+        private int index, pass;
+        private Iterator<Map.Entry<Integer, BigInteger>> terms;
+        private Map<Integer, BigInteger> opposite;
+        private CountLatticeStructure result;
+
+        Build(List<ExactLinearProgram.Constraint> rows, PlanningBudget budget) {
+            this.rows = rows;
+            this.budget = budget;
+            bytes = 1024L + 256L * rows.size();
         }
-        return new ExactLinearProgram.RowKey(opposite);
+
+        boolean step() {
+            while (pass < 4) {
+                if (index == rows.size()) {
+                    if (pass == 0) {
+                        if (!budget.tryReserveSpare(bytes)) return true;
+                        result = new CountLatticeStructure(rows, budget);
+                        result.memory = bytes;
+                        result.magnitudeBytes = magnitude;
+                    } else if (pass == 2 && result.equations.size() >= 2) break;
+                    pass++;
+                    index = 0;
+                    continue;
+                }
+                var row = rows.get(index);
+                if (terms == null) {
+                    budget.check();
+                    terms = row.terms().entrySet().iterator();
+                    if (pass == 0) {
+                        long size = (row.upper().bitLength() + 7L) / 8;
+                        bytes += 16L + size;
+                        magnitude = Math.max(magnitude, size);
+                    } else if (pass >= 2 && row.terms().size() >= 2 && !included.contains(row.key())) {
+                        opposite = new HashMap<>();
+                    }
+                }
+                while (terms.hasNext()) {
+                    budget.check();
+                    var term = terms.next();
+                    if (pass == 0) {
+                        long bits = term.getValue().bitLength() + 7L;
+                        bytes += 128L + bits / 4;
+                        magnitude = Math.max(magnitude, bits / 8);
+                    } else if (opposite != null) {
+                        budget.check();
+                        opposite.put(term.getKey(), term.getValue().negate());
+                    }
+                    if (budget.yieldRequested()) return false;
+                }
+                if (pass == 1) known.merge(row.key(), row.upper(), BigInteger::min);
+                if (opposite != null) pair(row);
+                opposite = null;
+                terms = null;
+                index++;
+                if (budget.yieldRequested()) return false;
+            }
+            budget.release(bytes - retained);
+            result.memory = retained;
+            return true;
+        }
+
+        private void pair(ExactLinearProgram.Constraint row) {
+            var reverse = new ExactLinearProgram.RowKey(opposite);
+            var bound = known.get(reverse);
+            if (bound == null) return;
+            var low = bound.negate();
+            if (pass == 2 ? !row.upper().equals(low) : row.upper().compareTo(low) < 0) return;
+            if (pass == 3) {
+                budget.check();
+                retained += (low.bitLength() + 7L) / 8;
+                result.hasBands = true;
+            }
+            result.equations.add(new Equation(row.terms(), row.upper(), pass == 2 ? null : low));
+            retained += 64L;
+            included.add(row.key());
+            included.add(reverse);
+        }
+
+        CountLatticeStructure take() {
+            var table = result;
+            result = null;
+            return table;
+        }
+
+        @Override public void close() {
+            if (result != null) result.close();
+            result = null;
+        }
     }
 
     boolean matches(List<ExactLinearProgram.Constraint> candidate, PlanningBudget owner) {

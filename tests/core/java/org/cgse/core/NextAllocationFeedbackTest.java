@@ -42,7 +42,7 @@ public final class NextAllocationFeedbackTest {
         var plan = PlanRetention.solve(work, budget).plan();
         NextBindingSessionTest.evidence(work, GraphMode.FULL, false, false);
         check(budget.reservedBytes() == 0, "reservation leak");
-        check(plan.feasible() && plan.missingExact().isEmpty(), budget.diagnostics());
+        check(plan.status().executable() && plan.missingExact().isEmpty(), budget.diagnostics());
         PlanVerifier.verifyRuntimeInventory(plan);
         plan.initialExact().forEach((key, amount) ->
                 check(amount.compareTo(BigInteger.valueOf(stock.getOrDefault(key, 0L))) <= 0, "overdraw " + key));
@@ -81,7 +81,7 @@ public final class NextAllocationFeedbackTest {
             } else {
                 var work = new CapturedCatalog<>(entries).begin("P", n, stock, false, true, budget);
                 var plan = PlanRetention.solve(work, budget).plan();
-                check(!plan.feasible() && !plan.missingExact().isEmpty(), "unfunded " + i);
+                check(!plan.status().executable() && !plan.missingExact().isEmpty(), "unfunded " + i);
                 // Always check the submitted word and the proof in its own
                 // scope, even when a stronger bill should have been found.
                 PlanVerifier.initialExact(plan.steps(), plan.recipes(), "P", n, plan.seeds()).forEach((key, amount) ->
@@ -100,14 +100,14 @@ public final class NextAllocationFeedbackTest {
                 // either single-slot cut. Require the independent replay.
                 boolean upstreamFirst = (i & 1) != 0;
                 boolean proven = delivery > 0 || startup > 0 || joint > 0;
-                if (plan.conditionalPreview() == proven || work.originalProofComplete() != proven ||
-                        work.latest().originalInfeasible() != proven) {
+                if (plan.status().conditionalPreview() == proven || work.originalProofComplete() != proven ||
+                        work.latest().status().originalInfeasible() != proven) {
                     String reason = delivery > 0 ? "delivery" : startup <= 0 ? "joint only" :
                             "finite startup";
                     throw new AssertionError("sample=" + i + " class=" + reason + " upstreamFirst=" + upstreamFirst +
                             " stock=" + stock + " k=" + k + " n=" + n + " fill=" + f + " startup=" + startup +
                             " delivery=" + delivery + " joint=" + joint + " expectedProof=" + proven +
-                            " result=" + plan.result() + " bill=" + plan.missingExact() + " replay=" +
+                            " result=" + plan.status() + " bill=" + plan.missingExact() + " replay=" +
                             NextBindingSessionTest.replay(work, GraphMode.FULL) + " " + budget.diagnostics());
                 }
                 NextBindingSessionTest.evidence(work, GraphMode.FULL, true, false);
@@ -190,11 +190,11 @@ public final class NextAllocationFeedbackTest {
         var completed = new CapturedCatalog<>(entries).begin("P", 6, stock, false, true, b);
         var bill = PlanRetention.solve(completed, b).plan();
         NextBindingSessionTest.evidence(completed, GraphMode.FULL, true, true);
-        check(!bill.feasible() && !bill.missingExact().isEmpty(), "unfunded order accepted");
+        check(!bill.status().executable() && !bill.missingExact().isEmpty(), "unfunded order accepted");
         // At least four fills plus six deliveries compete for 2B, 1C,
         // 1D and 4 raw. The old verified bill used 5D. Either two D or
         // two raw attain the independent two-unit lower bound.
-        check(bill.result() == GraphPlan.Result.MISSING_INPUT && (bill.missingExact().equals(Map.of("D", BigInteger.TWO)) ||
+        check(bill.status().plan() == PlanningStatus.Plan.REFILL && (bill.missingExact().equals(Map.of("D", BigInteger.TWO)) ||
                 bill.missingExact().equals(Map.of("raw", BigInteger.TWO))), bill.missingExact());
         PlanVerifier.verifyRuntimeInventory(bill.fundedForVerification());
         check(b.candidates().firstVerifiedElapsedNanos() < 0, "refill reported as stock-funded");
@@ -204,13 +204,13 @@ public final class NextAllocationFeedbackTest {
         check(b.reservedBytes() == 0, "binding trial leak");
         var interrupted = budget();
         try (var work = new CapturedCatalog<>(entries).begin("P", 6, stock, false, true, interrupted)) {
-            while (work.latest().plan() == null || !work.latest().originalInfeasible())
+            while (work.latest().plan() == null || !work.latest().status().originalInfeasible())
                 check(!work.step(), "no verified handoff");
             var issued = work.latest().plan();
             PlanVerifier.verifyRuntimeInventory(issued.fundedForVerification());
-            var retained = work.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT)).plan();
+            var retained = work.limited(new PlanningBudget.Exhausted(PlanningStatus.Stop.SEARCH_LIMIT)).plan();
             NextBindingSessionTest.evidence(work, GraphMode.FULL, true, false);
-            check(retained.result() == bill.result() && retained.missingExact().equals(issued.missingExact()),
+            check(retained.status().equals(bill.status()) && retained.missingExact().equals(issued.missingExact()),
                     "interruption lost the originally verified supply bill");
         }
         check(interrupted.reservedBytes() == 0, "interrupted trial leak");
@@ -230,7 +230,7 @@ public final class NextAllocationFeedbackTest {
         var completed = new CapturedCatalog<>(recipes).begin("P", 13, stock, false, true, b);
         var plan = PlanRetention.solve(completed, b).plan();
         NextBindingSessionTest.evidence(completed, GraphMode.FULL, true, true);
-        check(plan.result() == GraphPlan.Result.MISSING_INPUT && (plan.missingExact().equals(Map.of("D", BigInteger.TWO)) ||
+        check(plan.status().plan() == PlanningStatus.Plan.REFILL && (plan.missingExact().equals(Map.of("D", BigInteger.TWO)) ||
                 plan.missingExact().equals(Map.of("raw", BigInteger.TWO))), plan.missingExact());
         check(b.candidates().firstVerifiedElapsedNanos() < 0, b.diagnostics());
         check(b.reservedBytes() == 0, "period trial leak");
@@ -251,7 +251,7 @@ public final class NextAllocationFeedbackTest {
             while (!full.step()) {
                 step++;
                 var snapshot = full.latest();
-                if (snapshot.plan() == null || !snapshot.originalInfeasible() || snapshot.revision() == revision) continue;
+                if (snapshot.plan() == null || !snapshot.status().originalInfeasible() || snapshot.revision() == revision) continue;
                 revision = snapshot.revision();
                 cuts.add(step);
                 cuts.add(step + 1);
@@ -268,9 +268,9 @@ public final class NextAllocationFeedbackTest {
             try (var work = new CapturedCatalog<>(mix).begin("P", 3, sparse, false, true, b)) {
                 for (int i = 0; i < cut; i++) if (work.step()) break;
                 var current = work.latest().plan();
-                check(current != null && work.latest().originalInfeasible(), "missing paid order at " + cut);
-                var saved = work.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.MEMORY_LIMIT)).plan();
-                check(saved.result() == GraphPlan.Result.MISSING_INPUT, saved.result());
+                check(current != null && work.latest().status().originalInfeasible(), "missing paid order at " + cut);
+                var saved = work.limited(new PlanningBudget.Exhausted(PlanningStatus.Stop.MEMORY_LIMIT)).plan();
+                check(saved.status().plan() == PlanningStatus.Plan.REFILL, saved.status());
                 NextBindingSessionTest.evidence(work, GraphMode.FULL, true, false);
                 check(saved.missingExact().equals(current.missingExact()) && saved.initialExact().equals(current.initialExact()),
                         "interrupted publication changed the bill at " + cut);
@@ -301,8 +301,8 @@ public final class NextAllocationFeedbackTest {
         for (boolean preserve : List.of(false, true)) {
             b = budget();
             var seed = new GraphPlanner<>(new GraphCompiler<>(loop)).plan("P", 5, Map.of("A", 1L), preserve, true, b);
-            check(seed.result() == GraphPlan.Result.MISSING_SEED &&
-                    seed.missingExact().equals(Map.of("A", BigInteger.ONE)), seed.result());
+            check(seed.status().plan() == PlanningStatus.Plan.SEED_REFILL &&
+                    seed.missingExact().equals(Map.of("A", BigInteger.ONE)), seed.status());
             check(b.reservedBytes() == 0, "seed check leak");
         }
     }
@@ -385,7 +385,7 @@ public final class NextAllocationFeedbackTest {
             var b = budget();
             var work = new CapturedCatalog<>(methods).begin("P", 2, Map.of("b", held), false, true, b);
             var plan = PlanRetention.solve(work, b).plan();
-            check(!plan.feasible() && plan.missingExact().values().stream().reduce(BigInteger.ZERO, BigInteger::add)
+            check(!plan.status().executable() && plan.missingExact().values().stream().reduce(BigInteger.ZERO, BigInteger::add)
                     .equals(BigInteger.valueOf(24 - held)), "wrong shared slot payment " + plan.missingExact());
             for (var row : plan.initialExact().entrySet()) {
                 var have = "b".equals(row.getKey()) ? BigInteger.valueOf(held) : BigInteger.ZERO;

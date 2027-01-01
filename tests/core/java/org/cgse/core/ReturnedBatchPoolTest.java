@@ -69,14 +69,14 @@ public final class ReturnedBatchPoolTest {
                 while (!search.step()) {}
                 var p = search.result();
                 var expected = gap == 0 ? Map.of() : Map.of("R", BigInteger.valueOf(gap));
-                if (p == null || !p.missingExact().equals(expected) || p.feasible() != (gap == 0) ||
+                if (p == null || !p.missingExact().equals(expected) || p.status().executable() != (gap == 0) ||
                         search.minimumShortfall() != (gap > 0))
                     throw new AssertionError("trial " + trial + ", " + jobs + " expected " + expected +
                             " got " + (p == null ? null : p.missingExact()));
                 var actual = PlanVerifier.initialExact(p.steps(), p.recipes(), "T", 1, p.seeds());
                 if (!actual.equals(p.initialExact())) throw new AssertionError("wrong initial vector");
                 var funded = new GraphPlan<>("T", 1, false, p.steps(), p.recipes(), actual,
-                        p.seeds(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                        p.seeds(), Map.of(), PlanningStatus.funded(), 0, 0);
                 PlanVerifier.verify(funded);
                 PlanVerifier.verifyRuntimeInventory(funded);
             }

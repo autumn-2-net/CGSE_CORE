@@ -38,8 +38,8 @@ public final class SingletonInventoryBoundaryTest {
         for (var stock : List.of(BEFORE, AFTER, new Stock(AFTER))) {
             var budget = new PlanningBudget(0, 1_000_000, 1_000_000, 8192, 64L << 20, () -> false, System::nanoTime);
             var plan = table.plan("T", 1, stock, false, true, budget).plan();
-            System.out.println("result=" + plan.result() + " stock=" + plan.initialExact() + " missing=" + plan.missingExact());
-            if (!plan.feasible() || !plan.missingExact().isEmpty())
+            System.out.println("result=" + plan.status() + " stock=" + plan.initialExact() + " missing=" + plan.missingExact());
+            if (!plan.status().executable() || !plan.missingExact().isEmpty())
                 throw new AssertionError("both coherent revisions can craft T");
         }
     }

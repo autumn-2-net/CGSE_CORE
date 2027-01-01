@@ -18,7 +18,7 @@ public final class SharedEventTest {
     static long price(GraphPlan<String> p, boolean funded) {
         if (p == null) return -1;
         check(p.target().equals("T") && p.amount() == 1 && p.preserveSeeds() && p.seeds().isEmpty(), "bad contract");
-        check(p.feasible() == funded && p.initial().keySet().equals(Set.of("raw")), "wrong initial input");
+        check(p.status().executable() == funded && p.initial().keySet().equals(Set.of("raw")), "wrong initial input");
         check(p.missing().equals(funded ? Map.of() : p.initial()), "wrong original-stock accounting");
         PlanVerifier.verifyRuntimeInventory(funded ? p : p.fundedForVerification());
         check(SequenceSummary.of(p.steps(), p.recipes()).delta("T").equals(BigInteger.ONE), "no manufacture");
@@ -41,14 +41,14 @@ public final class SharedEventTest {
             for (int i = 0; i < 200_000; i++) {
                 boolean done = w.step();
                 var snap = w.latest();
-                if (mode == GraphMode.ACYCLIC) check(!snap.originalInfeasible() &&
+                if (mode == GraphMode.ACYCLIC) check(!snap.status().originalInfeasible() &&
                         (snap.plan() == null || snap.plan().seedOptimality() == null &&
-                         (snap.plan().feasible() || snap.plan().conditionalPreview())), "ACYCLIC scope");
+                         (snap.plan().status().executable() || snap.plan().status().conditionalPreview())), "ACYCLIC scope");
                 if (first == null && snap.plan() != null) first = snap.plan();
                 long initial = price(first, funded), visible = price(snap.plan(), funded);
                 if (!done && (at == At.END || first == null || at == At.ACCEPT && visible > 2)) continue;
                 long before = b.nodes();
-                var answer = done ? w.result() : w.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT));
+                var answer = done ? w.result() : w.limited(new PlanningBudget.Exhausted(PlanningStatus.Stop.SEARCH_LIMIT));
                 long terminal = price(answer, funded);
                 check(b.nodes() == before, "post-limit work");
                 check(done == (at == At.END), "boundary not reached");

@@ -22,7 +22,7 @@ public final class BalancedFlowTest {
     }
 
     private static void verify(GraphPlan<String> plan, Map<String, Long> stock, Map<String, BigInteger> expected) {
-        if (plan == null || !plan.missingExact().equals(expected) || expected.isEmpty() != plan.feasible())
+        if (plan == null || !plan.missingExact().equals(expected) || expected.isEmpty() != plan.status().executable())
             throw new AssertionError("Expected " + expected + ", got " + (plan == null ? null : plan.missingExact()));
         var demand = PlanVerifier.initialExact(plan.steps(), plan.recipes(), "T", plan.amount(), plan.seeds());
         if (!demand.equals(plan.initialExact())) throw new AssertionError(demand);
@@ -33,7 +33,7 @@ public final class BalancedFlowTest {
         });
         if (!gap.equals(expected)) throw new AssertionError("Wrong opening stock " + gap);
         var funded = new GraphPlan<>("T", plan.amount(), false, plan.steps(), plan.recipes(), demand,
-                plan.seeds(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                plan.seeds(), Map.of(), PlanningStatus.funded(), 0, 0);
         PlanVerifier.verify(funded);
         PlanVerifier.verifyRuntimeInventory(funded);
     }

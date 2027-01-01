@@ -47,7 +47,7 @@ public final class CountCompletionServiceTest {
             } else {
                 while (!finished) finished = advance.call();
                 var plan = search.confirmedPlan();
-                check(plan != null && plan.feasible(), "Continued structural search lost its executable witness");
+                check(plan != null && plan.status().executable(), "Continued structural search lost its executable witness");
                 var primitives = new HashMap<String, GraphRecipe<String>>();
                 embedded.recipes.forEach(recipe -> primitives.put(recipe.id(), recipe));
                 var summary = GraphFixtureRegression.summary(plan.steps(), primitives, new IdentityHashMap<>());

@@ -116,7 +116,7 @@ public final class CapturedSupportSplitTest {
                                 .contains(selected.inputs()))
                     throw new AssertionError("Damaged binding under memory pressure");
             } catch (PlanningBudget.Exhausted expected) {
-                if (bytes == peak || expected.limit() != PlanningBudget.Limit.MEMORY_LIMIT) throw expected;
+                if (bytes == peak || expected.limit() != PlanningStatus.Stop.MEMORY_LIMIT) throw expected;
             }
             if (cap.peakBytes() > bytes) throw new AssertionError("Exceeded memory budget");
         }
@@ -124,7 +124,7 @@ public final class CapturedSupportSplitTest {
             choose(recipe, stock, GraphMode.FULL, true, PRODUCED, budget(1, MEMORY));
             throw new AssertionError("Expected a work stop");
         } catch (PlanningBudget.Exhausted expected) {
-            if (expected.limit() == PlanningBudget.Limit.MEMORY_LIMIT) throw expected;
+            if (expected.limit() == PlanningStatus.Stop.MEMORY_LIMIT) throw expected;
         }
         int[] uses = {0};
         try {

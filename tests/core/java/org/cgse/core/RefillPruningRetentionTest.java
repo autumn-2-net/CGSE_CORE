@@ -16,7 +16,7 @@ public final class RefillPruningRetentionTest {
         var bindings = new LinkedHashMap<String, GraphRecipe<String>>(); for (var r : recipes) bindings.put(r.id(), r);
         var old = new GraphPlan<>("T", 1, false,
                 new PlanStep.Sequence(List.of(new PlanStep.Batch("make", 3), new PlanStep.Batch("finish", 1))),
-                bindings, Map.of("raw", 3L, "A", 1L), Map.of(), terminal ? Map.of("raw", 3L) : Map.of("raw", 3L, "A", 1L), GraphPlan.Result.MISSING_INPUT, 0, 0);
+                bindings, Map.of("raw", 3L, "A", 1L), Map.of(), terminal ? Map.of("raw", 3L) : Map.of("raw", 3L, "A", 1L), PlanningStatus.refill(false), 0, 0);
         old.markNetProductionVerified();
         var compiler = new GraphCompiler<>(recipes);
         long paid;
@@ -36,7 +36,7 @@ public final class RefillPruningRetentionTest {
             try (var expansion = new CountPayments<>(compiler, old, stock, Set.of(), Set.of(), true, false, b)) {
                 try { while (!expansion.step()) {} }
                 catch (PlanningBudget.Exhausted e) {
-                    check(e.limit() == PlanningBudget.Limit.SEARCH_LIMIT, "unrelated interruption");
+                    check(e.limit() == PlanningStatus.Stop.SEARCH_LIMIT, "unrelated interruption");
                     sawCut = true;
                 }
                 var p = expansion.result();
@@ -57,7 +57,7 @@ public final class RefillPruningRetentionTest {
     private static void unverifiedAndLowNet() {
         var r = new GraphRecipe<String>("make", "make", List.of(new GraphRecipe.Slot<>("raw", 1), new GraphRecipe.Slot<>("A", 1)), Map.of("A", 2L));
         var old = new GraphPlan<>("T", 1, false, new PlanStep.Batch("make", 3), Map.of("make", r),
-                Map.of("raw", 3L, "A", 1L, "T", 1L), Map.of(), Map.of("raw", 3L, "A", 1L), GraphPlan.Result.MISSING_INPUT, 0, 0);
+                Map.of("raw", 3L, "A", 1L, "T", 1L), Map.of(), Map.of("raw", 3L, "A", 1L), PlanningStatus.refill(false), 0, 0);
         var b = budget();
         try (var pruning = new RefillWordPruning<>(old, Map.of("T", 1L), Set.of(), false, false, b)) {
             while (!pruning.step()) check(!pruning.result().netProductionVerified(), "premature net output certificate");

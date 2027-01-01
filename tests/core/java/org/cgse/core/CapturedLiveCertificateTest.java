@@ -26,7 +26,7 @@ public final class CapturedLiveCertificateTest {
             while (true) {
                 boolean complete = w.step();
                 var visible = w.latest().plan();
-                if (early && visible != null && visible.feasible() && w.coverage().complete()) {
+                if (early && visible != null && visible.status().executable() && w.coverage().complete()) {
                     if (complete) throw new AssertionError("Fixture never suspended after publication");
                     break;
                 }
@@ -37,7 +37,7 @@ public final class CapturedLiveCertificateTest {
             }
         }
         var snapshot = w.latest();
-        if (snapshot.plan() == null || !snapshot.plan().feasible() || snapshot.originalInfeasible())
+        if (snapshot.plan() == null || !snapshot.plan().status().executable() || snapshot.status().originalInfeasible())
             throw new AssertionError(snapshot);
         PlanVerifier.verify(snapshot.plan());
         if (budget.reservedBytes() != 0) throw new AssertionError("Unreleased work memory");

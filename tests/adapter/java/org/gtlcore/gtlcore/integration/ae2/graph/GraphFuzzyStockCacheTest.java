@@ -62,7 +62,7 @@ final class GraphFuzzyStockCacheTest {
             check(prepared.compiler() == null && prepared.candidates() != null, "flexible inputs need a symbolic catalog");
             for (var allowed : List.of(a, b)) {
                 var plan = solve(scheduler, prepared.candidates(), target, Map.of(allowed, 1L));
-                check(plan.feasible() && plan.initial().equals(Map.of(allowed, 1L)), "declared or discovered variant missing");
+                check(plan.status().executable() && plan.initial().equals(Map.of(allowed, 1L)), "declared or discovered variant missing");
                 PlanVerifier.verify(plan);
             }
             int capturedCallbacks = validityChecks[0];
@@ -74,9 +74,9 @@ final class GraphFuzzyStockCacheTest {
                 check(build(scheduler, structure.catalog()) == prepared, "same prepared catalog and structural caches retained");
                 var result = solve(scheduler, prepared.candidates(), target, count == 0 ? Map.of() : Map.of(b, count));
                 if (count == 0) {
-                    check(!result.feasible(), "retained zero-stock input must not become phantom available material");
+                    check(!result.status().executable(), "retained zero-stock input must not become phantom available material");
                 } else {
-                    check(result.feasible() && result.initialExact().getOrDefault(b, java.math.BigInteger.ZERO).signum() > 0 &&
+                    check(result.status().executable() && result.initialExact().getOrDefault(b, java.math.BigInteger.ZERO).signum() > 0 &&
                             !result.initialExact().containsKey(a), "current positive stock funds exactly the captured variant");
                     PlanVerifier.verify(result);
                 }
@@ -85,7 +85,7 @@ final class GraphFuzzyStockCacheTest {
 
             Set<AEKey> newKeys = fuzzy(counter(c, 1), a);
             check(!structure.coversFuzzyKeys(newKeys), "previously unseen NBT variant still invalidates capture");
-            check(!solve(scheduler, prepared.candidates(), target, Map.of(c, 1L)).feasible(),
+            check(!solve(scheduler, prepared.candidates(), target, Map.of(c, 1L)).status().executable(),
                     "old catalog really lacks the new physical alternative");
             frozen[0] = false;
             var replacement = capture(pattern, counter(c, 1));
@@ -93,7 +93,7 @@ final class GraphFuzzyStockCacheTest {
             frozen[0] = true;
             var rebuilt = build(scheduler, replacement);
             var withNewKey = solve(scheduler, rebuilt.candidates(), target, Map.of(c, 1L));
-            check(withNewKey.feasible() && withNewKey.initialExact().containsKey(c),
+            check(withNewKey.status().executable() && withNewKey.initialExact().containsKey(c),
                     "recapture incorporates new input identity and enables its real stock");
             PlanVerifier.verify(withNewKey);
 
@@ -112,7 +112,7 @@ final class GraphFuzzyStockCacheTest {
             check(fresh.stale() && !catalog.sameSources(fresh) && detached.candidates() != null,
                     "cold compilation revived a stale source");
             var original = solve(scheduler, detached.candidates(), target, Map.of(b, 1L));
-            check(original.feasible() && original.initial().equals(Map.of(b, 1L)),
+            check(original.status().executable() && original.initial().equals(Map.of(b, 1L)),
                     "captured variant changed before compilation finished");
             PlanVerifier.verify(original);
         }

@@ -77,12 +77,12 @@ public final class CountCoverPriceHandoffTest {
                 solver.solve(1L, 1);
                 throw new AssertionError("ignored timeout on new work");
             } catch (PlanningBudget.Exhausted timeout) {
-                check(timeout.limit() == PlanningBudget.Limit.TIMEOUT, "wrong stop");
+                check(timeout.limit() == PlanningStatus.Stop.TIMEOUT, "wrong stop");
             }
         } catch (CancellationException cancel) {
             check(when == Stop.CANCEL, "unexpected cancellation");
         } catch (PlanningBudget.Exhausted timeout) {
-            check(when == Stop.BEFORE && timeout.limit() == PlanningBudget.Limit.TIMEOUT, "revoked minimum");
+            check(when == Stop.BEFORE && timeout.limit() == PlanningStatus.Stop.TIMEOUT, "revoked minimum");
         } finally {
             solver.release();
             check(b.reservedBytes() == 0, "interruption leak");

@@ -25,7 +25,7 @@ public final class PublicationBoundaryTest {
         var id = "via" + source;
         var rec = new GraphRecipe<>(id, id, List.of(new GraphRecipe.Slot<>(source, 1)), Map.of(target, 1L));
         return new GraphPlan<>(target, 1, false, new PlanStep.Batch(id, 1), Map.of(id, rec),
-                Map.of(source, 1L), Map.of(), Map.of(), GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL, 0, 0);
+                Map.of(source, 1L), Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
     }
 
     static void plan() {
@@ -33,7 +33,7 @@ public final class PublicationBoundaryTest {
         var sibling = funded("B", new String("product"));
         var copy = funded("A", new String("product"));
         var other = GraphPlan.ownedRefill(copy, primary.steps(), primary.recipes(), primary.initialExact(),
-                primary.missingExact(), primary.result(), 1);
+                primary.missingExact(), primary.status(), 1);
         check(primary.target() != other.target() && PlanRetention.sameWitness(primary, other), "key fixture");
         var b = budget();
         for (var plan : List.of(primary, sibling)) {
@@ -52,18 +52,18 @@ public final class PublicationBoundaryTest {
         owner.improve(copy, true);
         check(owner.latest().plan().alternatives().isEmpty(), "transplanted onto separately constructed program");
         var loan = GraphPlan.ownedRefill(primary, primary.steps(), primary.recipes(), primary.initialExact(),
-                primary.initialExact(), GraphPlan.Result.MISSING_INPUT, 0);
+                primary.initialExact(), PlanningStatus.refill(false), 0);
         var alternative = GraphPlan.ownedRefill(sibling, sibling.steps(), sibling.recipes(), sibling.initialExact(),
-                sibling.initialExact(), GraphPlan.Result.MISSING_INPUT, 0);
+                sibling.initialExact(), PlanningStatus.refill(false), 0);
         for (boolean exact : List.of(false, true)) {
             var channel = new PlanChannel<String>(1);
             channel.improve(loan, exact);
-            check(channel.latest().plan().conditionalPreview(), "physical witness claimed infeasibility");
+            check(channel.latest().plan().status().conditionalPreview(), "physical witness claimed infeasibility");
             channel.proveOriginal();
             channel.improve(alternative, exact);
             var live = channel.latest();
-            check(live.originalInfeasible() && PlanRetention.sameWitness(live.plan(), alternative)
-                    && live.plan().conditionalPreview() != exact, "bill changed the proof scope");
+            check(live.status().originalInfeasible() && PlanRetention.sameWitness(live.plan(), alternative)
+                    && live.status().preview() && live.status().equals(live.plan().status()) && live.plan().refillOptimality() == null, "bill changed the proof scope");
         }
         check(b.reservedBytes() == 0, "prefix reservation");
     }
@@ -81,7 +81,7 @@ public final class PublicationBoundaryTest {
             check(published.plan().missingExact().equals(Map.of("raw", BigInteger.ONE)), "wrong invoice");
             if (step) {
                 check(!w.step(), "expected pending bound");
-                check(w.latest() == published, "no new proof, yet another snapshot");
+                check(w.latest() == published, "no new proof, yet another snapshot " + published + " -> " + w.latest());
             }
             if (cut) {
                 try {
@@ -89,7 +89,7 @@ public final class PublicationBoundaryTest {
                     throw new AssertionError("no cutoff");
                 } catch (PlanningBudget.Exhausted exhausted) {
                     var first = w.limited(exhausted);
-                    check(w.latest().revision() == published.revision() + 1, "extra publication during cutoff");
+                    check(w.latest().revision() == published.revision() + 1, "extra publication during cutoff " + published + " -> " + w.latest());
                     check(w.latest().receipt() == published.receipt(), "substituted unpaid proof");
                     check(PlanRetention.sameWitness(first.plan(), published.plan()), "lost approved bill");
                     check(w.limited(exhausted) == first, "second handoff");
@@ -116,11 +116,11 @@ public final class PublicationBoundaryTest {
             while (!work.step()) {}
             var paid = owner.latest();
             var claims = Set.of(ORIGINAL_INFEASIBLE, REFILL_TYPES, REFILL_PARETO);
-            check(paid.receipt().claims().equals(claims) && paid.originalInfeasible(), "control");
+            check(paid.receipt().claims().equals(claims) && paid.status().originalInfeasible(), "control");
 
             // A second publisher verified the same word before certification.
             // Releasing that callback later may not erase the paid certificate.
-            var stale = paid.plan().reported(GraphPlan.Result.INCOMPLETE_MODEL, 0, 0);
+            var stale = paid.plan().reported(PlanningStatus.refill(false).in(PlanningStatus.Model.INCOMPLETE), 0, 0);
             var delayed = new PlanChannel<String>(1);
             delayed.capture(new Subject<>(entries, true, order, false, GraphMode.FULL));
             delayed.publish(new CapturedCatalog.Result<>(stale, work.result().coverage()), CapturedBounds.Facts.empty());
@@ -130,12 +130,12 @@ public final class PublicationBoundaryTest {
             // Preserve the receiver's own proof, without sharing it with the options.
             owner.selectArchive(stale.withAlternatives(List.of(stale)), false);
             var updated = owner.latest();
-            check(!updated.plan().conditionalPreview() && updated.originalInfeasible() &&
-                    updated.receipt() == paid.receipt() && updated.plan().alternatives().get(0).conditionalPreview(),
+            check(!updated.plan().status().conditionalPreview() && updated.status().originalInfeasible() &&
+                    updated.receipt() == paid.receipt() && updated.plan().alternatives().get(0).status().conditionalPreview(),
                     "same-word subset update demoted the original proof or promoted a sibling");
-            var answer = owner.settle(stale);
+            var answer = owner.settle(stale, PlanningStatus.Stop.COMPLETED, PlanningStatus.Model.COMPLETE);
             var latest = owner.latest();
-            check(answer == latest.plan() && !answer.conditionalPreview() && latest.originalInfeasible() &&
+            check(answer == latest.plan() && !answer.status().conditionalPreview() && latest.status().originalInfeasible() &&
                     latest.originalReceipt() == paid.originalReceipt(), "settlement downgraded proof status");
             var replay = verifyAgainst(latest.receipt().certificate(WORK, MEMORY), target, WORK, MEMORY);
             check(replay.anchored() && replay.conditional() == VERIFIED && replay.checked().equals(claims), replay);
@@ -187,10 +187,10 @@ public final class PublicationBoundaryTest {
             while (!done && (w.latest().plan() == null || !w.latest().plan().missingExact().equals(bill))) {
                 var old = w.latest();
                 done = w.step();
-                if (old.originalInfeasible()) check(w.latest().originalInfeasible(), "stock proof retracted");
+                if (old.status().originalInfeasible()) check(w.latest().status().originalInfeasible(), "stock proof retracted");
             }
             var issued = w.latest();
-            check(issued.plan().missingExact().equals(bill) && !issued.plan().conditionalPreview(),
+            check(issued.plan().missingExact().equals(bill) && !issued.plan().status().conditionalPreview(),
                     "unconfirmed or missing loan");
             check(issued.receipt() != null, "missing loan receipt");
             if (cut) {

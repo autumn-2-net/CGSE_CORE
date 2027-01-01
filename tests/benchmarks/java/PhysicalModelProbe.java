@@ -106,7 +106,7 @@ public final class PhysicalModelProbe {
     private static void check(GraphPlan<String> plan, Map<String, Long> stock, long amount, Map<String, Rule> rules) {
         if (!plan.target().equals("T") || plan.amount() != amount || !plan.seeds().isEmpty())
             throw new AssertionError("request changed");
-        if (!plan.feasible() && !plan.conditionalPreview() && plan.missingExact().isEmpty()) return;
+        if (!plan.status().executable() && !plan.status().preview() && plan.missingExact().isEmpty()) return;
         var audit = new Prefix();
         replay(audit, plan.steps(), plan.recipes(), rules);
         if (audit.change.getOrDefault("T", ZERO).compareTo(valueOf(amount)) < 0 ||
@@ -116,7 +116,7 @@ public final class PhysicalModelProbe {
             var gap = v.subtract(valueOf(stock.getOrDefault(k, 0L)));
             if (gap.signum() > 0) bill.put(k, gap);
         });
-        if (!bill.equals(plan.missingExact()) || plan.feasible() != bill.isEmpty() ||
+        if (!bill.equals(plan.missingExact()) || plan.status().executable() != bill.isEmpty() ||
                 !audit.need.equals(PlanVerifier.initialExact(plan.steps(), plan.recipes(), "T", amount, plan.seeds())))
             throw new AssertionError("prefix " + audit.need + " bill " + bill + " reported " + plan.missingExact() +
                     " exact " + PlanVerifier.initialExact(plan.steps(), plan.recipes(), "T", amount, plan.seeds()));
@@ -124,8 +124,8 @@ public final class PhysicalModelProbe {
             if (n.compareTo(valueOf(stock.getOrDefault(k, 0L)).add(bill.getOrDefault(k, ZERO))) > 0)
                 throw new AssertionError("underfunded initial " + k);
         });
-        var funded = plan.feasible() ? plan : new GraphPlan<>("T", amount, false, plan.steps(), plan.recipes(),
-                plan.initialExact(), plan.seeds(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+        var funded = plan.status().executable() ? plan : new GraphPlan<>("T", amount, false, plan.steps(), plan.recipes(),
+                plan.initialExact(), plan.seeds(), Map.of(), PlanningStatus.funded(), 0, 0);
         PlanVerifier.verify(funded);
         PlanVerifier.verifyRuntimeInventory(funded);
     }
@@ -152,7 +152,8 @@ public final class PhysicalModelProbe {
             entries.add(new CapturedCatalog.Entry<>(id, id, rule.capture()));
         }
         long allocated = allocated(), start = System.nanoTime();
-        var budget = new PlanningBudget(0, limit, limit, 8192, MEMORY, () -> false, System::nanoTime, true);
+        var budget = new PlanningBudget(0, limit, limit, 8192, MEMORY, () -> false, System::nanoTime);
+        budget.enableMetrics();
         var catalog = new CapturedCatalog<>(entries);
         GraphPlan<String> plan;
         String exhausted = "-";
@@ -168,7 +169,8 @@ public final class PhysicalModelProbe {
                 result = work.limited(limitHit);
             }
             plan = result.plan();
-            proof = work.originalProofComplete();
+            proof = plan.status().originalInfeasible();
+            if (plan.status().stop().resourceLimit()) exhausted = plan.status().stop().name();
         }
         long elapsed = System.nanoTime() - start, bytes = allocated() - allocated;
         if (budget.reservedBytes() != 0) throw new AssertionError("reservation leak " + budget.reservedBytes());
@@ -176,7 +178,7 @@ public final class PhysicalModelProbe {
         try {
             check(plan, stock, amount, source);
         } catch (AssertionError error) {
-            System.err.println("initial=" + plan.initialExact() + " result=" + plan.result() +
+            System.err.println("initial=" + plan.initialExact() + " result=" + plan.status() +
                     " seeds=" + plan.seeds() + " limit=" + exhausted + " steps=" + plan.steps());
             System.err.println(budget.diagnostics());
             if (!Boolean.getBoolean("collectValidationErrors")) throw error;
@@ -187,7 +189,7 @@ public final class PhysicalModelProbe {
         }
         StringJoiner bill = new StringJoiner(",");
         new TreeMap<>(plan.missingExact()).forEach((k, v) -> bill.add(k + "=" + v));
-        return String.join("\t", !valid ? "INVALID" : plan.feasible() ? "ok" : plan.conditionalPreview() ? "preview" : plan.result().name(),
+        return String.join("\t", !valid ? "INVALID" : plan.status().executable() ? "ok" : plan.status().preview() ? "preview" : plan.status().proof().name(),
                 bill.toString(), "" + budget.searchWork(), "" + budget.compilationWork(), "" + budget.peakBytes(),
                 "" + elapsed, "" + bytes, exhausted, "" + proof,
                 TRACE ? budget.diagnostics().replaceAll("[\\t\\r\\n]", " ") : "");

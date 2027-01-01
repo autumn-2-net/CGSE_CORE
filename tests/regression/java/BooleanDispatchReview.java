@@ -111,9 +111,9 @@ public final class BooleanDispatchReview {
         var journal = new CountProof.Journal(16L << 20);
         if (certificates) budget.proofJournal(journal);
         GraphPlan<String> plan = new GraphPlanner<>(new GraphCompiler<>(recipes)).plan(target, 1, stock, false, true, budget);
-        if (plan.feasible() != truth || !plan.feasible() && plan.missingExact().isEmpty() && plan.result() != GraphPlan.Result.INFEASIBLE)
-            throw new AssertionError("Wrong/unresolved result " + plan.result() + " permutation=" + permutation + " " + budget.diagnostics());
-        if (plan.feasible() || !plan.missingExact().isEmpty()) {
+        if (plan.status().executable() != truth || !plan.status().executable() && plan.missingExact().isEmpty() && plan.status().proof() != PlanningStatus.Proof.INFEASIBLE)
+            throw new AssertionError("Wrong/unresolved result " + plan.status() + " permutation=" + permutation + " " + budget.diagnostics());
+        if (plan.status().executable() || !plan.missingExact().isEmpty()) {
             Map<String, GraphRecipe<String>> primitives = new HashMap<>();
             recipes.forEach(recipe -> primitives.put(recipe.id(), recipe));
             var summary = GraphFixtureRegression.summary(plan.steps(), primitives, new IdentityHashMap<>());

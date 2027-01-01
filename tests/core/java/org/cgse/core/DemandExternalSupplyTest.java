@@ -46,7 +46,7 @@ public final class DemandExternalSupplyTest {
             try {
                 while (!search.step()) {}
                 var p = search.result();
-                check(p != null && p.feasible(), "Native allocation did not pass the supply boundary");
+                check(p != null && p.status().executable(), "Native allocation did not pass the supply boundary");
                 check(p.initialExact().get("feed").equals(BigInteger.valueOf(1_500_000)), "Lost physical external bill");
                 check(p.missingExact().isEmpty(), "External stock reported missing");
             } finally { search.discard(); }

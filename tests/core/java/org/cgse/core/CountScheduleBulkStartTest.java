@@ -39,7 +39,7 @@ public final class CountScheduleBulkStartTest {
                     while (!schedule.step()) {}
                     if (schedule.result() != CountSchedule.Result.WITNESS) throw new AssertionError("lost order");
                     var plan = new GraphPlan<>("p", n, false, schedule.witness(), Map.of("A", a, "B", b, "C", c),
-                            stock, Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                            stock, Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
                     PlanVerifier.verify(plan);
                     if (!plan.patternTimesExact().equals(counts)) throw new AssertionError("lost demand");
                     if (attempt == 0) {

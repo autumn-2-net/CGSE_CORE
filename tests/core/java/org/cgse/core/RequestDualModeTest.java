@@ -65,14 +65,14 @@ public final class RequestDualModeTest {
             try (var scheduler = new PlanningScheduler(1, 4, 16, 1_000_000)) {
                 var plan = scheduler.submit(request, b).get(10, TimeUnit.SECONDS);
                 var first = request.attempts().primary();
-                check(first.mode() == GraphMode.ACYCLIC && !first.fullInfeasibilityProven(), "direct mode");
+                check(first.mode() == GraphMode.ACYCLIC && !first.status().originalInfeasible(), "direct mode");
                 check(!request.fallbackMode() && request.attempts().fallback() == null &&
                         request.costs().fallback() == null, "no nested recovery");
                 if (raw == 0) {
-                    check(plan.conditionalPreview() && first.refill() == GraphPlan.Result.INCOMPLETE_MODEL &&
+                    check(plan.status().conditionalPreview() && first.status().model() == PlanningStatus.Model.RESTRICTED &&
                             plan.missing().equals(Map.of("raw", 7L)), "conditional refill");
                 } else {
-                    check(plan.result() == GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL && plan.amount() == raw,
+                    check(plan.status().plan() == (raw == 7 ? PlanningStatus.Plan.FUNDED : PlanningStatus.Plan.PARTIAL) && plan.amount() == raw,
                             "restricted amount " + plan.amount() + " / " + raw);
                     PlanVerifier.verify(plan);
                 }
@@ -82,7 +82,7 @@ public final class RequestDualModeTest {
         var b = budget();
         try (var owner = new Owner(request(b, captured, 7, false).graphMode(GraphMode.ACYCLIC))) {
             var work = owner.work();
-            var limit = new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT);
+            var limit = new PlanningBudget.Exhausted(PlanningStatus.Stop.SEARCH_LIMIT);
             try { work.limited(limit); throw new AssertionError("retried explicit ACYCLIC"); }
             catch (PlanningBudget.Exhausted ex) { check(ex == limit && work.costs().fallback() == null, "direct limit"); }
         }
@@ -96,13 +96,13 @@ public final class RequestDualModeTest {
         clock.set(101);
         try (var owner = new Owner(request(b, captured, 3, true))) {
             var work = owner.work();
-            var plan = work.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT));
-            check(work.fallbackMode() && plan.feasible() && plan.amount() == 3, "fallback craft less");
+            var plan = work.limited(new PlanningBudget.Exhausted(PlanningStatus.Stop.SEARCH_LIMIT));
+            check(work.fallbackMode() && plan.status().executable() && plan.amount() == 3, "fallback craft less");
             PlanVerifier.verify(plan);
             var a = work.attempts();
-            check(a.primary().result() == GraphPlan.Result.SEARCH_LIMIT && a.fallback().mode() == GraphMode.ACYCLIC,
+            check(a.primary().status().stop() == PlanningStatus.Stop.SEARCH_LIMIT && a.fallback().mode() == GraphMode.ACYCLIC,
                     "mode outcomes");
-            check(a.primary().stoppedBy() == PlanningBudget.Limit.SEARCH_LIMIT && a.totalElapsedNanos() == 101, "limits");
+            check(a.primary().status().stop() == PlanningStatus.Stop.SEARCH_LIMIT && a.totalElapsedNanos() == 101, "limits");
             var c = work.costs();
             check(c.primary().searchWork() == 17 && c.primary().compilationWork() == 13, "full cost");
             check(c.totalSearchWork() == 17 + c.fallback().searchWork() &&
@@ -115,13 +115,13 @@ public final class RequestDualModeTest {
         var b = budget();
         try (var owner = new Owner(request(b, false, 0, false))) {
             var work = owner.work();
-            while (!work.latest().originalInfeasible()) check(!work.advance(null), "expected a live proof");
+            while (!work.latest().status().originalInfeasible()) check(!work.advance(null), "expected a live proof");
             check(work.latest().plan() == null, "expected a proof-only interval");
-            try { work.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.TIMEOUT)); throw new AssertionError(); }
+            try { work.limited(new PlanningBudget.Exhausted(PlanningStatus.Stop.TIMEOUT)); throw new AssertionError(); }
             catch (PlanningFailure proof) {
                 var report = work.attempts().primary();
-                check(proof.result() == GraphPlan.Result.INFEASIBLE && report.fullInfeasibilityProven() &&
-                        report.stoppedBy() == PlanningBudget.Limit.TIMEOUT && report.refill() == null &&
+                check(proof.status().proof() == PlanningStatus.Proof.INFEASIBLE && report.status().originalInfeasible() &&
+                        report.status().stop() == PlanningStatus.Stop.TIMEOUT && report.status().preview() == false &&
                         work.costs().fallback() == null, "proof separate from optimization timeout");
             }
         }
@@ -130,7 +130,7 @@ public final class RequestDualModeTest {
             var work = owner.work();
             b.compilationCharge(b.remainingCompilationWork());
             while (work.activeBudget() == b) check(!work.advance(null), "no second account");
-            check(work.attempts().primary().result() == GraphPlan.Result.SEARCH_LIMIT, "wrong refusal");
+            check(work.attempts().primary().status().stop() == PlanningStatus.Stop.SEARCH_LIMIT, "wrong refusal");
             b.cancel();
             try { work.activeBudget().checkpoint(); throw new AssertionError("cancel lost"); }
             catch (CancellationException expected) { /* cancellation is not a proof */ }
@@ -138,7 +138,7 @@ public final class RequestDualModeTest {
         b = new PlanningBudget(0, 1, 1, 0, 1024, () -> false, System::nanoTime);
         try (var owner = new Owner(request(b, false, 7, false))) {
             var work = owner.work();
-            var limit = new PlanningBudget.Exhausted(PlanningBudget.Limit.TIMEOUT, "original");
+            var limit = new PlanningBudget.Exhausted(PlanningStatus.Stop.TIMEOUT, "original");
             try { work.limited(limit); throw new AssertionError("failed recovery succeeded"); }
             catch (PlanningBudget.Exhausted reported) {
                 check(limit == reported && work.attempts().fallback().lastObservedLimit() != null, "primary failure lost " + reported + " " + work.attempts());
@@ -146,7 +146,7 @@ public final class RequestDualModeTest {
         }
         try (var owner = new Owner(request(budget(), false, 7, false))) {
             var work = owner.work();
-            var limit = new PlanningBudget.Exhausted(PlanningBudget.Limit.QUEUE_LIMIT);
+            var limit = new PlanningBudget.Exhausted(PlanningStatus.Stop.QUEUE_LIMIT);
             try { work.limited(limit); throw new AssertionError("retried queue failure"); }
             catch (PlanningBudget.Exhausted reported) { check(limit == reported && work.costs().fallback() == null, "queue"); }
         }

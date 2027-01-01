@@ -78,7 +78,7 @@ public final class NextSupportTest {
         var budget = budget();
         var work = new CapturedCatalog<>(sources).begin("P", 1, Map.of("ready", 1L), false, true, budget);
         var answer = PlanRetention.solve(work, budget);
-        if (!answer.plan().feasible() || !answer.plan().initial().equals(Map.of("ready", 1L)) ||
+        if (!answer.plan().status().executable() || !answer.plan().initial().equals(Map.of("ready", 1L)) ||
                 answer.plan().patternTimesExact().size() != 1 || answer.coverage().domains().stream().noneMatch(d ->
                         d.id().equals("goal") && d.expanded().signum() == 0 && d.additional().equals(List.of(BigInteger.ONE))))
             throw new AssertionError(budget.diagnostics());
@@ -101,8 +101,8 @@ public final class NextSupportTest {
         var scope = answer.coverage().domains().get(0);
         var last = BigInteger.valueOf(choices).pow(slots).subtract(BigInteger.ONE);
         System.out.println("shape=" + slots + "x" + choices + " work=" + b.nodes() +
-                " expanded=" + scope.expanded() + " additional=" + scope.additional() + " result=" + answer.plan().result());
-        if (!answer.plan().feasible() || !stock.equals(answer.plan().initial()) || b.reservedBytes() != 0)
+                " expanded=" + scope.expanded() + " additional=" + scope.additional() + " result=" + answer.plan().status());
+        if (!answer.plan().status().executable() || !stock.equals(answer.plan().initial()) || b.reservedBytes() != 0)
             throw new AssertionError("Missing final candidate");
         if (scope.expanded().signum() != 0 || !scope.additional().equals(List.of(last)))
             throw new AssertionError("Lost sparse ordinal");
@@ -113,15 +113,15 @@ public final class NextSupportTest {
         var catalog = new CapturedCatalog<>(List.of(pattern("goal", List.of(one("missing")), "P")), false);
         var b = budget();
         var result = catalog.plan("P", 1, Map.of(), false, true, b);
-        if (result.coverage().complete() || result.plan().result() == GraphPlan.Result.INFEASIBLE ||
-                result.plan().feasible() || !result.plan().missingExact().isEmpty())
+        if (result.coverage().complete() || result.plan().status().proof() == PlanningStatus.Proof.INFEASIBLE ||
+                result.plan().status().executable() || !result.plan().missingExact().isEmpty())
             throw new AssertionError("Restricted conclusion escaped");
         try (var work = catalog.begin("P", 1, Map.of(), false, true, b).conditionalPreviews(true)) {
             while (!work.step()) {}
             var preview = work.result().plan();
-            if (preview.result() != GraphPlan.Result.INCOMPLETE_MODEL ||
+            if (preview.status().model() != PlanningStatus.Model.INCOMPLETE ||
                     !preview.missingExact().equals(Map.of("missing", BigInteger.ONE)))
-                throw new AssertionError("Lost conditional refill " + preview.result());
+                throw new AssertionError("Lost conditional refill " + preview.status());
         }
         if (b.reservedBytes() != 0) throw new AssertionError("Incomplete capture leaked");
     }

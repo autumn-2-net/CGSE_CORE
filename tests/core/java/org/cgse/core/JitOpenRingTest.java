@@ -43,7 +43,7 @@ public final class JitOpenRingTest {
                 Map.of("token", 1L, "out", 1L)));
         var seeds = Map.of("token", 3L);
         var plan = new GraphPlan<>("out", RUNS, true, witness(false, Form.FLAT), recipes,
-                seeds, seeds, Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                seeds, seeds, Map.of(), PlanningStatus.funded(), 0, 0);
         var runtime = new GraphJobRuntime<>(plan, seeds, Map.of(), Map.of(), Backend.JIT_GRAPH);
         class Host implements GraphJobRuntime.Adapter<String> {
             int blocked, delivered, refunded;
@@ -107,7 +107,7 @@ public final class JitOpenRingTest {
         summary.required().forEach((key, need) ->
                 check(need.longValueExact() <= initial.getOrDefault(key, 0L), name + " unfunded witness " + key));
         var plan = new GraphPlan<>("out", RUNS, true, steps, recipes, initial, seeds, Map.of(),
-                GraphPlan.Result.FEASIBLE, 0, 0);
+                PlanningStatus.funded(), 0, 0);
         var providers = new LinkedHashMap<String, Provider>();
         for (String id : recipes.keySet()) providers.put(id, new Provider(id, DELAY));
 

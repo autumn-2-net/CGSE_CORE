@@ -46,12 +46,12 @@ public final class SharedWorkRefusalTest {
             require(crossed, "fixture did not start compilation");
             require(account.compilationWork() == ROOM + 1, "second compilation refusal");
             var answer = work.result();
-            require(account.workRejected() && !work.latest().originalInfeasible(), "lost or widened shared refusal");
+            require(account.workRejected() && !work.latest().status().originalInfeasible(), "lost or widened shared refusal");
             if (receipt == null) {
-                require(answer.result() == GraphPlan.Result.SEARCH_LIMIT && work.latest().plan() == null,
+                require(answer.status().stop() == PlanningStatus.Stop.SEARCH_LIMIT && work.latest().plan() == null,
                         "nested receipt cannot escape to an unpaid parent");
             } else {
-                require(preview && receipt.conditionalPreview() && answer.conditionalPreview() &&
+                require(preview && receipt.status().conditionalPreview() && answer.status().conditionalPreview() &&
                         answer.target().equals("item") && answer.amount() == 7 &&
                         answer.missingExact().equals(receipt.missingExact()) && answer.steps().equals(receipt.steps()),
                         "a nested refusal displaced a verified parent bill");
@@ -93,9 +93,9 @@ public final class SharedWorkRefusalTest {
             account.requireSearchRoom();
             throw new AssertionError("expected an integral turn to be denied");
         } catch (PlanningBudget.Exhausted stop) {
-            require(stop.limit() == PlanningBudget.Limit.SEARCH_LIMIT, "wrong local stop");
+            require(stop.limit() == PlanningStatus.Stop.SEARCH_LIMIT, "wrong local stop");
         }
-        account.exhausted(PlanningBudget.Limit.GRAPH_LIMIT, "local source frontier");
+        account.exhausted(PlanningStatus.Stop.GRAPH_LIMIT, "local source frontier");
         account.operation(PlanningBudget.Operation.SCAN, 0);
         require(account.searchTicks() == 2L * one, "failed to use affordable fractional work");
         account.compilationCheck();

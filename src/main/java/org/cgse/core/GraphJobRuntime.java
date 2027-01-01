@@ -1579,7 +1579,7 @@ public final class GraphJobRuntime<K> {
         for (var supply : outstanding.entrySet()) {
             if (supply.getValue().compareTo(required.getOrDefault(supply.getKey(), BigInteger.ZERO)) > 0) {
                 replacement = GraphPlan.ownedRefill(replacement, replacement.steps(), replacement.recipes(),
-                        ExactAmounts.copy(opening), Map.of(), replacement.result(), replacement.searchNodes());
+                        ExactAmounts.copy(opening), Map.of(), replacement.status(), replacement.searchNodes());
                 replacement.verifyFunding(false);
                 break;
             }

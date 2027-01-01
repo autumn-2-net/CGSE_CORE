@@ -143,7 +143,7 @@ final class GraphAeAdapterTest {
         provider.maxOperations = 3_000_000;
         check(adapter.capacity(recipe, Long.MAX_VALUE) == 3_000_000, "expanded capacity remains long and provider-bounded");
         var big = new GraphPlan<AEKey>(lava, 3_000_000_000L, false, new PlanStep.Sequence(List.of(new PlanStep.Batch(recipe.id(), 3_000_000))),
-                Map.of(recipe.id(), recipe), Map.of(water, 3_000_000_000L), Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of(recipe.id(), recipe), Map.of(water, 3_000_000_000L), Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
         var runtime = new GraphJobRuntime<>(big, big.initial(), Map.of());
         runtime.tick(adapter, 0, 1);
         check(provider.received[0].get(water) == 3_000_000_000L, "expanded real slot counter does not truncate above int");
@@ -153,7 +153,7 @@ final class GraphAeAdapterTest {
                 "partial long fluid return discharges only actual production");
         var repeated = new GraphPlan<AEKey>(lava, 3_000_000_000L, false,
                 new PlanStep.Repeat(new PlanStep.Batch(recipe.id(), 1), 3_000_000),
-                big.recipes(), big.initial(), Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                big.recipes(), big.initial(), Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
         int beforeCalls = provider.calls;
         var repeatedRuntime = new GraphJobRuntime<>(repeated, repeated.initial(), Map.of());
         repeatedRuntime.tick(adapter, 0, 1);

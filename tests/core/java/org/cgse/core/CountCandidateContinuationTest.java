@@ -47,7 +47,7 @@ public final class CountCandidateContinuationTest {
                 case MOVE -> {
                     worker.submit(() -> CountFrontierChecks.finish(budget, 1, search::step)).get(30, TimeUnit.SECONDS);
                     var plan = search.result();
-                    if (budget.searchWork() < paid || plan == null || !plan.feasible())
+                    if (budget.searchWork() < paid || plan == null || !plan.status().executable())
                         throw new AssertionError("continued candidate or work lost");
                     var summary = HistoricalFixtures.summary(plan.steps(), Map.of(recipe.id(), recipe));
                     HistoricalFixtures.verify(
@@ -62,7 +62,7 @@ public final class CountCandidateContinuationTest {
                     budget.charge(budget.remainingWork());
                     try { search.step(); throw new AssertionError("limit ignored"); }
                     catch (PlanningBudget.Exhausted limit) {
-                        if (limit.limit() != PlanningBudget.Limit.SEARCH_LIMIT) throw limit;
+                        if (limit.limit() != PlanningStatus.Stop.SEARCH_LIMIT) throw limit;
                     }
                 }
             }

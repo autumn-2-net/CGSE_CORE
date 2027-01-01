@@ -17,7 +17,7 @@ final class GraphSharedProgramTest {
         var b = new GraphRecipe<AEKey>("shared-b", "b", List.of(new GraphRecipe.Slot<>(input, 1)), Map.of(output, 1L));
         PlanStep deep = new PlanStep.Batch(a.id(), 1);
         for (int i = 0; i < 10000; i++) deep = new PlanStep.Sequence(List.of(deep));
-        var deepPlan = new GraphPlan<>(output, 1, false, deep, Map.of(a.id(), a), Map.of(input, 1L), Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+        var deepPlan = new GraphPlan<>(output, 1, false, deep, Map.of(a.id(), a), Map.of(input, 1L), Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
         var deepSnapshot = new GraphJobRuntime<>(deepPlan, deepPlan.initial(), Map.of()).snapshot();
         var deepSaved = GraphJobCodec.write(deepSnapshot);
         var loadedDeep = new GraphJobRuntime<>(GraphJobCodec.read(disk(deepSaved)));
@@ -25,7 +25,7 @@ final class GraphSharedProgramTest {
         // Schema 8 used nested node definitions. It must still decode into the
         // same shared identities and the original pre-order cursor numbering.
         var oldPlan = new GraphPlan<>(output, 2, false, new PlanStep.Sequence(List.of(new PlanStep.Batch(a.id(),2))),
-                Map.of(a.id(),a),Map.of(input,2L),Map.of(),Map.of(),GraphPlan.Result.FEASIBLE,0,0);
+                Map.of(a.id(),a),Map.of(input,2L),Map.of(),Map.of(),PlanningStatus.funded(),0,0);
         var oldRuntime = new GraphJobRuntime<>(oldPlan,oldPlan.initial(),Map.of());
         CompoundTag old = GraphJobCodec.write(oldRuntime.snapshot());
         old.putInt("schemaVersion",8);
@@ -47,7 +47,7 @@ final class GraphSharedProgramTest {
             for (int i = 0; i < depth; i++) program = new PlanStep.Sequence(List.of(program, new PlanStep.Batch(b.id(), 1), program));
             long count = (1L << (depth + 1)) - 1;
             var plan = new GraphPlan<>(output, count, true, program, Map.of(a.id(), a, b.id(), b),
-                    Map.of(input, count), Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                    Map.of(input, count), Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
             Map<String, BigInteger> wanted = Map.of(a.id(), BigInteger.ONE.shiftLeft(depth), b.id(), BigInteger.ONE.shiftLeft(depth).subtract(BigInteger.ONE));
             if (!plan.patternTimesExact().equals(wanted)) throw new AssertionError("Shared exact counts " + depth);
             var summary = SequenceSummary.of(program, plan.recipes());

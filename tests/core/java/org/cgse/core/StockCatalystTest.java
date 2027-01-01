@@ -87,7 +87,7 @@ public final class StockCatalystTest {
             var budget = new PlanningBudget(0, 2800, 2800, 8192, 64L << 20, () -> false, System::nanoTime);
             var work = new CapturedCatalog<>(rules).begin(0, 2, stock, true, true, budget);
             var result = PlanRetention.solve(work, budget).plan();
-            check(result.feasible() && result.missingExact().isEmpty(), budget.diagnostics());
+            check(result.status().executable() && result.missingExact().isEmpty(), budget.diagnostics());
             check(budget.reservedBytes() == 0, budget.reservedBytes());
             Collections.reverse(rules);
         }

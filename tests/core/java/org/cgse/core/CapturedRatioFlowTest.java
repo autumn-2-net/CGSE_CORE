@@ -49,8 +49,8 @@ public final class CapturedRatioFlowTest {
              var domain = recipe.domain(budget)) {
             while (!work.step()) {}
             var plan = work.result().plan();
-            if (!plan.feasible() || !plan.missingExact().isEmpty() || budget.nodes() > 100_000)
-                throw new AssertionError(mode + " " + plan.result() + " " + budget.diagnostics());
+            if (!plan.status().executable() || !plan.missingExact().isEmpty() || budget.nodes() > 100_000)
+                throw new AssertionError(mode + " " + plan.status() + " " + budget.diagnostics());
             PlanVerifier.verifyRuntimeInventory(plan);
             var used = new HashMap<String, BigInteger>();
             var fired = ZERO;

@@ -154,7 +154,7 @@ public final class CapturedProofTest {
         var stock = Map.of("filled", 6L, "config", 1L);
         var work = new CapturedCatalog<>(List.of(entry("r", captured))).begin("can", 2, stock, false, true, budget());
         try (work) { while (!work.step()) {} }
-        check(work.result().plan().feasible(), "return test did not solve");
+        check(work.result().plan().status().executable(), "return test did not solve");
         var proof = work.certificate(WORK, MEMORY); good(proof);
         var concrete = proof.witness().recipes().values().iterator().next();
         var outputs = new LinkedHashMap<>(concrete.outputs()); outputs.merge(proof.request().target(), 1L, Long::sum);
@@ -224,7 +224,7 @@ public final class CapturedProofTest {
         for (var entry : entries) try (var domain = entry.recipe().domain(budget())) {
             domains.add(new CapturedCatalog.DomainCoverage(entry.id(), domain.size(), domain.size(), List.of(), true));
         }
-        var plan = new GraphPlan<>(target, amount, preserve, steps, Map.of(graph.id(), graph), initial, seeds, Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+        var plan = new GraphPlan<>(target, amount, preserve, steps, Map.of(graph.id(), graph), initial, seeds, Map.of(), PlanningStatus.funded(), 0, 0);
         return CapturedProof.capture(entries, true, target, amount, stock, Set.of(), requiredSeeds, preserve, force,
                 new CapturedCatalog.Result<>(plan, new CapturedCatalog.Coverage(1, domains, true)), WORK, MEMORY);
     }

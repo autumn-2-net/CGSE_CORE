@@ -33,7 +33,7 @@ final class AcyclicFlowReview<K> implements AutoCloseable {
             var plan = assembly.plan;
             if (plan == null || !plan.missingExact().equals(quoted)) return TaskState.FINISHED;
             // A funded preview cannot set the original-stock receipt time.
-            if (plan.feasible()) observation = budget.observeCandidate(PlanningBudget.CandidateOrigin.ALLOCATION);
+            if (plan.status().executable()) observation = budget.observeCandidate(PlanningBudget.CandidateOrigin.ALLOCATION);
             assembled = true;
         }
         long work = observation == null ? 0 : budget.threadTicks();

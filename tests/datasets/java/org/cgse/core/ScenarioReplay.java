@@ -57,8 +57,8 @@ public final class ScenarioReplay {
             } catch (PlanningBudget.Exhausted exhausted) {
                 plan = work.limited(exhausted);
             }
-            result = plan.result().name();
-            feasible = plan.feasible();
+            result = plan.status().toString();
+            feasible = plan.status().executable();
             if (feasible) {
                 verify(plan, data);
                 verified = true;
@@ -74,15 +74,15 @@ public final class ScenarioReplay {
         }
         // The original probe records fallback separately; it never replaces the main result.
         if (group.fallback() && plan != null && !feasible && error.isEmpty() && plan.missingExact().isEmpty()
-                && Set.of("UNKNOWN", "INFEASIBLE", "TIMEOUT", "SEARCH_LIMIT", "MEMORY_LIMIT", "GRAPH_LIMIT").contains(result)) {
+                && (plan.status().unresolved() || plan.status().originalInfeasible() || plan.status().stop().resourceLimit())) {
             var quick = new PlanningBudget(250, 131_072, 16L << 20, () -> false, System::nanoTime);
             String fallbackResult;
             boolean fallbackVerified = false;
             try {
-                var alternative = GraphFallback.plan(compiler, group.target(), request.amount(), data.stock(),
+                var alternative = GraphPlanner.plan(GraphMode.ACYCLIC, compiler, group.target(), request.amount(), data.stock(),
                         data.external(), Map.of(), data.preserve(), data.force(), quick);
-                fallbackResult = alternative.result().name();
-                if (alternative.feasible()) {
+                fallbackResult = alternative.status().toString();
+                if (alternative.status().executable()) {
                     verify(alternative, data);
                     fallbackVerified = true;
                 }

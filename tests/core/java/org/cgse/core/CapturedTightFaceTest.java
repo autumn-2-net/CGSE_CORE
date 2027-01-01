@@ -107,10 +107,10 @@ public final class CapturedTightFaceTest {
             while (!work.step()) {
                 if (!cut) continue;
                 var snapshot = work.latest();
-                if (snapshot.originalInfeasible() && snapshot.plan() != null &&
+                if (snapshot.status().originalInfeasible() && snapshot.plan() != null &&
                         snapshot.plan().refillOptimality() != null &&
                         snapshot.plan().refillOptimality().quantitiesParetoProven()) {
-                    work.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT));
+                    work.limited(new PlanningBudget.Exhausted(PlanningStatus.Stop.SEARCH_LIMIT));
                     break;
                 }
             }
@@ -122,7 +122,7 @@ public final class CapturedTightFaceTest {
             var bill = plan.missingExact();
             if (bill.containsKey(target) || bill.size() > 1 ||
                     bill.values().stream().mapToLong(BigInteger::longValueExact).sum() > maximum ||
-                    maximum == 0 && (!plan.feasible() || work.latest().originalInfeasible()))
+                    maximum == 0 && (!plan.status().executable() || work.latest().status().originalInfeasible()))
                 throw new AssertionError("Lost whole-copy plan " + bill);
             var replay = CapturedProof.verifyAgainst(work.certificate(5_000_000, 64L << 20),
                     work.proofTarget(5_000_000, 64L << 20), 5_000_000, 64L << 20);

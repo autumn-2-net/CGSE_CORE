@@ -34,12 +34,12 @@ public final class PlanChannelSeedJoinTest {
         }
         peer.select(better);
         checkBound(owner.latest().plan(), 1);
-        checkBound(owner.settle(prior), 1);
+        checkBound(owner.settle(prior, PlanningStatus.Stop.COMPLETED, PlanningStatus.Model.COMPLETE), 1);
 
-        var conditional = better.reportedInDomain(GraphPlan.Result.INCOMPLETE_MODEL, 0, 0);
+        var conditional = better.reportedInDomain(PlanningStatus.refill(false).in(PlanningStatus.Model.INCOMPLETE), 0, 0);
         var stale = RefillFrontier.trade(prior, conditional, budget);
         while (!stale.step()) budget.checkCancellation();
-        if (stale.result().conditionalPreview()) throw new AssertionError("Partial seed bound overrode stock evidence");
+        if (stale.result().status().conditionalPreview()) throw new AssertionError("Partial seed bound overrode stock evidence");
 
         for (var preferred : List.of(prior, better)) {
             var offer = preferred == prior ? better : prior;
@@ -62,27 +62,28 @@ public final class PlanChannelSeedJoinTest {
                 Map.of(0, 1L, 1, 1L, 2, 1L));
         var seeds = Map.of(0, 1L, 1, 1L);
         var plan = new GraphPlan<>(2, 1, true, new PlanStep.Batch("P", 1), Map.of("P", recipe),
-                seeds, seeds, Map.of(), GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL, 0, 0);
+                seeds, seeds, Map.of(), PlanningStatus.funded(), 0, 0);
         var types = plan.withSeedOptimality(new GraphPlan.SeedOptimality(2, 2, true, false, false));
         var quantities = plan.withSeedOptimality(new GraphPlan.SeedOptimality(1, 2, false, true, false));
         if (!PlanRetention.sameWitness(types, quantities)) throw new AssertionError("Fixture identity changed");
         for (boolean first : List.of(true, false)) {
             var owner = new PlanChannel<Integer>(1);
             owner.select(first ? types : quantities);
-            var paid = owner.settle(first ? quantities : types).seedOptimality();
+            var paid = owner.settle(first ? quantities : types, PlanningStatus.Stop.COMPLETED, PlanningStatus.Model.COMPLETE).seedOptimality();
             if (paid == null || !paid.cardinalityProven() || !paid.quantitiesParetoProven() || paid.lowerTypeBound() != 2)
                 throw new AssertionError("Lost same-model seed evidence " + paid);
         }
         var owner = new PlanChannel<Integer>(1);
         owner.select(types);
+        var before = owner.latest();
         var child = new PlanChannel<Integer>(1);
         child.forward(owner, PlanChannel.Scope.SUBSET);
         child.select(quantities);
-        if (owner.latest().plan() != types) throw new AssertionError("Subset certificate escaped");
+        if (owner.latest() != before) throw new AssertionError("Subset certificate escaped");
         var peer = new PlanChannel<Integer>(1);
         peer.forward(owner, PlanChannel.Scope.EXACT);
         peer.select(quantities.withSeedOptimality(new GraphPlan.SeedOptimality(1, 2, false, true, true)));
-        if (owner.latest().plan() != types) throw new AssertionError("Funding scope changed");
+        if (owner.latest() != before) throw new AssertionError("Funding scope changed");
         peer.select(quantities);
         var merged = owner.latest().plan().seedOptimality();
         if (!merged.cardinalityProven() || !merged.quantitiesParetoProven()) throw new AssertionError(merged);
@@ -90,7 +91,7 @@ public final class PlanChannelSeedJoinTest {
         // The physical preview holds the same startup keys. Joining two
         // partial certificates must not undo itself at the last sweep step.
         var bill = GraphPlan.ownedRefill(plan, plan.steps(), plan.recipes(), plan.initialExact(),
-                plan.initialExact(), GraphPlan.Result.MISSING_INPUT, 0);
+                plan.initialExact(), PlanningStatus.refill(false).proven(), 0);
         PlanVerifier.verify(bill.fundedForVerification());
         var support = bill.withSeedOptimality(new GraphPlan.SeedOptimality(2, 2, true, false, true))
                 .withRefillOptimality(new GraphPlan.RefillOptimality(true, false));
@@ -100,7 +101,7 @@ public final class PlanChannelSeedJoinTest {
                 Map.of(3, 1L, 4, 1L, 2, 1L));
         var reserve = Map.of(3, 1L, 4, 1L);
         var other = new GraphPlan<>(2, 1, true, new PlanStep.Batch("Q", 1), Map.of("Q", alternate),
-                reserve, reserve, reserve, GraphPlan.Result.MISSING_INPUT, 0, 0);
+                reserve, reserve, reserve, PlanningStatus.refill(false).proven(), 0, 0);
         PlanVerifier.verify(other.fundedForVerification());
         partialBound(bill, other);
         for (boolean first : List.of(true, false)) {

@@ -43,7 +43,7 @@ public final class RequestReuseCacheTest {
     }
 
     private static void verified(GraphPlan<Key> p) {
-        check(p.feasible() && p.patternTimes().containsKey("make"), "Lost the physical order " + p.result());
+        check(p.status().executable() && p.patternTimes().containsKey("make"), "Lost the physical order " + p.status());
         PlanVerifier.verify(p);
         PlanVerifier.verifyRuntimeInventory(p);
     }

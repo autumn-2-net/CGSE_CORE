@@ -13,10 +13,10 @@ public final class CountDescentStopTest {
 
     private static void checkWord(GraphPlan<String> plan, long stock, long needed) {
         var gap = needed > stock ? Map.of("ore", BigInteger.valueOf(needed - stock)) : Map.of();
-        if (plan == null || plan.feasible() != gap.isEmpty() || !plan.missingExact().equals(gap) ||
+        if (plan == null || plan.status().executable() != gap.isEmpty() || !plan.missingExact().equals(gap) ||
                 !plan.initial().equals(Map.of("ore", needed)) || plan.amount() != 41)
             throw new AssertionError("wrong ore debit " + plan);
-        PlanVerifier.verifyRuntimeInventory(plan.feasible() ? plan : plan.fundedForVerification());
+        PlanVerifier.verifyRuntimeInventory(plan.status().executable() ? plan : plan.fundedForVerification());
     }
 
     // This expensive but feasible input word uses 40 splits and one
@@ -29,7 +29,7 @@ public final class CountDescentStopTest {
         var word = new PlanStep.Sequence(List.of(new PlanStep.Batch("split", 40),
                 new PlanStep.Batch("binder", 1), new PlanStep.Batch("recover", 1)));
         var original = new GraphPlan<>("product", 41, false, word, recipes, Map.of("ore", 921L),
-                Map.of(), Map.of("ore", 921L - stock), GraphPlan.Result.MISSING_INPUT, 0, 0);
+                Map.of(), Map.of("ore", 921L - stock), PlanningStatus.refill(false), 0, 0);
         checkWord(original, stock, 921);
         try (var descent = new BalanceTrial<>(compiler, "product", 41, inventory, Set.of(),
                 false, true, b, 1L)) {
@@ -72,7 +72,7 @@ public final class CountDescentStopTest {
                     }
                 }
             } catch (PlanningBudget.Exhausted stop) {
-                if (!interrupt || stop.limit() != PlanningBudget.Limit.TIMEOUT) throw stop;
+                if (!interrupt || stop.limit() != PlanningStatus.Stop.TIMEOUT) throw stop;
             }
             checkWord(search.result(), stock, 503);
             if (!interrupt && search.blocked() != (stock < 503)) throw new AssertionError("wrong stock proof");

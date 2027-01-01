@@ -30,7 +30,7 @@ public final class CountLastDebitTest {
             try (var flow = new BalanceTrial<>(compiler, "T", n, stock, Set.of(), false, z != 0, b, System.nanoTime())) {
                 while (!flow.step()) {}
                 var plan = flow.result();
-                if (plan == null || (z == 0) != plan.feasible() || !need.equals(plan.missingExact()))
+                if (plan == null || (z == 0) != plan.status().executable() || !need.equals(plan.missingExact()))
                     throw new AssertionError("turn " + n + ", shortage " + need + ", " + b.diagnostics());
                 var actual = PlanVerifier.initialExact(plan.steps(), plan.recipes(), "T", n, plan.seeds());
                 if (!actual.equals(plan.initialExact())) throw new AssertionError("initial");
@@ -41,7 +41,7 @@ public final class CountLastDebitTest {
                 });
                 if (!shortages.equals(need)) throw new AssertionError(shortages);
                 var paid = new GraphPlan<>("T", n, false, plan.steps(), plan.recipes(), actual, plan.seeds(),
-                        Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                        Map.of(), PlanningStatus.funded(), 0, 0);
                 PlanVerifier.verify(paid);
                 PlanVerifier.verifyRuntimeInventory(paid);
             }
@@ -180,7 +180,7 @@ public final class CountLastDebitTest {
             rules.add(recipe("finish", Map.of("X", 1L, "Y", 1L), Map.of("T", 1L)));
             var b = budget();
             var plan = new GraphPlanner<>(new GraphCompiler<>(rules)).plan("T", 8, stock, false, true, b);
-            if (!plan.feasible() || !plan.missingExact().isEmpty())
+            if (!plan.status().executable() || !plan.missingExact().isEmpty())
                 throw new AssertionError("lost permutation " + i + " " + b.diagnostics());
             PlanVerifier.verify(plan);
             PlanVerifier.verifyRuntimeInventory(plan);

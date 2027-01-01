@@ -20,7 +20,7 @@ public final class PortfolioOracle {
         var stock=new HashMap<String,Long>();for(int i=0;i<initial.length;i++)if(initial[i]>0)stock.put(""+i,(long)initial[i]);
         var budget=new PlanningBudget(0,10_000_000,128L<<20,()->false,System::nanoTime);
         var work=new GraphPlanningWork<>(new GraphCompiler<>(recipes),""+(initial.length-1),n,stock,Set.of(),Map.of(),false,false,budget);
-        while(!work.step()){}var p=work.result();proved=p.result()==GraphPlan.Result.MISSING_INPUT;work.close();return p.feasible()?p:null;
+        while(!work.step()){}var p=work.result();proved=p.status().originalInfeasible();work.close();return p.status().executable()?p:null;
     }
     static boolean proved;
 

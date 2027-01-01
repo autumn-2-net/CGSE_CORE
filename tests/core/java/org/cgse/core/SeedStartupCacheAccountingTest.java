@@ -42,7 +42,7 @@ public final class SeedStartupCacheAccountingTest {
 
     private static long replay(GraphCompiler<String> c, long limit, boolean accepted) {
         var plan = new GraphPlan<>("T", 1, true, new PlanStep.Batch("make", 1), Map.of("make", MAKE),
-                RAW, Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                RAW, Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
         PlanVerifier.verify(plan);
         PlanVerifier.verifyRuntimeInventory(plan);
         var b = budget(limit, 0);
@@ -54,7 +54,7 @@ public final class SeedStartupCacheAccountingTest {
             PlanVerifier.verifyRuntimeInventory(candidate.result());
             return b.searchWork();
         } catch (PlanningBudget.Exhausted exhausted) {
-            if (accepted || exhausted.limit() != PlanningBudget.Limit.SEARCH_LIMIT) throw exhausted;
+            if (accepted || exhausted.limit() != PlanningStatus.Stop.SEARCH_LIMIT) throw exhausted;
             return 0;
         } finally { check(b.reservedBytes() == 0, "replay leak"); }
     }

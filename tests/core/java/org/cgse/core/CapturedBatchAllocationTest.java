@@ -98,7 +98,7 @@ public final class CapturedBatchAllocationTest {
             var work = catalog.begin("out", 2000, stock, false, true, budget);
             CapturedCatalog.Result<String> result;
             try (var scheduler = new PlanningScheduler(workers, 4, 31, 1_000_000)) { result = scheduler.submit(work, budget).get(30, TimeUnit.SECONDS); }
-            check(result.plan().feasible(), "split-stock domain still exceeded its budget: " + trial + "/" + result.plan().result());
+            check(result.plan().status().executable(), "split-stock domain still exceeded its budget: " + trial + "/" + result.plan().status());
             PlanVerifier.verify(result.plan());
             for (var initial : result.plan().initialExact().entrySet())
                 check(initial.getValue().compareTo(BigInteger.valueOf(stock.getOrDefault(initial.getKey(), 0L))) <= 0, "shared stock exceeded");
@@ -110,7 +110,7 @@ public final class CapturedBatchAllocationTest {
             for (var ordinal : scope.additional())
                 check(BigInteger.valueOf(1000).equals(result.plan().patternTimesExact().get("r#" + ordinal)),
                         "sparse ordinal does not identify its funded batch: " + ordinal);
-            check(result.plan().result() == GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL && result.plan().seedOptimality() == null, "support optimum escaped");
+            check(result.plan().status().plan() == PlanningStatus.Plan.FUNDED && result.plan().seedOptimality() == null, "support optimum escaped");
             check(result.plan().patternTimesExact().values().stream().reduce(BigInteger.ZERO, BigInteger::add).equals(BigInteger.valueOf(2000)), "batch production lost");
             check(budget.reservedBytes() == 0 && budget.nodes() < 150_000, "batch repair ownership or work regression");
             var proof = work.certificate(20_000_000, 128L << 20);

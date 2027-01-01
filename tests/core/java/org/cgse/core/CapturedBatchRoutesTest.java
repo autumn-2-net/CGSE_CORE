@@ -52,8 +52,8 @@ public final class CapturedBatchRoutesTest {
             while (!work.step()) {}
             var plan = work.result().plan();
             if (budget.diagnostics().contains("failure=java.lang.") || plan.steps() == null ||
-                    plan.feasible() != plan.missingExact().isEmpty() ||
-                    (expected == null ? plan.feasible() : !expected.equals(plan.missingExact())))
+                    plan.status().executable() != plan.missingExact().isEmpty() ||
+                    (expected == null ? plan.status().executable() : !expected.equals(plan.missingExact())))
                 throw new AssertionError(expected + " vs " + plan.missingExact() + " " + budget.diagnostics());
             var initial = PlanVerifier.initialExact(plan.steps(), plan.recipes(), "T", amount, plan.seeds());
             var bill = new LinkedHashMap<String, BigInteger>();
@@ -65,7 +65,7 @@ public final class CapturedBatchRoutesTest {
             });
             if (!bill.equals(plan.missingExact())) throw new AssertionError("physical gap " + bill);
             var paid = new GraphPlan<>("T", amount, plan.preserveSeeds(), plan.steps(), plan.recipes(),
-                    plan.initialExact(), plan.seeds(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                    plan.initialExact(), plan.seeds(), Map.of(), PlanningStatus.funded(), 0, 0);
             PlanVerifier.verify(paid);
             PlanVerifier.verifyRuntimeInventory(paid);
             return plan;
@@ -242,7 +242,7 @@ public final class CapturedBatchRoutesTest {
                 .conditionalPreviews(true)) {
             while (!work.step()) {}
             var plan = work.result().plan();
-            if (!plan.feasible() || !plan.missingExact().isEmpty()) throw new AssertionError(request.diagnostics());
+            if (!plan.status().executable() || !plan.missingExact().isEmpty()) throw new AssertionError(request.diagnostics());
             PlanVerifier.verify(plan);
             PlanVerifier.verifyRuntimeInventory(plan);
         }
@@ -318,7 +318,7 @@ public final class CapturedBatchRoutesTest {
         if (bill.size() != 1 || !bill.containsValue(BigInteger.ONE) ||
                 !Set.of("A", "B", "P", "X", "Y").containsAll(bill.keySet()))
             throw new AssertionError("Lost the one-unit physical repair: " + bill);
-        if (shortfall.result() == GraphPlan.Result.INCOMPLETE_MODEL && shortfall.refillOptimality() != null)
+        if (shortfall.status().model() == PlanningStatus.Model.INCOMPLETE && shortfall.refillOptimality() != null)
             throw new AssertionError("Incomplete candidate inherited a refill proof");
     }
 

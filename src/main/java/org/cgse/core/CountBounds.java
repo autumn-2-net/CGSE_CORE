@@ -68,23 +68,28 @@ final class CountBounds implements AutoCloseable {
         final List<BitSet> rowReasons;
         final BigInteger[] lower, upper;
         final BitSet[] lowerReasons, upperReasons;
-        final List<Integer> pending;
+        final Collection<Integer> pending;
         final int notifying, edge;
         final boolean high;
         final long extra;
 
         Image(CountBounds source) {
-            globals = List.copyOf(source.originalRows.subList(0, source.assumptionStart));
-            assumptions = List.copyOf(source.originalRows.subList(source.assumptionStart, source.originalRows.size()));
-            rows = List.copyOf(source.rows);
-            affected = source.affected.stream().map(List::copyOf).toList();
-            propagated = Set.copyOf(source.propagatedRows);
-            rowReasons = Collections.unmodifiableList(new ArrayList<>(source.rowReasons));
-            lower = source.lower.clone();
-            upper = source.upper.clone();
-            lowerReasons = source.lowerReasons.clone();
-            upperReasons = source.upperReasons.clone();
-            pending = List.copyOf(source.queue);
+            // originalRows is an immutable branch domain. Explained bounds
+            // always own their endpoints. finish() seals every index, queue
+            // and reason (step and both learning entries then reject edits).
+            // Children copy incrementally on recovery; never lend live arrays.
+            globals = source.originalRows.subList(0, source.assumptionStart);
+            assumptions = source.originalRows.subList(source.assumptionStart, source.originalRows.size());
+            boolean sealed = source.complete;
+            rows = sealed ? source.rows : List.copyOf(source.rows);
+            affected = sealed ? source.affected : source.affected.stream().map(List::copyOf).toList();
+            propagated = sealed ? source.propagatedRows : Set.copyOf(source.propagatedRows);
+            rowReasons = sealed ? source.rowReasons : new ArrayList<>(source.rowReasons);
+            lower = sealed ? source.lower : source.lower.clone();
+            upper = sealed ? source.upper : source.upper.clone();
+            lowerReasons = sealed ? source.lowerReasons : source.lowerReasons.clone();
+            upperReasons = sealed ? source.upperReasons : source.upperReasons.clone();
+            pending = sealed ? source.queue : List.copyOf(source.queue);
             notifying = source.sweep.notifying;
             edge = source.sweep.edge;
             high = source.sweep.high;
@@ -986,6 +991,7 @@ final class CountBounds implements AutoCloseable {
         private int cursor, edge, extraStart;
         private Set<ExactLinearProgram.Constraint> current;
         private Iterator<ExactLinearProgram.Constraint> learned;
+        private Iterator<Integer> pending;
         private boolean worklist, restored, replay;
 
         private void start(Phase next) {
@@ -997,6 +1003,8 @@ final class CountBounds implements AutoCloseable {
             var saved = inheritedRows.acquire();
             if (saved == null) {
                 budget.cacheScan();
+                learned = null;
+                pending = null;
                 // Completed endpoint pairs are already justified. Partial
                 // indices cannot be used to close the rest of the domain.
                 rows.clear();
@@ -1114,9 +1122,10 @@ final class CountBounds implements AutoCloseable {
                             }
                         }
                         case PENDING -> {
-                            if (cursor < saved.pending.size()) {
+                            if (pending == null) pending = saved.pending.iterator();
+                            if (pending.hasNext()) {
                                 budget.cacheScan();
-                                enqueue(saved.pending.get(cursor++));
+                                enqueue(pending.next());
                             } else {
                                 sweep.notifying = saved.notifying;
                                 sweep.edge = saved.edge;
@@ -1172,8 +1181,8 @@ final class CountBounds implements AutoCloseable {
                 affected.size() != lower.length || rowReasons.size() != rows.size()) return null;
         // A saved worklist is optional. New child rows still run through
         // normalisation, subscriptions and propagation on the child's ledger.
-        long copies = 4L * lower.length + rows.size() + propagatedRows.size() + rowReasons.size() +
-                affected.size() + queue.size() + subscriptions + originalRows.size();
+        long copies = complete ? 1 : 4L * lower.length + rows.size() + propagatedRows.size() +
+                rowReasons.size() + affected.size() + queue.size() + subscriptions;
         if (copies > Integer.MAX_VALUE || !budget.tryCacheScan((int) copies)) return null;
         long bytes = 512 + 256L * lower.length + 128L * originalRows.size() + 128L * originalEntries + derivedBytes;
         if (!budget.tryReserveSpare(bytes)) return null;

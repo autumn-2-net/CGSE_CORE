@@ -13,7 +13,7 @@ public final class ReceiptProofOrderTest {
 
     private static GraphPlan<String> receipt(GraphRecipe<String> r, boolean proven) {
         var paid = new GraphPlan<>("T", 1, true, new PlanStep.Batch(r.id(), 1), Map.of(r.id(), r),
-                r.inputs(), MANDATORY, Map.of("fee", 1L), GraphPlan.Result.MISSING_INPUT, 0, 0);
+                r.inputs(), MANDATORY, Map.of("fee", 1L), PlanningStatus.refill(false), 0, 0);
         PlanVerifier.verify(paid.fundedForVerification());
         PlanVerifier.verifyRuntimeInventory(paid.fundedForVerification());
         if (proven) return paid.withSeedOptimality(new GraphPlan.SeedOptimality(1, 1, true, true, true));

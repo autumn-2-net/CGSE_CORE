@@ -30,10 +30,10 @@ public final class ActiveAttemptAliasTest {
             public boolean advance(PlanningScheduler.Slice slice) {
                 if (saved == null) {
                     saved = request.limited(new PlanningBudget.Exhausted());
-                    if (!request.fallbackMode() || !saved.conditionalPreview() || !saved.missing().equals(Map.of("raw", 1L)))
+                    if (!request.fallbackMode() || !saved.status().conditionalPreview() || !saved.missing().equals(Map.of("raw", 1L)))
                         throw new AssertionError("no ACYCLIC receipt");
                     PlanVerifier.verify(new GraphPlan<>(saved.target(), saved.amount(), saved.preserveSeeds(), saved.steps(),
-                            saved.recipes(), saved.initialExact(), saved.seeds(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0));
+                            saved.recipes(), saved.initialExact(), saved.seeds(), Map.of(), PlanningStatus.funded(), 0, 0));
                     return false;
                 }
                 if (slice.budget() == root || slice.budget() != request.activeBudget()) throw new AssertionError("wrong phase");

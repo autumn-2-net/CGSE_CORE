@@ -89,7 +89,7 @@ public final class ProofContinuationTest {
             try (work) {
                 while (!work.step()) {}
             } catch (PlanningBudget.Exhausted stop) {
-                check(stop.limit() == PlanningBudget.Limit.SEARCH_LIMIT, stop);
+                check(stop.limit() == PlanningStatus.Stop.SEARCH_LIMIT, stop);
             }
             var c = work.latest();
             checkEvidence(c, subject, c.evidence().claims());
@@ -124,7 +124,7 @@ public final class ProofContinuationTest {
                 if (priced == null || !plan.missingExact().equals(priced.missingExact()) ||
                         !plan.initialExact().equals(priced.initialExact()) || !plan.seeds().equals(required)) continue;
                 long search = account.searchWork(), compile = account.compilationWork();
-                var result = owner.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.MEMORY_LIMIT));
+                var result = owner.limited(new PlanningBudget.Exhausted(PlanningStatus.Stop.MEMORY_LIMIT));
                 check(result.plan() == owner.latest().plan() && PlanRetention.sameWitness(result.plan(), plan), result);
                 check(search == account.searchWork() && compile == account.compilationWork(), "charged after cutoff");
                 var old = priced;

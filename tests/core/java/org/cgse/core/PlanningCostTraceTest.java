@@ -147,7 +147,7 @@ public final class PlanningCostTraceTest {
             while (!work.step()) {}
             plan = work.result();
         } finally { work.close(); }
-        check(plan.feasible(), "Graph not feasible: " + budget.diagnostics());
+        check(plan.status().executable(), "Graph not feasible: " + budget.diagnostics());
         PlanVerifier.verify(plan);
         PlanVerifier.verifyRuntimeInventory(plan);
         if (enabled) {
@@ -167,7 +167,7 @@ public final class PlanningCostTraceTest {
         try {
             int i = 0;
             while (!workers.get(i++ % 2).submit(work::step).get(30, TimeUnit.SECONDS)) {}
-            check(work.result().feasible(), "Migrating continuation failed");
+            check(work.result().status().executable(), "Migrating continuation failed");
             for (var worker : workers) check(worker.submit(() -> budget.traceContext() == null).get(), "Yield retained a worker scope");
         } finally { work.close(); workers.forEach(ExecutorService::shutdownNow); }
         conserved(budget);
@@ -183,7 +183,7 @@ public final class PlanningCostTraceTest {
                     false, false, "cost-test", CatalystPolicy.MINIMAL, true, false, budget, () -> false, report -> {});
             try {
                 check(work.costs().fallback() == null, "Invented fallback attempt");
-                check(work.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT)).feasible(), "Ordinary fallback failed");
+                check(work.limited(new PlanningBudget.Exhausted(PlanningStatus.Stop.SEARCH_LIMIT)).status().executable(), "Ordinary fallback failed");
                 var costs = work.costs();
                 eq(costs.primary().searchWork(), 101, "Fallback charged the primary account");
                 check(costs.fallback().searchWork() > 0, "Separate fallback account missing");
@@ -202,7 +202,7 @@ public final class PlanningCostTraceTest {
         var interrupted = new RequestPlanningWork<>(new GraphCompiler<>(chain(30)), "item30", 10, Map.of("item0", 10L), Set.of(), null,
                 false, false, "cost-test", CatalystPolicy.MINIMAL, true, false, budget, () -> calls.incrementAndGet() > 20, report -> {});
         try {
-            interrupted.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT));
+            interrupted.limited(new PlanningBudget.Exhausted(PlanningStatus.Stop.SEARCH_LIMIT));
             throw new AssertionError("Fallback cancellation not exercised");
         } catch (CancellationException expected) {
             var costs = interrupted.costs();

@@ -29,7 +29,7 @@ public final class JitWideGrowthTest {
         }
         var initial = Map.of("t0", 1L);
         var plan = new GraphPlan<>("out", runs, true, new PlanStep.Repeat(new PlanStep.Sequence(body), runs),
-                rules, initial, initial, Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                rules, initial, initial, Map.of(), PlanningStatus.funded(), 0, 0);
         boolean slow = false;
         for (var pump : Pump.values()) for (int restore : new int[]{-1, 97}) {
             var sim = new JitMachineSimulation(plan, Backend.JIT_GRAPH, providers);

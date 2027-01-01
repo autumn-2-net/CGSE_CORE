@@ -46,7 +46,7 @@ public final class CountJointConversionTest {
     }
 
     static void verify(GraphPlan<String> plan, boolean minimum) {
-        if (plan == null || plan.feasible() || !plan.missing().keySet().equals(Set.of("R")) ||
+        if (plan == null || plan.status().executable() || !plan.missing().keySet().equals(Set.of("R")) ||
                 !plan.target().equals("T") || plan.amount() != AMOUNT || !plan.preserveSeeds())
             throw new AssertionError("Expected a single R bill");
         long needed = plan.missing().get("R");

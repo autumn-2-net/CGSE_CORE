@@ -171,7 +171,7 @@ public final class CapturedProof {
 
         static <K> Receipt<K> live(Subject<K> subject, GraphPlan<K> word, Receipt<K> shortage) {
             var facts = CapturedBounds.Facts.<K>empty();
-            if (!word.feasible() && shortage != null && subject == shortage.subject) {
+            if (!word.status().executable() && shortage != null && subject == shortage.subject) {
                 facts = shortage.facts.funded(refillBill(word.missingExact(), subject.order.target()));
             }
             // The solver may still be writing the physical binding report.

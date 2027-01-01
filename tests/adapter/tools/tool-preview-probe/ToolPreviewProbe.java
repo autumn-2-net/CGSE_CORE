@@ -82,7 +82,7 @@ public final class ToolPreviewProbe {
                     budget, () -> false, r -> { throw new AssertionError("Unexpected fallback"); });
             plan = scheduler.submit(work, budget).get(30, TimeUnit.SECONDS);
         }
-        check(plan.feasible(), "Native 100-use request feasible");
+        check(plan.status().executable(), "Native 100-use request feasible");
         check(plan.initial().get(owned) == 1, "Exactly one physical wrench extracted");
         var ae = new AeGraphPlan(plan, prepared.bindings(), Set.of(), stock);
         if (fixed) {
@@ -163,7 +163,7 @@ public final class ToolPreviewProbe {
                 new GenericStack[]{new GenericStack(AEItemKey.of(item("minecraft:iron_ingot")), 1)}, new GenericStack[]{new GenericStack(fresh, 1)}), level);
         var graph = new GraphPlan<>(product, 2, false, new PlanStep.Sequence(List.of(new PlanStep.Batch("use", 2), new PlanStep.Batch("make", 2))),
                 Map.of("use", recipe, "make", manufacture), Map.of(fresh, 2L, used, 3L), Map.of(used, 1L),
-                Map.of(fresh, 1L, used, 1L), GraphPlan.Result.MISSING_INPUT, 0, 0);
+                Map.of(fresh, 1L, used, 1L), PlanningStatus.refill(false), 0, 0);
         var view = new AeGraphPlan(graph, Map.of("use", pattern, "make", makePattern), Set.of(), Map.of(fresh, 1L, used, 2L));
         var rows = GraphPlanSummary.entries(view);
         var tools = rows.stream().filter(r -> tool(r.getWhat())).toList();
@@ -194,12 +194,12 @@ public final class ToolPreviewProbe {
         ((ElectricItem)GTCapabilityHelper.getElectricItem(drained)).setCharge(10000);
         check(countGroups(pattern, product, Map.of(key(charged), 1L, key(drained), 1L)) == 1, "Charge states merge");
         var wide = new GraphPlan<>(product, 1, false, new PlanStep.Batch("use", 1), Map.of("use", recipe),
-                Map.of(fresh, BigInteger.valueOf(Long.MAX_VALUE), used, BigInteger.valueOf(Long.MAX_VALUE)), Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of(fresh, BigInteger.valueOf(Long.MAX_VALUE), used, BigInteger.valueOf(Long.MAX_VALUE)), Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
         var wideRows = GraphPlanSummary.entries(new AeGraphPlan(wide, Map.of("use", pattern), Set.of(), Map.of()));
         check(wideRows.stream().filter(r -> tool(r.getWhat())).findFirst().orElseThrow().getStoredAmount() == Long.MAX_VALUE,
                 "Group exact totals before UI saturation");
         var target = new GraphPlan<>(older, 1, false, new PlanStep.Batch("use", 1), Map.of("use", recipe),
-                Map.of(used, 1L), Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of(used, 1L), Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
         var targetRows = GraphPlanSummary.entries(new AeGraphPlan(target, Map.of("use", pattern), Set.of(), target.initial()));
         check(targetRows.stream().anyMatch(r -> r.getWhat().equals(older) && r.getCraftAmount() == 1), "Explicit worn target is visible");
         var byproduct = PatternDetailsHelper.decodePattern(PatternDetailsHelper.encodeProcessingPattern(
@@ -211,7 +211,7 @@ public final class ToolPreviewProbe {
 
     static long countGroups(IPatternDetails pattern, AEKey product, Map<AEKey, Long> stock) {
         var recipe = new GraphRecipe<AEKey>("use", "use", List.of(), Map.of(product, 1L));
-        var plan = new GraphPlan<>(product, 1, false, new PlanStep.Batch("use", 1), Map.of("use", recipe), stock, Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+        var plan = new GraphPlan<>(product, 1, false, new PlanStep.Batch("use", 1), Map.of("use", recipe), stock, Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
         return GraphPlanSummary.entries(new AeGraphPlan(plan, Map.of("use", pattern), Set.of(), stock)).stream().filter(r -> tool(r.getWhat())).count();
     }
 

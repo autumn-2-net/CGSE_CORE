@@ -57,7 +57,7 @@ public final class CountSingleWinnerTest {
                     probe.candidate = branch;
                     try { BranchTurns.drive(branch); }
                     finally { probe.candidate = null; }
-                    if (branch.plan == null || !branch.plan.feasible()) throw new AssertionError("unverified alternative");
+                    if (branch.plan == null || !branch.plan.status().executable()) throw new AssertionError("unverified alternative");
                     PlanVerifier.verifyRuntimeInventory(branch.plan);
                     owner.collectSettled(List.of(branch));
                 }
@@ -68,7 +68,7 @@ public final class CountSingleWinnerTest {
             result=owner.result();
         }
         if (b.reservedBytes()!=0 || probe.fired!=(probe.stop!=null)) throw new AssertionError("ownership or missed fault");
-        if (result==null || !result.feasible() || !result.initialExact().equals(Map.of(ore,BigInteger.ONE)) ||
+        if (result==null || !result.status().executable() || !result.initialExact().equals(Map.of(ore,BigInteger.ONE)) ||
                 !result.patternTimesExact().equals(Map.of("direct",BigInteger.ONE)))
             throw new AssertionError("one-step winner not selected");
         PlanVerifier.verify(result);

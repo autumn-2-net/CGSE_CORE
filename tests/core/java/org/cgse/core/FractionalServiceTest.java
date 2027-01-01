@@ -57,7 +57,7 @@ public final class FractionalServiceTest {
             } catch (ExecutionException | PlanningBudget.Exhausted cut) {
                 var cause = cut instanceof ExecutionException ? cut.getCause() : cut;
                 if (!stopEarly || !(cause instanceof PlanningBudget.Exhausted stop) ||
-                        stop.limit() != PlanningBudget.Limit.SEARCH_LIMIT) throw cut;
+                        stop.limit() != PlanningStatus.Stop.SEARCH_LIMIT) throw cut;
                 if (!f.path().isEmpty()) throw new AssertionError("emitted past the deadline");
                 check(f.work(), reference.search());
                 if (f.work() <= 8 || f.work() > 10) throw new AssertionError("miscounted stock visit");

@@ -28,7 +28,7 @@ public final class IncumbentOrderTest {
         var stock = Map.of("tool", funded ? valueOf(3) : ONE, "ore", valueOf(3));
         var paid = PlanVerifier.initialExact(plan, catalog, "T", 3, Map.of());
         var incumbent = new GraphPlan<>("T", 3, false, plan, catalog, paid, Map.of(), Map.of(),
-                GraphPlan.Result.FEASIBLE, 0, 0);
+                PlanningStatus.funded(), 0, 0);
         PlanVerifier.verify(incumbent);
         if (reverse) incumbent.patternTimesExact();
         var budget = new PlanningBudget(0, 100_000, 8L << 20, () -> false, System::nanoTime);
@@ -43,7 +43,7 @@ public final class IncumbentOrderTest {
             var actual = PlanVerifier.initialExact(word, catalog, "T", 3, Map.of());
             if (!actual.equals(stock)) throw new AssertionError("Wrong opening " + actual);
             var checked = new GraphPlan<>("T", 3, false, word, catalog, actual, Map.of(), Map.of(),
-                    GraphPlan.Result.FEASIBLE, 0, 0);
+                    PlanningStatus.funded(), 0, 0);
             if (!checked.patternTimesExact().equals(incumbent.patternTimesExact())) throw new AssertionError("Count change");
             PlanVerifier.verify(checked);
             PlanVerifier.verifyRuntimeInventory(checked);

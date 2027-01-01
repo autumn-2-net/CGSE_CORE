@@ -94,9 +94,9 @@ public final class RefillAcceptedPeriodsTest {
         check(b.reservedBytes() == 0, "External leases");
 
         original = new GraphPlan<>(f.plan.target(), f.plan.amount(), f.plan.preserveSeeds(), f.plan.steps(), f.plan.recipes(),
-                f.plan.initialExact(), f.plan.seeds(), f.plan.missingExact(), GraphPlan.Result.INCOMPLETE_MODEL, 0, 0);
+                f.plan.initialExact(), f.plan.seeds(), f.plan.missingExact(), PlanningStatus.refill(false).in(PlanningStatus.Model.INCOMPLETE), 0, 0);
         b = budget(); result = reduce(original, f.stock, Set.of(), true, false, b, null);
-        check(result.result() == GraphPlan.Result.INCOMPLETE_MODEL && result.initialExact().get("feed").equals(BigInteger.valueOf(5)), "Promoted incomplete coverage");
+        check(result.status().model() == PlanningStatus.Model.INCOMPLETE && result.initialExact().get("feed").equals(BigInteger.valueOf(5)), "Promoted incomplete coverage");
         check(b.reservedBytes() == 0, "Incomplete leases");
 
         var recipes = new ArrayList<>(f.plan.recipes().values());
@@ -136,7 +136,7 @@ public final class RefillAcceptedPeriodsTest {
         check(result.recipes().equals(original.recipes()) && result.seeds().equals(original.seeds()), "Changed binding/seeds");
     }
     private static PlanVerification<String> owner(GraphPlan<String> p, PlanningBudget b) {
-        return PlanVerification.refill(GraphPlan.ownedRefill(p, p.steps(), p.recipes(), p.initialExact(), Map.of(), GraphPlan.Result.FEASIBLE, 0), b);
+        return PlanVerification.refill(GraphPlan.ownedRefill(p, p.steps(), p.recipes(), p.initialExact(), Map.of(), PlanningStatus.funded(), 0), b);
     }
     private static PlanningBudget budget() { return MissingMaterialExpansionTest.budget(100000); }
     private static void check(boolean condition, String why) { checks++; if (!condition) throw new AssertionError(why); }

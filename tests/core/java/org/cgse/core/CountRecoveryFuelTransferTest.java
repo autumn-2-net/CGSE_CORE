@@ -71,13 +71,13 @@ public final class CountRecoveryFuelTransferTest {
             }
             steps.add(new PlanStep.Batch("deliver", 1));
             var candidate = new GraphPlan<>("g", 1, false, new PlanStep.Sequence(steps), free, stock, Map.of(), Map.of(),
-                    GraphPlan.Result.FEASIBLE, 0, 0);
+                    PlanningStatus.funded(), 0, 0);
             try (var fixed = fuel.fixed(candidate, retained::addAndGet)) {
                 sliced(b, fixed::step, 2L * PlanningBudget.WORK_SCALE);
                 var real = new LinkedHashMap<String, GraphRecipe<String>>();
                 rows.forEach(row -> real.put(row.id(), row));
                 var result = new GraphPlan<>("g", 1, false, fixed.result(), real, stock, Map.of(), Map.of(),
-                        GraphPlan.Result.FEASIBLE, 0, 0);
+                        PlanningStatus.funded(), 0, 0);
                 PlanVerifier.verify(result);
                 PlanVerifier.verifyRuntimeInventory(result);
                 check(result.patternTimes().getOrDefault("b" + first, 0L) == 1L, "Lost stable burn ranking");
@@ -206,7 +206,7 @@ public final class CountRecoveryFuelTransferTest {
             free.keySet().stream().filter(k -> !k.equals("deliver")).forEach(k -> steps.add(new PlanStep.Batch(k, 1)));
             steps.add(new PlanStep.Batch("deliver", 1));
             var plan = new GraphPlan<>("G", 1, false, new PlanStep.Sequence(steps), free, stock, Map.of(), Map.of(),
-                    GraphPlan.Result.FEASIBLE, 0, 0);
+                    PlanningStatus.funded(), 0, 0);
             PlanVerifier.verify(plan);
             PlanVerifier.verifyRuntimeInventory(plan);
             if (expected == Outcome.NO_SEED) allocation.initialStock(Map.of("U", 1L, "V", 1L, "F", fuel));
@@ -254,7 +254,7 @@ public final class CountRecoveryFuelTransferTest {
                     var real = new LinkedHashMap<String, GraphRecipe<String>>();
                     recipes.forEach(r -> real.put(r.id(), r));
                     var verified = new GraphPlan<>("G", 1, false, work.result(), real, stock, Map.of(), Map.of(),
-                            GraphPlan.Result.FEASIBLE, 0, 0);
+                            PlanningStatus.funded(), 0, 0);
                     PlanVerifier.verify(verified);
                     PlanVerifier.verifyRuntimeInventory(verified);
                 }

@@ -26,7 +26,7 @@ public final class JitTemplateLifetimeTest implements GraphJobRuntime.Adapter<St
             blocks.add(new PlanStep.Batch(id, 1));
         }
         return new GraphPlan<>("P", 128L, true, new PlanStep.Repeat(new PlanStep.Sequence(blocks), 128L),
-                rules, Map.of("k0", 1L), Map.of("k0", 1L), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                rules, Map.of("k0", 1L), Map.of("k0", 1L), Map.of(), PlanningStatus.funded(), 0, 0);
     }
 
     private static void check(boolean ok, String detail) {

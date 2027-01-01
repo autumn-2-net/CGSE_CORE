@@ -59,12 +59,12 @@ public final class CapturedStockHandoffTest {
                     .graphMode(GraphMode.FULL).conditionalPreviews(true)) {
                 while (!work.step()) {}
                 var plan = work.result().plan();
-                if (plan.feasible() != gap.isEmpty() || !gap.equals(plan.missing()) ||
-                        !gap.isEmpty() && !plan.conditionalPreview() && plan.result() != GraphPlan.Result.MISSING_INPUT)
-                    throw new AssertionError(limit + " expected " + gap + " got " + plan.result() + plan.missing());
+                if (plan.status().executable() != gap.isEmpty() || !gap.equals(plan.missing()) ||
+                        !gap.isEmpty() && !plan.status().conditionalPreview() && plan.status().plan() != PlanningStatus.Plan.REFILL)
+                    throw new AssertionError(limit + " expected " + gap + " got " + plan.status() + plan.missing());
                 var evidence = NextBindingSessionTest.replay(work, GraphMode.FULL);
                 boolean proven = evidence.checked().contains(CapturedProof.Claim.ORIGINAL_INFEASIBLE);
-                if (proven != work.originalProofComplete() || proven != (plan.result() == GraphPlan.Result.MISSING_INPUT))
+                if (proven != work.originalProofComplete() || proven != (plan.status().plan() == PlanningStatus.Plan.REFILL))
                     throw new AssertionError("unverified shortage " + evidence);
                 verify(plan, available);
                 for (var other : plan.alternatives()) verify(other, available);
@@ -74,7 +74,7 @@ public final class CapturedStockHandoffTest {
     }
 
     private static void verify(GraphPlan<String> offer, Map<String, Long> available) {
-        var funded = offer.feasible() ? offer : offer.fundedForVerification();
+        var funded = offer.status().executable() ? offer : offer.fundedForVerification();
         PlanVerifier.verify(funded);
         PlanVerifier.verifyRuntimeInventory(funded);
         funded.initialExact().forEach((key, amount) -> {

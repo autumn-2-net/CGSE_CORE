@@ -46,7 +46,7 @@ public final class CapturedStartupLedgerTest {
             PlanRetention.solve(work, budget);
         }
         var event = work.updates().latest();
-        if (event.plan() == null || event.plan().feasible() || !event.originalInfeasible() || event.receipt() == null)
+        if (event.plan() == null || event.plan().status().executable() || !event.status().originalInfeasible() || event.receipt() == null)
             throw new AssertionError("lost startup result " + budget.diagnostics());
         var bill = event.plan().missingExact();
         if (bill.size() > n || !bill.getOrDefault(tool, BigInteger.ZERO)
@@ -65,7 +65,7 @@ public final class CapturedStartupLedgerTest {
         var stop = budget.nextMetrics().lastLimit();
         if (budget.reservedBytes() != 0 || budget.peakBytes() > MEMORY ||
                 budget.compilationWork() > limit || budget.searchWork() > limit &&
-                (budget.searchWork() != limit + 1L || stop == null || stop.limit() != PlanningBudget.Limit.SEARCH_LIMIT))
+                (budget.searchWork() != limit + 1L || stop == null || stop.limit() != PlanningStatus.Stop.SEARCH_LIMIT))
             throw new AssertionError(budget.metrics());
     }
 

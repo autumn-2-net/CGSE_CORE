@@ -52,7 +52,7 @@ public final class CountWaveRelayTest {
                         counts.step(slice);
                         throw new AssertionError("unearned continuation after the handoff");
                     } catch (PlanningBudget.Exhausted expected) {
-                        check(expected.limit() == PlanningBudget.Limit.SEARCH_LIMIT, "wrong stop");
+                        check(expected.limit() == PlanningStatus.Stop.SEARCH_LIMIT, "wrong stop");
                     }
                 }
                 if (atLimit) check(!b.workRejected(), "handoff attempted a debit past the limit");

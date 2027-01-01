@@ -66,8 +66,8 @@ public final class CapturedStockCreditTest {
                     .graphMode(GraphMode.FULL).conditionalPreviews(true)) {
                 while (!work.step()) {}
                 var plan = work.result().plan();
-                check(plan.feasible() == supplied, plan.result());
-                check(plan.conditionalPreview() != supplied, plan.result());
+                check(plan.status().executable() == supplied, plan.status());
+                check(plan.status().conditionalPreview() != supplied, plan.status());
                 check(plan.missingExact().values().stream().reduce(BigInteger.ZERO, BigInteger::add)
                         .equals(supplied ? BigInteger.ZERO : BigInteger.ONE), plan.missingExact());
                 // The preview is conditional. Replay it with exactly its
@@ -223,7 +223,7 @@ public final class CapturedStockCreditTest {
                 .graphMode(GraphMode.FULL).conditionalPreviews(true)) {
             while (!work.step()) {}
             var plan = work.result().plan();
-            check(plan.feasible() && plan.missingExact().isEmpty(), plan.result());
+            check(plan.status().executable() && plan.missingExact().isEmpty(), plan.status());
             PlanVerifier.verifyRuntimeInventory(plan);
         }
         check(b.reservedBytes() == 0, "stock workspace");

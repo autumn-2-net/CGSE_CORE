@@ -68,7 +68,7 @@ public final class CompilerCacheMetricsTest {
                         try {
                             check(compiler.cacheMetrics().activeSearches() > 0, "Active search absent");
                             while (!work.step()) {}
-                            check(work.result().feasible(), "Concurrent cache observation broke request");
+                            check(work.result().status().executable(), "Concurrent cache observation broke request");
                         } finally { work.close(); work.close(); }
                         check(requestBudget.reservedBytes() == 0, "Concurrent request leaked");
                     }

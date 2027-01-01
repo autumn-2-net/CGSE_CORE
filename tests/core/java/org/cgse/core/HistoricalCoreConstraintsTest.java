@@ -53,7 +53,7 @@ public final class HistoricalCoreConstraintsTest {
                 observe(search, edges, weights, optimum);
             }
         } catch (PlanningBudget.Exhausted stopped) {
-            if (requireClosure || stopped.limit() != PlanningBudget.Limit.SEARCH_LIMIT) throw stopped;
+            if (requireClosure || stopped.limit() != PlanningStatus.Stop.SEARCH_LIMIT) throw stopped;
             interruptions++;
         } finally {
             if (b.reservedBytes() != 0) throw new AssertionError("cover memory");

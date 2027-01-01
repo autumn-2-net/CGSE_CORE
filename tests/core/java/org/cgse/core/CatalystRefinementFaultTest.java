@@ -31,7 +31,7 @@ public final class CatalystRefinementFaultTest {
                 case "fatal" -> throw new CompletionException(new AssertionError("trial fatal"));
                 case "wrapped" -> throw new CompletionException(new IllegalStateException("factory"));
                 case "arithmetic" -> throw new ArithmeticException("optional trial arithmetic");
-                case "limit" -> throw new PlanningBudget.Exhausted(PlanningBudget.Limit.MEMORY_LIMIT);
+                case "limit" -> throw new PlanningBudget.Exhausted(PlanningStatus.Stop.MEMORY_LIMIT);
                 default -> throw new IllegalStateException("refinement callback");
             }
         }
@@ -71,19 +71,19 @@ public final class CatalystRefinementFaultTest {
             }
             if (Set.of("early","fatal","cancel").contains(f.mode)) throw new AssertionError("masked " + f.mode);
             if (f.fired == f.mode.equals("control")) throw new AssertionError("trigger " + f.mode);
-            if (plan != owner.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.TIMEOUT)))
+            if (plan != owner.limited(new PlanningBudget.Exhausted(PlanningStatus.Stop.TIMEOUT)))
                 throw new AssertionError("terminal result changed");
             if (f.mode.equals("preview")) {
-                if (plan.feasible() || !plan.missing().equals(Map.of("raw",2L)) || plan.amount() != 2)
-                    throw new AssertionError("lost preview " + plan.result());
+                if (plan.status().executable() || !plan.missing().equals(Map.of("raw",2L)) || plan.amount() != 2)
+                    throw new AssertionError("lost preview " + plan.status());
                 PlanVerifier.verify(plan.fundedForVerification());
                 return;
             }
             long expected = Set.of("control","strong").contains(f.mode) ? 6 : 1;
-            if (!plan.feasible() || !Objects.equals(plan.seeds().get("C"), expected) ||
+            if (!plan.status().executable() || !Objects.equals(plan.seeds().get("C"), expected) ||
                     !plan.patternTimes().equals(Map.of("grow",99L + expected)) || !plan.missingExact().isEmpty() ||
-                    f.fired && plan.result() != GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL)
-                throw new AssertionError("lost paid trial " + plan.result() + " " + plan.seeds());
+                    f.fired && plan.status().plan() != PlanningStatus.Plan.FUNDED)
+                throw new AssertionError("lost paid trial " + plan.status() + " " + plan.seeds());
             PlanVerifier.verify(plan);
         } catch (CancellationException ex) {
             if (!f.mode.equals("cancel") || !f.fired) throw ex;

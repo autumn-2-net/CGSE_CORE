@@ -20,7 +20,7 @@ public final class PreboundStageTest {
                 false,false,"REPORT_MISSING_ITEMS",CatalystPolicy.MINIMAL,true,false,root,()->false,ignored -> {});
         var saved = request.limited(new PlanningBudget.Exhausted());
         var stage = request.activeBudget();
-        if (stage == root || !request.fallbackMode() || !saved.conditionalPreview() || !saved.missing().equals(Map.of("raw",1L)))
+        if (stage == root || !request.fallbackMode() || !saved.status().conditionalPreview() || !saved.missing().equals(Map.of("raw",1L)))
             throw new AssertionError("no ACYCLIC receipt");
         PlanVerifier.verify(saved.fundedForVerification());
         var resume = new CompletableFuture<Void>();

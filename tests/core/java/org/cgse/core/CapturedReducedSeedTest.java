@@ -34,7 +34,7 @@ public final class CapturedReducedSeedTest {
             var plan = child.result().plan();
             var proof = child.certificate(WORK, MEMORY);
             var replay = CapturedProof.verifyAgainst(proof, expected, WORK, MEMORY);
-            if (child.coverage().complete() || !plan.feasible() || !replay.anchored() ||
+            if (child.coverage().complete() || !plan.status().executable() || !replay.anchored() ||
                     replay.execution() != CountProof.Verdict.VERIFIED ||
                     !replay.checked().containsAll(Set.of(SEED_TYPES, SEED_PARETO)) || plan.seedOptimality() == null)
                 throw new AssertionError("Expected independently proved symbolic seed bounds " + replay);
@@ -50,17 +50,17 @@ public final class CapturedReducedSeedTest {
         try {
             while (!request.advance(null)) {}
             var selected = request.result();
-            if (!selected.feasible() || selected.amount() != 1 || !selected.seeds().equals(paid.seeds()) ||
+            if (!selected.status().executable() || selected.amount() != 1 || !selected.seeds().equals(paid.seeds()) ||
                     !selected.initialExact().equals(paid.initialExact()) || !selected.recipes().equals(paid.recipes()) ||
                     !selected.steps().equals(paid.steps())) throw new AssertionError("Unexpected selected word " + b.diagnostics());
             PlanVerifier.verify(selected);
             if (request.latest().plan() != selected ||
-                    selected.result() != GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL)
+                    selected.status().plan() != PlanningStatus.Plan.FUNDED)
                 throw new AssertionError("Quantity claim escaped");
             var snapshot = request.latest();
             var original = snapshot.originalReceipt();
             var smaller = snapshot.receipt();
-            if (!snapshot.originalInfeasible() || original == null || smaller == null ||
+            if (!snapshot.status().originalInfeasible() || original == null || smaller == null ||
                     original.amount() != 2 || smaller.amount() != 1) throw new AssertionError(snapshot);
             var two = original.certificate(WORK, MEMORY);
             var single = smaller.certificate(WORK, MEMORY);

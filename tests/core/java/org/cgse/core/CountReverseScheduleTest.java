@@ -185,7 +185,7 @@ public final class CountReverseScheduleTest {
             check(expected && reverse.witness() != null, "Wrong reverse result at " + limit);
             verify(reverse.witness(), chain, Map.of("p0", BigInteger.ONE), Set.of(), counts);
         } catch (PlanningBudget.Exhausted failure) {
-            if (expected || failure.limit() != PlanningBudget.Limit.SEARCH_LIMIT) throw failure;
+            if (expected || failure.limit() != PlanningStatus.Stop.SEARCH_LIMIT) throw failure;
         } finally {
             check(budget.reservedBytes() == 0, "Structural cutoff leaked at " + limit);
         }

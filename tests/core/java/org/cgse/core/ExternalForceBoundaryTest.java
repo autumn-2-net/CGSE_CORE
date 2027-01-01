@@ -14,7 +14,7 @@ public final class ExternalForceBoundaryTest {
         return new GraphRecipe<>(id, id, Arrays.stream(inputs.split("")).map(k -> new GraphRecipe.Slot<>(k, 1L)).toList(), out);
     }
     static void inspect(String label, GraphPlan<String> p, boolean force) {
-        if (!(p.feasible() || !p.missingExact().isEmpty())) return;
+        if (!(p.status().executable() || !p.missingExact().isEmpty())) return;
         var net = java.math.BigInteger.ZERO;
         for (var e : p.patternTimes().entrySet()) {
             var r = p.recipes().get(e.getKey());
@@ -22,7 +22,7 @@ public final class ExternalForceBoundaryTest {
             net = net.add(java.math.BigInteger.valueOf(delta).multiply(java.math.BigInteger.valueOf(e.getValue())));
         }
         if (force && net.signum() <= 0) {
-            throw new AssertionError(label + " " + p.result() + " missing=" + p.missingExact() +
+            throw new AssertionError(label + " " + p.status() + " missing=" + p.missingExact() +
                     " initial=" + p.initialExact() + " steps=" + p.patternTimes() + " net=" + net);
         }
         for (var q : p.alternatives()) inspect(label + " alt", q, force);
@@ -46,10 +46,10 @@ public final class ExternalForceBoundaryTest {
         try {
             while (!w.step()) {}
             var p = w.result();
-            if (branch.equals("paid") && !seed && !p.feasible()) throw new AssertionError(label + " paid");
-            if (!force && !seed && !p.feasible()) throw new AssertionError(label + " direct");
-            if (p.feasible() || !p.missingExact().isEmpty()) {
-                PlanVerifier.verify(p.feasible() ? p : p.fundedForVerification());
+            if (branch.equals("paid") && !seed && !p.status().executable()) throw new AssertionError(label + " paid");
+            if (!force && !seed && !p.status().executable()) throw new AssertionError(label + " direct");
+            if (p.status().executable() || !p.missingExact().isEmpty()) {
+                PlanVerifier.verify(p.status().executable() ? p : p.fundedForVerification());
                 if (force) {
                     long made = 0;
                     for (var e : p.patternTimes().entrySet())

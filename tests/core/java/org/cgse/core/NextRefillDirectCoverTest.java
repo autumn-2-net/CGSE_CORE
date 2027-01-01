@@ -68,14 +68,14 @@ public final class NextRefillDirectCoverTest {
                         minimum = Math.min(minimum, x * cost(a) + y * cost(b));
             var expected = minimum <= raw ? Map.<String, Long>of() : Map.of("raw", minimum - raw);
             var plan = project(recipes, demand, stock);
-            if (!plan.missing().equals(expected) || plan.feasible() != expected.isEmpty() || !plan.seeds().equals(SEEDS))
+            if (!plan.missing().equals(expected) || plan.status().executable() != expected.isEmpty() || !plan.seeds().equals(SEEDS))
                 throw new AssertionError("Trial " + i + " expected " + expected + " got " + plan.missing());
             var counts = plan.patternTimes();
             long made = 0;
             for (var recipe : recipes) made += output(recipe) * counts.getOrDefault(recipe.id(), 0L);
             if (made < demand) throw new AssertionError("Lost forced production");
             var paid = new GraphPlan<>("G", demand, false, plan.steps(), plan.recipes(), plan.initialExact(),
-                    plan.seeds(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                    plan.seeds(), Map.of(), PlanningStatus.funded(), 0, 0);
             PlanVerifier.verify(paid);
             PlanVerifier.verifyRuntimeInventory(paid);
         }
@@ -110,7 +110,7 @@ public final class NextRefillDirectCoverTest {
             } catch (CancellationException stopped) {
                 if (!test.equals("cancel")) throw stopped;
             } catch (PlanningBudget.Exhausted stop) {
-                if (!test.equals("low-work") || stop.limit() != PlanningBudget.Limit.SEARCH_LIMIT) throw stop;
+                if (!test.equals("low-work") || stop.limit() != PlanningStatus.Stop.SEARCH_LIMIT) throw stop;
             } finally {
                 b.release(held);
                 if (b.reservedBytes() != 0 || b.searchWork() > WORK + 1 || b.compilationWork() > WORK) throw new AssertionError("Unbalanced on " + test);

@@ -129,7 +129,7 @@ public final class CapturedTargetFundingTest {
         try {
             while (!task.step()) {}
             var p = task.result();
-            require(!p.feasible() && p.missingExact().equals(Map.of("T", ONE)) &&
+            require(!p.status().executable() && p.missingExact().equals(Map.of("T", ONE)) &&
                     p.patternTimes().equals(Map.of("grow", 1L)) && p.refillOptimality() == null, p);
             PlanVerifier.verify(p.fundedForVerification());
             challenge(task.latest().receipt().certificate(WORK, MEMORY), t);
@@ -164,7 +164,7 @@ public final class CapturedTargetFundingTest {
             var goal = job.proofTarget(WORK, MEMORY);
             while (!job.step()) {}
             var p = job.result().plan();
-            require(!p.feasible() && p.refillOptimality() == null, p);
+            require(!p.status().executable() && p.refillOptimality() == null, p);
             if (!force) {
                 require(p.missing().equals(Map.of("T", 1L)), p);
                 Set<Claim> expected = mode == GraphMode.FULL ? STOCK : Set.of();
@@ -174,7 +174,7 @@ public final class CapturedTargetFundingTest {
                 var r = verifyAgainst(job.certificate(WORK, MEMORY), goal, WORK, MEMORY);
                 require(r.execution() != VERIFIED && r.conditional() != VERIFIED, r);
             }
-            if (mode == GraphMode.ACYCLIC) require(!job.latest().originalInfeasible(), job.latest());
+            if (mode == GraphMode.ACYCLIC) require(!job.latest().status().originalInfeasible(), job.latest());
         }
         require(b.reservedBytes() == 0, "Empty work leaked");
     }

@@ -58,11 +58,11 @@ public final class NextBindingSessionTest {
             if (domain.total().compareTo(BigInteger.ONE) > 0)
                 check(domain.expanded().signum() == 0, "enumerated a prefix " + domain);
         }
-        if (plan.feasible()) {
+        if (plan.status().executable()) {
             PlanVerifier.verify(plan);
             PlanVerifier.verifyRuntimeInventory(plan);
         }
-        if (plan.feasible() || !plan.missingExact().isEmpty()) {
+        if (plan.status().executable() || !plan.missingExact().isEmpty()) {
             var need = PlanVerifier.initialExact(plan.steps(), plan.recipes(), "T", n, plan.seeds());
             check(need.equals(plan.initialExact()), "initial mismatch");
             check(!plan.missingExact().containsKey("T"), "borrowed target");
@@ -82,12 +82,12 @@ public final class NextBindingSessionTest {
         for (int i = 0; i < keys.length; i++) stock.put(keys[i], i < 2 ? 3L : i < 18 ? 2L : 1L);
         for (var mode : GraphMode.values()) {
             var two = solve(catalog, mode, stock, 2, true);
-            check(two.plan().feasible() && two.coverage().domains().get(0).additional().size() == 2,
+            check(two.plan().status().executable() && two.coverage().domains().get(0).additional().size() == 2,
                     "unexpected 64^9 support " + two.coverage());
             long runs = 1_000_000_000;
             var compressed = Map.of("k62", 16L * runs, "k63", 3L * runs);
             var large = solve(catalog, mode, compressed, runs, true);
-            check(large.plan().feasible() && large.plan().initial().equals(compressed) &&
+            check(large.plan().status().executable() && large.plan().initial().equals(compressed) &&
                     large.plan().patternTimesExact().size() == 1 &&
                     large.plan().patternTimesExact().containsValue(BigInteger.valueOf(runs)), "uncompressed production");
         }
@@ -106,9 +106,9 @@ public final class NextBindingSessionTest {
             var catalog = new CapturedCatalog<>(order < 4 ? List.of(up, down) : List.of(down, up));
             for (var mode : GraphMode.values()) {
                 var paid = solve(catalog, mode, Map.of("x", 2L, "y", 5L, "z", 3L), 2, true).plan();
-                check(paid.feasible(), "two producers failed " + order);
+                check(paid.status().executable(), "two producers failed " + order);
                 var bill = solve(catalog, mode, Map.of("x", 2L, "y", 3L, "z", 2L), 2, true, true).plan();
-                check(bill.conditionalPreview() == (mode == GraphMode.ACYCLIC) && !bill.missingExact().containsKey("S") &&
+                check(bill.status().conditionalPreview() == (mode == GraphMode.ACYCLIC) && !bill.missingExact().containsKey("S") &&
                         bill.missingExact().values().stream().reduce(BigInteger.ZERO, BigInteger::add)
                                 .equals(BigInteger.valueOf(3)), "shared three-unit bill " + bill.missingExact());
             }
@@ -121,7 +121,7 @@ public final class NextBindingSessionTest {
         var source = recipe("co", Collections.nCopies(66, row(1, "U", "raw")), "T", "U");
         var catalog = new CapturedCatalog<>(List.of(source));
         var paid = solve(catalog, GraphMode.ACYCLIC, Map.of("raw", 66L, "U", 66L), 1, false);
-        check(paid.plan().feasible() && paid.plan().initial().equals(Map.of("raw", 66L)) &&
+        check(paid.plan().status().executable() && paid.plan().initial().equals(Map.of("raw", 66L)) &&
                 paid.coverage().domains().get(0).additional().equals(List.of(BigInteger.TWO.pow(66).subtract(BigInteger.ONE))),
                 "lost physical coproduct exclusion or original ordinal");
     }
@@ -135,13 +135,13 @@ public final class NextBindingSessionTest {
             var catalog = new CapturedCatalog<>(i < 4 ? List.of(p, q) : List.of(q, p));
             var stock = Map.of("A", 1L, "D", 1L);
             var full = solve(catalog, GraphMode.FULL, stock, 2, true).plan();
-            check(full.feasible() && full.initial().equals(stock) && full.patternTimesExact().size() == 3,
+            check(full.status().executable() && full.initial().equals(stock) && full.patternTimesExact().size() == 3,
                     "missed AD -> Q -> BC " + i);
             var dag = solve(catalog, GraphMode.ACYCLIC, stock, 2, false).plan();
-            check(!dag.feasible() && dag.missingExact().isEmpty(), "cyclic production leaked into DAG");
+            check(!dag.status().executable() && dag.missingExact().isEmpty(), "cyclic production leaked into DAG");
             var acyclic = Map.of("A", 2L, "D", 2L);
             var direct = solve(catalog, GraphMode.ACYCLIC, acyclic, 2, false).plan();
-            check(direct.feasible() && direct.initial().equals(acyclic) &&
+            check(direct.status().executable() && direct.initial().equals(acyclic) &&
                     direct.patternTimesExact().size() == 1, "discarded legal acyclic route " + i);
         }
     }
@@ -154,12 +154,12 @@ public final class NextBindingSessionTest {
             for (String key : List.of("a{0}", "b{1}", "a{1}", "b{0}")) {
                 var stock = Map.of(key, 1L);
                 var plan = solve(catalog, mode, stock, 1, false).plan();
-                check(plan.feasible() && plan.initial().equals(stock), "stale binding " + key);
+                check(plan.status().executable() && plan.initial().equals(stock), "stale binding " + key);
             }
             var unpaid = solve(catalog, mode, Map.of(), 1, false, true).plan();
-            check(!unpaid.feasible() && unpaid.missingExact().isEmpty(), "silent loan");
+            check(!unpaid.status().executable() && unpaid.missingExact().isEmpty(), "silent loan");
             var preview = solve(catalog, mode, Map.of(), 1, true, true).plan();
-            check(preview.conditionalPreview() == (mode == GraphMode.ACYCLIC) && preview.missingExact().size() == 1 &&
+            check(preview.status().conditionalPreview() == (mode == GraphMode.ACYCLIC) && preview.missingExact().size() == 1 &&
                     !preview.missingExact().containsKey("a{2}"), "borrowed intermediate");
         }
     }
@@ -179,17 +179,17 @@ public final class NextBindingSessionTest {
                             "expected an unverified proposal");
                 } else {
                     while (work.latest().plan() == null) check(!work.step(), "no early publication");
-                    check(work.latest().plan().feasible() && work.latest().receipt() != null, "unchecked word");
+                    check(work.latest().plan().status().executable() && work.latest().receipt() != null, "unchecked word");
                 }
                 if (interrupt == 2) {
                     b.cancel();
                     CapturedRecipeDomainTest.expect(CancellationException.class, work::step);
                 } else {
-                    var handoff = work.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.MEMORY_LIMIT));
-                    if (interrupt == 0) check(handoff.plan().result() == GraphPlan.Result.MEMORY_LIMIT &&
+                    var handoff = work.limited(new PlanningBudget.Exhausted(PlanningStatus.Stop.MEMORY_LIMIT));
+                    if (interrupt == 0) check(handoff.plan().status().stop() == PlanningStatus.Stop.MEMORY_LIMIT &&
                             handoff.plan().recipes().isEmpty(), "unverified publication");
                     else {
-                        check(handoff.plan().feasible() && handoff.plan().initial().equals(Map.of("b", 1L)) &&
+                        check(handoff.plan().status().executable() && handoff.plan().initial().equals(Map.of("b", 1L)) &&
                                 handoff.coverage().domains().get(0).additional().equals(List.of(BigInteger.ONE)), "lost ordinal");
                         evidence(work, GraphMode.FULL, false, false);
                     }
@@ -215,7 +215,7 @@ public final class NextBindingSessionTest {
         check(replay.anchored() && replay.coverage() == valid && archive.coverage().equals(work.result().coverage())
                         && replay.evidence() == valid && evidence.mode() == mode
                         && replay.checked().equals(evidence.claims()), "unverified capture " + replay);
-        check(replay.witnessPresent() == plan.feasible() && replay.execution() == (plan.feasible() ? valid : absent)
+        check(replay.witnessPresent() == plan.status().executable() && replay.execution() == (plan.status().executable() ? valid : absent)
                         && replay.conditional() == (bill ? valid : absent)
                         && evidence.bill().values().stream().sorted().toList()
                                 .equals(plan.missingExact().values().stream().sorted().toList()),
@@ -229,16 +229,15 @@ public final class NextBindingSessionTest {
     static void evidence(CapturedCatalog<String>.Work work, GraphMode mode, boolean proven, boolean pareto) {
         var plan = work.result().plan();
         var claims = replay(work, mode).checked();
-        String detail = mode + " " + plan.result() + " " + plan.missingExact() + " " + claims;
-        check(work.originalProofComplete() == proven && work.latest().originalInfeasible() == proven &&
+        String detail = mode + " " + plan.status() + " " + plan.missingExact() + " " + claims;
+        check(work.originalProofComplete() == proven && work.latest().status().originalInfeasible() == proven &&
                 claims.contains(ORIGINAL_INFEASIBLE) == proven, "wrong full-stock conclusion " + detail);
         if (!plan.missingExact().isEmpty()) {
-            check(!plan.feasible() && plan.conditionalPreview() != proven && plan.result() ==
-                    (proven ? GraphPlan.Result.MISSING_INPUT : GraphPlan.Result.INCOMPLETE_MODEL), detail);
+            check(!plan.status().executable() && plan.status().conditionalPreview() != proven && plan.status().originalInfeasible() == (proven), detail);
             if (proven && plan.missingExact().size() == 1)
                 check(claims.contains(REFILL_TYPES), "missing one-key lower bound " + detail);
         } else {
-            check((plan.result() == GraphPlan.Result.INFEASIBLE) == proven, detail);
+            check((plan.status().proof() == PlanningStatus.Proof.INFEASIBLE) == proven, detail);
         }
         boolean types = claims.contains(REFILL_TYPES), quantities = claims.contains(REFILL_PARETO);
         var optimum = plan.refillOptimality();

@@ -49,7 +49,7 @@ public final class CountCapacityPriceTest {
             check(CountProof.verify(proof,10000) == VERIFIED);
             return arm.prices();
         } catch (PlanningBudget.Exhausted stop) {
-            if (stop.limit() != PlanningBudget.Limit.SEARCH_LIMIT) throw stop;
+            if (stop.limit() != PlanningStatus.Stop.SEARCH_LIMIT) throw stop;
             return null;
         } finally {
             check(budget.reservedBytes() == 0);

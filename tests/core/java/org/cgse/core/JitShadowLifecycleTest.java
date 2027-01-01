@@ -34,7 +34,7 @@ public final class JitShadowLifecycleTest implements GraphJobRuntime.Adapter<Str
         var plan = new GraphPlan<>("P", 3, false, new PlanStep.Sequence(List.of(new PlanStep.Batch("a", 2),
                 new PlanStep.Batch("b", 1), new PlanStep.Batch("end", 2))),
                 Map.of("a", recipe("a", "raw", "mid"), "b", recipe("b", "raw", "P"), "end", recipe("end", "mid", "P")),
-                Map.of("raw", 3L), Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of("raw", 3L), Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
         job = new GraphJobRuntime<>(plan, plan.initial(), Map.of(), Map.of(), GraphJobRuntime.Backend.JIT_GRAPH);
         var q = new ArrayDeque<Runnable>();
         try {

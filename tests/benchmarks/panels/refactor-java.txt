@@ -3,6 +3,7 @@ ActualBudgetAliasTest
 AcyclicGraphCompilationTest
 AcyclicUnitFlowTest
 AlgorithmForkTraceTest
+AlgorithmRequestTest
 AlgorithmTraceTest
 AllocationFrontierTest
 AllocationStartupCatalogTest
@@ -103,6 +104,7 @@ ConservationKernelQuotaTest
 ConservationKernelTest
 ConstraintReview
 ContinuationAdmissionTest
+CooperativeWorkTest
 CountAllocationGrantTest
 CountAnytimeParallelTest
 CountAnytimeScopeTest
@@ -434,6 +436,7 @@ PlanningInputOwnershipTest
 PlanningMigrationTest
 PlanningRequestLinkedCancellationTest
 PlanningRequestOwnershipTest
+PlanningStatusTest
 PlanningTelemetryTest
 PlanningWorkClockTest
 PoolStartupReceiptTest

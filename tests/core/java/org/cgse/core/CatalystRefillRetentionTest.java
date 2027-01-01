@@ -158,15 +158,15 @@ public final class CatalystRefillRetentionTest {
         var finish = new GraphRecipe<>("finish", "finish", List.of(new GraphRecipe.Slot<>("part", 1)), Map.of("G", 1L));
         recipes.put("finish", finish); batches.add(new PlanStep.Batch("finish", 1));
         var plan = new GraphPlan<>("G", 1, false, new PlanStep.Sequence(batches), recipes,
-                missing, Map.of(), missing, GraphPlan.Result.MISSING_INPUT, 0, 0)
+                missing, Map.of(), missing, PlanningStatus.refill(false), 0, 0)
                 .withMissingSources(terminal ? GraphPlan.MissingSource.TERMINAL_UNDER_CURRENT_COVERAGE :
                         GraphPlan.MissingSource.CYCLE_BOUNDARY, Map.of());
-        PlanVerifier.verify(new GraphPlan<>("G", 1, false, plan.steps(), recipes, missing, Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0));
+        PlanVerifier.verify(new GraphPlan<>("G", 1, false, plan.steps(), recipes, missing, Map.of(), Map.of(), PlanningStatus.funded(), 0, 0));
         return plan;
     }
 
     private static void retryLimits() throws Exception {
-        for (var limit : List.of(PlanningBudget.Limit.SEARCH_LIMIT, PlanningBudget.Limit.TIMEOUT, PlanningBudget.Limit.MEMORY_LIMIT)) {
+        for (var limit : List.of(PlanningStatus.Stop.SEARCH_LIMIT, PlanningStatus.Stop.TIMEOUT, PlanningStatus.Stop.MEMORY_LIMIT)) {
             var budget = budget(1_000_000); var attempts = new AtomicInteger();
             var compiler = new GraphCompiler<>(List.of(recipe("make", Map.of("raw", 3L), Map.of("G", 1L))));
             var work = new CatalystPlanningWork<String>(new CatalystPolicy(16, 10), budget, policy -> {
@@ -176,7 +176,7 @@ public final class CatalystRefillRetentionTest {
             try (var scheduler = new PlanningScheduler(2, 8, 32, 1_000_000)) {
                 var plan = scheduler.submit(work, budget).get(20, TimeUnit.SECONDS);
                 check(plan.missingExact().equals(Map.of("raw", BigInteger.valueOf(6))), "retry limit lost verified refill: " + limit);
-                check(!plan.feasible(), "retained refill became executable");
+                check(!plan.status().executable(), "retained refill became executable");
                 check(work.limited(new PlanningBudget.Exhausted(limit)).missingExact().equals(plan.missingExact()), "publication boundary lost refill");
             }
             check(budget.reservedBytes() == 0 && compiler.cacheMetrics().activeSearches() == 0, "retry lifecycle leaked");
@@ -208,10 +208,10 @@ public final class CatalystRefillRetentionTest {
         try {
             while (!work.step()) {}
             var plan = work.result();
-            check(plan.feasible() && plan.missingExact().isEmpty(), "earlier preview blocked an affordable policy");
+            check(plan.status().executable() && plan.missingExact().isEmpty(), "earlier preview blocked an affordable policy");
             check(plan.seeds().get("C") == 6L, "optional parallel acceleration changed");
             PlanVerifier.verify(plan);
-            check(work.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT)) == plan, "completed result lost at limit");
+            check(work.limited(new PlanningBudget.Exhausted(PlanningStatus.Stop.SEARCH_LIMIT)) == plan, "completed result lost at limit");
         } finally { work.close(); }
         check(budget.reservedBytes() == 0, "funded retry leaked");
     }

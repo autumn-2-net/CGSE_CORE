@@ -126,7 +126,7 @@ public final class JitResourceScheduleTest {
             if (layout == Layout.MIXED) steps.add(new PlanStep.Batch("side", runs));
             steps.add(new PlanStep.Batch("join", runs));
             var plan = new GraphPlan<>("out", runs, false, new PlanStep.Sequence(steps), recipes, initial,
-                    Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                    Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
             for (var backend : Backend.values()) {
                 var result = new JitMachineSimulation(plan, backend, providers).run(budget, 20000, -1,
                         sweep, JitMachineSimulation.Costs.ZERO, sweep ? JitMachineSimulation.Pump.AFTER :

@@ -32,7 +32,7 @@ public final class FactoryArchiveRelayTest {
         boolean paidA = true, paidB = true;
         var binding = p.recipes().get("make");
         for (var option : bundle) {
-            PlanVerifier.verifyRuntimeInventory(option.feasible() ? option : option.fundedForVerification());
+            PlanVerifier.verifyRuntimeInventory(option.status().executable() ? option : option.fundedForVerification());
             check(option.target().equals("G") && option.amount() == p.amount(), "different order");
             paidA &= reconciles(option, a);
             paidB &= reconciles(option, b);
@@ -67,14 +67,14 @@ public final class FactoryArchiveRelayTest {
             while (!work.step()) check(++n < 200_000, "stalled " + label);
             var result = work.result();
             var snap = work.latest();
-            System.out.println(label + " count=" + result.amount() + " status=" + result.result() +
+            System.out.println(label + " count=" + result.amount() + " status=" + result.status() +
                     " main=" + result.missing() + " options=" + result.alternatives().stream().map(GraphPlan::missing).toList()
                     + " latest=" + (snap.plan() == null ? "none" : snap.plan().amount()) +
-                    " originalInfeasible=" + snap.originalInfeasible());
+                    " originalInfeasible=" + snap.status().originalInfeasible());
             check(children.size() == 2, "did not reach the second trial");
             var one = children.get(0).result();
             check(reconciles(one, originalStock), "first child was not reconciled");
-            PlanVerifier.verify(one.feasible() ? one : one.fundedForVerification());
+            PlanVerifier.verify(one.status().executable() ? one : one.fundedForVerification());
             // Refusing an incompatible trial before running it is also a valid repair.
             if (result.amount() != firstCount)
                 throw new AssertionError("a different quantity became the public result");

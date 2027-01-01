@@ -17,12 +17,12 @@ final class OpeningLifecycle {
         try {
             return payments.step();
         } catch (PlanningBudget.Exhausted stop) {
-            if (stop.limit() != PlanningBudget.Limit.SEARCH_LIMIT || !budget.workRejected()) throw stop;
+            if (stop.limit() != PlanningStatus.Stop.SEARCH_LIMIT || !budget.workRejected()) throw stop;
             var result = Objects.requireNonNull(payments.result(), "no paid result at the global limit");
-            if (!result.feasible() && !PlanRetention.preview(result)) throw stop;
+            if (!result.status().executable() && !PlanRetention.preview(result)) throw stop;
             for (var paid : options(result)) {
-                if (!paid.feasible() && !PlanRetention.preview(paid)) throw stop;
-                PlanVerifier.verify(paid.feasible() ? paid : paid.fundedForVerification());
+                if (!paid.status().executable() && !PlanRetention.preview(paid)) throw stop;
+                PlanVerifier.verify(paid.status().executable() ? paid : paid.fundedForVerification());
             }
             return true;
         }
@@ -94,12 +94,12 @@ final class OpeningLifecycle {
             }
             if (!p.seeds().equals(expected))
                 throw new AssertionError("Wrong reserves " + expected + " -> " + p.seeds() + " for " + p.missingExact());
-            if (!p.feasible() && order.conditionalPreview() &&
-                    (!p.conditionalPreview() || p.seedOptimality() != null)) throw new AssertionError("Enlarged proof scope");
+            if (!p.status().executable() && order.status().conditionalPreview() &&
+                    (!p.status().conditionalPreview() || p.seedOptimality() != null)) throw new AssertionError("Enlarged proof scope");
             for (var other : all) if (p != other && covers(other, p))
                 throw new AssertionError("Dominated or duplicate receipt " + p.initialExact() + " by " + other.initialExact());
         }
-        if (!answer.feasible() && all.stream().noneMatch(p -> covers(p, order)))
+        if (!answer.status().executable() && all.stream().noneMatch(p -> covers(p, order)))
             throw new AssertionError("Lost prior opening " + order.initialExact() + " -> " +
                     all.stream().map(GraphPlan::initialExact).toList());
     }
@@ -179,7 +179,7 @@ final class OpeningLifecycle {
                             budget.release(held);
                         }
                         var result = latest.get();
-                        if (result != retained && !result.feasible()) {
+                        if (result != retained && !result.status().executable()) {
                             requireRetained(retained, result, stop, turns);
                             for (var other : retained.alternatives()) requireRetained(other, result, stop, turns);
                         }

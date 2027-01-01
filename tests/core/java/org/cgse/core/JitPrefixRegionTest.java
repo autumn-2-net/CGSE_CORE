@@ -69,7 +69,7 @@ public final class JitPrefixRegionTest {
         var stock = new HashMap<>(Map.of("a", 5L + spareA, "y", MAX - 5 - spareY, "seed", 5L + seed,
                 "z", MAX - 5 - zRoom, "fuel", total + 2));
         var plan = new GraphPlan<>("out", total, true, root, recipes, stock, Map.of("seed", (long) seed),
-                Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of(), PlanningStatus.funded(), 0, 0);
         var expected = new HashMap<>(stock);
         var counts = new HashMap<String, Long>();
         replay(root, recipes, expected, counts);

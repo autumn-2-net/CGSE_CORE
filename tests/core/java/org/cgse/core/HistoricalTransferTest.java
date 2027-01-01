@@ -145,7 +145,7 @@ public final class HistoricalTransferTest {
                         }
                     }
                 } catch (PlanningBudget.Exhausted e) {
-                    if (e.limit() != PlanningBudget.Limit.SEARCH_LIMIT) throw e;
+                    if (e.limit() != PlanningStatus.Stop.SEARCH_LIMIT) throw e;
                 }
                 if (b.reservedBytes() != 0) throw new AssertionError("cutoff leak at " + limit);
             }

@@ -41,9 +41,9 @@ public final class ExternalCoverageTest {
         try {
             while(!w.step()) {}
             var p=w.result();
-            if (w.originalProofComplete() || p.result()==GraphPlan.Result.INFEASIBLE)
+            if (w.originalProofComplete() || p.status().proof() == PlanningStatus.Proof.INFEASIBLE)
                 throw new AssertionError("false global negative "+label);
-            if (!p.feasible()) throw new AssertionError("missed explicit execution "+word);
+            if (!p.status().executable()) throw new AssertionError("missed explicit execution "+word);
             PlanVerifier.verify(p);
             seeds.forEach((k,n)->{if(p.seeds().getOrDefault(k,0L)<n) throw new AssertionError("unrecorded seed "+k);});
             for(var e:p.initial().entrySet()) if(!emissions.containsKey(e.getKey()) && stock.getOrDefault(e.getKey(),0L)<e.getValue())

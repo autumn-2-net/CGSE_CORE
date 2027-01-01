@@ -50,12 +50,12 @@ public final class CatalystStopScopeTest {
             };
             boolean bounded = name.equals("bounded");
             var cut = new Cut(policy, !name.equals("single") && !bounded, bounded);
-            GraphPlan.Result actual;
+            PlanningStatus actual;
             try (var scheduler = new PlanningScheduler(1, 2, 1, 10_000_000)) {
                 try {
-                    actual = scheduler.submit(cut, cut.b).get(10, TimeUnit.SECONDS).result();
+                    actual = scheduler.submit(cut, cut.b).get(10, TimeUnit.SECONDS).status();
                 } catch (ExecutionException stop) {
-                    actual = PlanningFailure.result(stop);
+                    actual = PlanningFailure.status(stop);
                 }
             }
             var reports = cut.owner.attempts();
@@ -63,13 +63,13 @@ public final class CatalystStopScopeTest {
             System.out.println(name + " " + actual + " " + reports);
             if (!cut.cut) throw new AssertionError("No inventory proof boundary " + cut.b.diagnostics());
             if (bounded) {
-                if (report.fullInfeasibilityProven() || actual == GraphPlan.Result.INFEASIBLE)
+                if (report.status().originalInfeasible() || actual.proof() == PlanningStatus.Proof.INFEASIBLE)
                     throw new AssertionError("Bounded input transferred a local proof");
-            } else if (actual != GraphPlan.Result.INFEASIBLE || report.result() != actual ||
-                    !report.fullInfeasibilityProven() || report.refill() != null || reports.fallback() != null)
+            } else if (actual.proof() != PlanningStatus.Proof.INFEASIBLE || !report.status().equals(actual) ||
+                    !report.status().originalInfeasible() || report.status().preview() || reports.fallback() != null)
                 throw new AssertionError("Full proof lost after interruption " + cut.b.diagnostics());
-            if (report.stoppedBy() != PlanningBudget.Limit.SEARCH_LIMIT ||
-                    report.lastObservedLimit() != PlanningBudget.Limit.SEARCH_LIMIT)
+            if (report.status().stop() != PlanningStatus.Stop.SEARCH_LIMIT ||
+                    report.lastObservedLimit() != PlanningStatus.Stop.SEARCH_LIMIT)
                 throw new AssertionError("Lost preview stop");
             if (cut.b.reservedBytes() != 0) throw new AssertionError("Reservations leaked");
         }

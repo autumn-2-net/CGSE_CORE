@@ -164,7 +164,7 @@ public final class CountMatchingPrefixTest {
                         while (!match.step()) {}
                         check(mode != 0, "Request budget was ignored");
                     } catch (PlanningBudget.Exhausted stop) {
-                        if (mode != 0 || stop.limit() != PlanningBudget.Limit.SEARCH_LIMIT) throw stop;
+                        if (mode != 0 || stop.limit() != PlanningStatus.Stop.SEARCH_LIMIT) throw stop;
                     }
                     check(match.counts() == null && !match.infeasible(), "Cutoff became a negative proof");
                     if (mode == 0) check(budget.workRejected() && budget.searchWork() == 2049, "Matching exceeded the shared limit");

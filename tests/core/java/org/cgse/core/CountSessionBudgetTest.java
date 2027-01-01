@@ -113,7 +113,7 @@ public final class CountSessionBudgetTest {
         var clock = new AtomicLong(); var cache = new CountSessions();
         var b = new PlanningBudget(1, 1, 1, () -> false, clock::get); b.start(); clock.set(1_000_000);
         try { cache.remember(model, receipt, b); throw new AssertionError("Deadline ignored"); }
-        catch (PlanningBudget.Exhausted expected) { check(expected.limit() == PlanningBudget.Limit.TIMEOUT, "Wrong stop reason"); }
+        catch (PlanningBudget.Exhausted expected) { check(expected.limit() == PlanningStatus.Stop.TIMEOUT, "Wrong stop reason"); }
         check(cache.cacheMetrics().estimatedBytes() == 0 && b.searchWork() == 0, "Deadline leaked optional state");
     }
 

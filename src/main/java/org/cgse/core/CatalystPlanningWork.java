@@ -47,6 +47,7 @@ public final class CatalystPlanningWork<K> implements PlanningScheduler.Cursor<G
         extra = policy.maxExtraCopies();
         current = trial(policy);
         outcomes = new PlanChannel<>(current.latest().requestedAmount(), budget);
+        outcomes.input(current.latest().status().model());
         attach();
     }
 
@@ -113,7 +114,7 @@ public final class CatalystPlanningWork<K> implements PlanningScheduler.Cursor<G
                 publishInterrupted(pending);
                 return true;
             }
-            budget.note("catalysts", "attempt=" + attempts + "; extra=" + extra + "; minimum=" + minimum + "; result=" + pending.result());
+            budget.note("catalysts", "attempt=" + attempts + "; extra=" + extra + "; minimum=" + minimum + "; result=" + pending.status());
             if (PlanRetention.preview(pending)) {
                 if (preview == null) {
                     preview = pending;
@@ -161,18 +162,8 @@ public final class CatalystPlanningWork<K> implements PlanningScheduler.Cursor<G
             if (previewView != null) previewView.close();
             previewView = current.takeRefillView();
         }
-        if (switch (candidate.result()) {
-            case TIMEOUT, SEARCH_LIMIT, MEMORY_LIMIT, GRAPH_LIMIT, QUEUE_LIMIT -> true;
-            default -> false;
-        }) {
-            if (best == null) return finish(withPreview(candidate));
-            publish(best, true);
-            return true;
-        }
-        // A hard stop during an optional bill cannot undo a completed
-        // inventory proof. Do not start a new trial on the exhausted account.
-        if (candidate.result() == GraphPlan.Result.INFEASIBLE && current.requestStop() != null &&
-                current.originalProofComplete()) {
+        if (candidate.status().stop().resourceLimit() || candidate.status().stop() == PlanningStatus.Stop.FAILED) {
+            terminalStop = candidate.status().stop();
             if (best == null) return finish(withPreview(candidate));
             publish(best, true);
             return true;
@@ -180,7 +171,7 @@ public final class CatalystPlanningWork<K> implements PlanningScheduler.Cursor<G
         if (minimum) return finish(withPreview(candidate));
         if (first) {
             first = false;
-            if (candidate.feasible() || policy.parallelism() == 1) return finish(candidate);
+            if (candidate.status().executable() || policy.parallelism() == 1) return finish(candidate);
             if (PlanRetention.preview(candidate) && current.independentSupply()) {
                 budget.note("catalysts", "policy_independent_supply");
                 return finish(candidate);
@@ -194,10 +185,10 @@ public final class CatalystPlanningWork<K> implements PlanningScheduler.Cursor<G
         }
         if (baseline) {
             baseline = false;
-            if (!candidate.feasible()) return minimum();
+            if (!candidate.status().executable()) return minimum();
             best = candidate;
             low = 0;
-        } else if (candidate.feasible()) {
+        } else if (candidate.status().executable()) {
             best = candidate;
             low = extra;
         } else high = extra - 1;
@@ -207,7 +198,8 @@ public final class CatalystPlanningWork<K> implements PlanningScheduler.Cursor<G
         return next(low + (high - low + 1) / 2);
     }
 
-    PlanningBudget.Limit requestStop() { return current.requestStop(); }
+    private PlanningStatus.Stop terminalStop;
+
     // A shortage proof and a paid shopping list are independent. A restricted
     // trial may contribute a witness but cannot close the original model.
     private void attach() {
@@ -281,18 +273,18 @@ public final class CatalystPlanningWork<K> implements PlanningScheduler.Cursor<G
     }
 
     private void retainProof(GraphPlan<K> answer) {
-        if (comparable && current.originalProofComplete() && (answer.result() == GraphPlan.Result.INFEASIBLE ||
+        if (comparable && current.originalProofComplete() && (answer.status().proof() == PlanningStatus.Proof.INFEASIBLE ||
                 PlanRetention.preview(answer))) inventoryProof = answer;
     }
 
-    boolean originalProofComplete() { return inventoryProof != null && result != null && !result.feasible(); }
+    boolean originalProofComplete() { return inventoryProof != null && result != null && !result.status().executable(); }
 
     private GraphPlan<K> previewOrProof() {
         return preview == null ? inventoryProof : preview;
     }
 
     private GraphPlan<K> withPreview(GraphPlan<K> plan) {
-        if (plan.feasible()) return plan;
+        if (plan.status().executable()) return plan;
         if (preview == null)
             return inventoryProof != null && !PlanRetention.preview(plan) ? inventoryProof : plan;
         if (plan != preview) budget.note("catalysts", "retained_refill; missing_keys=" + preview.missingExact().size());
@@ -310,8 +302,13 @@ public final class CatalystPlanningWork<K> implements PlanningScheduler.Cursor<G
     }
 
     private boolean finish(GraphPlan<K> plan) {
-        publish(plan, false);
-        if (previewView == null || !PlanRetention.preview(plan)) return true;
+        if (previewView == null || !PlanRetention.preview(plan)) {
+            publish(plan, false);
+            return true;
+        }
+        if (inventoryProof != null) outcomes.proveOriginal();
+        outcomes.select(plan);
+        result = outcomes.retain(plan);
         display = previewView.select(result);
         return false;
     }
@@ -319,7 +316,7 @@ public final class CatalystPlanningWork<K> implements PlanningScheduler.Cursor<G
     private boolean stepDisplay() {
         if (!display.step()) return false;
         result = display.result();
-        result = outcomes.settle(result);
+        result = outcomes.settle(result, terminalStop, current.latest().status().model());
         closeDisplay();
         return true;
     }
@@ -330,23 +327,24 @@ public final class CatalystPlanningWork<K> implements PlanningScheduler.Cursor<G
     }
 
     private void publish(GraphPlan<K> plan, boolean interruptedAcceleration) {
-        if (inventoryProof != null && !plan.feasible()) outcomes.proveOriginal();
+        if (inventoryProof != null && !plan.status().executable()) outcomes.proveOriginal();
         // Only the chosen trial owns these seed bounds. The separate policy
         // search may still be open even when its physical plan is certified.
-        var reason = interruptedAcceleration ? GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL : plan.result();
+        var reason = plan.status();
         result = attempts == 1 && !interruptedAcceleration ? plan :
                 plan.reportedInDomain(reason, budget.nodes(), System.nanoTime() - started);
-        result = outcomes.settle(result);
+        result = outcomes.settle(result, terminalStop, current.latest().status().model());
     }
 
     @Override
     public GraphPlan<K> limited(PlanningBudget.Exhausted limit) {
         if (result != null && display == null) return result;
         if (closed) throw new IllegalStateException("Closed catalyst planning work");
+        terminalStop = limit.limit();
         if (display != null) {
             budget.checkCancellation();
             result = display.result();
-            result = outcomes.settle(result);
+            result = outcomes.settle(result, terminalStop, current.latest().status().model());
         }
         closeDisplay();
         if (result != null) return result;
@@ -362,7 +360,7 @@ public final class CatalystPlanningWork<K> implements PlanningScheduler.Cursor<G
 
     private void publishInterrupted(GraphPlan<K> trial) {
         if (best != null) {
-            boolean stronger = extra > low && trial != null && trial.feasible() && trial.amount() == best.amount()
+            boolean stronger = extra > low && trial != null && trial.status().executable() && trial.amount() == best.amount()
                     && trial.target().equals(best.target()) && trial.preserveSeeds() == best.preserveSeeds();
             publish(stronger ? trial : best, true);
         } else if (trial == null) publish(previewOrProof(), false);

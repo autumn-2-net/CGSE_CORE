@@ -151,7 +151,7 @@ def migration_archives(archives, capture_stage, auto_stage):
                 request.get('target_registry_id') != 'minecraft:netherite_upgrade_smithing_template'):
             raise RuntimeError('Archive differs from the migration fixture: ' + order)
         if trigger == 'manual':
-            if record['status'] != capture[2] or record['status'] not in ('FEASIBLE', 'FEASIBLE_NOT_PROVEN_OPTIMAL'):
+            if record['status'] != capture[2] or record['status'] != 'FUNDED':
                 raise RuntimeError('Missing completed template order')
         elif record['status'] != 'ERROR' or 'SEARCH_LIMIT' not in (record.get('exception') or ''):
             raise RuntimeError('Missing budget-failure archive')

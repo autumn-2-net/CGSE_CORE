@@ -109,7 +109,7 @@ public final class CountCyclicStartupCompletionTest {
     }
 
     private static void verify(GraphPlan<String> plan, Map<String, Long> stock) {
-        check(plan.feasible() && plan.missingExact().isEmpty(), "Unfunded completion escaped");
+        check(plan.status().executable() && plan.missingExact().isEmpty(), "Unfunded completion escaped");
         var need = PlanVerifier.initialExact(plan.steps(), plan.recipes(), "G", plan.amount(), plan.seeds());
         need.forEach((key, amount) -> check(amount.compareTo(BigInteger.valueOf(stock.getOrDefault(key, 0L))) <= 0,
                 "Completed word exceeds actual inventory"));

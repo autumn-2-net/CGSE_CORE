@@ -44,7 +44,7 @@ public final class SupportRelayTest {
         var graph = new GraphCompiler.Compiled<>(recipes, Map.of("T", recipe), List.of());
         String input = recipe.inputs().keySet().iterator().next();
         var failed = new GraphPlan<>("T", amount, false, new PlanStep.Batch(recipe.id(), amount), recipes,
-                Map.of(input, amount), Map.of(), Map.of(input, amount - 1), GraphPlan.Result.MISSING_INPUT, 0, 0);
+                Map.of(input, amount), Map.of(), Map.of(input, amount - 1), PlanningStatus.refill(false), 0, 0);
         publish(pool, origin, graph, failed);
     }
 
@@ -105,7 +105,7 @@ public final class SupportRelayTest {
                 long work = budget.nodes(), bytes = budget.reservedBytes();
                 if (pool.verifiedWitness() != null)
                     check(latest.plan() != null, mode + " paid child not visible before completion");
-                check(pool.confirmedInfeasible() == latest.originalInfeasible(), mode + " owner disagrees");
+                check(pool.confirmedInfeasible() == latest.status().originalInfeasible(), mode + " owner disagrees");
                 check(channel.latest() == latest && work == budget.nodes() && bytes == budget.reservedBytes(),
                         mode + " observation changed the continuation");
                 if (latest.revision() != 0) observed = true;
@@ -115,12 +115,12 @@ public final class SupportRelayTest {
             check(!mode.equals("growth") || grew, "Fixture did not reach a live child");
             var latest = channel.latest();
             check(observed == (proof || feasible), mode + " unexpected publication " + latest);
-            check(latest.originalInfeasible() == proof, mode + " leaked or lost original proof");
+            check(latest.status().originalInfeasible() == proof, mode + " leaked or lost original proof");
             if (proof) check(!pool.ready() && !pool.beginTurn(), mode + " reopened a proved order");
             check((latest.plan() != null) == feasible, mode + " leaked or lost physical candidate");
             if (feasible) {
                 var plan = latest.plan();
-                check(plan.feasible() && plan.amount() == 2 && plan.initial().equals(Map.of("A", 1L, "B", 1L)),
+                check(plan.status().executable() && plan.amount() == 2 && plan.initial().equals(Map.of("A", 1L, "B", 1L)),
                         mode + " funded from the wrong inventory");
                 check(plan.patternTimes().equals(Map.of("a", 1L, "b", 1L)), mode + " wrong support");
                 PlanVerifier.verify(plan);
@@ -130,16 +130,16 @@ public final class SupportRelayTest {
                 check(pool.beginTurn(), "Additional source never scheduled");
                 while (!pool.step()) {}
                 var paid = channel.latest().plan();
-                check(paid != null && paid.feasible() && paid.initial().equals(STOCK)
-                        && !channel.latest().originalInfeasible(), "Expanded support did not deliver");
+                check(paid != null && paid.status().executable() && paid.initial().equals(STOCK)
+                        && !channel.latest().status().originalInfeasible(), "Expanded support did not deliver");
                 PlanVerifier.verify(paid);
                 PlanVerifier.verifyRuntimeInventory(paid);
             }
-            System.out.println(mode + " proof=" + latest.originalInfeasible() + " paid=" + feasible +
+            System.out.println(mode + " proof=" + latest.status().originalInfeasible() + " paid=" + feasible +
                     " steps=" + steps + " work=" + budget.nodes());
         }
         check(budget.reservedBytes() == 0, mode + " leaked memory");
-        check(channel.latest().originalInfeasible() == proof && (channel.latest().plan() != null) == (feasible || mode.equals("growth")),
+        check(channel.latest().status().originalInfeasible() == proof && (channel.latest().plan() != null) == (feasible || mode.equals("growth")),
                 mode + " close revoked a snapshot");
     }
 
@@ -152,7 +152,7 @@ public final class SupportRelayTest {
         var channel = new PlanChannel<String>(2);
         var word = new PlanStep.Sequence(List.of(new PlanStep.Batch("a", 1), new PlanStep.Batch("a", 1)));
         var paid = new GraphPlan<>("T", 2, false, word, Map.of("a", A), Map.of("A", 2L), Map.of(),
-                Map.of("A", 1L), GraphPlan.Result.MISSING_INPUT, 0, 0);
+                Map.of("A", 1L), PlanningStatus.refill(false), 0, 0);
         PlanVerifier.verify(paid.fundedForVerification());
         try (var pool = new GraphSupportNeighborhood<>(compiler, "T", 2, STOCK, Set.of(), Map.of(), Set.of(),
                 false, true, b, START)) {
@@ -160,7 +160,7 @@ public final class SupportRelayTest {
             check(!pool.ready(), "Support ran without an input");
             channel.witness(paid, true);
             var before = channel.latest();
-            check(pool.ready() && !before.originalInfeasible() && PlanRetention.preview(before.plan()),
+            check(pool.ready() && !before.status().originalInfeasible() && PlanRetention.preview(before.plan()),
                     "Paid word did not wake its consumer");
             if (blocked) {
                 long held = b.availableBytes();
@@ -181,7 +181,7 @@ public final class SupportRelayTest {
             } else {
                 while (pool.ready()) CountFrontierChecks.visit(b, 1, pool::step);
                 var plan = channel.latest().plan();
-                check(plan.feasible() && !channel.latest().originalInfeasible() &&
+                check(plan.status().executable() && !channel.latest().status().originalInfeasible() &&
                         plan.initial().equals(Map.of("A", 1L, "B", 1L)) &&
                         plan.patternTimes().equals(Map.of("a", 1L, "b", 1L)), "Paid A leaked into stock");
                 PlanVerifier.verify(plan);
@@ -258,7 +258,7 @@ public final class SupportRelayTest {
                     child.forward(channel, PlanChannel.Scope.EXACT);
                     pool.close();
                     while (!child.step()) {}
-                    check(child.confirmedInfeasible() && channel.latest().originalInfeasible() && !pool.confirmedInfeasible(),
+                    check(child.confirmedInfeasible() && channel.latest().status().originalInfeasible() && !pool.confirmedInfeasible(),
                             "Transferred proof returned to its former owner");
                     check(!pool.beginTurn(), "Detached owner restarted");
                 }
@@ -279,9 +279,9 @@ public final class SupportRelayTest {
             do {
                 done = views.step();
                 check(!views.confirmedInfeasible() || exact, "Limited proof escaped");
-                check(views.confirmedInfeasible() == channel.latest().originalInfeasible(), "View lost child verdict");
+                check(views.confirmedInfeasible() == channel.latest().status().originalInfeasible(), "View lost child verdict");
             } while (!done);
-            check(channel.latest().originalInfeasible() == exact && channel.latest().plan() == null,
+            check(channel.latest().status().originalInfeasible() == exact && channel.latest().plan() == null,
                     "Portfolio changed proof scope: " + scope);
         }
         check(b.reservedBytes() == 0, "Proof relay leaked");

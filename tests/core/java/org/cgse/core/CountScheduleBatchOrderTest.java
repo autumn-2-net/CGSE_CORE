@@ -113,7 +113,7 @@ public final class CountScheduleBatchOrderTest {
         if (remaining.values().stream().anyMatch(amount -> amount != 0) ||
                 inventory.getOrDefault("T", 0L) != copies) throw new AssertionError("Incorrect fixed multiset");
         PlanVerifier.verify(new GraphPlan<>("T", copies, false, word, bindings, stock, Map.of(), Map.of(),
-                GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL, 0, 0));
+                PlanningStatus.funded(), 0, 0));
     }
 
     private static void execute(PlanStep step, Map<String, GraphRecipe<String>> bindings,

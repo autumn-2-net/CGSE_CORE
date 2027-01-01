@@ -111,8 +111,8 @@ public final class CountStockFoldingTest {
             while (!work.step()) {}
             var plan = work.result().plan();
             var bill = missing == 0 ? Map.of() : Map.of("R", valueOf(missing));
-            if (plan.feasible() != (missing == 0) || !bill.equals(plan.missingExact()))
-                throw new AssertionError(goal + " " + stock + " " + plan.result() + " " + plan.missingExact());
+            if (plan.status().executable() != (missing == 0) || !bill.equals(plan.missingExact()))
+                throw new AssertionError(goal + " " + stock + " " + plan.status() + " " + plan.missingExact());
             var funded = missing == 0 ? plan : plan.fundedForVerification();
             PlanVerifier.verify(funded);
             PlanVerifier.verifyRuntimeInventory(funded);

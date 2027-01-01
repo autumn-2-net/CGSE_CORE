@@ -48,7 +48,7 @@ public final class StockClosureCutTest {
                     .missingPreview(false);
             try {
                 while (!work.step()) {}
-                if (work.result().result() != GraphPlan.Result.INFEASIBLE || !work.originalProofComplete())
+                if (work.result().status().proof() != PlanningStatus.Proof.INFEASIBLE || !work.originalProofComplete())
                     throw new AssertionError("lost activation proof during seed checks");
             } finally {
                 work.close();

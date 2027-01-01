@@ -37,7 +37,7 @@ public final class CapturedExpansionAtomicityTest {
                 cursor.next();
                 throw new AssertionError("global contention should refuse the unbuilt variant");
             } catch (PlanningBudget.Exhausted limit) {
-                if (limit.limit() != PlanningBudget.Limit.MEMORY_LIMIT || !cursor.hasNext()) throw limit;
+                if (limit.limit() != PlanningStatus.Stop.MEMORY_LIMIT || !cursor.hasNext()) throw limit;
             }
             other.release(1952);
             long afterFailure = budget.reservedBytes();

@@ -27,10 +27,8 @@ enabled, four workers have a combined 256 MiB per request. The accounting
 charges actual allocations and respects ae2GraphGlobalMemoryMiB. Switching
 off the per-worker allowance leaves the shared limit in effect.
 
-The former ae2CgseNext key is obsolete. The 0.5 PlanningBudget constructor
-with a final boolean and the nextEnabled() capability query remain for
-binary compatibility. Both values select identical behavior. New callers
-can omit that argument. The engine has no planner-mode state in its caches,
+The former ae2CgseNext key is obsolete. PlanningBudget has no mode
+argument or mode query. The engine has no planner-mode state in its caches,
 search continuations or service accounts.
 
 AE2 LEGACY is selected separately by ae2CraftingEngine. A setting change
@@ -355,7 +353,7 @@ Dual-mode requests and refill selection
 
 RequestPlanningWork starts in FULL. Call graphMode(GraphMode.ACYCLIC)
 before submission to request a single restricted attempt. A FULL request
-may retry once on UNKNOWN, INCOMPLETE_MODEL, TIMEOUT, SEARCH_LIMIT,
+may retry once on an unresolved result, TIMEOUT, SEARCH_LIMIT,
 MEMORY_LIMIT or GRAPH_LIMIT when it has no usable result. Queue refusal,
 cancellation, unsupported semantics and a completed inventory proof end
 planning. The two attempts share frozen inputs and global memory limits.

@@ -73,8 +73,8 @@ public final class BootstrapServiceTest {
                 done = handoff && ++slices % 2 == 0 ? worker.submit(turn).get() : turn.call();
             }
             var result = work.result();
-            if (!result.feasible() || !result.missingExact().isEmpty() || work.originalProofComplete())
-                throw new AssertionError("Lost stock solution " + result.result() + " " + result.missingExact());
+            if (!result.status().executable() || !result.missingExact().isEmpty() || work.originalProofComplete())
+                throw new AssertionError("Lost stock solution " + result.status() + " " + result.missingExact());
             var byId = new HashMap<String, GraphRecipe<String>>();
             for (var row : rows) byId.put(row.id(), row);
             for (var selected : result.recipes().values()) {

@@ -120,7 +120,7 @@ public final class CountProjectedReachabilityTest {
                 while (!search.step()) {}
                 throw new AssertionError("projection did not hit the request budget");
             } catch (PlanningBudget.Exhausted stop) {
-                check(stop.limit() == PlanningBudget.Limit.SEARCH_LIMIT && search.result() == null &&
+                check(stop.limit() == PlanningStatus.Stop.SEARCH_LIMIT && search.result() == null &&
                         journal.executions().isEmpty(), "truncated frontier became a proof");
             }
         }
@@ -166,13 +166,13 @@ public final class CountProjectedReachabilityTest {
                 while (!work.step()) {}
                 var plan = work.result();
                 if (mode == 1) {
-                    check(plan.feasible(), "old root proof survived replenished inventory: " + plan.result());
+                    check(plan.status().executable(), "old root proof survived replenished inventory: " + plan.status());
                     PlanVerifier.verify(plan);
                     var summary = GraphFixtureRegression.summary(plan.steps(), plan.recipes(), new IdentityHashMap<>());
                     for (var need : summary.need().entrySet())
                         check(BigInteger.valueOf(stock.getOrDefault(need.getKey(), 0L)).compareTo(need.getValue()) >= 0, "unfunded reused execution");
                 } else {
-                    check(Set.of(GraphPlan.Result.INFEASIBLE, GraphPlan.Result.MISSING_INPUT, GraphPlan.Result.MISSING_SEED).contains(plan.result()), "root proof not used: " + plan.result());
+                    check(plan.status().originalInfeasible(), "root proof not used: " + plan.status());
                     check(work.originalProofComplete(), "A conditional preview cannot certify the original stock");
                     check(journal.executions().stream().anyMatch(p -> p.scope().equals("forward_original_closure") &&
                             p.states().size() == 49 && ExecutionProof.verify(p, 1_000_000) == CountProof.Verdict.VERIFIED),
@@ -185,7 +185,7 @@ public final class CountProjectedReachabilityTest {
                                     .compareTo(need.getValue()) >= 0, "Underfunded preview");
                     }
                 }
-                System.out.println("radox/main/" + mode + " result=" + plan.result() + "; work=" + budget.nodes());
+                System.out.println("radox/main/" + mode + " result=" + plan.status() + "; work=" + budget.nodes());
             } finally { work.close(); }
             check(budget.reservedBytes() == 0, "main root handoff leaked");
         }

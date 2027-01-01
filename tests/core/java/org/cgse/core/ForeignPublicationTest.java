@@ -32,8 +32,8 @@ public final class ForeignPublicationTest {
         switch (test) {
             case "planner" -> {
                 var p = new GraphPlanner<>(current).plan("T",1,Map.of("B",1L),false,true,budget());
-                System.out.println("plan=" + p.result() + " initial=" + p.initialExact() + " missing=" + p.missingExact());
-                if (p.feasible() || p.recipes().values().stream().anyMatch(r -> !r.equals(recipe("A"))))
+                System.out.println("plan=" + p.status() + " initial=" + p.initialExact() + " missing=" + p.missingExact());
+                if (p.status().executable() || p.recipes().values().stream().anyMatch(r -> !r.equals(recipe("A"))))
                     throw new AssertionError("stock B cannot produce T in this catalog");
             }
             case "compiler" -> {

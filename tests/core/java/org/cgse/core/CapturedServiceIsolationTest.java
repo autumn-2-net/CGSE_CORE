@@ -47,13 +47,13 @@ public final class CapturedServiceIsolationTest {
             throw new AssertionError("Unbalanced attempt " + disabled + " " + limit + " bytes=" + budget.reservedBytes() +
                     " search=" + budget.searchWork() + " compile=" + budget.compilationWork());
         var plan = event.plan();
-        if (payable && event.originalInfeasible() || plan != null && plan.feasible() && !payable)
+        if (payable && event.status().originalInfeasible() || plan != null && plan.status().executable() && !payable)
             throw new AssertionError("Invalid stock conclusion " + disabled);
         if (limit >= 500_000 && disabled.isEmpty() &&
-                (plan == null || !PlanRetention.usable(plan) || plan.feasible() != payable))
+                (plan == null || !PlanRetention.usable(plan) || plan.status().executable() != payable))
             throw new AssertionError("No verified baseline answer " + budget.diagnostics());
         if (plan == null || !PlanRetention.usable(plan)) {
-            if (!event.originalInfeasible()) return;
+            if (!event.status().originalInfeasible()) return;
         } else {
             PlanVerifier.verify(plan.fundedForVerification());
             PlanVerifier.verifyRuntimeInventory(plan.fundedForVerification());
@@ -63,7 +63,7 @@ public final class CapturedServiceIsolationTest {
         var proof = receipt.certificate(REPLAY, MEMORY);
         var replay = CapturedProof.verifyAgainst(proof, anchor, REPLAY, MEMORY);
         if (!replay.anchored() || replay.evidence() != VERIFIED ||
-                plan != null && PlanRetention.usable(plan) && (plan.feasible() ? replay.execution() : replay.conditional()) != VERIFIED)
+                plan != null && PlanRetention.usable(plan) && (plan.status().executable() ? replay.execution() : replay.conditional()) != VERIFIED)
             throw new AssertionError("Unverified result " + disabled + " " + replay);
     }
 

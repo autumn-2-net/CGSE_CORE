@@ -34,7 +34,7 @@ public final class ExecutionCompletionTest {
                     Set.of(), Set.of(), false, true, budget, 0)) {
                 while (!search.step()) {}
                 if (order == 3) {
-                    check(search.result() != null && search.result().feasible(), "proof survived replenished inventory");
+                    check(search.result() != null && search.result().status().executable(), "proof survived replenished inventory");
                     PlanVerifier.verify(search.result());
                 } else {
                     check(search.infeasible(), "completed frontier lost its verification budget");

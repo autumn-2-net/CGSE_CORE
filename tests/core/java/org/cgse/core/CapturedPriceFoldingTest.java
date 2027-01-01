@@ -68,8 +68,8 @@ public final class CapturedPriceFoldingTest {
                 previous = current;
             }
         } catch (PlanningBudget.Exhausted stop) {
-            check(stop.limit() == PlanningBudget.Limit.SEARCH_LIMIT ||
-                    stop.limit() == PlanningBudget.Limit.MEMORY_LIMIT, stop);
+            check(stop.limit() == PlanningStatus.Stop.SEARCH_LIMIT ||
+                    stop.limit() == PlanningStatus.Stop.MEMORY_LIMIT, stop);
         }
         check(b.reservedBytes() == 0, "price workspace retained");
         Certificate p = task.latest();
@@ -105,7 +105,7 @@ public final class CapturedPriceFoldingTest {
                 check(proof.latest().evidence().claims().isEmpty() &&
                         cost.events().keySet().equals(Set.of(AlgorithmEvent.CANDIDATE)), cost);
                 if (interrupt) {
-                    proof.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.MEMORY_LIMIT));
+                    proof.limited(new PlanningBudget.Exhausted(PlanningStatus.Stop.MEMORY_LIMIT));
                     break;
                 }
             }

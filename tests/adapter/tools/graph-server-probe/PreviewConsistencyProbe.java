@@ -61,7 +61,7 @@ public final class PreviewConsistencyProbe {
             boolean emitted=kind==2;
             var pattern=PatternDetailsHelper.decodePattern(PatternDetailsHelper.encodeProcessingPattern(new GenericStack[]{new GenericStack(raw,in)},new GenericStack[]{new GenericStack(output,out)}),level);
             var recipe=new GraphRecipe<AEKey>("r","r",List.of(new GraphRecipe.Slot<>(raw,in)),Map.of(output,out));
-            var graph=new GraphPlan<AEKey>(output,count.longValueExact(),true,PlanStep.batch("r",count),Map.of("r",recipe),Map.of(raw,initial),Map.of(),emitted?Map.of():Map.of(raw,missing),emitted?GraphPlan.Result.FEASIBLE:GraphPlan.Result.MISSING_INPUT,0,0);
+            var graph=new GraphPlan<AEKey>(output,count.longValueExact(),true,PlanStep.batch("r",count),Map.of("r",recipe),Map.of(raw,initial),Map.of(),emitted?Map.of():Map.of(raw,missing),emitted?PlanningStatus.funded():PlanningStatus.refill(false),0,0);
             var plan=new AeGraphPlan(graph,Map.of("r",pattern),emitted?Set.of(raw):Set.of(),Map.of(raw,used.longValueExact()));
             stock=kind==0?Long.MAX_VALUE:0;
             int before=queries;
@@ -146,7 +146,7 @@ public final class PreviewConsistencyProbe {
     static AeGraphPlan plan(ServerLevel level,long used,long missing) {
         var pattern=PatternDetailsHelper.decodePattern(PatternDetailsHelper.encodeProcessingPattern(new GenericStack[]{new GenericStack(raw,1)},new GenericStack[]{new GenericStack(output,1)}),level);
         var recipe=new GraphRecipe<AEKey>("r","r",List.of(new GraphRecipe.Slot<>(raw,1)),Map.of(output,1L));
-        var graph=new GraphPlan<AEKey>(output,used+missing,true,new PlanStep.Batch("r",used+missing),Map.of("r",recipe),Map.of(raw,used+missing),Map.of(),missing==0?Map.of():Map.of(raw,missing),missing==0?GraphPlan.Result.FEASIBLE:GraphPlan.Result.MISSING_INPUT,0,0);
+        var graph=new GraphPlan<AEKey>(output,used+missing,true,new PlanStep.Batch("r",used+missing),Map.of("r",recipe),Map.of(raw,used+missing),Map.of(),missing==0?Map.of():Map.of(raw,missing),missing==0?PlanningStatus.funded():PlanningStatus.refill(false),0,0);
         return new AeGraphPlan(graph,Map.of("r",pattern),Set.of(),Map.of(raw,used));
     }
     static void menu(ServerLevel level, IGrid grid, MEStorage storage, IActionSource source, Service crafting) {

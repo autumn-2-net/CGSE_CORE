@@ -166,7 +166,7 @@ public final class HistoricalLpStructureTest {
                  var result = continued(session, rows, low, high, budget)) {
                 exact(result, 12, rows);
             } catch (PlanningBudget.Exhausted stop) {
-                check(stop.limit() == PlanningBudget.Limit.SEARCH_LIMIT, "wrong limit");
+                check(stop.limit() == PlanningStatus.Stop.SEARCH_LIMIT, "wrong limit");
             }
             check(budget.reservedBytes() == 0, "request stop leak");
         }

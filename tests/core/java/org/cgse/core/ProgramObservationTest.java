@@ -32,7 +32,7 @@ public final class ProgramObservationTest {
         }
         steps.add(new PlanStep.Batch("ore", 1));
         var original = new GraphPlan<>("goal", 1, false, new PlanStep.Sequence(steps), recipes,
-                Map.of("a", 1L, "ore", 1L), Map.of(), Map.of("a", 1L), GraphPlan.Result.INCOMPLETE_MODEL, 0, 0);
+                Map.of("a", 1L, "ore", 1L), Map.of(), Map.of("a", 1L), PlanningStatus.refill(false).in(PlanningStatus.Model.INCOMPLETE), 0, 0);
         PlanVerifier.verify(original.fundedForVerification());
         var channel = new PlanChannel<String>(1);
         channel.select(original);
@@ -75,7 +75,7 @@ public final class ProgramObservationTest {
             }
 
             public CompletableFuture<?> waitingFor() { return receipt == null ? trials.waitingFor() : receipt; }
-            public GraphPlan<String> result() { return channel.settle(trials.retained(original)); }
+            public GraphPlan<String> result() { return channel.settle(trials.retained(original), PlanningStatus.Stop.COMPLETED, PlanningStatus.Model.COMPLETE); }
             public void close() { trials.close(); }
         };
         try (var scheduler = new PlanningScheduler(2, 2, 4096, Long.MAX_VALUE)) {
@@ -93,9 +93,9 @@ public final class ProgramObservationTest {
                 var plan = scheduler.submit(order, budget).get(10, TimeUnit.SECONDS);
                 if (!order.observed) throw new AssertionError("Did not observe a parallel visit");
                 if (retire) {
-                    if (plan.feasible() || !plan.missing().equals(Map.of("a", 1L)))
+                    if (plan.status().executable() || !plan.missing().equals(Map.of("a", 1L)))
                         throw new AssertionError("A retired candidate was published");
-                } else if (!plan.feasible() || !plan.initialExact().keySet().equals(Set.of("ore"))) {
+                } else if (!plan.status().executable() || !plan.initialExact().keySet().equals(Set.of("ore"))) {
                     throw new AssertionError("Observer lost the funded improvement");
                 }
                 PlanVerifier.verify(plan.fundedForVerification());

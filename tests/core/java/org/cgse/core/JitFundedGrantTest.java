@@ -21,7 +21,7 @@ public final class JitFundedGrantTest {
                 new GraphRecipe.Slot<>("extra", 1, 1, fixed)), Map.of("out", 1L));
         var plan = new GraphPlan<>("out", 4, false, new PlanStep.Batch("roll", 4),
                 Map.of("roll", rule), Map.of("raw", 8L, "extra", 4L),
-                Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
         PlanVerifier.verify(plan);
         PlanVerifier.verifyRuntimeInventory(plan);
         return plan;

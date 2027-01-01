@@ -24,8 +24,8 @@ public final class BorrowedRetireTest {
         var entered = new CompletableFuture<Void>();
         var closed = new AtomicInteger();
         RuntimeException fault = ordinary ? new IllegalStateException("owner") :
-                limited ? new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT) :
-                new PlanningFailure(GraphPlan.Result.UNKNOWN, "owner");
+                limited ? new PlanningBudget.Exhausted(PlanningStatus.Stop.SEARCH_LIMIT) :
+                new PlanningFailure(PlanningStatus.unresolved(PlanningStatus.Model.COMPLETE), "owner");
         var host = new PlanningScheduler.Work<Integer>() {
             CompletableFuture<?> pending;
             public PlanningBudget activeBudget() { return stage; }

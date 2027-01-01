@@ -109,7 +109,7 @@ public final class RootPortfolioTest {
                 var stock = stock(12, amount);
                 var work = new GraphPlanningWork<>(compiler, "GOAL", amount, stock, false, true, budget);
                 var plan = scheduler.submit(work, budget).get(60, TimeUnit.SECONDS);
-                check(plan.feasible(), "Scheduled amount=" + amount + "; expanded=" + expanded + "; result=" + plan.result() + "; " + budget.diagnostics());
+                check(plan.status().executable(), "Scheduled amount=" + amount + "; expanded=" + expanded + "; result=" + plan.status() + "; " + budget.diagnostics());
                 verify(plan, recipes, stock, amount);
                 check(budget.searchWork() <= cap && budget.compilationWork() <= cap, "Scheduled request exceeded shared budget");
                 check(budget.reservedBytes() == 0 && compiler.cacheMetrics().activeSearches() == 0, "Scheduled request leaked");
@@ -145,7 +145,7 @@ public final class RootPortfolioTest {
     }
 
     private static void verify(GraphPlan<String> plan, List<GraphRecipe<String>> recipes, Map<String, Long> stock, long amount) {
-        check(plan.feasible(), "Known SAT choice graph returned " + plan.result());
+        check(plan.status().executable(), "Known SAT choice graph returned " + plan.status());
         var primitives = new LinkedHashMap<String, GraphRecipe<String>>();
         recipes.forEach(recipe -> primitives.put(recipe.id(), recipe));
         // Independent primitive-prefix arithmetic, not the production scheduler.

@@ -101,7 +101,7 @@ final class AllocationSearch<K> {
              var cache = partialOrder == null ? null : budget.retained(partialOrder)) {
             return advance();
         } catch (PlanningBudget.Exhausted failure) {
-            if (failure.limit() != PlanningBudget.Limit.MEMORY_LIMIT) throw failure;
+            if (failure.limit() != PlanningStatus.Stop.MEMORY_LIMIT) throw failure;
             if (stage == Stage.PREFIX && prefixes != null && prefixes.active != null) {
                 // Only the active proposal is speculative. A failed allocation
                 // of its workspace cannot invalidate the other prefix or DFS.
@@ -492,7 +492,7 @@ final class AllocationSearch<K> {
                     expansion = new DemandExpansion<>(macros == null ? relevant : macros.recipes(),
                             held, required, external, budget);
                 } catch (PlanningBudget.Exhausted ex) {
-                    if (ex.limit() != PlanningBudget.Limit.MEMORY_LIMIT) throw ex;
+                    if (ex.limit() != PlanningStatus.Stop.MEMORY_LIMIT) throw ex;
                     budget.failureDetail(previous);
                 }
             }
@@ -1060,7 +1060,7 @@ final class AllocationSearch<K> {
                     initialBeyondLong = funding.wide();
                     funding = null;
                     proposed = new GraphPlan<>(target, amount, preserve, witness, used, initial, seeds, missing,
-                            missing.isEmpty() ? GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL : GraphPlan.Result.MISSING_INPUT,
+                            missing.isEmpty() ? PlanningStatus.funded() : PlanningStatus.refill(false),
                             budget.nodes(), System.nanoTime() - started);
                     if (scheduleFold != null && scheduleFold.counts() != null) proposed.retainCounts(scheduleFold.counts());
                     else if (computation != null) proposed.retainBatches(computation, used);
@@ -1068,7 +1068,7 @@ final class AllocationSearch<K> {
                         // Replay this exact word with its deficits funded. The
                         // resulting receipt applies to the bill, never to the
                         // original stock unless the order is already funded.
-                        verifying = proposed.feasible() ? new PlanVerification<>(proposed, budget, this) :
+                        verifying = proposed.status().executable() ? new PlanVerification<>(proposed, budget, this) :
                                 PlanVerification.folded(proposed.fundedForVerification(), budget, witness, summary);
                         stage = Stage.VERIFY;
                         return false;

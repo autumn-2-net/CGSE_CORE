@@ -33,9 +33,9 @@ public final class CountDemandTerminalStartupTest {
                 Set.of(), preserve, true, budget, System.nanoTime()).terminalBoundary(Set.of())) {
             while (!search.step()) {}
             var plan = search.result();
-            if (plan == null || !expected.equals(plan.missingExact()) || plan.feasible() != expected.isEmpty())
+            if (plan == null || !expected.equals(plan.missingExact()) || plan.status().executable() != expected.isEmpty())
                 throw new AssertionError("Wrong terminal payment");
-            var paid = plan.feasible() ? plan : plan.fundedForVerification();
+            var paid = plan.status().executable() ? plan : plan.fundedForVerification();
             PlanVerifier.verify(paid);
             PlanVerifier.verifyRuntimeInventory(paid);
             var need = PlanVerifier.initialExact(plan.steps(), plan.recipes(), "T", 1, plan.seeds());

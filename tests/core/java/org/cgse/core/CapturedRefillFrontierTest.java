@@ -85,7 +85,7 @@ public final class CapturedRefillFrontierTest {
                         if (work.limited(stop) != retained ||
                                 !before.equals(new Cost(budget.searchWork(), budget.compilationWork())))
                             throw new AssertionError("charged or replaced a completed answer");
-                        if (prior.originalInfeasible() && !work.latest().originalInfeasible())
+                        if (prior.status().originalInfeasible() && !work.latest().status().originalInfeasible())
                             throw new AssertionError("lost published proof");
                         break;
                     }
@@ -101,10 +101,10 @@ public final class CapturedRefillFrontierTest {
         if (paid != null) replay(paid.plan(), stock, n);
         var plan = work.result().plan();
         replay(plan, stock, n);
-        if (plan.feasible() != expected.isEmpty() || !plan.missing().equals(expected))
-            throw new AssertionError(order + "/" + gaps + " got " + plan.result() + plan.missing());
+        if (plan.status().executable() != expected.isEmpty() || !plan.missing().equals(expected))
+            throw new AssertionError(order + "/" + gaps + " got " + plan.status() + plan.missing());
         var claims = NextBindingSessionTest.replay(work, GraphMode.FULL).checked();
-        if (claims.contains(CapturedProof.Claim.ORIGINAL_INFEASIBLE) != (cut ? work.latest().originalInfeasible() : gaps > 0))
+        if (claims.contains(CapturedProof.Claim.ORIGINAL_INFEASIBLE) != (cut ? work.latest().status().originalInfeasible() : gaps > 0))
             throw new AssertionError("unverified shortage " + claims);
         if (budget.reservedBytes() != 0) throw new AssertionError("workspace leak");
         boolean refused = budget.workRejected();

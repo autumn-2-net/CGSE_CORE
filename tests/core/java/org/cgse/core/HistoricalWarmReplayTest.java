@@ -60,18 +60,18 @@ public final class HistoricalWarmReplayTest {
     }
 
     private static void checkAnswer(Fixture f, boolean oracle, PlanningSnapshot<String> snapshot, GraphPlan<String> plan) {
-        if (plan.feasible() != oracle || snapshot.originalInfeasible() == oracle ||
+        if (plan.status().executable() != oracle || snapshot.status().originalInfeasible() == oracle ||
                 snapshot.requestedAmount() != f.amount()) {
-            throw new AssertionError("Independent warm oracle mismatch " + f.name() + " " + plan.result());
+            throw new AssertionError("Independent warm oracle mismatch " + f.name() + " " + plan.status());
         }
-        if (plan.feasible()) {
+        if (plan.status().executable()) {
             delivery(f, plan, true, true);
             PlanVerifier.verifyRuntimeInventory(plan);
             return;
         }
-        if (plan.result() == GraphPlan.Result.INFEASIBLE) return;
-        if ((plan.result() != GraphPlan.Result.MISSING_INPUT && plan.result() != GraphPlan.Result.MISSING_SEED) ||
-                plan.missingExact().isEmpty()) throw new AssertionError("Completed proof lost " + f.name() + " " + plan.result());
+        if (plan.status().proof() == PlanningStatus.Proof.INFEASIBLE) return;
+        if ((plan.status().plan() != PlanningStatus.Plan.REFILL && plan.status().plan() != PlanningStatus.Plan.SEED_REFILL) ||
+                plan.missingExact().isEmpty()) throw new AssertionError("Completed proof lost " + f.name() + " " + plan.status());
         var funded = new LinkedHashMap<>(f.stock());
         plan.missingExact().forEach((k, v) -> funded.merge(k, v.longValueExact(), Math::addExact));
         verify(new Fixture(f.name(), f.recipes(), funded, f.target(), f.amount(), f.dag()),
@@ -103,9 +103,9 @@ public final class HistoricalWarmReplayTest {
         var budget=new PlanningBudget(0,40_000_000,256L<<20,()->false,System::nanoTime);
         var work=new GraphPlanningWork<>(new GraphCompiler<>(f.recipes()),f.target(),f.amount(),f.stock(),true,true,budget);
         try {
-            while (!work.latest().originalInfeasible() && !work.step()) {}
-            if (!work.latest().originalInfeasible()) throw new AssertionError("No proof for original stock");
-            var limited = work.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT));
+            while (!work.latest().status().originalInfeasible() && !work.step()) {}
+            if (!work.latest().status().originalInfeasible()) throw new AssertionError("No proof for original stock");
+            var limited = work.limited(new PlanningBudget.Exhausted(PlanningStatus.Stop.SEARCH_LIMIT));
             checkAnswer(f, false, work.latest(), limited);
         } finally { work.close(); }
         if(budget.reservedBytes()!=0)throw new AssertionError("Proof cutoff leaked");

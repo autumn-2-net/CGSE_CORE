@@ -17,7 +17,15 @@ public final class GraphPlanner<K> {
 
     public GraphPlan<K> plan(K target, long amount, Map<K, Long> stock, boolean preserve,
                              boolean forceCraft, PlanningBudget budget) {
-        GraphPlanningWork<K> work = begin(target, amount, stock, preserve, forceCraft, budget);
+        return plan(compiler.mode(), compiler, target, amount, stock, Set.of(), Map.of(), preserve, forceCraft, budget);
+    }
+
+    /** Use the same publication and resource semantics in either recipe domain. */
+    public static <K> GraphPlan<K> plan(GraphMode mode, GraphCompiler<K> compiler, K target, long amount,
+                                        Map<K, Long> stock, Set<K> external, Map<K, Long> seeds,
+                                        boolean preserve, boolean forceCraft, PlanningBudget budget) {
+        var work = new GraphPlanningWork<>(compiler, target, amount, stock, external, seeds,
+                preserve, forceCraft, budget, java.util.Objects.requireNonNull(mode));
         return PlanRetention.solve(work, budget);
     }
 

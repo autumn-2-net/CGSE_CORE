@@ -215,7 +215,7 @@ final class CountReordering<K> implements AutoCloseable {
             try {
                 state = route.advance(effort);
             } catch (PlanningBudget.Exhausted limit) {
-                if (limit.limit() != PlanningBudget.Limit.MEMORY_LIMIT) throw limit;
+                if (limit.limit() != PlanningStatus.Stop.MEMORY_LIMIT) throw limit;
                 // A declined optional workspace only ends this route.
                 budget.failureDetail(previousFailure);
                 state = TaskState.FINISHED;

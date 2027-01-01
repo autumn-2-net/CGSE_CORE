@@ -77,7 +77,7 @@ public final class CountProofTransferTest {
                     while (!arm.step()) {}
                     if (arm.infeasible()) firstDelivered = grant;
                 } catch (PlanningBudget.Exhausted stopped) {
-                    if (stopped.limit() != PlanningBudget.Limit.SEARCH_LIMIT) throw stopped;
+                    if (stopped.limit() != PlanningStatus.Stop.SEARCH_LIMIT) throw stopped;
                 }
                 if (arm.infeasible() && firstProof < 0) firstProof = grant;
                 if (arm.counts() != null) throw new AssertionError("Unsatisfiable model returned counts");

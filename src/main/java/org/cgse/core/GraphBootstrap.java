@@ -154,10 +154,10 @@ final class GraphBootstrap<K> implements AutoCloseable {
     private TaskState fundSeed() {
         if (!seed.step()) return TaskState.RUNNABLE;
         var plan = seed.result();
-        if (plan != null && plan.feasible()) retained += seed.takeCharge();
+        if (plan != null && plan.status().executable()) retained += seed.takeCharge();
         seed.close();
         seed = null;
-        if (plan != null && plan.feasible()) {
+        if (plan != null && plan.status().executable()) {
             if (prefix.isEmpty()) recipes.putAll(original.recipes());
             prefix.add(plan.steps());
             recipes.putAll(plan.recipes());

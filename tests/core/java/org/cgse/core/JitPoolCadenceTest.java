@@ -61,7 +61,7 @@ public final class JitPoolCadenceTest implements GraphJobRuntime.Adapter<String>
         word.add(new PlanStep.Batch("aux", 1));
         word.add(new PlanStep.Batch("join", 1));
         plan = new GraphPlan<>("out", 1, false, new PlanStep.Sequence(word), rules, new LinkedHashMap<>(stock),
-                Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
         PlanVerifier.verify(plan);
         PlanVerifier.verifyRuntimeInventory(plan);
     }

@@ -30,7 +30,7 @@ public final class JitRetiredSourceTest implements GraphJobRuntime.Adapter<Strin
         var word = new PlanStep.Sequence(List.of(new PlanStep.Batch("prime", 1), new PlanStep.Batch("split", 4)));
         var stock = Map.of("base", 1L);
         var plan = new GraphPlan<>("out", splitOutputs ? 4 : 5, false, word, Map.of("prime", prime, "split", split),
-                stock, Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                stock, Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
         PlanVerifier.verify(plan);
         job = new GraphJobRuntime<>(plan, stock, Map.of(), Map.of(), GraphJobRuntime.Backend.JIT_GRAPH);
         check(tick(0, 1) == 1, "prime");

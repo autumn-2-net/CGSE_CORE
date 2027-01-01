@@ -236,7 +236,7 @@ public final class CombinatorialProbe {
                     check(cancel.get(), "spurious cancellation");
                     cancelled++;
                 } catch (PlanningBudget.Exhausted expected) {
-                    check(expected.limit() == PlanningBudget.Limit.MEMORY_LIMIT, "unexpected exhaustion");
+                    check(expected.limit() == PlanningStatus.Stop.MEMORY_LIMIT, "unexpected exhaustion");
                 }
                 check(b.reservedBytes() == 0 && b.peakBytes() <= bytes, "cancel/memory leak");
             }
@@ -248,7 +248,7 @@ public final class CombinatorialProbe {
                 verify(model, feasible, solve(bins, model, b, null, 0));
                 check(b.searchWork() <= limit && !b.workRejected(), "over-limit result");
             } catch (PlanningBudget.Exhausted expected) {
-                check(expected.limit() == PlanningBudget.Limit.SEARCH_LIMIT && b.workRejected()
+                check(expected.limit() == PlanningStatus.Stop.SEARCH_LIMIT && b.workRejected()
                         && b.remainingWork() == 0, "wrong ledger rejection");
                 rejected++;
             }

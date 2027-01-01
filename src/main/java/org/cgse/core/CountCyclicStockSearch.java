@@ -255,7 +255,7 @@ final class CountCyclicStockSearch<K> implements AutoCloseable {
             if (schedule != null || reverse != null) return advanceOrder();
             return finish();
         } catch (PlanningBudget.Exhausted limit) {
-            if (limit.limit() != PlanningBudget.Limit.MEMORY_LIMIT) throw limit;
+            if (limit.limit() != PlanningStatus.Stop.MEMORY_LIMIT) throw limit;
             if (reverseCandidate && schedule != null || !reverseCandidate && reverse != null) {
                 // A failed cursor or an unpaid assembly does not invalidate
                 // a surviving proposal for the same physical counts.
@@ -302,7 +302,7 @@ final class CountCyclicStockSearch<K> implements AutoCloseable {
 
     private boolean checkWord() {
         if (!candidate.step()) return false;
-        if (candidate.plan != null && (candidate.plan.feasible() || physicalSupply != null)) {
+        if (candidate.plan != null && (candidate.plan.status().executable() || physicalSupply != null)) {
             result = candidate.plan;
             return finish();
         }
@@ -541,7 +541,7 @@ final class CountCyclicStockSearch<K> implements AutoCloseable {
             if (!reverse.step()) return false;
             word = reverse.witness();
         } catch (PlanningBudget.Exhausted limit) {
-            if (limit.limit() != PlanningBudget.Limit.MEMORY_LIMIT) throw limit;
+            if (limit.limit() != PlanningStatus.Stop.MEMORY_LIMIT) throw limit;
             // This extra candidate cannot dispose a funded forward scan just
             // because its own workspace did not fit alongside that scan.
             reverse.close(); reverse = null;

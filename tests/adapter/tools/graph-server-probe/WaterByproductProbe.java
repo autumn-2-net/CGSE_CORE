@@ -205,7 +205,7 @@ public final class WaterByproductProbe {
             ICraftingPlan plan;
             try { plan=request.get(); } catch(Exception ex) { fail("planning_exception="+ex); return; }
             if(!(plan instanceof AeGraphPlan graph)||plan.simulation()) {
-                fail("plan="+(plan instanceof AeGraphPlan g?g.graph().result():plan)+" missing="+plan.missingItems()); return;
+                fail("plan="+(plan instanceof AeGraphPlan g?g.graph().status():plan)+" missing="+plan.missingItems()); return;
             }
             PlanVerifier.verify(graph.graph());
             if(plan.usedItems().get(raw)!=current.amount()||plan.usedItems().get(unused)!=0)
@@ -214,7 +214,7 @@ public final class WaterByproductProbe {
             if(runs!=(current.unnecessary()?current.amount():Math.multiplyExact(2,current.amount())))
                 throw new AssertionError("Unnecessary processing runs "+runs);
             System.out.printf(Locale.ROOT,"[Water Graph] PLAN PASS %s wall_ms=%.3f solver_ms=%.3f nodes=%d initial_water=%d recipes=%d result=%s%n",
-                    label(),(finished-started)/1e6,graph.graph().planningNanos()/1e6,graph.graph().searchNodes(),plan.usedItems().get(water),plan.patternTimes().size(),graph.graph().result());
+                    label(),(finished-started)/1e6,graph.graph().planningNanos()/1e6,graph.graph().searchNodes(),plan.usedItems().get(water),plan.patternTimes().size(),graph.graph().status());
             if(!current.execute()) { passed++; compareOld(); return; }
             var submitted=grid.getCraftingService().submitJob(plan,null,cpu,false,source);
             if(!submitted.successful()) { fail("submit="+submitted.errorCode()); return; }

@@ -77,7 +77,7 @@ public final class FirstProductionTest {
         var table = new LinkedHashMap<String, GraphRecipe<String>>();
         for (var row : rows) table.put(row.id(), row);
         var plan = new GraphPlan<>(T, 5, true, word, table, enough, Map.of(T, 1L), Map.of(),
-                GraphPlan.Result.FEASIBLE, 0, 0);
+                PlanningStatus.funded(), 0, 0);
         PlanVerifier.verify(plan);
         PlanVerifier.verifyRuntimeInventory(plan);
     }

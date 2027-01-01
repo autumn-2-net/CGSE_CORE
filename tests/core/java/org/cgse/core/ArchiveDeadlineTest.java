@@ -44,29 +44,29 @@ public final class ArchiveDeadlineTest {
                 if (cut == 0) events.add(step);
                 p=w.result();
             } catch(PlanningBudget.Exhausted ex) {
-                if(ex.limit()!=PlanningBudget.Limit.TIMEOUT || !elapsed[0]) throw ex;
+                if(ex.limit()!=PlanningStatus.Stop.TIMEOUT || !elapsed[0]) throw ex;
                 long before=b.nodes();
                 p=w.limited(ex);
                 if(before!=b.nodes()) throw new AssertionError("Spent work after deadline");
                 stopped=true;
             }
-            if (elapsed[0] && b.lastObservedLimit()==PlanningBudget.Limit.TIMEOUT
-                    && w.domainStop()==PlanningBudget.Limit.TIMEOUT) stopped=true;
+            if (elapsed[0] && b.lastObservedLimit()==PlanningStatus.Stop.TIMEOUT
+                    && w.latest().status().stop()==PlanningStatus.Stop.TIMEOUT) stopped=true;
             // A deadline during optional labeling may complete the
             // request normally. It cannot pay for any further search.
             if (cut > 0 && (!elapsed[0] || expiredAt != b.nodes() ||
-                    b.lastObservedLimit() != PlanningBudget.Limit.TIMEOUT ||
-                    !stopped && w.domainStop() != null)) throw new AssertionError("missed deadline " + cut);
+                    b.lastObservedLimit() != PlanningStatus.Stop.TIMEOUT ||
+                    !stopped && w.latest().status().stop() != PlanningStatus.Stop.COMPLETED)) throw new AssertionError("missed deadline " + cut);
             if(w.result()!=p || !w.step() || w.result()!=p) throw new AssertionError("Receipt changed");
             var rows=new ArrayList<GraphPlan<String>>();
             rows.add(p); rows.addAll(p.alternatives());
             var seen=new LinkedHashSet<Map<String,Long>>();
             for(var q:rows) {
-                if(!PlanRetention.preview(q) || q.feasible() || !q.missingExact().equals(q.initialExact())
+                if(!PlanRetention.preview(q) || q.status().executable() || !q.missingExact().equals(q.initialExact())
                         || !q.target().equals("G") || q.amount()!=1 || !q.seeds().isEmpty()
-                        || !w.originalProofComplete() && !q.conditionalPreview()
+                        || !w.originalProofComplete() && !q.status().conditionalPreview()
                         || !seen.add(q.missing()) || q!=p && !q.alternatives().isEmpty())
-                    throw new AssertionError("Scope, duplicate or proof error "+q.result()+" "+q.missing());
+                    throw new AssertionError("Scope, duplicate or proof error "+q.status()+" "+q.missing());
                 PlanVerifier.verify(q.fundedForVerification());
                 if(SequenceSummary.of(q.steps(),q.recipes()).delta("G").signum()<=0)
                     throw new AssertionError("Order paid with its own target");
@@ -92,11 +92,11 @@ public final class ArchiveDeadlineTest {
                 var p=w.result();
                 if(w.originalProofComplete()) throw new AssertionError("Transferred negative proof");
                 if(restricted) {
-                    if(!p.conditionalPreview() || !p.missing().equals(Map.of("A",10L)) || p.seedOptimality()!=null)
+                    if(!p.status().conditionalPreview() || !p.missing().equals(Map.of("A",10L)) || p.seedOptimality()!=null)
                         throw new AssertionError("Wrong status for a restricted graph");
                     PlanVerifier.verify(p.fundedForVerification());
                 } else {
-                    if(!p.feasible() || !p.missing().isEmpty()) throw new AssertionError("Missed B5 route");
+                    if(!p.status().executable() || !p.missing().isEmpty()) throw new AssertionError("Missed B5 route");
                     PlanVerifier.verify(p);
                 }
             } finally { w.close(); if(b.reservedBytes()!=0) throw new AssertionError("scope leak"); }

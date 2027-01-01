@@ -77,7 +77,7 @@ public final class DemandProgressTest {
         var word = new PlanStep.Sequence(List.of(new PlanStep.Repeat(period, 2048),
                 new PlanStep.Batch("V", 1), new PlanStep.Batch("finish", 1)));
         var paid = new GraphPlan<>("G", 1, false, word, index(rows), Map.of("L", 1L, "V", 1L),
-                Map.of(), Map.of("V", 1L), GraphPlan.Result.MISSING_INPUT, 0, 0);
+                Map.of(), Map.of("V", 1L), PlanningStatus.refill(false), 0, 0);
         var stock = Map.of("L", 1L);
         verify(paid, stock);
         var b = new PlanningBudget(0, 500_000, 2560L << 10, () -> false, System::nanoTime);

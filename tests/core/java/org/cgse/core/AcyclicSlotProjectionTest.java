@@ -40,10 +40,10 @@ public final class AcyclicSlotProjectionTest {
                 if (result.coverage().complete() || !d.total().equals(total) || !d.additional().equals(List.of(ordinal))
                         || d.expanded().signum() != 0 || p.patternTimes().size() != 1 ||
                         !p.patternTimes().containsKey("final#" + ordinal) || !p.initial().equals(Map.of("raw", 60L)))
-                    throw new AssertionError(result.coverage() + " " + p.result() + " " + p.missing());
+                    throw new AssertionError(result.coverage() + " " + p.status() + " " + p.missing());
                 if (stock == 60) PlanVerifier.verify(p);
-                else if (!p.conditionalPreview() || !p.missing().equals(Map.of("raw", 1L))) throw new AssertionError("bad gap");
-                System.out.println("wide " + p.result() + " " + d.additional() + " compile=" + b.compilationWork() + " search=" + b.searchWork());
+                else if (!p.status().conditionalPreview() || !p.missing().equals(Map.of("raw", 1L))) throw new AssertionError("bad gap");
+                System.out.println("wide " + p.status() + " " + d.additional() + " compile=" + b.compilationWork() + " search=" + b.searchWork());
             }
             if (b.reservedBytes() != 0) throw new AssertionError("wide leak");
         }
@@ -83,7 +83,7 @@ public final class AcyclicSlotProjectionTest {
             try (var s = new PlanningScheduler(1, 4, 32, 2_000_000)) {
                 var plan = s.submit(w, b).get();
                 var primary = w.attempts().primary();
-                if (primary.fullInfeasibilityProven() == incomplete || primary.refill() != plan.result()
+                if (primary.status().originalInfeasible() == incomplete || primary.status().plan() != plan.status().plan()
                         || !plan.missing().equals(Map.of("raw", 1L)) || w.attempts().fallback() != null)
                     throw new AssertionError(captured + "/" + incomplete + " " + primary);
             } finally { w.close(); }

@@ -15,11 +15,11 @@ public final class TerminalSequenceReceiptTest {
                                Map<String,Long> stock,Map<String,Long> mandatory,boolean force, boolean partial) {
         long amount = partial ? 2 : 1;
         long n = force ? amount : 1;
-        if (p==null || p.feasible() || p.amount()!=amount || p.netProductionVerified()!=(n==amount) ||
+        if (p==null || p.status().executable() || p.amount()!=amount || p.netProductionVerified()!=(n==amount) ||
                 !p.initialExact().getOrDefault("G", BigInteger.ZERO).equals(BigInteger.valueOf(amount-n)) ||
                 !p.patternTimes().equals(Map.of("source",n,"finish",n)) ||
                 !p.missingExact().equals(Map.of("raw",BigInteger.valueOf(n))))
-            throw new AssertionError("Not the verified terminal chain: "+(p==null?null:p.result()+" "+p.missingExact()));
+            throw new AssertionError("Not the verified terminal chain: "+(p==null?null:p.status()+" "+p.missingExact()));
         PlanVerifier.verify(p.fundedForVerification());
         var check=fresh();
         var compiler=new GraphCompiler<>(rules);
@@ -68,7 +68,7 @@ public final class TerminalSequenceReceiptTest {
                 if (!memory) b.charge(b.remainingWork());
                 long before=b.nodes();
                 p=work.limited(new PlanningBudget.Exhausted(memory?
-                        PlanningBudget.Limit.MEMORY_LIMIT:PlanningBudget.Limit.SEARCH_LIMIT));
+                        PlanningStatus.Stop.MEMORY_LIMIT:PlanningStatus.Stop.SEARCH_LIMIT));
                 if (before!=b.nodes()) throw new AssertionError("Unbudgeted resume");
             }
             verify(p,rules,stock,mandatory,force,partial);

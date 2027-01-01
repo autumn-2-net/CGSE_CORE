@@ -73,7 +73,7 @@ public final class CountCompleteBatchTest {
                         throw new AssertionError("Spent future stock of " + key);
                 });
                 var plan = new GraphPlan<>("G", amount, false, order.witness(), catalog, paid, Map.of(),
-                        Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                        Map.of(), PlanningStatus.funded(), 0, 0);
                 if (!plan.patternTimesExact().equals(expected)) throw new AssertionError("Changed counts");
                 PlanVerifier.verify(plan);
                 PlanVerifier.verifyRuntimeInventory(plan);

@@ -26,7 +26,7 @@ public final class RefillPeriodHandoffTest {
     private static void check(GraphPlan<String> head, Map<String, BigInteger> bill) {
         var plan = option(head, bill);
         require(plan != null, "Lost executable startup " + bill);
-        require(plan.initialExact().equals(OPENING) && plan.amount() == AMOUNT && !plan.feasible(), plan.steps());
+        require(plan.initialExact().equals(OPENING) && plan.amount() == AMOUNT && !plan.status().executable(), plan.steps());
         // The two stages conserve the container count and the first delivery
         // needs two filled containers. This exact bill reaches the lower bound.
         var funded = plan.fundedForVerification();
@@ -34,7 +34,7 @@ public final class RefillPeriodHandoffTest {
         PlanVerifier.verifyRuntimeInventory(funded);
     }
 
-    private static void run(PlanningBudget.Limit limit, boolean preserve, long stocked, boolean reverse) {
+    private static void run(PlanningStatus.Stop limit, boolean preserve, long stocked, boolean reverse) {
         var fill = new GraphRecipe<>("fill", "fill", List.of(new GraphRecipe.Slot<>(EMPTY, 1)), Map.of(FULL, 1L));
         var use = new GraphRecipe<>("use", "use", List.of(new GraphRecipe.Slot<>(FULL, 2)),
                 Map.of(TARGET, 1L, EMPTY, 2L));
@@ -93,8 +93,8 @@ public final class RefillPeriodHandoffTest {
         for (boolean preserve : List.of(true, false)) for (boolean reverse : List.of(true, false))
             for (long stock : List.of(0L, 1L)) {
                 run(null, preserve, stock, reverse);
-                for (var stop : List.of(PlanningBudget.Limit.SEARCH_LIMIT, PlanningBudget.Limit.TIMEOUT,
-                        PlanningBudget.Limit.MEMORY_LIMIT)) run(stop, preserve, stock, reverse);
+                for (var stop : List.of(PlanningStatus.Stop.SEARCH_LIMIT, PlanningStatus.Stop.TIMEOUT,
+                        PlanningStatus.Stop.MEMORY_LIMIT)) run(stop, preserve, stock, reverse);
             }
     }
 }

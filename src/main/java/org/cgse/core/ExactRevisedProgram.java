@@ -87,30 +87,11 @@ final class ExactRevisedProgram implements AutoCloseable {
             // With zero objective the slack basis is dual feasible for any
             // right-hand side. Start dual simplex here as well as on a warm
             // basis. No artificial columns or phase-one cleanup are needed.
-            work += charges.addTicks(budget.operations(PlanningBudget.Operation.SCAN, 0, n));
             feasibility = true;
-            for (int j = 0; j < n; j++) {
-                columns.add(new LinkedHashMap<>());
-                if (this.objective[j].signum() != 0) feasibility = false;
-            }
-            if (feasibility) phase = 4;
             basic = new int[m];
             signs = new int[m];
             values = new ExactRational[m];
             occupied = new BitSet();
-            for (int r = 0; r < m; r++) {
-                charge();
-                for (var term : this.rows.get(r).terms().entrySet()) {
-                    charge();
-                    if (term.getValue().signum() != 0) columns.get(term.getKey()).put(r, ExactRational.of(term.getValue()));
-                }
-                var upper = this.rows.get(r).upper();
-                boolean negative = !feasibility && upper.signum() < 0;
-                signs[r] = negative ? -1 : 1;
-                basic[r] = (negative ? n + m : n) + r;
-                occupied.set(basic[r]);
-                values[r] = ExactRational.of(negative ? upper.negate() : upper);
-            }
             if (ancestor != null && ancestor.revised != null && ancestor.variables == n &&
                     ancestor.constraints.size() <= m && ancestor.revised.length == ancestor.constraints.size() &&
                     ancestor.objective.length == objective.length)
@@ -123,15 +104,59 @@ final class ExactRevisedProgram implements AutoCloseable {
         }
     }
 
+    private int indexed, pricingEnd;
+    private Iterator<Map.Entry<Integer, BigInteger>> indexing;
+    private boolean initialized;
+    private Pivot pivot;
+    private Optimum verifying;
+    private DualScan dualScan;
+
+    private boolean initialize() {
+        while (columns.size() < n) {
+            work += charges.addTicks(budget.operation(PlanningBudget.Operation.SCAN, 0));
+            if (objective[columns.size()].signum() != 0) feasibility = false;
+            columns.add(new LinkedHashMap<>());
+            if (budget.yieldRequested()) return false;
+        }
+        if (feasibility) phase = 4;
+        while (indexed < m) {
+            var row = rows.get(indexed);
+            if (indexing == null) {
+                charge();
+                indexing = row.terms().entrySet().iterator();
+            }
+            while (indexing.hasNext()) {
+                charge();
+                var term = indexing.next();
+                if (term.getValue().signum() != 0)
+                    columns.get(term.getKey()).put(indexed, ExactRational.of(term.getValue()));
+                if (budget.yieldRequested()) return false;
+            }
+            var upper = row.upper();
+            boolean negative = !feasibility && upper.signum() < 0;
+            signs[indexed] = negative ? -1 : 1;
+            basic[indexed] = (negative ? n + m : n) + indexed;
+            occupied.set(basic[indexed]);
+            values[indexed++] = ExactRational.of(negative ? upper.negate() : upper);
+            indexing = null;
+            if (budget.yieldRequested()) return false;
+        }
+        return initialized = true;
+    }
+
     boolean step() {
         if (result != null) return true;
         try {
+            if (!initialized && !initialize()) return false;
+            if (verifying != null) return verifying.step();
+            if (dualScan != null) return dualScan.step();
+            if (pivot != null) return pivot.step();
             if (warming != null) {
                 if (warming.advance()) releaseWarmStart();
                 return false;
             }
             if (pending != null) return stepFactor();
-            charge();
+            if (pricingEnd == 0) charge();
             if (updates.size() >= nextRefactor) {
                 nextRefactor += 64;
                 pending = new FactorTrial(basic, Purpose.REFACTOR, 0);
@@ -145,15 +170,18 @@ final class ExactRevisedProgram implements AutoCloseable {
                 entering = -1;
             }
             int total = phase == 0 ? n + 2 * m : n + m;
-            for (int end = pricing + Math.min(64, total - pricing); pricing < end; pricing++) {
+            // Preserve the logical pricing round across worker handoffs.
+            if (pricingEnd == 0) pricingEnd = pricing + Math.min(64, total - pricing);
+            while (pricing < pricingEnd) {
                 charge();
-                if (occupied.get(pricing)) continue;
-                ExactRational reduced = cost(pricing).subtract(dotColumn(pricing, dual));
-                if (reduced.signum() > 0) {
-                    entering = pricing++;
+                int id = pricing++;
+                if (!occupied.get(id) && cost(id).subtract(dotColumn(id, dual)).signum() > 0) {
+                    entering = id;
                     break;
                 }
+                if (pricing < pricingEnd && budget.yieldRequested()) return false;
             }
+            pricingEnd = 0;
             if (entering < 0 && pricing < total) return false;
             if (entering < 0) {
                 if (phase == 0) {
@@ -164,28 +192,14 @@ final class ExactRevisedProgram implements AutoCloseable {
                     dual = null;
                     return false;
                 }
-                point = new ExactRational[n];
-                Arrays.fill(point, ExactRational.ZERO);
-                for (int r = 0; r < m; r++) if (basic[r] < n) point[basic[r]] = values[r];
-                return finish(verifyOptimum() ? ExactLinearProgram.Result.OPTIMAL : ExactLinearProgram.Result.UNKNOWN);
+                verifying = new Optimum();
+                return verifying.step();
             }
             ExactRational[] direction = column(entering);
             solve(direction);
-            int leaving = -1;
-            ExactRational ratio = null;
-            for (int r = 0; r < m; r++) {
-                charge();
-                if (direction[r].signum() <= 0) continue;
-                ExactRational next = values[r].divide(direction[r]);
-                if (leaving < 0 || next.compareTo(ratio) < 0 || next.equals(ratio) && basic[r] < basic[leaving]) {
-                    leaving = r;
-                    ratio = next;
-                }
-            }
-            if (leaving < 0) return finish(phase == 0 ? ExactLinearProgram.Result.UNKNOWN : ExactLinearProgram.Result.UNBOUNDED);
-            pivot(leaving, entering, direction, ratio);
+            pivot = new Pivot(-1, entering, direction, null);
             dual = null;
-            return false;
+            return pivot.step();
         } catch (Stop | ExactRational.PrecisionLimit limit) {
             point = null;
             return finish(ExactLinearProgram.Result.UNKNOWN);
@@ -334,43 +348,60 @@ final class ExactRevisedProgram implements AutoCloseable {
     /** Fix primal violations while retaining dual feasibility. */
     private boolean dualStep() {
         if (dual == null) dual = dual();
-        work += charges.addTicks(budget.operations(PlanningBudget.Operation.SCAN, 0, m));
-        int leaving = -1;
-        for (int r = 0; r < m; r++) if (values[r].signum() < 0 && (leaving < 0 || basic[r] < basic[leaving])) leaving = r;
-        if (leaving < 0) {
-            point = new ExactRational[n];
-            Arrays.fill(point, ExactRational.ZERO);
-            for (int r = 0; r < m; r++) if (basic[r] < n) point[basic[r]] = values[r];
-            return finish(verifyOptimum() ? ExactLinearProgram.Result.OPTIMAL : ExactLinearProgram.Result.UNKNOWN);
-        }
-        ExactRational[] inverseRow = new ExactRational[m];
-        Arrays.fill(inverseRow, ExactRational.ZERO);
-        inverseRow[leaving] = ExactRational.ONE;
-        transpose(inverseRow);
-        int chosen = -1;
-        ExactRational ratio = null;
-        for (int column = 0; column < n + m; column++) {
-            charge();
-            if (occupied.get(column)) continue;
-            ExactRational coefficient = dotColumn(column, inverseRow);
-            if (coefficient.signum() >= 0) continue;
-            // All reduced costs stay zero. Every eligible ratio ties, so
-            // Bland's rule picks the first nonbasic column in index order.
-            if (feasibility) { chosen = column; break; }
-            ExactRational reduced = cost(column).subtract(dotColumn(column, dual));
-            if (reduced.signum() > 0) return finish(ExactLinearProgram.Result.UNKNOWN);
-            ExactRational next = reduced.divide(coefficient);
-            if (chosen < 0 || next.compareTo(ratio) < 0) {
-                chosen = column;
-                ratio = next;
+        dualScan = new DualScan();
+        return dualScan.step();
+    }
+
+    private final class DualScan {
+        int row, column, leaving = -1, chosen = -1;
+        ExactRational ratio;
+        ExactRational[] inverseRow;
+
+        boolean step() {
+            while (row < m) {
+                work += charges.addTicks(budget.operation(PlanningBudget.Operation.SCAN, 0));
+                if (values[row].signum() < 0 && (leaving < 0 || basic[row] < basic[leaving])) leaving = row;
+                row++;
+                if (budget.yieldRequested()) return false;
             }
+            if (leaving < 0) {
+                dualScan = null;
+                verifying = new Optimum();
+                return verifying.step();
+            }
+            if (inverseRow == null) {
+                inverseRow = new ExactRational[m];
+                Arrays.fill(inverseRow, ExactRational.ZERO);
+                inverseRow[leaving] = ExactRational.ONE;
+                transpose(inverseRow);
+            }
+            while (column < n + m) {
+                charge();
+                int id = column++;
+                if (!occupied.get(id)) {
+                    var coefficient = dotColumn(id, inverseRow);
+                    if (coefficient.signum() < 0) {
+                        // With a zero objective every eligible ratio ties.
+                        if (feasibility) { chosen = id; break; }
+                        var reduced = cost(id).subtract(dotColumn(id, dual));
+                        if (reduced.signum() > 0) return finish(ExactLinearProgram.Result.UNKNOWN);
+                        var next = reduced.divide(coefficient);
+                        if (chosen < 0 || next.compareTo(ratio) < 0) {
+                            chosen = id;
+                            ratio = next;
+                        }
+                    }
+                }
+                if (budget.yieldRequested()) return false;
+            }
+            dualScan = null;
+            if (chosen < 0) return certify("sparse_dual_reoptimization", inverseRow);
+            var direction = column(chosen);
+            solve(direction);
+            pivot = new Pivot(leaving, chosen, direction, values[leaving].divide(direction[leaving]));
+            if (!feasibility) dual = null;
+            return pivot.step();
         }
-        if (chosen < 0) return certify("sparse_dual_reoptimization", inverseRow);
-        ExactRational[] direction = column(chosen);
-        solve(direction);
-        pivot(leaving, chosen, direction, values[leaving].divide(direction[leaving]));
-        if (!feasibility) dual = null;
-        return false;
     }
 
     private boolean cleanup() {
@@ -386,9 +417,8 @@ final class ExactRevisedProgram implements AutoCloseable {
             ExactRational[] direction = column(column);
             solve(direction);
             if (direction[cleanup].signum() != 0) {
-                pivot(cleanup, column, direction, ExactRational.ZERO);
-                cleanup++;
-                return false;
+                pivot = new Pivot(cleanup++, column, direction, ExactRational.ZERO);
+                return pivot.step();
             }
         }
         // Redundant equality: its artificial basic value stays exactly zero
@@ -560,49 +590,122 @@ final class ExactRevisedProgram implements AutoCloseable {
         return rejected && finish(ExactLinearProgram.Result.UNKNOWN);
     }
 
-    private void pivot(int leaving, int entering, ExactRational[] direction, ExactRational distance) {
-        int size = 0;
-        for (var value : direction) if (value.signum() != 0) size++;
-        long bytes = 256L + 768L * size;
-        if (!budget.tryReserve(bytes)) throw new Stop();
-        memory += bytes;
-        updateMemory += bytes;
-        int[] positions = new int[size];
-        ExactRational[] coefficients = new ExactRational[size];
-        for (int r = 0, at = 0; r < m; r++) {
-            charge();
-            if (direction[r].signum() != 0) {
-                positions[at] = r;
-                coefficients[at++] = direction[r];
-            }
-            values[r] = values[r].subtract(distance.multiply(direction[r]));
-            if (phase != 4 && values[r].signum() < 0) throw new IllegalStateException("Negative revised basic value");
+    // Once a pivot starts no refactor, warm export or other pricing pass
+    // observes the partly updated basic values. Commit IDs and eta together.
+    private final class Pivot {
+        private final ExactRational[] direction;
+        private final int entering;
+        private int leaving, row, at;
+        private ExactRational distance;
+        private int[] positions;
+        private ExactRational[] coefficients;
+
+        Pivot(int leaving, int entering, ExactRational[] direction, ExactRational distance) {
+            this.leaving = leaving;
+            this.entering = entering;
+            this.direction = direction;
+            this.distance = distance;
         }
-        values[leaving] = distance;
-        updates.add(new Eta(leaving, positions, coefficients, direction[leaving]));
-        occupied.clear(basic[leaving]);
-        occupied.set(entering);
-        basic[leaving] = entering;
+
+        boolean step() {
+            if (positions == null) {
+                if (distance == null || row > 0) {
+                    while (row < m) {
+                        charge();
+                        int r = row++;
+                        if (direction[r].signum() > 0) {
+                            var next = values[r].divide(direction[r]);
+                            if (leaving < 0 || next.compareTo(distance) < 0 ||
+                                    next.equals(distance) && basic[r] < basic[leaving]) {
+                                leaving = r;
+                                distance = next;
+                            }
+                        }
+                        if (budget.yieldRequested()) return false;
+                    }
+                    if (leaving < 0) return finish(phase == 0 ? ExactLinearProgram.Result.UNKNOWN :
+                            ExactLinearProgram.Result.UNBOUNDED);
+                }
+                int size = 0;
+                for (var value : direction) if (value.signum() != 0) size++;
+                long bytes = 256L + 768L * size;
+                if (!budget.tryReserve(bytes)) throw new Stop();
+                memory += bytes;
+                updateMemory += bytes;
+                positions = new int[size];
+                coefficients = new ExactRational[size];
+                row = 0;
+            }
+            while (row < m) {
+                charge();
+                int r = row++;
+                if (direction[r].signum() != 0) {
+                    positions[at] = r;
+                    coefficients[at++] = direction[r];
+                }
+                values[r] = values[r].subtract(distance.multiply(direction[r]));
+                if (phase != 4 && values[r].signum() < 0) throw new IllegalStateException("Negative revised basic value");
+                if (budget.yieldRequested()) return false;
+            }
+            values[leaving] = distance;
+            updates.add(new Eta(leaving, positions, coefficients, direction[leaving]));
+            occupied.clear(basic[leaving]);
+            occupied.set(entering);
+            basic[leaving] = entering;
+            pivot = null;
+            return false;
+        }
     }
 
-    private boolean verifyOptimum() {
-        if (Arrays.stream(point).anyMatch(value -> value.signum() < 0) || Arrays.stream(dual).anyMatch(value -> value.signum() < 0)) return false;
-        ExactRational primal = ExactRational.ZERO, bound = ExactRational.ZERO;
-        for (int r = 0; r < m; r++) {
-            ExactRational sum = ExactRational.ZERO;
-            for (var term : rows.get(r).terms().entrySet()) {
-                charge();
-                sum = sum.add(ExactRational.of(term.getValue()).multiply(point[term.getKey()]));
+    private final class Optimum {
+        int row, variable;
+        ExactRational primal = ExactRational.ZERO, bound = ExactRational.ZERO, sum = ExactRational.ZERO;
+        Iterator<Map.Entry<Integer, BigInteger>> terms;
+        Iterator<Map.Entry<Integer, ExactRational>> column;
+
+        Optimum() {
+            point = new ExactRational[n];
+            Arrays.fill(point, ExactRational.ZERO);
+            for (int r = 0; r < m; r++) if (basic[r] < n) point[basic[r]] = values[r];
+        }
+
+        boolean step() {
+            while (row < m) {
+                if (dual[row].signum() < 0) return finish(ExactLinearProgram.Result.UNKNOWN);
+                if (terms == null) terms = rows.get(row).terms().entrySet().iterator();
+                while (terms.hasNext()) {
+                    charge();
+                    var term = terms.next();
+                    sum = sum.add(ExactRational.of(term.getValue()).multiply(point[term.getKey()]));
+                    if (budget.yieldRequested()) return false;
+                }
+                var upper = ExactRational.of(rows.get(row).upper());
+                if (sum.compareTo(upper) > 0) return finish(ExactLinearProgram.Result.UNKNOWN);
+                bound = bound.add(dual[row++].multiply(upper));
+                terms = null;
+                sum = ExactRational.ZERO;
             }
-            if (sum.compareTo(ExactRational.of(rows.get(r).upper())) > 0) return false;
-            bound = bound.add(dual[r].multiply(ExactRational.of(rows.get(r).upper())));
+            while (variable < n) {
+                if (point[variable].signum() < 0) return finish(ExactLinearProgram.Result.UNKNOWN);
+                if (column == null) {
+                    charge();
+                    column = columns.get(variable).entrySet().iterator();
+                }
+                while (column.hasNext()) {
+                    charge();
+                    var term = column.next();
+                    sum = sum.add(term.getValue().multiply(dual[term.getKey()]));
+                    if (budget.yieldRequested()) return false;
+                }
+                var cost = ExactRational.of(objective[variable]);
+                if (sum.compareTo(cost) < 0) return finish(ExactLinearProgram.Result.UNKNOWN);
+                primal = primal.add(point[variable++].multiply(cost));
+                sum = ExactRational.ZERO;
+                column = null;
+                if (variable < n && budget.yieldRequested()) return false;
+            }
+            return finish(primal.equals(bound) ? ExactLinearProgram.Result.OPTIMAL : ExactLinearProgram.Result.UNKNOWN);
         }
-        for (int i = 0; i < n; i++) {
-            charge();
-            if (dotColumn(i, dual).compareTo(ExactRational.of(objective[i])) < 0) return false;
-            primal = primal.add(point[i].multiply(ExactRational.of(objective[i])));
-        }
-        return primal.equals(bound);
     }
 
     private boolean certify(String scope, ExactRational[] weights) {
@@ -672,6 +775,10 @@ final class ExactRevisedProgram implements AutoCloseable {
 
     @Override
     public void close() {
+        indexing = null;
+        verifying = null;
+        pivot = null;
+        dualScan = null;
         releaseWarmStart();
         if (pending != null) pending.close();
         pending = null;

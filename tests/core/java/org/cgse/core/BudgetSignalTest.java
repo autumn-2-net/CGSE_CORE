@@ -17,7 +17,7 @@ public final class BudgetSignalTest {
             charge.run();
             throw new AssertionError("expected work refusal");
         } catch (PlanningBudget.Exhausted stop) {
-            require(stop.limit() == PlanningBudget.Limit.SEARCH_LIMIT);
+            require(stop.limit() == PlanningStatus.Stop.SEARCH_LIMIT);
         }
     }
 
@@ -26,8 +26,8 @@ public final class BudgetSignalTest {
         long limit = overflow ? Long.MAX_VALUE : 1;
         var b = new PlanningBudget(0, limit, limit, 0, 1L << 20, stop::get, System::nanoTime);
         require(!b.workRejected());
-        b.exhausted(PlanningBudget.Limit.GRAPH_LIMIT, "local graph");
-        b.exhausted(PlanningBudget.Limit.SEARCH_LIMIT, "local scout");
+        b.exhausted(PlanningStatus.Stop.GRAPH_LIMIT, "local graph");
+        b.exhausted(PlanningStatus.Stop.SEARCH_LIMIT, "local scout");
         require(!b.workRejected());
         b.compilationScan();
         b.operation(PlanningBudget.Operation.SCAN, 0);
@@ -44,7 +44,7 @@ public final class BudgetSignalTest {
         rejected(() -> { if (compile) b.compilationCharge(debit); else b.charge(debit); });
         require(b.workRejected());
         b.failureDetail("a parent retained its own diagnostics");
-        b.exhausted(PlanningBudget.Limit.GRAPH_LIMIT, "unrelated observation");
+        b.exhausted(PlanningStatus.Stop.GRAPH_LIMIT, "unrelated observation");
         require(b.workRejected());
         var independent = b.reviewAttempt(() -> false);
         independent.check();

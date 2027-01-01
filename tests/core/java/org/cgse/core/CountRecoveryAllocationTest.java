@@ -47,7 +47,7 @@ public final class CountRecoveryAllocationTest {
             fuel.recipes().forEach(row -> free.put(row.id(), row));
             var expensive = free.values().stream().filter(row -> row.inputs().containsKey("c2")).findFirst().orElseThrow();
             var candidate = new GraphPlan<>("g", 1, false, new PlanStep.Batch(expensive.id(), 1), free, stock,
-                    seeds, Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                    seeds, Map.of(), PlanningStatus.funded(), 0, 0);
             PlanVerifier.verify(candidate);
             try (var fixed = fuel.fixed(candidate, retained::addAndGet)) {
                 while (!fixed.step()) {}
@@ -62,7 +62,7 @@ public final class CountRecoveryAllocationTest {
                     while (!repair.step()) {}
                     CountChainScheduleTest.check(repair.result() != null, "Missing funded return " + Arrays.toString(order));
                     var result = new GraphPlan<>("g", 1, false, repair.result(), real, opening,
-                            seeds, Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                            seeds, Map.of(), PlanningStatus.funded(), 0, 0);
                     PlanVerifier.verify(result);
                     PlanVerifier.verifyRuntimeInventory(result);
                     var used = result.patternTimes();
@@ -106,7 +106,7 @@ public final class CountRecoveryAllocationTest {
             var steps = new ArrayList<PlanStep>();
             free.keySet().stream().filter(id -> !id.equals("deliver")).forEach(id -> steps.add(new PlanStep.Batch(id, 1)));
             steps.add(new PlanStep.Batch("deliver", 1));
-            var plan = new GraphPlan<>("G", 1, false, new PlanStep.Sequence(steps), free, stock, Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+            var plan = new GraphPlan<>("G", 1, false, new PlanStep.Sequence(steps), free, stock, Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
             long pressure = budget.availableBytes();
             budget.reserve(pressure);
             try (var work = allocation.repair(plan, retained::addAndGet)) {
@@ -118,7 +118,7 @@ public final class CountRecoveryAllocationTest {
                 CountChainScheduleTest.check(work.result() != null, "independent accounts rejected");
                 Map<String, GraphRecipe<String>> real = new LinkedHashMap<>();
                 recipes.forEach(recipe -> real.put(recipe.id(), recipe));
-                var repaired = new GraphPlan<>("G", 1, false, work.result(), real, stock, Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                var repaired = new GraphPlan<>("G", 1, false, work.result(), real, stock, Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
                 PlanVerifier.verify(repaired);
                 PlanVerifier.verifyRuntimeInventory(repaired);
             }
@@ -147,7 +147,7 @@ public final class CountRecoveryAllocationTest {
             var steps = free.values().stream().map(r -> (PlanStep) new PlanStep.Batch(r.id(), r.id().equals("deliver") ? 1 : 5)).toList();
             // This deliberately optimistic count proposal overspends both fuel
             // accounts. The repair must change source choices, not invent fuel.
-            var candidate = new GraphPlan<>("G", 1, false, new PlanStep.Sequence(steps), free, stock, Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+            var candidate = new GraphPlan<>("G", 1, false, new PlanStep.Sequence(steps), free, stock, Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
             try (var fixed = allocation.fixed(candidate, retained::addAndGet)) {
                 while (!fixed.step()) {}
                 CountChainScheduleTest.check(fixed.result() == null, "fixture stopped testing failed credits");
@@ -169,7 +169,7 @@ public final class CountRecoveryAllocationTest {
                 var proof = GraphFixtureRegression.summary(repaired, real, new IdentityHashMap<>());
                 for (var term : proof.need().entrySet()) CountChainScheduleTest.check(term.getValue().compareTo(BigInteger.valueOf(stock.getOrDefault(term.getKey(), 0L))) <= 0, "unfunded repaired prefix");
                 CountChainScheduleTest.check(proof.delta().get("G").equals(BigInteger.ONE), "repair lost target");
-                var plan = new GraphPlan<>("G", 1, false, repaired, real, stock, Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                var plan = new GraphPlan<>("G", 1, false, repaired, real, stock, Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
                 PlanVerifier.verify(plan); PlanVerifier.verifyRuntimeInventory(plan);
             }
         } finally { budget.release(retained.get()); }

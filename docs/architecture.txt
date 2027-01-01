@@ -39,16 +39,16 @@ One solver, two graph modes
 ---------------------------
 GraphPlanningWork is the only graph planning implementation. RequestPlanningWork
 first runs FULL. A feasible plan, a verified material-supply preview, or a strict
-full-model infeasibility proof ends the request. UNKNOWN/INCOMPLETE_MODEL or a
+full-model infeasibility proof ends the request. An open result without a plan or a
 time, work, memory or graph limit without a valid retained result can start
 ACYCLIC when recovery is enabled. Cancellation and unsupported semantics do not.
 
 The second attempt restarts the original request with the same configured
 primary time/work/compilation/memory limits and fresh counters/frontier. It shares
 immutable catalog data, not failed search state. A second failure cannot erase
-a valid incumbent or prove the complete model infeasible. Public fallback names
-remain for host ABI 0.3 compatibility; FallbackLimits is deprecated and ignored.
-GraphFallback is only a thin ACYCLIC facade, not another search algorithm.
+a valid incumbent or prove the complete model infeasible. Use GraphMode.ACYCLIC
+to request the restricted domain directly. See planning-status.md for the
+independent run, stop, plan, proof and model fields.
 
 GraphDomainCompilation builds a deterministic target-first material order and
 retains recipes whose physical input/output dependencies respect that order.

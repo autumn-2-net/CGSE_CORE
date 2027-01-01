@@ -115,7 +115,7 @@ final class PlanRewrite {
         private void reserve(long bytes) {
             if (rule == null) budget.reserve(bytes);
             else if (!budget.tryReserveSpare(bytes))
-                throw new PlanningBudget.Exhausted(PlanningBudget.Limit.MEMORY_LIMIT);
+                throw new PlanningBudget.Exhausted(PlanningStatus.Stop.MEMORY_LIMIT);
         }
 
         boolean step() {

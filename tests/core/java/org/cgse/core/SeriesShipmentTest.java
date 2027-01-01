@@ -42,7 +42,7 @@ public final class SeriesShipmentTest {
             if (search.minimumShortfall() || search.directBill()) throw new AssertionError("False proof or bill");
             var plan = search.result();
             if (plan == null) return null;
-            if (!plan.feasible() || !plan.missingExact().isEmpty()) throw new AssertionError("Unfunded word");
+            if (!plan.status().executable() || !plan.missingExact().isEmpty()) throw new AssertionError("Unfunded word");
             for (var e : plan.initialExact().entrySet())
                 if (e.getValue().compareTo(PlanningInventory.exactAmount(opening, e.getKey())) > 0)
                     throw new AssertionError("Double debit " + e);
@@ -53,7 +53,7 @@ public final class SeriesShipmentTest {
             if (calls != stop) throw interrupted;
             return null;
         } catch (PlanningBudget.Exhausted interrupted) {
-            if (interrupted.limit() != PlanningBudget.Limit.MEMORY_LIMIT || occupied == 0) throw interrupted;
+            if (interrupted.limit() != PlanningStatus.Stop.MEMORY_LIMIT || occupied == 0) throw interrupted;
             return null;
         } finally {
             budget.release(occupied);

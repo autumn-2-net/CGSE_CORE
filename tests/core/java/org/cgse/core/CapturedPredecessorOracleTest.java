@@ -187,24 +187,24 @@ public final class CapturedPredecessorOracleTest {
         }
         check(budget.reservedBytes() == 0, budget.reservedBytes());
         var event = work.latest();
-        check(!event.originalInfeasible() || !possible, "false inventory cut " + event);
-        if (event.originalInfeasible()) blocked++;
+        check(!event.status().originalInfeasible() || !possible, "false inventory cut " + event);
+        if (event.status().originalInfeasible()) blocked++;
         if (event.plan() == null) {
             skipped++;
             if (possible) lost++;
             return;
         }
         var plan = event.plan();
-        check(!plan.feasible() || possible, "false delivery");
-        if (possible && !plan.feasible()) lost++;
-        if (plan.feasible()) verified++;
+        check(!plan.status().executable() || possible, "false delivery");
+        if (possible && !plan.status().executable()) lost++;
+        if (plan.status().executable()) verified++;
         else conditional++;
         check(event.receipt() != null, "no receipt");
         var proof = event.receipt().certificate(WORK, MEMORY);
         for (int stage = 0; stage < 2; stage++) {
             var checked = verifyAgainst(proof, input, WORK, MEMORY);
             check(checked.anchored() && checked.evidence() == VERIFIED &&
-                    (plan.feasible() ? checked.execution() : checked.conditional()) == VERIFIED, proof + " " + checked);
+                    (plan.status().executable() ? checked.execution() : checked.conditional()) == VERIFIED, proof + " " + checked);
             var claims = checked.checked();
             judge(plan, claims);
             if (stage == 0) {

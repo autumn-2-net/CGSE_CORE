@@ -28,7 +28,7 @@ public final class CountReplayBoundTest {
 
     private static PlanPreference<String> verified(GraphRecipe<String> recipe) {
         var plan = new GraphPlan<>("T", 1, false, new PlanStep.Batch(recipe.id(), 1), Map.of(recipe.id(), recipe),
-                recipe.inputs(), Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                recipe.inputs(), Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
         PlanVerifier.verify(plan);
         return PlanPreference.of(plan, SequenceSummary.recipe(recipe), ONE);
     }
@@ -48,7 +48,7 @@ public final class CountReplayBoundTest {
         if (extraRun) body = new PlanStep.Sequence(List.of(new PlanStep.Batch("return", 1), body));
         var recipes = Map.of("final", finish, "return", returned);
         var plan = new GraphPlan<>("T", 1, false, body, recipes, Map.of("R", 1L),
-                seed ? Map.of("R", 1L) : Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                seed ? Map.of("R", 1L) : Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
         PlanVerifier.verify(plan);
         var summary = SequenceSummary.of(body, recipes);
         var runs = plan.patternTimesExact().values().stream().reduce(ZERO, BigInteger::add);
@@ -143,7 +143,7 @@ public final class CountReplayBoundTest {
                 }
                 case CANCEL -> check(stopped && branch.plan == null, "cancellation turned into a result");
                 case LIMIT -> check(branch.state == IntegerCountBranch.State.UNRESOLVED && branch.limit != null &&
-                        branch.limit.limit() == PlanningBudget.Limit.SEARCH_LIMIT, "partial price used");
+                        branch.limit.limit() == PlanningStatus.Stop.SEARCH_LIMIT, "partial price used");
                 default -> {
                     check(branch.state == IntegerCountBranch.State.FOUND, mode + " lost executable word");
                     PlanVerifier.verify(branch.plan);

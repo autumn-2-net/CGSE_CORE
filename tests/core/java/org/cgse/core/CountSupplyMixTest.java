@@ -69,9 +69,9 @@ public final class CountSupplyMixTest {
             if (i == 3) exact.put("Q", ONE);
             var budget = budget(new AtomicBoolean());
             var plan = new GraphPlanner<>(compiler).plan("G", demand, stock, true, true, budget);
-            check(plan.missingExact().equals(exact) && (exact.isEmpty() ? plan.feasible() :
-                    plan.result() == GraphPlan.Result.MISSING_INPUT),
-                    "Expected " + exact + " got " + plan.result() + " " + plan.missingExact() + " " + budget.diagnostics());
+            check(plan.missingExact().equals(exact) && (exact.isEmpty() ? plan.status().executable() :
+                    plan.status().plan() == PlanningStatus.Plan.REFILL),
+                    "Expected " + exact + " got " + plan.status() + " " + plan.missingExact() + " " + budget.diagnostics());
             var needed = PlanVerifier.initialExact(plan.steps(), plan.recipes(), "G", demand, plan.seeds());
             var bill = new HashMap<String, BigInteger>();
             for (var item : needed.entrySet()) {
@@ -86,8 +86,8 @@ public final class CountSupplyMixTest {
             var owner = new GraphPlanner<>(compiler).begin("G", demand, stock, true, true, silent).missingPreview(false);
             try {
                 while (!owner.step()) {}
-                check(exact.isEmpty() ? owner.result().feasible() : owner.originalProofComplete() &&
-                        owner.result().result() == GraphPlan.Result.INFEASIBLE, "Preview changed feasibility");
+                check(exact.isEmpty() ? owner.result().status().executable() : owner.originalProofComplete() &&
+                        owner.result().status().proof() == PlanningStatus.Proof.INFEASIBLE, "Preview changed feasibility");
             } finally {
                 owner.close();
             }
@@ -142,7 +142,7 @@ public final class CountSupplyMixTest {
                     stock.put("P", minimum - gap);
                     var budget = budget(new AtomicBoolean());
                     var plan = new GraphPlanner<>(compiler).plan("G", demand, stock, false, true, budget);
-                    check(gap == 0 ? plan.feasible() : plan.result() == GraphPlan.Result.MISSING_INPUT &&
+                    check(gap == 0 ? plan.status().executable() : plan.status().plan() == PlanningStatus.Plan.REFILL &&
                             plan.missingExact().equals(Map.of("P", ONE)), "Parallel component bill " + plan.missingExact());
                     var initial = PlanVerifier.initialExact(plan.steps(), plan.recipes(), "G", demand, plan.seeds());
                     check(valueOf(minimum).equals(initial.get("P")), "Joint price was not attained");
@@ -176,7 +176,7 @@ public final class CountSupplyMixTest {
             search.startAtFloors(model.recipes, bounds);
             while (!search.step()) {}
             var result = search.result();
-            check(result != null && result.feasible() && !result.patternTimesExact().containsKey("unseeded"),
+            check(result != null && result.status().executable() && !result.patternTimesExact().containsKey("unseeded"),
                     "Original projection could not recover from rejected split");
             PlanVerifier.verify(result);
             PlanVerifier.verifyRuntimeInventory(result);

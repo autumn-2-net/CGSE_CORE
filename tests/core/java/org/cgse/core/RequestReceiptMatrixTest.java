@@ -28,7 +28,7 @@ public final class RequestReceiptMatrixTest {
         String label = "cache=" + cache + " route=" + route + " bounded=" + bounded + " reduce=" + reduce +
                 " raw=" + raw + " unit=" + unit + " supplied=" + (old != null);
         try {
-            if (route == Route.RECOVERY) r.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT));
+            if (route == Route.RECOVERY) r.limited(new PlanningBudget.Exhausted(PlanningStatus.Stop.SEARCH_LIMIT));
             else while (!r.advance(null)) { }
             var p = r.result();
             var attempts = r.attempts();
@@ -38,27 +38,27 @@ public final class RequestReceiptMatrixTest {
             boolean paid = possible >= 3 || reduce && possible > 0;
             // Only the lower bound on returned quantity follows from craftLess.
             // A completed restricted search may stop when another tested quantity is undecided.
-            if (paid != p.feasible() || p.amount() < 1 || p.amount() > 3 ||
+            if (paid != p.status().executable() || p.amount() < 1 || p.amount() > 3 ||
                     (paid && p.amount() > possible) || (!paid || possible >= 3) && p.amount() != 3)
-                throw new AssertionError("quantity " + label + " " + p.amount() + " " + p.result());
+                throw new AssertionError("quantity " + label + " " + p.amount() + " " + p.status());
             long need = unit * p.amount();
             if (!p.patternTimes().equals(Map.of("m", p.amount())) || !p.initial().equals(Map.of("raw", need)) ||
                     !p.missing().equals(paid ? Map.of() : Map.of("raw", need - raw)))
                 throw new AssertionError("stale binding or inventory " + label + " " + p.initial() + " " + p.missing());
             PlanVerifier.verify(paid ? p : p.fundedForVerification());
-            if (a == null || a.result() != p.result() || a.refill() != (paid ? null : p.result()) ||
-                    a.fullInfeasibilityProven() != (!restricted && possible < 3) ||
-                    p.conditionalPreview() != (!paid && restricted))
-                throw new AssertionError("scope " + label + " " + attempts + " " + p.result());
-            if (restricted && p.seedOptimality() != null || paid && (restricted || p.amount() < 3) &&
-                    p.result() != GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL)
+            if (a == null || !a.status().equals(p.status()) || a.status().preview() == paid ||
+                    a.status().originalInfeasible() != (!restricted && possible < 3) ||
+                    p.status().conditionalPreview() != (!paid && restricted))
+                throw new AssertionError("scope " + label + " " + attempts + " " + p.status());
+            if (restricted && p.seedOptimality() != null || paid && p.status().plan() !=
+                    (p.amount() < 3 ? PlanningStatus.Plan.PARTIAL : PlanningStatus.Plan.FUNDED))
                 throw new AssertionError("objective overclaim " + label);
             if (r.fallbackMode() != (route == Route.RECOVERY) ||
                     (attempts.fallback() != null) != (route == Route.RECOVERY) || route == Route.RECOVERY &&
-                    (attempts.primary().fullInfeasibilityProven() || attempts.primary().result() != GraphPlan.Result.SEARCH_LIMIT ||
-                            attempts.primary().refill() != null))
+                    (attempts.primary().status().originalInfeasible() || attempts.primary().status().stop() != PlanningStatus.Stop.SEARCH_LIMIT ||
+                            attempts.primary().status().preview()))
                 throw new AssertionError("attempt mix " + label + " " + attempts);
-            if (r.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.TIMEOUT)) != p ||
+            if (r.limited(new PlanningBudget.Exhausted(PlanningStatus.Stop.TIMEOUT)) != p ||
                     !r.advance(null) || !attempts.equals(r.attempts()))
                 throw new AssertionError("second publication " + label);
             var handle = r.reuseCandidate();

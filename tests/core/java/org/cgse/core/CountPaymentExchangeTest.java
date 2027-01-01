@@ -48,7 +48,7 @@ public final class CountPaymentExchangeTest {
             if (z > 0) paid.put(k,z);
         });
         var base = new GraphPlan<>(T, goal, false, new PlanStep.Sequence(word), selected, opening,
-                Map.of(), paid, GraphPlan.Result.INCOMPLETE_MODEL, 0, 0);
+                Map.of(), paid, PlanningStatus.refill(false).in(PlanningStatus.Model.INCOMPLETE), 0, 0);
         var verify = new RefillWitnessCheck<>(compiler, stock, Set.of(), Map.of(), Set.of(), true, budget);
         try {
             while (!verify.step(base, true)) {}
@@ -217,7 +217,7 @@ public final class CountPaymentExchangeTest {
                 int units=actual.missingExact().values().stream().mapToInt(BigInteger::intValueExact).sum();
                 // Physical pruning can eliminate redundant prefix batches.
                 require(units<=minimum,"more expensive "+k+" "+units+" vs "+minimum);
-                if(actual.feasible())original++;
+                if(actual.status().executable())original++;
             }
         }
         System.out.println("random n="+n+" seed="+seed+" improved="+offered+" noCost="+original);

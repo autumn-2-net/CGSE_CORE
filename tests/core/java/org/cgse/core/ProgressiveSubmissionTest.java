@@ -13,7 +13,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 
-import static org.cgse.core.PlanningSubmission.State.*;
+import static org.cgse.core.PlanningStatus.Stop.*;
 
 public final class ProgressiveSubmissionTest {
     private static void check(boolean condition, String msg) {
@@ -48,7 +48,7 @@ public final class ProgressiveSubmissionTest {
     }
 
     private static void verify(GraphPlan<String> p, boolean funded) {
-        check(p.feasible() == funded && p.amount() == 5, "wrong delivery");
+        check(p.status().executable() == funded && p.amount() == 5, "wrong delivery");
         check(p.missing().equals(funded ? Map.of() : Map.of("raw", 10L)), "wrong shortfall");
         var replay = funded ? p : p.fundedForVerification();
         PlanVerifier.verify(replay);
@@ -87,8 +87,8 @@ public final class ProgressiveSubmissionTest {
             try {
                 await(arrived);
                 var first = live.poll();
-                check(first.state() == SEARCHING && first.result() == null, "poll waited for finalization");
-                verify(first.evidence().plan(), funded);
+                check(first.status().run() == PlanningStatus.Run.RUNNING, "poll waited for finalization");
+                verify(first.plan(), funded);
                 var times = live.timing();
                 check(times.firstVerifiedNanos() >= 0 && times.firstVisibleNanos() >= times.firstVerifiedNanos()
                         && times.lastImprovementNanos() >= times.firstVisibleNanos()
@@ -96,21 +96,21 @@ public final class ProgressiveSubmissionTest {
                         && times.kernelReturnedNanos() == -1 && times.finalReceiptNanos() == -1, "invalid early marks " + times);
                 check((times.firstFundedNanos() >= 0) == funded, "conditional classified as funded");
                 long paid = b.nodes();
-                check(live.poll().evidence() == first.evidence() && live.timing().equals(times)
+                check(live.poll() == first && live.timing().equals(times)
                         && b.nodes() == paid, "polling mutated the order");
                 var duplicate = scheduler.submitProgressive(request, b);
-                check(duplicate.poll().state() == FAILED && duplicate.poll().evidence() == null, "duplicate admission");
-                check(!duplicate.cancel() && live.poll().state() == SEARCHING, "duplicate cancelled its owner");
+                check(duplicate.poll().status().stop() == FAILED && duplicate.poll().plan() == null, "duplicate admission");
+                check(!duplicate.cancel() && live.poll().status().run() == PlanningStatus.Run.RUNNING, "duplicate cancelled its owner");
                 if (cancel) {
                     check(live.cancel(), "missed cancellation");
                     var cancelled = live.poll();
-                    check(cancelled.state() == CANCELLED && cancelled.evidence() == null && cancelled.result() == null,
+                    check(cancelled.status().stop() == CANCELLED && cancelled.plan() == null,
                             "cancelled order delivered an archived plan");
                     try {
                         live.join();
                         throw new AssertionError("cancelled final result");
                     } catch (CancellationException expected) {}
-                    check(request.latest().plan() == first.evidence().plan(), "cancellation destroyed historical data");
+                    check(PlanRetention.sameWitness(request.latest().plan(), first.plan()), "cancellation destroyed historical data");
                 }
             } finally {
                 release.countDown();
@@ -119,7 +119,7 @@ public final class ProgressiveSubmissionTest {
                 var plan = live.join();
                 verify(plan, funded);
                 var result = live.poll();
-                check(result.state() == COMPLETE && result.result() == plan && result.evidence().plan() == plan,
+                check(result.status().run() == PlanningStatus.Run.FINISHED && result.status().equals(plan.status()) && result.plan() == plan,
                         "final handoff mismatch");
                 var times = live.timing();
                 check(times.kernelReturnedNanos() >= times.lastImprovementNanos()
@@ -144,8 +144,8 @@ public final class ProgressiveSubmissionTest {
             child.forward(visible, PlanChannel.Scope.EXACT);
             var before = clock.snapshot();
             child.proveOriginal();
-            visible.select(p.reportedInDomain(p.result(), 100L, 200L));
-            check(before.firstVerifiedNanos() >= 0 && visible.latest().originalInfeasible()
+            visible.select(p.reportedInDomain(p.status(), 100L, 200L));
+            check(before.firstVerifiedNanos() >= 0 && visible.latest().status().originalInfeasible()
                     && before.equals(clock.snapshot()), "metadata masqueraded as an improvement");
         } finally {
             w.close();
@@ -164,9 +164,9 @@ public final class ProgressiveSubmissionTest {
             verify(plan, true);
             var report = w.algorithms();
             check(w.fallbackMode() && report.fallback() != null, "missing second attempt");
-            check(report.primary().changes().stream().noneMatch(AlgorithmMetrics.Adoption::deliverable),
+            check(report.primary().changes().stream().noneMatch(change -> change.status().executable()),
                     "recovery attributed to retired account " + report.primary().changes());
-            check(report.fallback().changes().stream().anyMatch(AlgorithmMetrics.Adoption::deliverable),
+            check(report.fallback().changes().stream().anyMatch(change -> change.status().executable()),
                     "lost secondary producer " + report.fallback().changes());
             check(w.algorithms().equals(report), "retired queue still accumulating wait");
         }
@@ -182,9 +182,9 @@ public final class ProgressiveSubmissionTest {
                 throw new AssertionError("unexpected one-work completion");
             } catch (java.util.concurrent.CompletionException expected) {
                 var result = live.poll();
-                check(result.state() == STOPPED && result.stopReason() == GraphPlan.Result.SEARCH_LIMIT
-                        && result.result() == null && result.evidence().plan() == null
-                        && !result.evidence().originalInfeasible(), "limit became evidence " + result);
+                check(result.status().run() == PlanningStatus.Run.FINISHED && result.status().stop() == PlanningStatus.Stop.SEARCH_LIMIT
+                        && result.plan() == null
+                        && !result.status().originalInfeasible(), "limit became evidence " + result);
             }
         }
     }
@@ -199,10 +199,10 @@ public final class ProgressiveSubmissionTest {
             return false;
         });
         var w = order(b, Map.of("raw", 4L), true);
-        while (w.latest().plan() == null || !w.latest().plan().feasible())
+        while (w.latest().plan() == null || !w.latest().plan().status().executable())
             check(!w.advance(null), "no early witness");
         PlanVerifier.verifyRuntimeInventory(w.latest().plan());
-        if (previousLimit) signal.initCause(new PlanningBudget.Exhausted(PlanningBudget.Limit.TIMEOUT));
+        if (previousLimit) signal.initCause(new PlanningBudget.Exhausted(PlanningStatus.Stop.TIMEOUT));
         callback.set(new CompletionException(signal));
         try (var scheduler = new PlanningScheduler(1, 2, 2, Long.MAX_VALUE)) {
             var live = scheduler.submitProgressive(w, b);
@@ -213,9 +213,9 @@ public final class ProgressiveSubmissionTest {
                 check(expected == callback.get(), "join changed the original exception");
             }
             var update = live.poll();
-            check(update.state() == (signal instanceof CancellationException ? CANCELLED : FAILED) &&
-                    update.stopReason() == null && update.evidence() == null && update.result() == null,
-                    "misclassified callback " + signal + " as " + update.state());
+            check(update.status().stop() == (signal instanceof CancellationException ? CANCELLED : FAILED) &&
+                    update.plan() == null && !update.status().originalInfeasible(),
+                    "misclassified callback " + signal + " as " + update.status().stop());
             check(live.timing().finalReceiptNanos() == -1 && b.reservedBytes() == 0,
                     "recorded a delivery or retained a workspace");
         }

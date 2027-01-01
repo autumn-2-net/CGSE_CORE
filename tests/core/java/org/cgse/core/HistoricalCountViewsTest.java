@@ -57,7 +57,7 @@ public final class HistoricalCountViewsTest {
             capped.operation(PlanningBudget.Operation.SCAN, 0);
             throw new AssertionError("lost limit");
         } catch (PlanningBudget.Exhausted expected) {
-            if (expected.limit() != PlanningBudget.Limit.SEARCH_LIMIT) throw expected;
+            if (expected.limit() != PlanningStatus.Stop.SEARCH_LIMIT) throw expected;
         }
     }
 

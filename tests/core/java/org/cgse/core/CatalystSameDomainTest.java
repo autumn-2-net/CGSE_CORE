@@ -15,17 +15,17 @@ public final class CatalystSameDomainTest {
     }
 
     private static final Map<String,Long> STOCK = Map.of("ore", 1L);
-    private static final PlanningBudget.Exhausted CUT = new PlanningBudget.Exhausted(PlanningBudget.Limit.MEMORY_LIMIT);
+    private static final PlanningBudget.Exhausted CUT = new PlanningBudget.Exhausted(PlanningStatus.Stop.MEMORY_LIMIT);
     private static void replay(GraphPlan<String> plan) {
-        if (plan.feasible() || plan.amount() != 2 || !plan.target().equals("g") ||
+        if (plan.status().executable() || plan.amount() != 2 || !plan.target().equals("g") ||
                 !plan.missing().equals(Map.of("ore", 5L)) || !plan.initial().equals(Map.of("ore", 6L)))
-            throw new AssertionError("wrong invoice " + plan.result() + " " + plan.missing());
+            throw new AssertionError("wrong invoice " + plan.status() + " " + plan.missing());
         PlanVerifier.verify(plan.fundedForVerification());
     }
 
     private static boolean cuttable(GraphPlanningWork<?> g) {
         var paid = g.latest().plan();
-        return paid != null && paid.conditionalPreview() && !g.originalProofComplete();
+        return paid != null && paid.status().conditionalPreview() && !g.originalProofComplete();
     }
 
     // The first child is permitted to close the stock question without displaying a bill.
@@ -45,15 +45,17 @@ public final class CatalystSameDomainTest {
             while (!trial.step()) {
                 if (children.size() != 2 || !cuttable(children.get(1))) continue;
                 var first = children.get(0).result();
-                if (first.result() != GraphPlan.Result.INFEASIBLE || !children.get(0).originalProofComplete())
-                    throw new AssertionError("missing first proof " + first.result());
+                if (first.status().proof() != PlanningStatus.Proof.INFEASIBLE || !children.get(0).originalProofComplete())
+                    throw new AssertionError("missing first proof " + first.status());
                 if (childCut) {
                     replay(children.get(1).limited(CUT));
                     while (!trial.step()) { }
                 } else trial.limited(CUT);
                 if (!trial.originalProofComplete()) throw new AssertionError("lost original proof");
                 replay(trial.result());
-                if (!trial.result().conditionalPreview()) throw new AssertionError("unrelated proof applied to " + label);
+                if (!trial.result().status().originalInfeasible() || !trial.result().status().preview()
+                        || trial.result().refillOptimality() != null || trial.result().status().stop() != CUT.limit())
+                    throw new AssertionError("wrong order or bill scope " + label);
                 return;
             }
             throw new AssertionError("missing handoff " + label);
@@ -77,8 +79,8 @@ public final class CatalystSameDomainTest {
             while (!rq.advance(null)) {
                 if (cap > 0) continue;
                 var offer = rq.latest().plan();
-                if (offer == null || !offer.conditionalPreview() ||
-                        waitForProof != rq.latest().originalInfeasible()) continue;
+                if (offer == null || !offer.status().preview() ||
+                        waitForProof != rq.latest().status().originalInfeasible()) continue;
                 replay(offer);
                 rq.limited(CUT);
                 interrupted = true;
@@ -87,14 +89,14 @@ public final class CatalystSameDomainTest {
             if (cap == 0 && !interrupted) throw new AssertionError("No pending receipt");
             var report = rq.attempts().primary();
             var plan = rq.result();
-            if (report.fullInfeasibilityProven() != waitForProof || report.refill() != plan.result() ||
+            if (report.status().originalInfeasible() != waitForProof || report.status().plan() != plan.status().plan() ||
                     rq.attempts().fallback() != null ||
-                    report.stoppedBy() != (cap == 0 ? PlanningBudget.Limit.MEMORY_LIMIT : PlanningBudget.Limit.SEARCH_LIMIT) ||
+                    report.status().stop() != (cap == 0 ? PlanningStatus.Stop.MEMORY_LIMIT : PlanningStatus.Stop.SEARCH_LIMIT) ||
                     cap > 0 && b.remainingWork() != 0)
                 throw new AssertionError("Wrong request scope " + rq.attempts());
             replay(plan);
-            if (waitForProof ? plan.result() != GraphPlan.Result.MISSING_INPUT : !plan.conditionalPreview())
-                throw new AssertionError("Wrong bill scope " + plan.result());
+            if (waitForProof ? plan.status().plan() != PlanningStatus.Plan.REFILL : !plan.status().conditionalPreview())
+                throw new AssertionError("Wrong bill scope " + plan.status());
             return b.searchWork();
         } finally {
             rq.close();

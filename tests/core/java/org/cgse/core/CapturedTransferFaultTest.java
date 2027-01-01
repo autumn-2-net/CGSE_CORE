@@ -94,7 +94,7 @@ public final class CapturedTransferFaultTest {
                     if (!clock.fired || !"unneeded clock at handoff".equals(expected.getMessage())) throw expected;
                 }
                 try {
-                    throw new AssertionError("Published failed startup " + work.result().plan().result());
+                    throw new AssertionError("Published failed startup " + work.result().plan().status());
                 } catch (IllegalStateException expected) { /* no receipt */ }
                 return;
             }
@@ -104,7 +104,7 @@ public final class CapturedTransferFaultTest {
                 if (!clock.fired) throw new AssertionError("no callback");
                 if (mode.equals("fatal") || mode.equals("wrappedCancel")) throw new AssertionError("swallowed exception");
             }
-            var answer=!handoff?work.result():work.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT));
+            var answer=!handoff?work.result():work.limited(new PlanningBudget.Exhausted(PlanningStatus.Stop.SEARCH_LIMIT));
             if (handoff && clock.fired) throw new AssertionError("unexpected terminal clock");
             if (cancel) throw new AssertionError("cancellation suppressed");
             var plan=answer.plan();
@@ -117,13 +117,13 @@ public final class CapturedTransferFaultTest {
                 else if (label!=GraphPlan.MissingSource.UNASSESSED) throw new AssertionError("unsupported source "+label);
             }
             System.out.println(mode+" paid="+clock.paid+" seen="+seen+" keys="+plan.missingExact().size()+
-                    " status="+plan.result()+" diagnosticWork="+b.refillDiagnosticWork());
-            if (answer.coverage().complete()||plan.feasible()) throw new AssertionError("conditional scope");
+                    " status="+plan.status()+" diagnosticWork="+b.refillDiagnosticWork());
+            if (answer.coverage().complete()||plan.status().executable()) throw new AssertionError("conditional scope");
             if (preserve) {
                 if (!plan.missingExact().isEmpty()) throw new AssertionError("unverified startup bill");
                 return;
             }
-            if (!plan.conditionalPreview()||!plan.missingExact().equals(missing)) throw new AssertionError("wrong bill "+plan.missingExact());
+            if (!plan.status().conditionalPreview()||!plan.missingExact().equals(missing)) throw new AssertionError("wrong bill "+plan.missingExact());
             AnytimeCaptureChecks.replay(plan, stock, "book");
             // Every physical key here has exactly one terminal source.
             // No part of the next visit is committed if a callback fails.

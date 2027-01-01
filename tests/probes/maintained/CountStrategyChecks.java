@@ -56,7 +56,7 @@ public final class CountStrategyChecks {
             check(search.infeasible() == !feasible, name + " missing or invalid impossibility proof");
         }
         if (plan != null) {
-            check(plan.feasible() && plan.missingExact().isEmpty(), name + " conditional bill");
+            check(plan.status().executable() && plan.missingExact().isEmpty(), name + " conditional bill");
             check(target.equals(plan.target()) && amount == plan.amount(), name + " changed order");
             var held = new LinkedHashMap<String, BigInteger>();
             plan.initialExact().forEach((k, n) -> {

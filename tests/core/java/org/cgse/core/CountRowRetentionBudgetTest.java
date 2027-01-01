@@ -147,7 +147,7 @@ public final class CountRowRetentionBudgetTest {
         var b = new PlanningBudget(1, 1, 1, () -> false, clock::get);
         b.start(); clock.set(1_000_000);
         try { remember(cache, model, b); throw new AssertionError("Timeout ignored"); }
-        catch (PlanningBudget.Exhausted e) { check(e.limit() == PlanningBudget.Limit.TIMEOUT, "Wrong timeout"); }
+        catch (PlanningBudget.Exhausted e) { check(e.limit() == PlanningStatus.Stop.TIMEOUT, "Wrong timeout"); }
         check(cache.cacheMetrics().estimatedBytes() == 0 && b.searchWork() == 0, "Timeout leaked preparation");
         remember(cache, model, budget()); check(cache.cacheMetrics().entries() == 1, "Timeout poisoned cache");
     }

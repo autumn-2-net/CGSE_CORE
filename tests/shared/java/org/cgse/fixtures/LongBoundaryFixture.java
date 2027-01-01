@@ -20,7 +20,7 @@ public final class LongBoundaryFixture {
         var c = recipe("c", Map.of("X", 2L), Map.of("P", 1L));
         var round = new PlanStep.Sequence(List.of(new PlanStep.Repeat(new PlanStep.Sequence(List.of(new PlanStep.Batch("a", 1), new PlanStep.Batch("b", 1))), 2), new PlanStep.Batch("c", 1)));
         var plan = new GraphPlan<>("P", Long.MAX_VALUE, true, new PlanStep.Repeat(round, Long.MAX_VALUE), Map.of("a", a, "b", b, "c", c),
-                Map.of("C", 1L), Map.of("C", 1L), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of("C", 1L), Map.of("C", 1L), Map.of(), PlanningStatus.funded(), 0, 0);
         var state = new GraphJobRuntime<>(plan, Map.of("C", 1L), Map.of()).snapshot();
         BigInteger done = BigInteger.valueOf(Long.MAX_VALUE).subtract(BigInteger.ONE);
         return new GraphJobRuntime.Snapshot<>(plan, Map.of("C", 1L, "P", Long.MAX_VALUE - 1), Map.of(), Map.of(),

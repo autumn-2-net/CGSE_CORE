@@ -23,7 +23,7 @@ public final class HostBudgetChecks {
             budget.charge(budget.remainingWork() + 1);
             throw new AssertionError("Primary account did not refuse search");
         } catch (PlanningBudget.Exhausted stop) {
-            if (stop.limit() != PlanningBudget.Limit.SEARCH_LIMIT || !budget.workRejected())
+            if (stop.limit() != PlanningStatus.Stop.SEARCH_LIMIT || !budget.workRejected())
                 throw new AssertionError("Wrong primary limit", stop);
         }
     }
@@ -39,7 +39,7 @@ public final class HostBudgetChecks {
             action.run();
             throw new AssertionError("Missing " + name + " cap");
         } catch (PlanningBudget.Exhausted failure) {
-            if (failure.limit() != PlanningBudget.Limit.SEARCH_LIMIT ||
+            if (failure.limit() != PlanningStatus.Stop.SEARCH_LIMIT ||
                     !failure.getMessage().contains(name + "=" + (limit + 1) + "/" + limit))
                 throw new AssertionError("Incorrect refused work for " + name, failure);
         }

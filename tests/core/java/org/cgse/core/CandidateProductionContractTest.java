@@ -56,7 +56,7 @@ public final class CandidateProductionContractTest {
         try (var candidate = candidate(word, recipes, turns + 1, stock, enhanced, preserve, budget)) {
             candidate.productionContract(enhanced);
             finish(candidate);
-            check(candidate.plan != null && candidate.plan.feasible(), "original bonus contract was weakened");
+            check(candidate.plan != null && candidate.plan.status().executable(), "original bonus contract was weakened");
             PlanVerifier.verify(candidate.plan);
         }
         check(budget.reservedBytes() == 0, "accepted original contract leaked");
@@ -92,7 +92,7 @@ public final class CandidateProductionContractTest {
                 runs + 1, stock, preserve ? Map.of("keep", 1L, "T", 1L) : Map.of("keep", 1L), preserve, budget)) {
             candidate.productionContract(preserve ? Map.of("T", 1L) : Map.of());
             finish(candidate);
-            check(candidate.plan != null && candidate.plan.feasible(),
+            check(candidate.plan != null && candidate.plan.status().executable(),
                     "genuine forced growth with net target gain below request was rejected: runs="
                             + runs + ", reverse=" + reverse + ", preserve=" + preserve
                            );

@@ -105,10 +105,10 @@ public final class ActiveAttemptCancelTest {
         } finally { resume.complete(null); }
     }
     static void verify(GraphPlan<String> plan) {
-        if (plan==null || !plan.conditionalPreview() || !plan.missing().equals(Map.of("raw",1L)))
+        if (plan==null || !plan.status().conditionalPreview() || !plan.missing().equals(Map.of("raw",1L)))
             throw new AssertionError("no ACYCLIC receipt");
         PlanVerifier.verify(new GraphPlan<>(plan.target(), plan.amount(), plan.preserveSeeds(), plan.steps(),
-                plan.recipes(), plan.initialExact(), plan.seeds(), Map.of(), GraphPlan.Result.FEASIBLE,0,0));
+                plan.recipes(), plan.initialExact(), plan.seeds(), Map.of(), PlanningStatus.funded(),0,0));
     }
     public static void main(String[] args) throws Exception {
         if (args.length!=0) for (var mode : args) run(mode);

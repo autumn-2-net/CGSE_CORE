@@ -142,7 +142,7 @@ public final class SchedulerRetirementBoundaryTest {
             } catch (ExecutionException failed) {
                 var cause = failed.getCause();
                 check(cause instanceof PlanningBudget.Exhausted limit &&
-                        limit.limit() == PlanningBudget.Limit.QUEUE_LIMIT, "lost queue cause");
+                        limit.limit() == PlanningStatus.Stop.QUEUE_LIMIT, "lost queue cause");
                 check(Arrays.asList(cause.getSuppressed()).contains(marker), "lost cleanup failure");
             }
             check(pool.used() == 32, "wrong account released");
@@ -198,7 +198,7 @@ public final class SchedulerRetirementBoundaryTest {
         var close = new CountDownLatch(1);
         var calls = new AtomicInteger();
         var premature = new AtomicBoolean();
-        var stopped = new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT);
+        var stopped = new PlanningBudget.Exhausted(PlanningStatus.Stop.SEARCH_LIMIT);
         var work = new PlanningScheduler.Work<Integer>() {
             public boolean advance(PlanningScheduler.Slice slice) {
                 account.reserve(8);

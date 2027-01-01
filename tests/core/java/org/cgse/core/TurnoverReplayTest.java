@@ -29,7 +29,7 @@ public final class TurnoverReplayTest {
         var body = new PlanStep.Sequence(List.of(new PlanStep.Batch(a.id(), 1), new PlanStep.Batch(b.id(), 1)));
         PlanStep step = copies == 1 ? body : new PlanStep.Repeat(body, copies);
         var plan = new GraphPlan<>(0, amount, false, step, recipes, initial, Map.of(), Map.of(),
-                GraphPlan.Result.FEASIBLE, 0, 0);
+                PlanningStatus.funded(), 0, 0);
         var budget = new PlanningBudget(0, WORK, WORK, 8192, MEMORY, () -> false, System::nanoTime);
         try (var verify = new PlanVerification<>(plan, budget)) {
             while (!verify.step()) {}

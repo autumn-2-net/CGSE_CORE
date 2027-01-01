@@ -90,7 +90,7 @@ public final class CycleLifecycleProbe {
             try {
                 search(b);
             } catch (PlanningBudget.Exhausted expected) {
-                check(expected.limit() == PlanningBudget.Limit.MEMORY_LIMIT, "wrong limit at " + bytes);
+                check(expected.limit() == PlanningStatus.Stop.MEMORY_LIMIT, "wrong limit at " + bytes);
             }
             check(b.reservedBytes() == 0 && b.peakBytes() <= bytes, "memory limit " + bytes);
         }

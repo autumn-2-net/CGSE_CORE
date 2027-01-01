@@ -41,7 +41,7 @@ public final class DagWakeEquivalenceTest {
             if (i % 7 == 0) accepted.put(id, count);
             else if (i % 3 == 0) accepted.put(id, BigInteger.ONE.min(count));
         }
-        var plan = new GraphPlan<>("product", 1, false, new PlanStep.Sequence(steps), recipes, Map.of(), Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+        var plan = new GraphPlan<>("product", 1, false, new PlanStep.Sequence(steps), recipes, Map.of(), Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
         var actual = DagScheduler.create(plan, accepted); check(actual != null, "Independent source graph declined");
         var expected = new Reference(recipes, counts, accepted);
         long tick = 0;

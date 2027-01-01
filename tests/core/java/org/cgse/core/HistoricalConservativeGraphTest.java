@@ -57,11 +57,10 @@ public final class HistoricalConservativeGraphTest {
                     try {
                         while (!work.step()) {}
                         var plan = work.result();
-                        if (!Set.of(GraphPlan.Result.FEASIBLE, GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL,
-                                GraphPlan.Result.MISSING_INPUT, GraphPlan.Result.MISSING_SEED, GraphPlan.Result.INFEASIBLE).contains(plan.result()))
-                            throw new AssertionError("Unresolved historical graph " + wide + "/" + sample + "/" + order + ": " + plan.result());
-                        if (plan.feasible() != oracle) throw new AssertionError("Finite-state oracle mismatch " + wide + "/" + sample + "/" + order);
-                        if (plan.feasible()) {
+                        if (plan.status().proof() == PlanningStatus.Proof.OPEN)
+                            throw new AssertionError("Unresolved historical graph " + wide + "/" + sample + "/" + order + ": " + plan.status());
+                        if (plan.status().executable() != oracle) throw new AssertionError("Finite-state oracle mismatch " + wide + "/" + sample + "/" + order);
+                        if (plan.status().executable()) {
                             PlanVerifier.verifyRuntimeInventory(plan);
                             HistoricalFixtures.delivery(new HistoricalFixtures.Fixture("conserved", ordered, stock,
                                     target, amount, false), plan, false, false);

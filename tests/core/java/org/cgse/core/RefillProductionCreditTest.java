@@ -40,7 +40,7 @@ public final class RefillProductionCreditTest {
                     check(SequenceSummary.of(plan.steps(), plan.recipes()).delta("k0").compareTo(BigInteger.valueOf(amount)) >= 0,
                             "Stock loan replaced manufacturing");
                     PlanVerifier.verify(new GraphPlan<>(plan.target(), plan.amount(), plan.preserveSeeds(), plan.steps(),
-                            plan.recipes(), plan.initialExact(), plan.seeds(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0));
+                            plan.recipes(), plan.initialExact(), plan.seeds(), Map.of(), PlanningStatus.funded(), 0, 0));
                 } finally { work.close(); }
                 check(budget.reservedBytes() == 0, "Complementary route workspace leaked");
             }
@@ -110,7 +110,7 @@ public final class RefillProductionCreditTest {
             var compiler = new GraphCompiler<>(recipes, mode, full.verificationCatalog());
             var initial = Map.of("raw", BigInteger.valueOf(3));
             var original = new GraphPlan<>("T", 1, false, new PlanStep.Batch("old", 1),
-                    Map.of("old", expensive), initial, Map.of(), initial, GraphPlan.Result.MISSING_INPUT, 0, 0);
+                    Map.of("old", expensive), initial, Map.of(), initial, PlanningStatus.refill(false), 0, 0);
             var budget = new PlanningBudget(0, 131072, 16L << 20, () -> false, System::nanoTime);
             try (var search = new CountSourceMoves<>(compiler, original, Map.of(), Set.of(), Set.of(), true, false, budget, null)) {
                 while (!search.step()) {}
@@ -118,7 +118,7 @@ public final class RefillProductionCreditTest {
                 check(plan.missingExact().equals(Map.of("raw", BigInteger.ONE)), mode + " preserved unnecessary old production: " + plan.missingExact());
                 check(SequenceSummary.of(plan.steps(), plan.recipes()).delta("T").equals(BigInteger.ONE), "Replacement exceeds requested production");
                 PlanVerifier.verify(new GraphPlan<>(plan.target(), plan.amount(), plan.preserveSeeds(), plan.steps(),
-                        plan.recipes(), plan.initialExact(), plan.seeds(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0));
+                        plan.recipes(), plan.initialExact(), plan.seeds(), Map.of(), PlanningStatus.funded(), 0, 0));
             }
             check(budget.reservedBytes() == 0, "Source refinement memory leaked");
         }

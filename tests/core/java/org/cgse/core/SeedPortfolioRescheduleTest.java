@@ -30,7 +30,7 @@ public final class SeedPortfolioRescheduleTest {
             check(result.missingExact().equals(Map.of("raw", BigInteger.ONE)), "Optional parallel seed remained: " + result.missingExact());
             check(result.seeds().getOrDefault("S", 0L) == 5, "Changed the mandatory tool reserve");
             PlanVerifier.verify(new GraphPlan<>("G", 128, true, result.steps(), result.recipes(), result.initialExact(),
-                    result.seeds(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0));
+                    result.seeds(), Map.of(), PlanningStatus.funded(), 0, 0));
         }
         check(b.reservedBytes() == 0, "Successful reschedule leaked");
         for (int stop : new int[]{0, 1, 2, 4, 8, 16, 32, 64}) {
@@ -74,7 +74,7 @@ public final class SeedPortfolioRescheduleTest {
             }
             var plan = new GraphPlan<>("Q0", 1, true, new PlanStep.Batch("close0", 1), bindings,
                     Map.of("C1", 2L, "Q1", 2L), Map.of("C0", 1L, "C1", 1L),
-                    Map.of("C1", 2L, "Q1", 2L), GraphPlan.Result.MISSING_INPUT, 0, 0);
+                    Map.of("C1", 2L, "Q1", 2L), PlanningStatus.refill(false), 0, 0);
             for (var external : two ? List.of(Set.<String>of(), Set.of("fuel")) : List.of(Set.<String>of())) {
                 var expected = new HashMap<String, Long>();
                 expected.put("R", (long) gap);
@@ -131,7 +131,7 @@ public final class SeedPortfolioRescheduleTest {
         var initial = Map.of("S", 128L, "raw", 128L);
         var word = new PlanStep.Sequence(List.of(new PlanStep.Batch("make", 128), new PlanStep.Batch("return", 128)));
         var plan = new GraphPlan<>("G", 128, true, word, Map.of("make", MAKE, "return", RETURN), initial,
-                Map.of("S", 128L), Map.of("S", 123L, "raw", 1L), GraphPlan.Result.MISSING_INPUT, 0, 0);
+                Map.of("S", 128L), Map.of("S", 123L, "raw", 1L), PlanningStatus.refill(false), 0, 0);
         return new SeedPortfolio<>(COMPILER, plan, stock, Map.of("S", 5L), Set.of(), Set.of(), true, b);
     }
     private static GraphRecipe<String> recipe(String id, Map<String, Long> in, Map<String, Long> out) {

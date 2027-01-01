@@ -70,7 +70,7 @@ public final class CountPurchaseScopeTest {
             } catch (CancellationException expected) {
                 if (stop != Stop.CANCEL) throw expected;
             } catch (PlanningBudget.Exhausted expected) {
-                if (stop != Stop.LIMIT || expected.limit() != PlanningBudget.Limit.SEARCH_LIMIT) throw expected;
+                if (stop != Stop.LIMIT || expected.limit() != PlanningStatus.Stop.SEARCH_LIMIT) throw expected;
             }
             if (!stopSent || job.infeasible() || job.result() != null || !journal.executions().isEmpty())
                 throw new AssertionError("Missing suspension or false conclusion");

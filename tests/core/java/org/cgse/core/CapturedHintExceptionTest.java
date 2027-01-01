@@ -21,7 +21,7 @@ public final class CapturedHintExceptionTest {
             if (fired) return mode.equals("guard") || mode.equals("deadline") ? 1_000_001L : 1L;
             if (budget == null || event == null || !budget.diagnostics().contains(event)) return 1L;
             var posted = owner == null ? null : owner.latest().plan();
-            boolean cache = posted != null && posted.feasible() && budget.phase() == PlanningBudget.Phase.COMPLETE;
+            boolean cache = posted != null && posted.status().executable() && budget.phase() == PlanningBudget.Phase.COMPLETE;
             if (!cache) startup = true;
             if (mode.equals("guard") && startup) {
                 fired = true;
@@ -38,7 +38,7 @@ public final class CapturedHintExceptionTest {
                             budget.reserve(1 + budget.availableBytes());
                             throw new AssertionError("Expected an actual failed reservation");
                         } catch (PlanningBudget.Exhausted limit) {
-                            if (limit.limit() != PlanningBudget.Limit.MEMORY_LIMIT) throw limit;
+                            if (limit.limit() != PlanningStatus.Stop.MEMORY_LIMIT) throw limit;
                             if (mode.equals("wrappedMemory")) throw new java.util.concurrent.CompletionException(limit);
                             throw limit;
                         }
@@ -97,7 +97,7 @@ public final class CapturedHintExceptionTest {
         int amount = mode.equals("preserve") ? 8 : 7;
         var stock = Map.of("tool:0", 1L, "raw", (long) amount);
         var control = catalog.plan("product", amount, stock, false, false, account(new Clock(null)));
-        if (!control.plan().feasible()) throw new AssertionError("positive state control failed");
+        if (!control.plan().status().executable()) throw new AssertionError("positive state control failed");
         PlanVerifier.verify(control.plan());
         PlanVerifier.verifyRuntimeInventory(control.plan());
         // A verified inner proposal is still subject to startup checks.
@@ -110,19 +110,19 @@ public final class CapturedHintExceptionTest {
         clock.owner = work.updates();
         var answer = PlanRetention.solve(work, b);
         if (mode.equals("reject")) {
-            if (!clock.startup || clock.fired || answer.plan().feasible() || !answer.plan().missingExact().isEmpty() ||
+            if (!clock.startup || clock.fired || answer.plan().status().executable() || !answer.plan().missingExact().isEmpty() ||
                     b.reservedBytes() != 0 || catalog.stateSourceMetrics().sources() != prior.sources())
                 throw new AssertionError("Unverified state was used as cache evidence");
             return;
         }
-        if (!clock.fired) throw new AssertionError("no hint callback "+answer.plan().result()+" "+clock.startup+" "+b.diagnostics());
+        if (!clock.fired) throw new AssertionError("no hint callback "+answer.plan().status()+" "+clock.startup+" "+b.diagnostics());
         var plan = answer.plan();
         if (b.reservedBytes() != 0 || answer.coverage().complete()) throw new AssertionError("state workspace or scope");
         if (!b.diagnostics().contains(clock.event)) throw new AssertionError("no verified state candidate: " + b.diagnostics());
         if (mode.equals("guard")) {
-            if (plan.feasible() || !plan.missingExact().isEmpty()) throw new AssertionError("skipped original network startup guard");
+            if (plan.status().executable() || !plan.missingExact().isEmpty()) throw new AssertionError("skipped original network startup guard");
         } else {
-            if (!plan.feasible()) throw new AssertionError("lost a verified plan to optional retention: " + b.diagnostics());
+            if (!plan.status().executable()) throw new AssertionError("lost a verified plan to optional retention: " + b.diagnostics());
             PlanVerifier.verify(plan);
             PlanVerifier.verifyRuntimeInventory(plan);
             if (!plan.target().equals("product") || plan.amount()!=amount ||

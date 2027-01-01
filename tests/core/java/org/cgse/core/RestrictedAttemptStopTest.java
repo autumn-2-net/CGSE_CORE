@@ -33,7 +33,7 @@ public final class RestrictedAttemptStopTest {
             var catalog = new CapturedCatalog<>(List.of(new CapturedCatalog.Entry<>("make", "make", recipe)), complete);
             b = new PlanningBudget(0, allowance, allowance, 0, 64L << 20,
                     () -> false, System::nanoTime);
-            if (!stop) b.exhausted(PlanningBudget.Limit.GRAPH_LIMIT, "Recovered optional probe");
+            if (!stop) b.exhausted(PlanningStatus.Stop.GRAPH_LIMIT, "Recovered optional probe");
             var direct = new GraphCompiler<>(List.of(new GraphRecipe<>("make", "make",
                     List.of(new GraphRecipe.Slot<>("raw", 1)), Map.of("part", 1L))));
             owner = new RequestPlanningWork<>(plain ? direct : null, plain ? null : catalog, "part", 1,
@@ -76,58 +76,58 @@ public final class RestrictedAttemptStopTest {
         }
     }
 
-    private record Observation(int turns, GraphPlan.Result report) {}
+    private record Observation(int turns, PlanningStatus report) {}
 
     private static Observation run(String mode, int stopAfter) throws Exception {
         var order = new Order(mode, stopAfter);
-        GraphPlan.Result result;
+        PlanningStatus result;
         try (var scheduler = new PlanningScheduler(1, 2, 1, 10_000_000)) {
             try {
                 var plan = scheduler.submit(order, order.b).get(10, TimeUnit.SECONDS);
-                result = plan.result();
-                if (plan.feasible()) PlanVerifier.verify(plan);
+                result = plan.status();
+                if (plan.status().executable()) PlanVerifier.verify(plan);
             } catch (ExecutionException failure) {
-                result = PlanningFailure.result(failure);
+                result = PlanningFailure.status(failure);
             }
         }
         var attempts = order.owner.attempts();
         var report = order.retry ? attempts.fallback() : attempts.primary();
         if (report == null || (attempts.fallback() != null) != order.retry) throw new AssertionError("Unexpected attempt owner");
         if (!order.stop) {
-            if (report.stoppedBy() != null || report.lastObservedLimit() != PlanningBudget.Limit.GRAPH_LIMIT ||
-                    report.fullInfeasibilityProven() || !order.owner.result().feasible())
+            if (report.status().stop() != PlanningStatus.Stop.COMPLETED || report.lastObservedLimit() != PlanningStatus.Stop.GRAPH_LIMIT ||
+                    report.status().originalInfeasible() || !order.owner.result().status().executable())
                 throw new AssertionError("Optional limit promoted to a terminal stop");
         } else {
             boolean paid = stopAfter < 0;
-            if (result == GraphPlan.Result.INFEASIBLE || report.fullInfeasibilityProven() ||
-                    report.refill() != (paid ? GraphPlan.Result.INCOMPLETE_MODEL : null) ||
-                    order.owner.latest().originalInfeasible() ||
-                report.result() != GraphPlan.Result.INCOMPLETE_MODEL &&
-                        (paid || report.result() != GraphPlan.Result.SEARCH_LIMIT))
+            if (result.proof() == PlanningStatus.Proof.INFEASIBLE || report.status().originalInfeasible() ||
+                    report.status().conditionalPreview() != paid ||
+                    order.owner.latest().status().originalInfeasible() ||
+                report.status().model() != (mode.equals("omitted") ? PlanningStatus.Model.INCOMPLETE : PlanningStatus.Model.RESTRICTED) &&
+                        (paid || report.status().stop() != PlanningStatus.Stop.SEARCH_LIMIT))
                 throw new AssertionError("Restricted proof escaped the local domain " + order.activeBudget().diagnostics());
             if (!order.cut) {
                 // Incomplete captures can publish at the final commit.
-                if (!mode.equals("omitted") || !paid || report.stoppedBy() != null)
+                if (!mode.equals("omitted") || !paid || report.status().stop() != PlanningStatus.Stop.COMPLETED)
                     throw new AssertionError("Missing cut");
-            } else if (report.stoppedBy() != PlanningBudget.Limit.SEARCH_LIMIT ||
-                    report.lastObservedLimit() != PlanningBudget.Limit.SEARCH_LIMIT)
+            } else if (report.status().stop() != PlanningStatus.Stop.SEARCH_LIMIT ||
+                    report.lastObservedLimit() != PlanningStatus.Stop.SEARCH_LIMIT)
                 throw new AssertionError("Restricted attempt dropped the child's terminal stop");
             if (paid) {
                 var plan = order.owner.result();
-                if (plan == null || !plan.conditionalPreview() || order.owner.latest().plan() != plan ||
-                        !plan.missing().equals(Map.of("raw", 1L)) || result != plan.result())
+                if (plan == null || !plan.status().conditionalPreview() || order.owner.latest().plan() != plan ||
+                        !plan.missing().equals(Map.of("raw", 1L)) || !result.equals(plan.status()))
                     throw new AssertionError("Verified conditional word or its scope lost");
                 PlanVerifier.verify(GraphPlan.ownedRefill(plan, plan.steps(), plan.recipes(), plan.initialExact(),
-                        Map.of(), GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL, 0));
+                        Map.of(), PlanningStatus.funded(), 0));
             } else if (order.owner.result() != null || order.owner.latest().plan() != null) {
                 throw new AssertionError("The proof alone cannot certify a refill");
             }
-            if (order.retry && (attempts.primary().fullInfeasibilityProven() ||
-                    attempts.primary().stoppedBy() == null || attempts.primary().result() != GraphPlan.Result.SEARCH_LIMIT ||
-                    !paid && result != attempts.primary().result()))
+            if (order.retry && (attempts.primary().status().originalInfeasible() ||
+                    attempts.primary().status().stop() == PlanningStatus.Stop.COMPLETED || attempts.primary().status().stop() != PlanningStatus.Stop.SEARCH_LIMIT ||
+                    !paid && (result.stop() != attempts.primary().status().stop() || result.proof() != attempts.primary().status().proof())))
                 throw new AssertionError("Retry replaced the original full-model classification");
         }
         if (order.b.reservedBytes() != 0 || order.activeBudget().reservedBytes() != 0) throw new AssertionError("Leaked memory");
-        return new Observation(order.turns, report.result());
+        return new Observation(order.turns, report.status());
     }
 }

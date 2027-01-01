@@ -41,7 +41,7 @@ public final class CountNeighborhoodReceiptTest {
                 for (int i = 0; i < n; i++) if (!counts[i].equals(i >= extras && i < z ? ONE : ZERO))
                     throw new AssertionError("incorrect counts " + Arrays.toString(counts));
             } catch (PlanningBudget.Exhausted stop) {
-                if (enough || stop.limit() != PlanningBudget.Limit.SEARCH_LIMIT || arm.counts() != null) throw stop;
+                if (enough || stop.limit() != PlanningStatus.Stop.SEARCH_LIMIT || arm.counts() != null) throw stop;
             }
             return budget.searchWork();
         } finally {

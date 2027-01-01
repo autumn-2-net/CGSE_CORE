@@ -53,7 +53,7 @@ public final class RefillBoundaryTest {
         var conflicting = r("finish", Map.of("ore", 1L), Map.of("A", 1L));
         check(expand(List.of(conflicting), p, Set.of()) == null, "Retained a word with a rebound recipe id");
         var seed = new GraphPlan<>("G", 1, false, p.steps(), p.recipes(), Map.of("A", 3L), Map.of("A", 1L),
-                Map.of("A", 3L), p.result(), 0, 0);
+                Map.of("A", 3L), p.status(), 0, 0);
         source(expand(List.of(finish, a, b), seed, Set.of()), "A", GraphPlan.MissingSource.CYCLE_BOUNDARY, true);
         source(expand(List.of(finish), seed, Set.of()), "A", GraphPlan.MissingSource.TERMINAL_UNDER_CURRENT_COVERAGE, true);
     }
@@ -63,13 +63,13 @@ public final class RefillBoundaryTest {
             var recipes = new ArrayList<>(List.of(finish));
             if (cyclic) { recipes.add(r("a", Map.of("B", 1L), Map.of("A", 1L))); recipes.add(r("b", Map.of("A", 1L), Map.of("B", 1L))); }
             var compiler = new GraphCompiler<>(recipes); var budget = budget();
-            var plan = fallback ? GraphFallback.plan(compiler, "G", 1, Map.of(), Set.of(), Map.of(), false, true, budget) :
+            var plan = fallback ? GraphPlanner.plan(GraphMode.ACYCLIC, compiler, "G", 1, Map.of(), Set.of(), Map.of(), false, true, budget) :
                     new GraphPlanner<>(compiler).plan("G", 1, Map.of(), false, true, budget);
             check(!plan.missingExact().isEmpty(), "No public refill");
             for (String key : plan.missingExact().keySet()) source(plan, key, cyclic ?
                     (fallback ? GraphPlan.MissingSource.EXCLUDED_SOURCES : GraphPlan.MissingSource.CYCLE_BOUNDARY) :
                     GraphPlan.MissingSource.TERMINAL_UNDER_CURRENT_COVERAGE, false);
-            if (fallback) check(plan.result() == GraphPlan.Result.INCOMPLETE_MODEL, "Restricted boundary became a global proof");
+            if (fallback) check(plan.status().model() == PlanningStatus.Model.RESTRICTED, "Restricted boundary became a global proof");
             MissingMaterialExpansionTest.verify(plan, Map.of()); check(budget.reservedBytes() == 0, "Public workspace");
         }
     }
@@ -102,7 +102,7 @@ public final class RefillBoundaryTest {
             try (var work = catalog.begin("G", 1, Map.of(), false, true, b).conditionalPreviews(true)) {
                 while (!work.step()) {}
                 var plan = work.result().plan();
-                check(plan.conditionalPreview() == bounded && work.coverage().complete() != bounded, "Annotation changed captured scope");
+                check(plan.status().conditionalPreview() == bounded && work.coverage().complete() != bounded, "Annotation changed captured scope");
                 source(plan, "raw", GraphPlan.MissingSource.TERMINAL_UNDER_CURRENT_COVERAGE, false);
                 MissingMaterialExpansionTest.verify(plan, Map.of());
             }
@@ -122,10 +122,10 @@ public final class RefillBoundaryTest {
                 "Annotation copied or changed execution data/proofs");
         source(p, "A", GraphPlan.MissingSource.TERMINAL_UNDER_CURRENT_COVERAGE, false);
         var conditional = new GraphPlan<>(p.target(), p.amount(), p.preserveSeeds(), p.steps(), p.recipes(), p.initialExact(), p.seeds(),
-                p.missingExact(), GraphPlan.Result.INCOMPLETE_MODEL, 0, 0).withMissingSourcesFrom(p);
-        check(conditional.conditionalPreview() && conditional.seedOptimality() == null, "Boundary promoted coverage");
+                p.missingExact(), PlanningStatus.refill(false).in(PlanningStatus.Model.INCOMPLETE), 0, 0).withMissingSourcesFrom(p);
+        check(conditional.status().conditionalPreview() && conditional.seedOptimality() == null, "Boundary promoted coverage");
         source(conditional, "A", GraphPlan.MissingSource.TERMINAL_UNDER_CURRENT_COVERAGE, false);
-        var changed = GraphPlan.ownedRefill(p, p.steps(), p.recipes(), p.initialExact(), p.missingExact(), p.result(), 0);
+        var changed = GraphPlan.ownedRefill(p, p.steps(), p.recipes(), p.initialExact(), p.missingExact(), p.status(), 0);
         source(changed, "A", GraphPlan.MissingSource.UNASSESSED, false);
     }
     private static GraphPlan<String> wide(int size) {
@@ -206,7 +206,7 @@ public final class RefillBoundaryTest {
                         case "cancel" -> cancelled.set(true);
                     }
                     if (mode.equals("handoff"))
-                        actual = work.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT));
+                        actual = work.limited(new PlanningBudget.Exhausted(PlanningStatus.Stop.SEARCH_LIMIT));
                     else {
                         while (!work.step()) {}
                         actual = work.result();
@@ -215,7 +215,7 @@ public final class RefillBoundaryTest {
                     actual = work.limited(stopped);
                 }
                 check(!mode.equals("cancel"), "Parent ignored cancellation");
-                check(PlanRetention.preview(actual) && (!actual.conditionalPreview() || retained.conditionalPreview()),
+                check(PlanRetention.preview(actual) && (!actual.status().conditionalPreview() || retained.status().conditionalPreview()),
                         "Published bill or proof dropped " + mode);
                 var rows = new ArrayList<>(actual.alternatives());
                 rows.add(actual);

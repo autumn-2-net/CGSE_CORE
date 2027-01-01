@@ -35,7 +35,7 @@ public final class CountSupplyDirectRetryTest {
         try (var search = new CountSupplySearch<>(compiler, "T", 24, stock, Set.of(), true, budget, System.nanoTime())) {
             while (!search.step()) {}
             GraphPlan<String> plan = search.result();
-            if (plan == null || plan.feasible() || !plan.missingExact().equals(Map.of("R", BigInteger.valueOf(342 - available))))
+            if (plan == null || plan.status().executable() || !plan.missingExact().equals(Map.of("R", BigInteger.valueOf(342 - available))))
                 throw new AssertionError("Unused conversion inflated the terminal bill");
             var funded = plan.fundedForVerification();
             PlanVerifier.verify(funded);

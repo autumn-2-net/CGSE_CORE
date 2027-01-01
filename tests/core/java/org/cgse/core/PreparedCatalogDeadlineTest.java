@@ -78,7 +78,7 @@ public final class PreparedCatalogDeadlineTest {
                     throw new AssertionError("ignored expired " + sample + " budget");
                 } catch (ExecutionException failed) {
                     if (!(failed.getCause() instanceof PlanningBudget.Exhausted stop) ||
-                            stop.limit() != PlanningBudget.Limit.TIMEOUT) throw failed;
+                            stop.limit() != PlanningStatus.Stop.TIMEOUT) throw failed;
                     System.out.println(sample + " TIMEOUT");
                 }
             }

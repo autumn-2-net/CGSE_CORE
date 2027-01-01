@@ -38,7 +38,7 @@ public final class GraphCompilationPortTest {
                 while (!work.step()) {}
                 throw new AssertionError("Compiled beyond the memory limit");
             } catch (PlanningBudget.Exhausted stop) {
-                check(stop.limit() == PlanningBudget.Limit.MEMORY_LIMIT);
+                check(stop.limit() == PlanningStatus.Stop.MEMORY_LIMIT);
                 check(Key.hashes < keys.size() && b.reservedBytes() == 0);
             }
         }

@@ -25,7 +25,7 @@ public final class GrossPreviewTest {
             var plan = trial.plan;
             if ((plan != null) != expected) throw new AssertionError("incorrect production verdict");
             if (expected) {
-                if (plan.feasible() != supplied ||
+                if (plan.status().executable() != supplied ||
                         !plan.missing().equals(supplied ? Map.of() : Map.of("R", 1L)) ||
                         !plan.initial().equals(Map.of("T", consumed, "R", 1L)))
                     throw new AssertionError("incorrect original inventory");

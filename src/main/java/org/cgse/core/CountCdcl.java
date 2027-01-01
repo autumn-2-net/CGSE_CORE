@@ -239,9 +239,12 @@ final class CountCdcl implements CountCursor.Learning {
     }
 
     private boolean advance() {
-        // Return only between complete propagation or analysis operations.
-        // A partially updated watch list cannot cross a service handoff.
+        // Finish the trail transition before any observer can propagate,
+        // attach a clause or select a variable in the partially restored box.
         try {
+            if (choosing) { decide(); return false; }
+            if (resolution != null) { resolution.resume(); return complete; }
+            if (undoTo >= 0) { resumeUndo(); return complete; }
             if (checking != null) return checking.step();
             charge();
             if (conflict != null) {
@@ -252,8 +255,8 @@ final class CountCdcl implements CountCursor.Learning {
                 // A clause attached under a decision can become unit only
                 // after that decision is undone. Attach shared facts at the
                 // root so the ordinary watch queues cannot miss that unit.
-                if (level > 0) backtrack(0);
-                attach(incoming.removeFirst(), true);
+                if (level > 0) backtrack(0, Resume.IMPORT);
+                else attach(incoming.removeFirst(), true);
                 return false;
             }
             if (cursor < original.size()) {
@@ -273,17 +276,16 @@ final class CountCdcl implements CountCursor.Learning {
             // A completed assignment goes to original-row validation even
             // when its final implication lands on a restart boundary.
             if (conflicts >= nextRestart && level > 0 && trail.size() < branchable) {
-                backtrack(0);
+                backtrack(0, Resume.RESTART);
                 restarts++;
                 nextRestart = conflicts + 32 * luby(restarts + 1);
                 return false;
             }
             if (trail.size() < branchable) {
-                int best = choose();
-                if (best < 0) throw new IllegalStateException("Unassigned Boolean variable missing from decision queue");
-                level++;
-                decisions++;
-                assign(2 * best + (phase[best] >= 0 ? phase[best] : polarity[best] >= 0 ? 1 : 0), null);
+                choosing = true;
+                best = -1;
+                scanning = 0;
+                decide();
                 return false;
             }
             checking = new Verification();
@@ -395,7 +397,10 @@ final class CountCdcl implements CountCursor.Learning {
         return branching == Branching.ACTIVITY ? activity[id] : learningRate[id] + 1e-8 * Math.min(activity[id], 1000);
     }
 
-    private int choose() {
+    private int scanning, best, built;
+    private boolean choosing;
+
+    private void decide() {
         // The first decision uses the direct scan. Build the optional
         // priority index only when more selections could reuse it.
         if (decisionQueue == null && !queueAttempted && decisions > 0 && branchable - trail.size() > 1) {
@@ -404,24 +409,31 @@ final class CountCdcl implements CountCursor.Learning {
             if (budget.tryReserve(bytes)) {
                 memory += bytes;
                 decisionQueue = new CountDecisionQueue(values.length, this::charge);
-                for (int i = 0; i < values.length; i++) {
-                    charge();
-                    if (!lower[i].equals(upper[i]) && values[i] < 0) decisionQueue.update(i, score(i));
-                }
             }
         }
         if (decisionQueue != null) {
-            // Propagated values may stay in the queue until they reach its
-            // head. Their stored scores are irrelevant until undo rekeys them.
-            for (int id; (id = decisionQueue.take()) >= 0;) if (values[id] < 0) return id;
-            return -1;
+            while (built < values.length) {
+                charge();
+                int i = built++;
+                if (!lower[i].equals(upper[i]) && values[i] < 0) decisionQueue.update(i, score(i));
+                if (budget.yieldRequested()) return;
+            }
+            // Stale priorities are removed one at a time, including after resume.
+            while ((best = decisionQueue.take()) >= 0 && values[best] >= 0)
+                if (budget.yieldRequested()) return;
+        } else {
+            while (scanning < values.length) {
+                charge();
+                int i = scanning++;
+                if (!lower[i].equals(upper[i]) && values[i] < 0 && (best < 0 || score(i) > score(best))) best = i;
+                if (budget.yieldRequested()) return;
+            }
         }
-        int best = -1;
-        for (int i = 0; i < values.length; i++) {
-            charge();
-            if (!lower[i].equals(upper[i]) && values[i] < 0 && (best < 0 || score(i) > score(best))) best = i;
-        }
-        return best;
+        if (best < 0) throw new IllegalStateException("Unassigned Boolean variable missing from decision queue");
+        choosing = false;
+        level++;
+        decisions++;
+        assign(2 * best + (phase[best] >= 0 ? phase[best] : polarity[best] >= 0 ? 1 : 0), null);
     }
 
     private void assign(int literal, int[] reason) {
@@ -595,7 +607,11 @@ final class CountCdcl implements CountCursor.Learning {
             finish("proven_infeasible");
             return;
         }
-        if (highest < level) backtrack(highest);
+        if (highest < level) backtrack(highest, Resume.ANALYZE);
+        else analyzeLevel();
+    }
+
+    private void analyzeLevel() {
         BitSet seen = new BitSet();
         List<Integer> learnedClause = new ArrayList<>();
         int open = 0, position = trail.size() - 1, pivot = -1;
@@ -665,9 +681,18 @@ final class CountCdcl implements CountCursor.Learning {
         int[] literals = learnedClause.stream().mapToInt(Integer::intValue).toArray();
         reserve(96L + 4L * literals.length);
         remember(literals);
-        int derived = resolveWeightedConflict();
-        Clause clause = new Clause(literals, true, distinctLevels.cardinality());
-        backtrack(back);
+        derived = -1;
+        asserting = new Clause(literals, true, distinctLevels.cardinality());
+        if (weightedConflict == null) backtrack(back, Resume.ASSERT);
+        else {
+            resolution = new Resolution(back);
+            if (!budget.yieldRequested()) resolution.resume();
+        }
+    }
+
+    private void installLearned() {
+        Clause clause = asserting;
+        asserting = null;
         conflict = null;
         weightedConflict = null;
         attach(clause, true);
@@ -726,51 +751,62 @@ final class CountCdcl implements CountCursor.Learning {
      * coefficients. Only a still-conflicting resolvent is used. A difficult PB
      * resolvent falls back to the independently sound first-UIP clause path.
      */
-    private int resolveWeightedConflict() {
-        if (weightedConflict == null) return -1;
-        long started = work;
-        try {
-            return resolveWeightedRows();
-        } finally {
-            weightedWork += work - started;
-        }
-    }
+    private Resolution resolution;
 
-    private int resolveWeightedRows() {
-        var current = weightedConflict.source;
-        int parent = weightedConflict.proofIndex, result = -1;
-        for (int at = trail.size() - 1; at >= 0; at--) {
+    // Keep the UIP and the original trail intact while deriving optional
+    // weighted cuts. Only complete proof pairs enter the shared row list.
+    private final class Resolution {
+        private final int back;
+        private int at = trail.size() - 1;
+        private int parent = weightedConflict.proofIndex;
+        private ExactLinearProgram.Constraint current = weightedConflict.source;
+
+        Resolution(int back) { this.back = back; }
+
+        void resume() {
+            long started = work;
+            try {
+                while (at >= 0) {
+                    if (resolveOne()) break;
+                    if (budget.yieldRequested()) return;
+                }
+            } finally { weightedWork += work - started; }
+            resolution = null;
+            backtrack(back, Resume.ASSERT);
+        }
+
+        private boolean resolveOne() {
             charge();
-            if ((long) weightedBase() + weightedRows.size() + 1 > Integer.MAX_VALUE) break;
-            int id = trail.get(at) / 2;
+            if ((long) weightedBase() + weightedRows.size() + 1 > Integer.MAX_VALUE) return true;
+            int id = trail.get(at--) / 2;
             LazyReason why = lazyReasons[id];
-            if (why == null || !current.terms().containsKey(id)) continue;
+            if (why == null || !current.terms().containsKey(id)) return false;
             var resolved = cancel(current, parent, why.row.source, why.row.proofIndex, id);
-            if (resolved == null || knownRows.contains(resolved.consequence())) continue;
+            if (resolved == null || knownRows.contains(resolved.consequence())) return false;
             Weighted repaired = null;
             if (!conflicting(resolved.consequence())) {
                 // Weaken only with declared domain bounds. A decision
                 // on the current trail must never become an axiom.
                 repaired = repairReason(why.row, why.row.source.terms().get(id).abs());
-                if (repaired == null) continue;
+                if (repaired == null) return false;
                 resolved = cancel(current, parent, repaired.consequence(), weightedBase() + weightedRows.size(), id);
                 if (resolved == null || !conflicting(resolved.consequence()) || knownRows.contains(resolved.consequence()))
-                    continue;
+                    return false;
             }
             // Weighted resolution is optional. Reserve both proof steps
             // together before publishing either, preserving the UIP path.
             long bytes = weightedBytes(resolved) + (repaired == null ? 0 : weightedBytes(repaired));
-            if (!budget.tryReserve(bytes)) break;
+            if (!budget.tryReserve(bytes)) return true;
             memory += bytes;
             if (repaired != null) {
                 appendWeighted(repaired);
                 repairedReasons++;
             }
-            result = appendWeighted(resolved);
-            parent = weightedBase() + result;
+            derived = appendWeighted(resolved);
+            parent = weightedBase() + derived;
             current = resolved.consequence();
+            return false;
         }
-        return result;
     }
 
     private record Weighted(ExactLinearProgram.Constraint consequence, CountProof.Combination proof) {}
@@ -849,16 +885,33 @@ final class CountCdcl implements CountCursor.Learning {
         return result;
     }
 
-    private void backtrack(int to) {
-        while (!trail.isEmpty() && levels[trail.get(trail.size() - 1) / 2] > to) {
-            charge();
-            int id = trail.remove(trail.size() - 1) / 2;
-            if (branching == Branching.LEARNING_RATE) {
-                double alpha = Math.max(0.06, 0.4 - 1e-6 * conflicts);
-                double reward = participated[id] / (double) Math.max(1, conflicts - assignedAt[id]);
-                learningRate[id] = (1 - alpha) * learningRate[id] + alpha * reward;
+    private enum Resume { IMPORT, ANALYZE, ASSERT, RESTART }
+    private Resume resume;
+    private int undoTo = -1, undoVariable = -1, edge, derived;
+    private Clause asserting;
+
+    private void backtrack(int to, Resume next) {
+        undoTo = to;
+        resume = next;
+        resumeUndo();
+    }
+
+    private void resumeUndo() {
+        while (undoVariable >= 0 || !trail.isEmpty() && levels[trail.get(trail.size() - 1) / 2] > undoTo) {
+            if (undoVariable < 0) {
+                charge();
+                undoVariable = trail.remove(trail.size() - 1) / 2;
+                edge = 0;
+                if (branching == Branching.LEARNING_RATE) {
+                    double alpha = Math.max(0.06, 0.4 - 1e-6 * conflicts);
+                    double reward = participated[undoVariable] / (double) Math.max(1, conflicts - assignedAt[undoVariable]);
+                    learningRate[undoVariable] = (1 - alpha) * learningRate[undoVariable] + alpha * reward;
+                }
             }
-            for (var occurrence : affected.get(id)) {
+            int id = undoVariable;
+            var occurrences = affected.get(id);
+            while (edge < occurrences.size()) {
+                var occurrence = occurrences.get(edge++);
                 charge();
                 Row row = rows.get(occurrence.row);
                 if (value(row.literals[occurrence.term]) == 1) {
@@ -869,6 +922,7 @@ final class CountCdcl implements CountCursor.Learning {
                 // Invalidate even when its contribution to spent was zero.
                 row.propagated = 0;
                 enqueue(occurrence.row);
+                if (budget.yieldRequested()) return;
             }
             values[id] = -1;
             if (decisionQueue != null) decisionQueue.update(id, score(id));
@@ -880,9 +934,18 @@ final class CountCdcl implements CountCursor.Learning {
             }
             reasons[id] = null;
             lazyReasons[id] = null;
+            undoVariable = -1;
+            if (budget.yieldRequested()) return;
         }
-        level = to;
+        level = undoTo;
+        undoTo = -1;
         head = Math.min(head, trail.size());
+        switch (resume) {
+            case IMPORT -> attach(incoming.removeFirst(), true);
+            case ANALYZE -> analyzeLevel();
+            case ASSERT -> installLearned();
+            case RESTART -> { }
+        }
     }
 
     private void reduceDatabase() {

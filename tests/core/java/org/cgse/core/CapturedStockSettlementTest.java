@@ -37,7 +37,7 @@ public final class CapturedStockSettlementTest {
             PlanRetention.solve(work, b);
             var event = work.latest();
             var plan = event.plan();
-            if (event.originalInfeasible() || plan == null || !plan.feasible() || !plan.missingExact().isEmpty())
+            if (event.status().originalInfeasible() || plan == null || !plan.status().executable() || !plan.missingExact().isEmpty())
                 throw new AssertionError("Lost the stock delivery, order " + pass + " " + b.diagnostics());
             PlanVerifier.verify(plan);
             PlanVerifier.verifyRuntimeInventory(plan);

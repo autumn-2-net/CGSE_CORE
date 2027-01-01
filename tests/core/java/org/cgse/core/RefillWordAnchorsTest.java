@@ -188,7 +188,7 @@ public final class RefillWordAnchorsTest {
     }
     private static PlanVerification<String> owner(GraphPlan<String> p, PlanningBudget b) {
         return PlanVerification.refill(new GraphPlan<>(p.target(), p.amount(), p.preserveSeeds(), p.steps(), p.recipes(),
-                p.initialExact(), p.seeds(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0), b);
+                p.initialExact(), p.seeds(), Map.of(), PlanningStatus.funded(), 0, 0), b);
     }
     private static void limits() throws Exception {
         var f = fixture(24, 1, 0, 0, false, 0);

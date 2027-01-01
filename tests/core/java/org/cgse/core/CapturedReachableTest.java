@@ -58,7 +58,7 @@ public final class CapturedReachableTest {
         try (var scheduler = new PlanningScheduler(1, 2, 1024, 2_000_000)) {
             plan = scheduler.submit(request, b).get(30, TimeUnit.SECONDS);
         }
-        check(plan.feasible(), "Durable chain not solved " + amount + "/" + reverse + "/" + last);
+        check(plan.status().executable(), "Durable chain not solved " + amount + "/" + reverse + "/" + last);
         check(plan.initialExact().get("wear0").equals(BigInteger.ONE), "Initial tool was multiplied");
         check(plan.initialExact().entrySet().stream().allMatch(e -> e.getValue().compareTo(BigInteger.valueOf(stock.getOrDefault(e.getKey(), 0L))) <= 0),
                 "A future key was invented as initial inventory");
@@ -83,7 +83,7 @@ public final class CapturedReachableTest {
         var b = budget();
         try (var work = forward(List.of(changing), "product", 100, Map.of("fresh", 1L, "raw", 100L), b)) {
             while (!work.step()) {}
-            check(work.result() != null && work.result().feasible(), "Alternating exact return states did not unlock");
+            check(work.result() != null && work.result().status().executable(), "Alternating exact return states did not unlock");
             PlanVerifier.verify(work.result());
             check(work.result().initial().get("fresh") == 1, "Cyclic return demanded duplicate tools");
         }

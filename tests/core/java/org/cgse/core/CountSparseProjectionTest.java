@@ -82,7 +82,7 @@ public final class CountSparseProjectionTest {
                 while (!owner.step()) {}
                 if (owner.result() != null) verify(rows, owner.result(), n);
             } catch (PlanningBudget.Exhausted stop) {
-                if (stop.limit() != PlanningBudget.Limit.SEARCH_LIMIT) throw stop;
+                if (stop.limit() != PlanningStatus.Stop.SEARCH_LIMIT) throw stop;
             }
             check(budget.reservedBytes() == 0, "interrupted projection leaked");
         }

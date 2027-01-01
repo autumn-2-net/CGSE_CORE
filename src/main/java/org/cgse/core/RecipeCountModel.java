@@ -293,29 +293,143 @@ final class RecipeCountModel<K> extends CountScheduleInput<K> {
     /** Optional suffix view; the caller checks restored counts and the original execution. */
     static <K> RecipeCountModel<K> forShell(List<GraphRecipe<K>> recipes, Map<K, BigInteger> goals,
                                             Map<K, Long> stock, Set<K> external, PlanningBudget budget) {
-        Set<K> keys = new LinkedHashSet<>(goals.keySet());
-        long entries = 0;
-        for (var recipe : recipes) {
-            budget.check();
-            keys.addAll(recipe.inputs().keySet());
-            keys.addAll(recipe.outputs().keySet());
-            entries += recipe.inputs().size() + recipe.outputs().size();
+        try (var shell = new Shell<>(recipes, goals, stock, external, budget)) {
+            while (!shell.step()) { /* Direct model construction without a planner. */ }
+            return shell.take();
         }
-        long bytes = 1024L + 256L * entries + 256L * (keys.size() + recipes.size());
-        for (BigInteger goal : goals.values()) bytes += 64L + (goal.bitLength() + 7L) / 8;
-        if (!budget.tryReserve(bytes)) return null;
-        try {
-            var ids = new LinkedHashMap<K, Integer>();
-            for (K key : keys) ids.put(key, ids.size());
-            var result = new RecipeCountModel<>(List.copyOf(recipes), List.copyOf(keys), stock, external, budget, goals,
-                    entries, Collections.unmodifiableMap(ids));
-            var rows = new CountMaterialRows<>(result, null, null, Map.of(), Set.of());
-            while (!rows.step()) { /* Synchronous suffix view. */ }
-            result.memory = bytes;
-            bytes = 0;
+    }
+
+    /** Build goal-first material coordinates and their sparse rows in the
+     * calling turn. A suspended builder owns the reservation until take(). */
+    static final class Shell<K> implements AutoCloseable {
+        private final PlanningBudget budget;
+        private final Map<K, Long> stock;
+        private final Set<K> external;
+        private final Map<K, BigInteger> goals;
+        private final Iterator<GraphRecipe<K>> input;
+        private CountShellCompilation<K> boundary;
+        private int column;
+        private final List<GraphRecipe<K>> recipes = new ArrayList<>();
+        private final List<K> keys = new ArrayList<>();
+        private final Map<K, Integer> ids = new LinkedHashMap<>();
+        private Iterator<Map.Entry<K, BigInteger>> targets;
+        private Iterator<Map.Entry<K, Long>> seeds;
+        private K target;
+        private long amount;
+        private Iterator<K> ports;
+        private boolean outputs;
+        private long bytes, entries;
+        private RecipeCountModel<K> model;
+        private CountMaterialRows<K> rows;
+        private boolean done;
+
+        Shell(RecipeCountModel<K> original, CountShellCompilation<K> boundary) {
+            this(original.recipes, boundary.remainingGoals(), original.stock, original.external, original.budget);
+            this.boundary = boundary;
+        }
+
+        Shell(Collection<GraphRecipe<K>> recipes, Map<K, BigInteger> goals,
+              Map<K, Long> stock, Set<K> external, PlanningBudget budget) {
+            this.input = recipes.iterator();
+            this.goals = goals;
+            this.targets = goals.entrySet().iterator();
+            this.stock = stock;
+            this.external = external;
+            this.budget = budget;
+        }
+
+        Shell(Collection<GraphRecipe<K>> recipes, K target, long amount, Map<K, Long> seeds,
+              Map<K, Long> stock, Set<K> external, PlanningBudget budget) {
+            this(recipes, new LinkedHashMap<>(), stock, external, budget);
+            this.target = target;
+            this.amount = amount;
+            this.seeds = seeds.entrySet().iterator();
+        }
+
+        private boolean allocate(long size) {
+            if (!budget.tryReserve(size)) return false;
+            bytes += size;
+            return true;
+        }
+
+        private boolean index(K key) {
+            if (ids.containsKey(key)) return true;
+            if (!allocate(256)) return false;
+            ids.put(key, keys.size());
+            keys.add(key);
+            return true;
+        }
+
+        boolean step() {
+            if (done) return true;
+            if (bytes == 0 && !allocate(BASE_WORKSPACE)) return done = true;
+            if (seeds != null) {
+                while (seeds.hasNext()) {
+                    budget.check();
+                    var seed = seeds.next();
+                    goals.put(seed.getKey(), BigInteger.valueOf(seed.getValue()));
+                    if (budget.yieldRequested()) return false;
+                }
+                goals.merge(target, BigInteger.valueOf(amount), BigInteger::add);
+                targets = goals.entrySet().iterator();
+                seeds = null;
+            }
+            while (targets.hasNext()) {
+                var entry = targets.next();
+                budget.wordOperations(0, 1);
+                if (!index(entry.getKey()) || !allocate(64L + (entry.getValue().bitLength() + 7L) / 8)) return done = true;
+                if (budget.yieldRequested()) return false;
+            }
+            while (ports != null || input.hasNext()) {
+                if (ports == null) {
+                    var recipe = input.next();
+                    budget.check();
+                    if (boundary != null && boundary.fixed(column++) != null) {
+                        if (budget.yieldRequested()) return false;
+                        continue;
+                    }
+                    long count = recipe.inputs().size() + (long) recipe.outputs().size();
+                    if (!allocate(256L * (1 + count))) return done = true;
+                    entries += count;
+                    recipes.add(recipe);
+                    ports = recipe.inputs().keySet().iterator();
+                    outputs = false;
+                }
+                if (!ports.hasNext() && !outputs) {
+                    outputs = true;
+                    ports = recipes.get(recipes.size() - 1).outputs().keySet().iterator();
+                }
+                if (ports.hasNext()) {
+                    budget.wordOperations(0, 1);
+                    if (!index(ports.next())) return done = true;
+                } else ports = null;
+                if (budget.yieldRequested()) return false;
+            }
+            if (rows == null) {
+                model = new RecipeCountModel<>(Collections.unmodifiableList(recipes), Collections.unmodifiableList(keys),
+                        stock, external, budget, goals, entries, Collections.unmodifiableMap(ids));
+                rows = new CountMaterialRows<>(model, null, null, Map.of(), Set.of());
+            }
+            return done = rows.step();
+        }
+
+        RecipeCountModel<K> take() {
+            if (!done) throw new IllegalStateException("Unfinished count model");
+            var result = model;
+            if (result != null) {
+                result.memory = bytes;
+                bytes = 0;
+                model = null;
+            }
             return result;
-        } finally {
+        }
+
+        @Override public void close() {
             budget.release(bytes);
+            bytes = 0;
+            rows = null;
+            model = null;
+            done = true;
         }
     }
 

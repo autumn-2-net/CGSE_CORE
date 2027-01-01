@@ -33,15 +33,15 @@ public final class CapturedStateReturnClosureTest {
         try (var work = catalog.begin(0, 1, stock, true, true, budget).conditionalPreviews(true)) {
             while (!work.step()) {}
             var plan = work.result().plan();
-            if (plan.feasible()) {
+            if (plan.status().executable()) {
                 PlanVerifier.verify(plan);
                 PlanVerifier.verifyRuntimeInventory(plan);
                 if (!plan.initial().equals(stock) || plan.recipes().size() != 1 ||
                         !plan.recipes().values().iterator().next().executionOutputs().equals(Map.of(0, 1L, FRESH - 1, 1L)))
                     throw new AssertionError("Unexpected tool debit or nominal return");
-            } else if (bytes > 1L << 20 || plan.result() != GraphPlan.Result.UNKNOWN &&
-                    plan.result() != GraphPlan.Result.MEMORY_LIMIT) {
-                throw new AssertionError("Lost a valid use or proved a false shortage " + plan.result());
+            } else if (bytes > 1L << 20 || plan.status().unresolved() == false &&
+                    plan.status().stop() != PlanningStatus.Stop.MEMORY_LIMIT) {
+                throw new AssertionError("Lost a valid use or proved a false shortage " + plan.status());
             }
         }
         if (budget.peakBytes() > bytes || budget.reservedBytes() != 0) throw new AssertionError("Closure storage");

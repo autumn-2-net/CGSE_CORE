@@ -47,11 +47,11 @@ public final class CatalystSelectionCutTest {
                     if (complete) {
                         while (!owner.step()) {}
                         answer=owner.result();
-                    } else answer=owner.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT));
+                    } else answer=owner.limited(new PlanningBudget.Exhausted(PlanningStatus.Stop.SEARCH_LIMIT));
                     if (cancelled) throw new AssertionError("lost cancellation");
                     var expected=fixed ? BigInteger.valueOf(20) : BigInteger.valueOf(before ? 3 : 1);
-                    System.out.println("answer="+answer.missingExact()+" result="+answer.result()+" work="+budget.nodes());
-                    if (!answer.missingExact().equals(Map.of("R",expected)) || answer.feasible())
+                    System.out.println("answer="+answer.missingExact()+" result="+answer.status()+" work="+budget.nodes());
+                    if (!answer.missingExact().equals(Map.of("R",expected)) || answer.status().executable())
                         throw new AssertionError("lost verified per-key minimum");
                     if (answer.amount()!=(fixed ? 100 : 1) || !answer.target().equals("C")) throw new AssertionError("wrong order");
                     PlanVerifier.verify(answer.fundedForVerification());

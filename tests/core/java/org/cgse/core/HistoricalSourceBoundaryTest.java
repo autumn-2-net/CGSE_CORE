@@ -13,9 +13,9 @@ public final class HistoricalSourceBoundaryTest {
         var b=new PlanningBudget(0,10_000_000,128L<<20,()->false,System::nanoTime);long start=System.nanoTime();
         var w=new GraphPlanningWork<>(new GraphCompiler<>(recipes),key,n,stock,true,true,b).catalysts(CatalystPolicy.MINIMAL);
         while(!w.step()){}var p=w.result();
-        if(p.feasible())validate(recipes,key,n,stock,p);
-        System.out.printf("SOURCE %s request=%d recipes=%d result=%s ms=%.3f work=%d missing=%s detail=%s EXPECT=%s%n",name,n,recipes.size(),p.result(),(System.nanoTime()-start)/1e6,b.nodes(),p.missingExact(),b.failureDetail(),expected);
-        if(p.feasible()!=expected)throw new AssertionError(name+" expected="+expected);
+        if(p.status().executable())validate(recipes,key,n,stock,p);
+        System.out.printf("SOURCE %s request=%d recipes=%d result=%s ms=%.3f work=%d missing=%s detail=%s EXPECT=%s%n",name,n,recipes.size(),p.status(),(System.nanoTime()-start)/1e6,b.nodes(),p.missingExact(),b.failureDetail(),expected);
+        if(p.status().executable()!=expected)throw new AssertionError(name+" expected="+expected);
         if(!expected && !p.missingExact().values().stream().reduce(BigInteger.ZERO,BigInteger::add).equals(BigInteger.ONE))throw new AssertionError(name+" did not report one missing unit");
         return p;
     }

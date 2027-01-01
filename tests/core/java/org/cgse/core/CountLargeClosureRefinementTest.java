@@ -99,7 +99,7 @@ public final class CountLargeClosureRefinementTest {
                         try (var candidate = new AllocationSearch.Candidate<>(word, index(model.recipes), "goal", amount, stock,
                                 Map.of(), Set.of(), true, true, false, budget, System.nanoTime())) {
                             while (!candidate.step()) {}
-                            if (candidate.plan != null && candidate.plan.feasible()) { plan = candidate.plan; break; }
+                            if (candidate.plan != null && candidate.plan.status().executable()) { plan = candidate.plan; break; }
                         }
                     }
                     if (!refinement.reject()) break;
@@ -132,7 +132,7 @@ public final class CountLargeClosureRefinementTest {
         var work = new GraphPlanningWork<>(compiler, "goal", amount, stock, true, true, budget).catalysts(CatalystPolicy.MINIMAL);
         try {
             while (!work.step()) {}
-            check(work.result().feasible(), id + " mainline lost the independently funded full closure; " + budget.diagnostics());
+            check(work.result().status().executable(), id + " mainline lost the independently funded full closure; " + budget.diagnostics());
             verify(work.result(), recipes, stock, amount, id);
         } finally { work.close(); }
         check(budget.reservedBytes() == 0, id + " request workspace leaked");

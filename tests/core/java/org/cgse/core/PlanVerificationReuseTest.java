@@ -234,7 +234,7 @@ public final class PlanVerificationReuseTest {
 
     private static GraphPlan<String> copy(GraphPlan<String> plan, PlanStep steps, Map<String, GraphRecipe<String>> recipes,
                                            Map<String, BigInteger> initial, Map<String, Long> seeds, long amount) {
-        return new GraphPlan<>(plan.target(), amount, false, steps, recipes, initial, seeds, Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+        return new GraphPlan<>(plan.target(), amount, false, steps, recipes, initial, seeds, Map.of(), PlanningStatus.funded(), 0, 0);
     }
     private static void same(SequenceSummary<String> actual, SequenceSummary<String> expected) {
         var keys = new LinkedHashSet<>(expected.keys()); keys.addAll(actual.keys());

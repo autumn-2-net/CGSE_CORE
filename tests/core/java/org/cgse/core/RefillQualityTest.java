@@ -18,7 +18,7 @@ public final class RefillQualityTest {
         var missing = new LinkedHashMap<String, Long>();
         need.forEach((k, n) -> { if (n > stock.getOrDefault(k, 0L)) missing.put(k, n - stock.getOrDefault(k, 0L)); });
         return new GraphPlan<>("G", 1, seed > 0, new PlanStep.Batch(finish.id(), 1), Map.of(finish.id(), finish),
-                need, seed == 0 ? Map.of() : Map.of("A", seed), missing, GraphPlan.Result.MISSING_INPUT, 0, 0);
+                need, seed == 0 ? Map.of() : Map.of("A", seed), missing, PlanningStatus.refill(false), 0, 0);
     }
     private static GraphPlan<String> expand(List<GraphRecipe<String>> recipes, GraphPlan<String> suffix, Map<String, Long> stock) {
         return MissingMaterialExpansionTest.expand(recipes, suffix, stock);
@@ -76,7 +76,7 @@ public final class RefillQualityTest {
         var unfunded = r("unfunded", Map.of("raw", 1L), Map.of("A", 1L));
         var funded = r("funded", Map.of("held", 100L), Map.of("A", 1L));
         var stock = Map.of("held", 100L);
-        check(expand(List.of(unfunded, funded, finish), suffix(finish, 0, stock), stock).feasible(), "Lost fully stock-funded priority");
+        check(expand(List.of(unfunded, funded, finish), suffix(finish, 0, stock), stock).status().executable(), "Lost fully stock-funded priority");
         var grow = r("grow", Map.of("A", 10L, "raw", 1L), Map.of("A", 11L, "G", 1L));
         var f = r("finish", Map.of("A", 11L), Map.of("G", 1L));
         var p = expand(List.of(grow, f), suffix(f, 0, Map.of()), Map.of());
@@ -88,7 +88,7 @@ public final class RefillQualityTest {
         check(SequenceSummary.of(p.steps(), p.recipes()).delta("G").equals(BigInteger.ONE),
                 "The replacement must produce the requested target");
         PlanVerifier.verify(new GraphPlan<>(p.target(), p.amount(), p.preserveSeeds(), p.steps(), p.recipes(),
-                p.initialExact(), p.seeds(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0));
+                p.initialExact(), p.seeds(), Map.of(), PlanningStatus.funded(), 0, 0));
     }
     private static void lifecycle() {
         var grow = r("grow", Map.of("A", 10L, "raw", 1L), Map.of("A", 11L));
@@ -110,7 +110,7 @@ public final class RefillQualityTest {
             try (var expansion = new CountPayments<>(compiler, suffix(finish, 0, Map.of()), Map.of(), Set.of(), Set.of(), true, false, b)) {
                 try { while (!expansion.step()) {} MissingMaterialExpansionTest.verify(expansion.result(), Map.of()); }
                 catch (PlanningBudget.Exhausted expected) {
-                    check(expected.limit() == PlanningBudget.Limit.MEMORY_LIMIT, "Unexpected stop");
+                    check(expected.limit() == PlanningStatus.Stop.MEMORY_LIMIT, "Unexpected stop");
                     var published = expansion.result();
                     if (published != null) {
                         MissingMaterialExpansionTest.verify(published, Map.of());

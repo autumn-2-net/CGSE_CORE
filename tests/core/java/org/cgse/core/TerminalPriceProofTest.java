@@ -11,7 +11,7 @@ public final class TerminalPriceProofTest {
                                  int amount, int reserve, int bill, Set<String> free,
                                  boolean cancel, long memory) {
         var request = new GraphPlan<>("T", amount, false, new PlanStep.Sequence(List.of()),
-                Map.of(), Map.of(), Map.of(), Map.of("R", bill), GraphPlan.Result.MISSING_INPUT, 0, 0);
+                Map.of(), Map.of(), Map.of(), Map.of("R", bill), PlanningStatus.refill(false), 0, 0);
         var budget = new PlanningBudget(0, 50000, 50000, 8192, memory, () -> cancel, System::nanoTime);
         try (var bound = new TerminalPriceProof<>(new GraphCompiler<>(all), request, stock,
                 Map.of("R", (long) reserve), free, budget)) {
@@ -113,7 +113,7 @@ public final class TerminalPriceProofTest {
 
     private static long boundary(long limit, boolean sliced) {
         var request = new GraphPlan<>("T", 3, false, new PlanStep.Sequence(List.of()),
-                Map.of(), Map.of(), Map.of(), Map.of("R", 8L), GraphPlan.Result.MISSING_INPUT, 0, 0);
+                Map.of(), Map.of(), Map.of(), Map.of("R", 8L), PlanningStatus.refill(false), 0, 0);
         var base = new GraphRecipe<>("main", "main", List.of(new GraphRecipe.Slot<>("R", 5)),
                 Map.of("T", 1L, "R", 3L));
         var b = new PlanningBudget(0, limit, 16L << 20, () -> false, System::nanoTime);
@@ -140,7 +140,7 @@ public final class TerminalPriceProofTest {
             boundary(paid - 1, true);
             throw new AssertionError("Ignored global cutoff");
         } catch (PlanningBudget.Exhausted stop) {
-            if (stop.limit() != PlanningBudget.Limit.SEARCH_LIMIT) throw stop;
+            if (stop.limit() != PlanningStatus.Stop.SEARCH_LIMIT) throw stop;
         }
         enumerate();
         guards();

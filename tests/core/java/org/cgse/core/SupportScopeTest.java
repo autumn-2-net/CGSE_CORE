@@ -45,7 +45,7 @@ public final class SupportScopeTest {
                     try (var solve = new GraphSolve<>(g,"T",2,stock,Set.of(),Map.of(),preserve,true,
                             b,System.nanoTime(),CatalystPolicy.MINIMAL,stock).startupCatalog(c.verificationCatalog(),excluded)) {
                         while(!solve.step()) {}
-                        if (solve.result().feasible()) throw new AssertionError("a single route cannot pay for two");
+                        if (solve.result().status().executable()) throw new AssertionError("a single route cannot pay for two");
                         SupportRelayTest.publish(pool, null, g,solve.result());
                     }
                 }
@@ -55,13 +55,13 @@ public final class SupportScopeTest {
             result=early ? pool.verifiedWitness() : pool.result();
         }
         System.out.println(mode+" work="+b.nodes()+" loan="+loan+" result="+(result==null?"-":
-                result.result()+" seeds="+result.seeds()+" stock="+result.initial())+" live="+b.reservedBytes());
+                result.status()+" seeds="+result.seeds()+" stock="+result.initial())+" live="+b.reservedBytes());
         if (b.reservedBytes()!=0) throw new AssertionError("leak");
         if (blocked) {
-            if (result!=null && result.feasible())
+            if (result!=null && result.status().executable())
                 throw new AssertionError("excluded backup was used to waive the last A loan");
         } else {
-            if (result==null || !result.feasible() || !stock.equals(result.initial())) throw new AssertionError("lost valid purchase-free solution");
+            if (result==null || !result.status().executable() || !stock.equals(result.initial())) throw new AssertionError("lost valid purchase-free solution");
             PlanVerifier.verify(result);
             PlanVerifier.verifyRuntimeInventory(result);
         }

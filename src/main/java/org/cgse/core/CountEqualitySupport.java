@@ -501,7 +501,7 @@ final class CountEqualitySupport implements AutoCloseable {
                     scratch[n] = spare;
                 }
             } catch (PlanningBudget.Exhausted failure) {
-                if (failure.limit() != PlanningBudget.Limit.TIMEOUT) throw failure;
+                if (failure.limit() != PlanningStatus.Stop.TIMEOUT) throw failure;
                 budget.checkCancellation();
             }
             complete(answer);

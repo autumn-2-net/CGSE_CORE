@@ -70,8 +70,8 @@ public final class AcyclicOrientationTest {
                     try {
                         while (!work.step()) {}
                         var plan = work.result();
-                        check(plan.feasible() && plan.missingExact().isEmpty() && plan.initial().equals(stock),
-                                source + " " + plan.result() + " " + b.diagnostics());
+                        check(plan.status().executable() && plan.missingExact().isEmpty() && plan.initial().equals(stock),
+                                source + " " + plan.status() + " " + b.diagnostics());
                         check(plan.seeds().isEmpty(), "Automatic cycle seed");
                         PlanVerifier.verify(plan);
                     } finally { work.close(); }

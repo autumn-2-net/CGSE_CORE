@@ -27,7 +27,7 @@ public final class SeedBridgeTest {
     }
 
     private static void check(GraphPlan<String> p, int minimum, Map<String, Long> stock) {
-        if (!p.feasible()) throw new AssertionError("Lost the original solution");
+        if (!p.status().executable()) throw new AssertionError("Lost the original solution");
         PlanVerifier.verify(p);
         PlanVerifier.verifyRuntimeInventory(p);
         p.initial().forEach((key, n) -> {
@@ -54,7 +54,7 @@ public final class SeedBridgeTest {
         var stock = prepaid == 0 ? Map.of("T", high, "F", (long) need)
                 : Map.of("T", high, "F", (long) need, "V", (long) prepaid);
         var original = new GraphPlan<>("T", 1, true, new PlanStep.Batch("old", 1), Map.of("old", old),
-                old.inputs(), Map.of("T", high), Map.of(), GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL, 0, 0);
+                old.inputs(), Map.of("T", high), Map.of(), PlanningStatus.funded(), 0, 0);
         var oracle = new Oracle(need, debit, refund);
         // With prepaid V covering close the best loan is zero. Otherwise
         // the first gain must first consume T and must reserve its prefix.

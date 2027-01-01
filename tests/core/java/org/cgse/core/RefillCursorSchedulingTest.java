@@ -114,7 +114,7 @@ public final class RefillCursorSchedulingTest {
         check(p.recipes().equals(original.recipes()) && p.seeds().equals(original.seeds()), "Changed binding/final seeds");
     }
     private static PlanVerification<String> owner(GraphPlan<String> p, PlanningBudget b) {
-        return PlanVerification.refill(GraphPlan.ownedRefill(p, p.steps(), p.recipes(), p.initialExact(), Map.of(), GraphPlan.Result.FEASIBLE, 0), b);
+        return PlanVerification.refill(GraphPlan.ownedRefill(p, p.steps(), p.recipes(), p.initialExact(), Map.of(), PlanningStatus.funded(), 0), b);
     }
     private static PlanningBudget budget(long memory) { return new PlanningBudget(0, 1_000_000, memory, () -> false, System::nanoTime); }
     private static void check(boolean value, String reason) { checks++; if (!value) throw new AssertionError(reason); }

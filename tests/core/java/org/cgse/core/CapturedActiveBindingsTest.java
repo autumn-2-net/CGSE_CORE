@@ -55,19 +55,19 @@ public final class CapturedActiveBindingsTest {
             for (boolean zero : List.of(true, false)) {
                 var p = assemble(preserve, repeat, zero);
                 var active = p.activeBindings();
-                check(Objects.equals(active, p.reported(p.result(), 0, 0).activeBindings()));
-                check(Objects.equals(active, p.reportedInDomain(p.result(), 0, 0).activeBindings()));
+                check(Objects.equals(active, p.reported(p.status(), 0, 0).activeBindings()));
+                check(Objects.equals(active, p.reportedInDomain(p.status(), 0, 0).activeBindings()));
                 check(Objects.equals(active, p.fundedForVerification().activeBindings()));
                 var changed = new LinkedHashMap<>(p.recipes());
                 changed.put("new", make("new", 9, E, 2));
-                var rebound = GraphPlan.ownedRefill(p, p.steps(), changed, p.initialExact(), p.missingExact(), p.result(), 0);
+                var rebound = GraphPlan.ownedRefill(p, p.steps(), changed, p.initialExact(), p.missingExact(), p.status(), 0);
                 if (p.knownPatternTimes() == null) check(rebound.activeBindings() == null);
                 var retired = GraphPlan.ownedRefill(p, new PlanStep.Batch("left", 0), p.recipes(),
-                        p.initialExact(), p.missingExact(), p.result(), 0);
+                        p.initialExact(), p.missingExact(), p.status(), 0);
                 check(retired.activeBindings() == null);
                 check(retired.patternTimesExact().isEmpty() && retired.activeBindings().isEmpty());
                 var handwritten = new GraphPlan<>(T, 1, preserve, p.steps(), changed, p.initialExact(), p.seeds(),
-                        p.missingExact(), p.result(), 0, 0);
+                        p.missingExact(), p.status(), 0, 0);
                 check(handwritten.activeBindings() == null);
                 check(handwritten.patternTimesExact().keySet().equals(handwritten.activeBindings()));
                 check(!handwritten.activeBindings().contains("new"));

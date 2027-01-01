@@ -91,7 +91,7 @@ final class CapturedPlanReuse<K> implements AutoCloseable {
         budget.cacheScan();
         try {
             if (recipes == null) {
-                if (!previous.feasible() || !previous.missingExact().isEmpty() || previous.steps() == null ||
+                if (!previous.status().executable() || !previous.missingExact().isEmpty() || previous.steps() == null ||
                         !RecipeContract.indexKey(previous.target()).equals(order.target()) || order.amount() != previous.amount() ||
                         preserve != previous.preserveSeeds()) return decline("request_semantics", false);
                 long keys = previous.initialExact().size() + (long) previous.seeds().size();
@@ -201,7 +201,7 @@ final class CapturedPlanReuse<K> implements AutoCloseable {
                     budget.check();
                     word = new GraphPlan<>(order.target(), order.amount(), preserve, steps, bindings,
                             previous.initialExact(), previous.seeds(), Map.of(),
-                            GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL, 0, 0);
+                            PlanningStatus.funded(), 0, 0);
                     verification = PlanVerification.delivery(word, budget, order.force());
                     phase = 3;
                 }
@@ -233,7 +233,7 @@ final class CapturedPlanReuse<K> implements AutoCloseable {
             PlanRetention.checkStop(invalid);
             return decline("invalid_witness", false);
         } catch (PlanningBudget.Exhausted limit) {
-            if (limit.limit() == PlanningBudget.Limit.MEMORY_LIMIT) return decline("memory_limit", true);
+            if (limit.limit() == PlanningStatus.Stop.MEMORY_LIMIT) return decline("memory_limit", true);
             throw limit;
         } finally {
             if (observation != null) observation.visit(work, nanos);

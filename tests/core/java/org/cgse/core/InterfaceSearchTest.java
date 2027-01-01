@@ -192,7 +192,7 @@ public final class InterfaceSearchTest {
                 while (!search.step()) {}
                 check(!search.infeasible(), "Quota decline became a proof");
             } catch (PlanningBudget.Exhausted limit) {
-                check(limit.limit() == PlanningBudget.Limit.SEARCH_LIMIT, "Unexpected quota");
+                check(limit.limit() == PlanningStatus.Stop.SEARCH_LIMIT, "Unexpected quota");
             }
             check(budget.reservedBytes() == 0, "Quota leaked");
         }

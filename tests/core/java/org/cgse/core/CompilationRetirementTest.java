@@ -51,7 +51,7 @@ public final class CompilationRetirementTest {
                     b.reserve(hold);
                     try { work.step(); throw new AssertionError("expected pressure"); }
                     catch (PlanningBudget.Exhausted ex) {
-                        if (ex.limit() != PlanningBudget.Limit.MEMORY_LIMIT) throw ex;
+                        if (ex.limit() != PlanningStatus.Stop.MEMORY_LIMIT) throw ex;
                     } finally { b.release(hold); }
                 }
                 try {

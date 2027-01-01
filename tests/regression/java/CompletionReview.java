@@ -104,7 +104,7 @@ public class CompletionReview {
 
     static void checkPairs(GraphPlan<String> result, int groups, boolean selfReturn,
                            Map<String,GraphRecipe<String>> recipes, Map<String,Long> stock) {
-        check(result.feasible() && result.preserveSeeds() && result.missingExact().isEmpty()
+        check(result.status().executable() && result.preserveSeeds() && result.missingExact().isEmpty()
                 && result.target().equals("p") && result.amount()==1, "unfunded order");
         PlanVerifier.verify(result);
         PlanVerifier.verifyRuntimeInventory(result);
@@ -177,7 +177,7 @@ public class CompletionReview {
                 var search=new CountSchedule<>(model,new BigInteger[]{z(n).multiply(z(14)),z(n).multiply(z(2)),z(n)},b)) {
                 while(!search.step()){}check(search.result()==CountSchedule.Result.WITNESS,"interior recurrence missing");
                 var by=new LinkedHashMap<String,GraphRecipe<String>>();recipes.forEach(r->by.put(r.id(),r));
-                var p=new GraphPlan<>("p",n,true,search.witness(),by,stock,Map.of("c",2L),Map.of(),GraphPlan.Result.FEASIBLE,0,0);
+                var p=new GraphPlan<>("p",n,true,search.witness(),by,stock,Map.of("c",2L),Map.of(),PlanningStatus.funded(),0,0);
                 PlanVerifier.verify(p);
                 var expected=Map.of("base",z(n).multiply(z(14)),"middle",z(n).multiply(z(2)),"finish",z(n));
                 check(expected.equals(multiplicities(p.steps()))&&expected.equals(p.patternTimesExact()),"counts changed");

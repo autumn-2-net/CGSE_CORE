@@ -35,8 +35,8 @@ public final class CountArchiveFailureTest {
                     case "switch" -> budget.proofJournal(next);
                     case "cancel" -> throw new CompletionException(new CancellationException());
                     case "fatal" -> throw new CompletionException(new LinkageError());
-                    case "memory" -> throw new PlanningBudget.Exhausted(PlanningBudget.Limit.MEMORY_LIMIT);
-                    case "time" -> throw new PlanningBudget.Exhausted(PlanningBudget.Limit.TIMEOUT);
+                    case "memory" -> throw new PlanningBudget.Exhausted(PlanningStatus.Stop.MEMORY_LIMIT);
+                    case "time" -> throw new PlanningBudget.Exhausted(PlanningStatus.Stop.TIMEOUT);
                     default -> throw new IllegalStateException("archive offline");
                 }
             }

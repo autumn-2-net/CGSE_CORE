@@ -28,7 +28,7 @@ public final class CountDemandProductionTest {
             while (!search.step()) {}
             plan = search.result();
         } finally { check(b.reservedBytes() == 0, "count proposal leaked"); }
-        check(plan != null && plan.feasible() && plan.missingExact().isEmpty(), "funded proposal lost");
+        check(plan != null && plan.status().executable() && plan.missingExact().isEmpty(), "funded proposal lost");
         check(plan.amount() == amount && plan.target().equals("T"), "changed order");
         plan.initialExact().forEach((key, n) -> check(
                 n.compareTo(BigInteger.valueOf(stock.getOrDefault(key, 0L))) <= 0, "overdrawn " + key));

@@ -30,7 +30,7 @@ public final class SeedSupportOwnerTest {
     // Every legal first firing uses two distinct catalysts from 0,1,2.
     // The recipe in the returned word suffices with just its own pair.
     private static void verify(GraphPlan<Integer> p, List<GraphRecipe<Integer>> recipes, boolean preview) {
-        check(p.feasible() != preview && p.target() == T && p.amount() == 1 && p.preserveSeeds(), "scope changed");
+        check(p.status().executable() != preview && p.target() == T && p.amount() == 1 && p.preserveSeeds(), "scope changed");
         check(p.missing().equals(preview ? Map.of(-2, 1L) : Map.of()), "changed purchase");
         for (var recipe : recipes) {
             long need = recipe.inputs().keySet().stream().filter(k -> k >= 0 && k <= 2).count();
@@ -62,7 +62,7 @@ public final class SeedSupportOwnerTest {
         Collections.rotate(all, rotation);
         var p = new GraphPlan<>(T, 1, true, new PlanStep.Batch(witness.id(), 1), Map.of(witness.id(), witness),
                 witness.inputs(), Map.of(0, 1L, 1, 1L), preview ? Map.of(-2, 1L) : Map.of(),
-                preview ? GraphPlan.Result.MISSING_INPUT : GraphPlan.Result.FEASIBLE, 0, 0);
+                preview ? PlanningStatus.refill(false) : PlanningStatus.funded(), 0, 0);
         verify(p, all, preview);
         var b = new PlanningBudget(0, work, MEMORY, () -> false, System::nanoTime);
         boolean closed = false;

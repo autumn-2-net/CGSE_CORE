@@ -52,7 +52,7 @@ public final class CycleLaneIsolationTest {
         recipes.put("join", recipe("join", joinInputs, Map.of("P", 1L)));
         program.add(new PlanStep.Batch("join", 1));
         var plan = new GraphPlan<>("P", 1, true, new PlanStep.Sequence(program), recipes, stock,
-                Map.of("seed", 1L, "other-seed", 1L), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of("seed", 1L, "other-seed", 1L), Map.of(), PlanningStatus.funded(), 0, 0);
         check(DagScheduler.create(plan, Map.of()) == null, "Exercise the cyclic scheduler");
         var m = new Machines(plan, budget);
         // The blocked cycle must not prevent work beyond the 32-step lookahead,

@@ -81,7 +81,7 @@ final class CapturedCertification<K> implements AutoCloseable {
     // give the proof search just the original-stock query, as on resume.
     private void bind(GraphPlan<K> plan) {
         bill = plan == null ? Map.of() : CapturedProof.refillBill(plan.missingExact(), order.target());
-        live = plan != null && (plan.feasible() || !bill.isEmpty()) ? plan : null;
+        live = plan != null && (plan.status().executable() || !bill.isEmpty()) ? plan : null;
         word = Word.from(live);
     }
 
@@ -167,7 +167,7 @@ final class CapturedCertification<K> implements AutoCloseable {
     // A checked original-stock cut precedes the bill. Its slope can certify
     // quantities on the later physical word without repeating compilation.
     void attach(GraphPlan<K> verified, CapturedBounds.Facts<K> facts) {
-        if (!early || !paid.has(ORIGINAL_INFEASIBLE) || verified.feasible())
+        if (!early || !paid.has(ORIGINAL_INFEASIBLE) || verified.status().executable())
             throw new PlanChannel.Conflict();
         paid = facts;
         claims.addAll(facts.claims());

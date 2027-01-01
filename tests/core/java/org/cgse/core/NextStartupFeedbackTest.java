@@ -44,7 +44,7 @@ public final class NextStartupFeedbackTest {
                 .graphMode(GraphMode.FULL).conditionalPreviews(previews)) {
             while (!session.step()) {}
             var plan = session.result().plan();
-            check(plan.feasible() && plan.missingExact().isEmpty() && plan.amount() == amount, b.diagnostics());
+            check(plan.status().executable() && plan.missingExact().isEmpty() && plan.amount() == amount, b.diagnostics());
             PlanVerifier.verify(plan);
             PlanVerifier.verifyRuntimeInventory(plan);
             plan.initialExact().forEach((key, n) ->

@@ -53,17 +53,17 @@ public final class OpeningCandidateTest {
                 }
                 var total = plan.missingExact().values().stream().reduce(BigInteger.ZERO, BigInteger::add);
                 if (!total.equals(BigInteger.valueOf(27 - rods))) throw new AssertionError(plan.missingExact());
-                check(plan.feasible() == (rods == 27));
+                check(plan.status().executable() == (rods == 27));
                 check(plan.amount() == 21 && plan.target().equals("T") && plan.preserveSeeds());
                 var funded = new GraphPlan<>("T", 21, true, plan.steps(), plan.recipes(), plan.initialExact(),
-                        plan.seeds(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                        plan.seeds(), Map.of(), PlanningStatus.funded(), 0, 0);
                 PlanVerifier.verify(funded);
                 PlanVerifier.verifyRuntimeInventory(funded);
                 var bill = plan.missingExact();
                 funded.initialExact().forEach((key, quantity) -> check(quantity.compareTo(
                         BigInteger.valueOf(stock.getOrDefault(key, 0L)).add(
                                 bill.getOrDefault(key, BigInteger.ZERO))) <= 0));
-                if (plan.feasible()) check(!request.latest().originalInfeasible());
+                if (plan.status().executable()) check(!request.latest().status().originalInfeasible());
             } finally {
                 request.close();
                 check(budget.reservedBytes() == 0 && memory.used() == 0);

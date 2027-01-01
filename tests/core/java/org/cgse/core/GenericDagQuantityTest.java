@@ -37,9 +37,9 @@ public final class GenericDagQuantityTest {
             try {
                 while (!work.step()) {}
                 var plan = work.result(); requests++;
-                String context = label + "; mode=" + mode + "; preserve=" + preserve + "; result=" + plan.result() +
+                String context = label + "; mode=" + mode + "; preserve=" + preserve + "; result=" + plan.status() +
                         "; counts=" + plan.patternTimesExact() + "; missing=" + plan.missingExact() + "; " + budget.diagnostics();
-                check(plan.feasible() || !plan.missingExact().isEmpty(), "No funded DAG result: " + context);
+                check(plan.status().executable() || !plan.missingExact().isEmpty(), "No funded DAG result: " + context);
                 physical(plan, finalReserves);
                 check(plan.patternTimesExact().equals(positive(expectedCounts)), "Closed-form recipe quantity mismatch: " + context);
                 check(plan.missingExact().equals(positive(expectedMissing)), "Closed-form raw/reserve bill mismatch: " + context);

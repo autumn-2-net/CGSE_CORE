@@ -97,7 +97,7 @@ public final class SeedRotationTest {
         var word = new PlanStep.Sequence(List.of(new PlanStep.Batch("press", 1),
                 new PlanStep.Batch("feed", 2), new PlanStep.Batch("refill", 2)));
         var plan = new GraphPlan<>("T", 4L, true, word, rows, opening, opening,
-                Map.of("A", 1L), GraphPlan.Result.MISSING_INPUT, 0, 0);
+                Map.of("A", 1L), PlanningStatus.refill(false), 0, 0);
         PlanVerifier.verify(plan.fundedForVerification());
         var summary = SequenceSummary.of(word, rows);
         int ended = 0, proposed = 0;

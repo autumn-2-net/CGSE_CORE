@@ -78,7 +78,7 @@ public final class SparseVisitBudgetTest {
                 solve(n, width, bad, once - 1, true);
                 throw new AssertionError("unpaid work");
             } catch (PlanningBudget.Exhausted exhausted) {
-                require(exhausted.limit() == PlanningBudget.Limit.SEARCH_LIMIT, "wrong limit");
+                require(exhausted.limit() == PlanningStatus.Stop.SEARCH_LIMIT, "wrong limit");
             }
         }
         replacePending();

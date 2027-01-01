@@ -26,7 +26,7 @@ public final class JitDispatchLedgerTest {
         var config = new GraphRecipe.Slot<>("x", 1, 0, true, reusable);
         var r = new GraphRecipe<>("grow", "grow", List.of(config), Map.of("x", reusable ? 2L : 1L, "p", 1L));
         var plan = new GraphPlan<>("p", 1, false, new PlanStep.Batch("grow", 1),
-                Map.of("grow", r), Map.of("x", amount), Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of("grow", r), Map.of("x", amount), Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
         var job = new GraphJobRuntime<>(plan, plan.initial(), Map.of(), Map.of(), backend);
         var host = new Host();
         int sent = job.tick(host, 0, 1, () -> 0);
@@ -93,7 +93,7 @@ public final class JitDispatchLedgerTest {
                 Map.of("out", 1L, "tool", 1L, "byproduct", 3L));
         var plan = new GraphPlan<>("out", total, false, new PlanStep.Batch("bind", total),
                 Map.of("bind", recipe), Map.of("tool", 1L, "feed", 6 * total, "setting", total),
-                Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
         var job = new GraphJobRuntime<>(plan, plan.initial(), Map.of(), Map.of(), backend);
         var kept = new ArrayList<Map<String, Long>>();
         var adapter = new GraphJobRuntime.Adapter<String>() {
@@ -143,7 +143,7 @@ public final class JitDispatchLedgerTest {
         var recipe = new GraphRecipe<>("make", "make", List.of(slot), Map.of("x", 2L, "p", 1L));
         long held = Long.MAX_VALUE - room - 1;
         var plan = new GraphPlan<>("p", 2, false, new PlanStep.Batch("make", 2),
-                Map.of("make", recipe), Map.of("x", held + 1), Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of("make", recipe), Map.of("x", held + 1), Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
         var original = new GraphJobRuntime<>(plan, Map.of("x", held), Map.of("x", 1L), Map.of(), backend);
         for (var job : List.of(original, new GraphJobRuntime<>(original.snapshot()))) {
             var host = new Host() {

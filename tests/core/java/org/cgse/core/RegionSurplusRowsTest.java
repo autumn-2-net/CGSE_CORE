@@ -46,7 +46,7 @@ public final class RegionSurplusRowsTest {
         try {
             while (!work.step()) {}
             GraphPlan<String> plan = work.result();
-            check(plan.feasible() == !shortage, "wrong funding " + order + "/" + surplus + "/" + shortage + "/" + preview + " " + plan.result() + " " + budget.diagnostics());
+            check(plan.status().executable() == !shortage, "wrong funding " + order + "/" + surplus + "/" + shortage + "/" + preview + " " + plan.status() + " " + budget.diagnostics());
             if (shortage) {
                 check(plan.missingExact().equals(Map.of("raw", BigInteger.ONE)), "expected one imported raw");
                 stock.put("raw", 1L);

@@ -77,14 +77,14 @@ public final class NextTerminalFlowTest {
         var budget = budget(128L << 20);
         var result = new CapturedCatalog<>(entries).plan(target, 1, stock, false, true, budget);
         var plan = result.plan();
-        System.out.println("catalog=" + entries.size() + " result=" + plan.result() +
+        System.out.println("catalog=" + entries.size() + " result=" + plan.status() +
                 " nodes=" + budget.nodes() +
                 " work=" + budget.searchWork() + " " + budget.diagnostics());
         if (budget.reservedBytes() != 0) throw new AssertionError("Catalog leaked memory");
         // replay() has already checked a funded word for this tree in the original catalog.
-        if (plan.result() == GraphPlan.Result.INFEASIBLE)
+        if (plan.status().proof() == PlanningStatus.Proof.INFEASIBLE)
             throw new AssertionError("Catalog contradicted the funded tree");
-        if (!plan.feasible() || !plan.missingExact().isEmpty() || !plan.initial().equals(stock))
+        if (!plan.status().executable() || !plan.missingExact().isEmpty() || !plan.initial().equals(stock))
             throw new AssertionError("Catalog lost the funded witness");
         PlanVerifier.verify(plan);
         if (result.coverage().complete() ||

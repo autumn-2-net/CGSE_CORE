@@ -69,7 +69,7 @@ public final class CapturedStateMatchingCostsTest {
         if (publicEntry) {
             try (var work = new CapturedCatalog<>(f.entries()).begin("product", f.amount(), f.stock(), Set.of(), seeds, false, force, budget)) {
                 while (!work.step()) {} plan = work.result().plan();
-                check(plan.feasible() && !work.result().coverage().complete(), "Lost joint assignment: " + plan.result() + "; " + budget.diagnostics());
+                check(plan.status().executable() && !work.result().coverage().complete(), "Lost joint assignment: " + plan.status() + "; " + budget.diagnostics());
             }
         } else {
             try (var work = new CapturedStatePlanning<>(f.entries(), "product", f.amount(), f.stock(), Set.of(), seeds, false, force, budget)) {
@@ -173,7 +173,7 @@ public final class CapturedStateMatchingCostsTest {
         impossible.set(2, entry("read", List.of(tool("read", "a", 1, true, 1), tool("read-c", "c", 1, true, 1), ordinary("part", 1)), "product", 1));
         var budget = budget(40_000_000); budget.enableMetrics();
         try (var work = new CapturedCatalog<>(impossible).begin("product", 1, f.stock(), false, false, budget)) {
-            while (!work.step()) {} check(!work.result().plan().feasible() && work.result().plan().result() != GraphPlan.Result.INFEASIBLE, "Local circulation failure became a global theorem");
+            while (!work.step()) {} check(!work.result().plan().status().executable() && work.result().plan().status().proof() != PlanningStatus.Proof.INFEASIBLE, "Local circulation failure became a global theorem");
         }
         check(budget.reservedBytes() == 0 && budget.searchWork() < 500_000, "Conflicting protected tools renewed work / leaked");
         f = fixture(2, 0, 1, true, 0, false);
@@ -253,7 +253,7 @@ public final class CapturedStateMatchingCostsTest {
                     check(work.result() == null, "Cancelled recovery published");
                     stopped++;
                 } catch (PlanningBudget.Exhausted limited) {
-                    if (!pressure || limited.limit() != PlanningBudget.Limit.MEMORY_LIMIT) throw limited;
+                    if (!pressure || limited.limit() != PlanningStatus.Stop.MEMORY_LIMIT) throw limited;
                     check(work.result() == null, "Refused workspace published an unchecked word");
                     stopped++;
                 }

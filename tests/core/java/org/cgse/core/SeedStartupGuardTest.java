@@ -113,7 +113,7 @@ public final class SeedStartupGuardTest {
         for (int repeat = 0; repeat < 3; repeat++) {
             var budget = budget();
             var plan = new GraphPlanner<>(compiler).plan("T", 1, stock, true, true, budget);
-            check(plan.feasible(), "public planner lost the existing preserving path");
+            check(plan.status().executable(), "public planner lost the existing preserving path");
             var remainder = finish(plan, stock);
             check(remainder.get("A").compareTo(BigInteger.ONE) >= 0, "consecutive order lost startup");
             stock = new HashMap<>();
@@ -140,7 +140,7 @@ public final class SeedStartupGuardTest {
         var recipes = simple(0);
         var stock = Map.of("A", 2L, "ore", 30L);
         var plan = new GraphPlan<>("T", 1, true, simpleWord(), recipes,
-                Map.of("A", BigInteger.TWO, "ore", BigInteger.TWO), Map.of("A", 1L), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of("A", BigInteger.TWO, "ore", BigInteger.TWO), Map.of("A", 1L), Map.of(), PlanningStatus.funded(), 0, 0);
         var budget = budget();
         try (var optimization = new SeedOptimization<>(new GraphCompiler<>(new ArrayList<>(recipes.values())), plan,
                 stock, Map.of(), Set.of(), Set.of(), true, budget)) {
@@ -159,7 +159,7 @@ public final class SeedStartupGuardTest {
             var stock = Map.of("A", tokens, "ore", 30L);
             var budget = budget();
             var plan = new GraphPlanner<>(compiler).plan("T", 1, stock, preserve, true, budget);
-            check(plan.feasible(), "stock-cut public request lost a valid completion");
+            check(plan.status().executable(), "stock-cut public request lost a valid completion");
             var finalStock = finish(plan, stock);
             if (preserve) {
                 check(finalStock.get("A").compareTo(BigInteger.ONE) >= 0, "stock view omitted the unused growth producer");
@@ -358,13 +358,13 @@ public final class SeedStartupGuardTest {
                 "unused growth recipe hid consumed final seed");
         var budget = budget();
         var full = new GraphPlanner<>(compiler).plan("T", 1, Map.of("A", 3L, "ore", 30L), true, true, budget);
-        check(full.feasible(), "FULL lost the funded seed-restoring growth witness");
+        check(full.status().executable(), "FULL lost the funded seed-restoring growth witness");
         verify(full);
         check(budget.reservedBytes() == 0, "FULL seed guard leaked");
         budget = budget();
-        var fallback = GraphFallback.plan(compiler, "T", 1, Map.of("A", 3L, "ore", 30L), Set.of(),
+        var fallback = GraphPlanner.plan(GraphMode.ACYCLIC, compiler, "T", 1, Map.of("A", 3L, "ore", 30L), Set.of(),
                 Map.of(), true, true, budget);
-        check(fallback.feasible() && fallback.patternTimes().equals(Map.of("finish", 1L)),
+        check(fallback.status().executable() && fallback.patternTimes().equals(Map.of("finish", 1L)),
                 "ACYCLIC did not consume ordinary feedstock through finish");
         check(fallback.seeds().isEmpty() && fallback.missingExact().isEmpty(),
                 "ACYCLIC inferred an automatic reserve from the original growth cycle");
@@ -376,17 +376,17 @@ public final class SeedStartupGuardTest {
         // does not authorize restoring the excluded growth recipe.
         for (long held : new long[]{3, 4}) {
             budget = budget();
-            var checkpoint = GraphFallback.plan(compiler, "T", 1, Map.of("A", held, "ore", 30L), Set.of(),
+            var checkpoint = GraphPlanner.plan(GraphMode.ACYCLIC, compiler, "T", 1, Map.of("A", held, "ore", 30L), Set.of(),
                     Map.of("A", 1L), true, true, budget);
             check(checkpoint.patternTimes().equals(Map.of("finish", 1L)) && checkpoint.seeds().equals(Map.of("A", 1L)),
                     "ACYCLIC ignored explicit final inventory or restarted the excluded cycle");
-            check(checkpoint.feasible() == (held == 4) && checkpoint.missingExact().equals(
+            check(checkpoint.status().executable() == (held == 4) && checkpoint.missingExact().equals(
                     held == 4 ? Map.of() : Map.of("A", BigInteger.ONE)), "Incorrect explicit final-inventory bill");
             verify(checkpoint);
             check(budget.reservedBytes() == 0, "ACYCLIC explicit final-inventory workspace leaked");
         }
         var stale = new GraphPlan<>("T", 1, true, simpleWord(), recipes,
-                Map.of("A", BigInteger.ONE, "ore", BigInteger.TWO), Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of("A", BigInteger.ONE, "ore", BigInteger.TWO), Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
         for (long a : new long[]{1, 2}) {
             budget = budget();
             try (var reuse = new PlanReuseVerification<>(stale, compiler, "T", 1, Map.of("A", a, "ore", 30L),
@@ -401,7 +401,7 @@ public final class SeedStartupGuardTest {
         try (var assembly = new PlanAssembly<>("T", 1, true, simpleWord(), recipes, Map.of(),
                 Map.of("A", 1L, "ore", 30L), Set.of(), graph, budget, System.nanoTime(), CatalystPolicy.MINIMAL)) {
             while (!assembly.step()) {}
-            check(!assembly.result().feasible() && assembly.result().seeds().equals(Map.of("A", 1L)),
+            check(!assembly.result().status().executable() && assembly.result().seeds().equals(Map.of("A", 1L)),
                     "regional assembly published a seedless negative-net cycle");
             verify(assembly.result());
         }
@@ -414,7 +414,7 @@ public final class SeedStartupGuardTest {
                 recipe("finish", Map.of("A", 3L, "Q", 1L, "X", 1L), Map.of("T", 1L))), 0);
         var original = new GraphPlan<>("T", 1, true, sequence("touch", "grow", "finish"), recipes,
                 Map.of("A", BigInteger.valueOf(3), "ore", BigInteger.ONE, "X", BigInteger.ONE),
-                Map.of(), Map.of("X", BigInteger.ONE), GraphPlan.Result.MISSING_INPUT, 0, 0);
+                Map.of(), Map.of("X", BigInteger.ONE), PlanningStatus.refill(false), 0, 0);
         var budget = budget();
         try (var pruning = new RefillWordPruning<>(original, Map.of("A", 3L, "ore", 30L), Set.of(), true, false, budget)) {
             while (!pruning.step()) {}
@@ -437,7 +437,7 @@ public final class SeedStartupGuardTest {
 
     private static void verify(GraphPlan<String> plan) {
         PlanVerifier.verify(new GraphPlan<>(plan.target(), plan.amount(), plan.preserveSeeds(), plan.steps(), plan.recipes(),
-                plan.initialExact(), plan.seeds(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0)); checks++;
+                plan.initialExact(), plan.seeds(), Map.of(), PlanningStatus.funded(), 0, 0)); checks++;
     }
     private static Map<String, BigInteger> finish(GraphPlan<String> plan, Map<String, Long> stock) {
         verify(plan);

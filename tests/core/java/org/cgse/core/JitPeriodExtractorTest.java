@@ -19,7 +19,7 @@ public final class JitPeriodExtractorTest {
 
     private static GraphPlan<String> plan(PlanStep root, Map<String, GraphRecipe<String>> recipes) {
         return new GraphPlan<>("out", 256, true, root, recipes, Map.of("a", 16L), Map.of("a", 16L),
-                Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of(), PlanningStatus.funded(), 0, 0);
     }
 
     private static PlanStep.Sequence pairs(int n) {

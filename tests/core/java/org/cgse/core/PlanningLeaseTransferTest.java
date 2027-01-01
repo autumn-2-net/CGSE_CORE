@@ -13,7 +13,7 @@ public final class PlanningLeaseTransferTest {
     private static final GraphCompiler<String> COMPILER = new GraphCompiler<>(List.of(RULE));
     private static final GraphPlan<String> BILL = new GraphPlan<>("T", 1, false,
             new PlanStep.Batch("make", 1), Map.of("make", RULE), Map.of("R", 1L),
-            Map.of(), Map.of("R", 1L), GraphPlan.Result.MISSING_INPUT, 0, 0);
+            Map.of(), Map.of("R", 1L), PlanningStatus.refill(false), 0, 0);
 
     public static void main(String[] args) throws Exception {
         for (boolean prices : List.of(false, true)) {
@@ -52,7 +52,7 @@ public final class PlanningLeaseTransferTest {
                 try {
                     while (!child.step()) {}
                     var plan = child.result();
-                    funded = plan != null && plan.feasible();
+                    funded = plan != null && plan.status().executable();
                 } finally {
                     child.discard();
                     child.discard();

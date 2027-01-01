@@ -59,7 +59,7 @@ public final class FallbackCompactRefillTest {
             var b = budget(131072, 16L << 20);
             GraphPlan<String> p;
             try { p = returns ? fullRefill(compiler, "k0", amount, stock, Set.of(), seeds, true, true, b)
-                    : GraphFallback.plan(compiler, "k0", amount, stock, Set.of(), seeds, true, true, b); }
+                    : GraphPlanner.plan(GraphMode.ACYCLIC, compiler, "k0", amount, stock, Set.of(), seeds, true, true, b); }
             catch (PlanningBudget.Exhausted e) { throw new AssertionError("depth=" + depth + "; returns=" + returns + "; reverse=" + reverse + "; amount=" + amount + "; " + b.diagnostics(), e); }
             check(p.missingExact().equals(Map.of("raw", BigInteger.valueOf(amount).shiftLeft(depth))), "Shared tree did not reach its raw conservation bound: " + p.missingExact());
             check(p.initialExact().getOrDefault("k0", ZERO).signum() == 0, "Used preexisting forced target stock");
@@ -100,7 +100,7 @@ public final class FallbackCompactRefillTest {
         try (var fold = new SummaryComputation<>(word, recipes, b)) {
             while (true) { b.check(); if (fold.step()) break; }
             var initial = new LinkedHashMap<>(fold.result().required()); initial.put("G", ONE);
-            var plan = new GraphPlan<>("G", 1, false, word, recipes, initial, Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+            var plan = new GraphPlan<>("G", 1, false, word, recipes, initial, Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
             try (var verification = new PlanVerification<>(plan, b)) { while (true) { b.check(); if (verification.step()) break; } }
         }
         check(b.nodes() >= historicalFinishingWorkLowerBound(r), "Undercharged scalar word");
@@ -149,7 +149,7 @@ public final class FallbackCompactRefillTest {
                 // Expansion charges its own step before each child advance.
                 while (true) { b.check(); if (fold.step()) break; }
                 var initial = new LinkedHashMap<>(fold.result().required()); initial.put("G", ONE);
-                var plan = new GraphPlan<>("G", 1, false, word, recipes, initial, Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                var plan = new GraphPlan<>("G", 1, false, word, recipes, initial, Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
                 try (var verification = new PlanVerification<>(plan, b)) {
                     while (true) { b.check(); if (verification.step()) break; }
                     check(counts.equals(verification.patternCounts()), "Wrong exact span counts");
@@ -174,7 +174,7 @@ public final class FallbackCompactRefillTest {
             var grow = r("grow", Map.of("A", 1L, "raw", 1L, "tool", 1L), Map.of("A", 2L, "tool", 1L));
             var seeds = new LinkedHashMap<String, Long>(); seeds.put("tool", 1L); if (finalTarget > 0) seeds.put("A", finalTarget);
             var initial = Map.of("A", BigInteger.valueOf(10 + finalTarget), "tool", ONE);
-            var base = new GraphPlan<>("A", 10, false, new PlanStep.Sequence(List.of()), Map.of(), initial, seeds, initial, GraphPlan.Result.MISSING_INPUT, 0, 0);
+            var base = new GraphPlan<>("A", 10, false, new PlanStep.Sequence(List.of()), Map.of(), initial, seeds, initial, PlanningStatus.refill(false), 0, 0);
             var b = budget(100_000, 8L << 20);
             try (var expansion = CountPrefix.fromGoals(new GraphCompiler<>(List.of(grow)), base, Map.of(), Set.of(), Set.of(), force, b)) {
                 while (!expansion.step()) {}
@@ -188,11 +188,11 @@ public final class FallbackCompactRefillTest {
         // target use, as well as the new order, before a funded result is valid.
         var recipes = List.of(r("turn", Map.of("G", 1L), Map.of("seed", 1L)), r("make", Map.of("raw", 1L), Map.of("G", 1L)));
         var base = new GraphPlan<>("G", 2, false, new PlanStep.Sequence(List.of()), Map.of(), Map.of("G", BigInteger.TWO, "seed", ONE),
-                Map.of("seed", 1L), Map.of("G", BigInteger.TWO, "seed", ONE), GraphPlan.Result.MISSING_INPUT, 0, 0);
+                Map.of("seed", 1L), Map.of("G", BigInteger.TWO, "seed", ONE), PlanningStatus.refill(false), 0, 0);
         var b = budget(100_000, 8L << 20);
         try (var expansion = CountPrefix.fromGoals(new GraphCompiler<>(recipes), base, Map.of("G", 100L, "raw", 3L), Set.of(), Set.of(), true, b)) {
             while (!expansion.step()) {} var p = expansion.result();
-            check(p.feasible() && p.patternTimesExact().get("make").equals(BigInteger.valueOf(3)), "Lost goal credit across seed preparation");
+            check(p.status().executable() && p.patternTimesExact().get("make").equals(BigInteger.valueOf(3)), "Lost goal credit across seed preparation");
             verify(p, Map.of("raw", 3L), Set.of(), true);
         }
         check(b.reservedBytes() == 0, "Seed preparation leaked");
@@ -202,37 +202,37 @@ public final class FallbackCompactRefillTest {
         var compiler = new GraphCompiler<>(diamond(12, true, false));
         for (long work : new long[] {1, 128, 1024, 8192, 16384, 32768, 65536, 131072, 262144, 524288}) {
             var b = budget(work, 16L << 20);
-            try { var p = GraphFallback.plan(compiler, "k0", 1, Map.of("tool", 1L), Set.of(), Map.of(), false, true, b); verifyPublished(p, Map.of("tool", 1L), GraphPlan.Result.SEARCH_LIMIT, b); }
-            catch (PlanningBudget.Exhausted expected) { check(expected.limit() == PlanningBudget.Limit.SEARCH_LIMIT, "Unexpected quota failure"); }
+            try { var p = GraphPlanner.plan(GraphMode.ACYCLIC, compiler, "k0", 1, Map.of("tool", 1L), Set.of(), Map.of(), false, true, b); verifyPublished(p, Map.of("tool", 1L), PlanningStatus.stopped(PlanningStatus.Stop.SEARCH_LIMIT), b); }
+            catch (PlanningBudget.Exhausted expected) { check(expected.limit() == PlanningStatus.Stop.SEARCH_LIMIT, "Unexpected quota failure"); }
             check(b.reservedBytes() == 0, "Cutoff workspace leaked");
         }
         for (long memory : new long[] {128, 1024, 8192, 65536, 262144}) {
             var b = budget(131072, memory);
-            try { var p = GraphFallback.plan(compiler, "k0", 1, Map.of(), Set.of(), Map.of(), false, true, b); verifyPublished(p, Map.of(), GraphPlan.Result.MEMORY_LIMIT, b); }
-            catch (PlanningBudget.Exhausted expected) { check(expected.limit() == PlanningBudget.Limit.MEMORY_LIMIT || expected.limit() == PlanningBudget.Limit.SEARCH_LIMIT, "Wrong memory exit"); }
+            try { var p = GraphPlanner.plan(GraphMode.ACYCLIC, compiler, "k0", 1, Map.of(), Set.of(), Map.of(), false, true, b); verifyPublished(p, Map.of(), PlanningStatus.stopped(PlanningStatus.Stop.MEMORY_LIMIT), b); }
+            catch (PlanningBudget.Exhausted expected) { check(expected.limit() == PlanningStatus.Stop.MEMORY_LIMIT || expected.limit() == PlanningStatus.Stop.SEARCH_LIMIT, "Wrong memory exit"); }
             check(b.reservedBytes() == 0, "Memory cutoff leaked");
         }
         for (long stop : new long[] {0, 5000, 50000, 90000, 110000}) {
             PlanningBudget[] ref = new PlanningBudget[1]; var cancel = new AtomicBoolean();
             var b = new PlanningBudget(0, 131072, 16L << 20, () -> cancel.get() || ref[0].nodes() >= stop, System::nanoTime); ref[0] = b;
-            try { GraphFallback.plan(compiler, "k0", 1, Map.of(), Set.of(), Map.of(), false, true, b); }
+            try { GraphPlanner.plan(GraphMode.ACYCLIC, compiler, "k0", 1, Map.of(), Set.of(), Map.of(), false, true, b); }
             catch (CancellationException expected) { checks++; }
             check(b.reservedBytes() == 0, "Cancelled goal refill leaked");
         }
     }
 
-    private static void verifyPublished(GraphPlan<String> p, Map<String, Long> stock, GraphPlan.Result cutoff, PlanningBudget b) {
-        if (p.feasible() || !p.missingExact().isEmpty()) {
+    private static void verifyPublished(GraphPlan<String> p, Map<String, Long> stock, PlanningStatus cutoff, PlanningBudget b) {
+        if (p.status().executable() || !p.missingExact().isEmpty()) {
             verify(p, stock, Set.of(), true);
         } else {
             // Resource exhaustion retains its actual cause. Only restricted mathematical
             // conclusions are projected to INCOMPLETE_MODEL by the shared primary.
-            check(b.lastObservedLimit() != null && b.lastObservedLimit().name().equals(cutoff.name()),
+            check(b.lastObservedLimit() != null && b.lastObservedLimit() == cutoff.stop(),
                     "No matching resource limit on the owner");
-            check(p.result() == cutoff && p.patternTimesExact().isEmpty() && p.initialExact().isEmpty()
+            check(p.status().stop() == cutoff.stop() && p.patternTimesExact().isEmpty() && p.initialExact().isEmpty()
                             && p.recipes().isEmpty() && p.alternatives().isEmpty()
                             && !b.failureDetail().startsWith("PROVEN_INFEASIBLE:"),
-                    "Restricted interruption lost the limit or published an incomplete word: " + p.result());
+                    "Restricted interruption lost the limit or published an incomplete word: " + p.status());
         }
     }
 

@@ -21,7 +21,7 @@ public final class CapturedStateForcedWearTest {
             var f = fixture(n, q, order, force); CapturedStateMatchingCostsTest.oracle(f); var budget = budget(); GraphPlan<String> plan;
             try (var work = new CapturedCatalog<>(f.entries()).begin("product", f.amount(), f.stock(), Set.of(), Map.of(), false, force, budget)) {
                 while (!work.step()) {} plan = work.result().plan();
-                check(plan.feasible() && !work.result().coverage().complete(), "Lost forced wear n=" + n + "; q=" + q + "; order=" + order + "; " + budget.diagnostics());
+                check(plan.status().executable() && !work.result().coverage().complete(), "Lost forced wear n=" + n + "; q=" + q + "; order=" + order + "; " + budget.diagnostics());
             }
             CapturedStateMatchingCostsTest.verify(plan, f, Map.of());
             if ((n == 31 || n == 47 || n == 63) && q == 3 && order == 0 && force) CapturedStateMatchingCostsTest.runtime(plan, f.amount());
@@ -55,7 +55,7 @@ public final class CapturedStateForcedWearTest {
                 if (done) break;
                 visits++;
             }
-            check(work.result() != null && work.result().feasible(), "Missing manufacture witness");
+            check(work.result() != null && work.result().status().executable(), "Missing manufacture witness");
             CapturedStateMatchingCostsTest.verify(work.result(), f, Map.of());
         }
         check(baseline.reservedBytes() == 0 && finalPaidVisit > 0 && baseline.searchWork() > 0, "Invalid completion reference");
@@ -75,14 +75,14 @@ public final class CapturedStateForcedWearTest {
                     if (ending == 2) cancelled.set(true);
                     try {
                         worker.submit(() -> { while (!work.step()) {} }).get();
-                        check(ending == 0 && work.result() != null && work.result().feasible(), "Completion escaped or missed request boundary");
+                        check(ending == 0 && work.result() != null && work.result().status().executable(), "Completion escaped or missed request boundary");
                         check(b.searchWork() == sibling + baseline.searchWork() && b.compilationWork() == baseline.compilationWork(),
                                 "Handoff changed paid work");
                         CapturedStateMatchingCostsTest.verify(work.result(), f, Map.of());
                     } catch (java.util.concurrent.ExecutionException wrapped) {
                         var cause = wrapped.getCause();
                         if (ending == 1 && cause instanceof PlanningBudget.Exhausted failure) {
-                            check(failure.limit() == PlanningBudget.Limit.SEARCH_LIMIT && b.workRejected(),
+                            check(failure.limit() == PlanningStatus.Stop.SEARCH_LIMIT && b.workRejected(),
                                     "One-unit shortage escaped search limit");
                         } else if (ending != 2 || !(cause instanceof java.util.concurrent.CancellationException)) throw wrapped;
                         check(work.result() == null, "Interrupted verification released an incomplete plan");

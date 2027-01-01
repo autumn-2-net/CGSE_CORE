@@ -18,7 +18,7 @@ public final class HistoricalCycleDetailTest {
         try{
             while(!work.step()){}
             var p=work.result();
-            if(!p.feasible())throw new AssertionError(c.name+" amount="+c.amount+" "+p.result()+" "+budget.diagnostics());
+            if(!p.status().executable())throw new AssertionError(c.name+" amount="+c.amount+" "+p.status()+" "+budget.diagnostics());
             PlanVerifier.verify(p);PlanVerifier.verifyRuntimeInventory(p);
             p.initial().forEach((k,v)->{if(v>c.stock.getOrDefault(k,0L))throw new AssertionError("unfunded initial "+k);});
             HistoricalFixtures.delivery(f,p,true,true);

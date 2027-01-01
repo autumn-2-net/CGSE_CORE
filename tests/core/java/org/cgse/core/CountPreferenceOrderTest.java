@@ -40,7 +40,7 @@ public final class CountPreferenceOrderTest {
         }
         Map<String, Long> missing = v[0] == 0 ? Map.of() : Map.of("D" + v[0], 1L);
         Map<String, Long> seeds = v[2] == 0 ? Map.of() : Map.of("S" + v[2], 1L);
-        var status = missing.isEmpty() ? GraphPlan.Result.FEASIBLE : GraphPlan.Result.MISSING_INPUT;
+        var status = missing.isEmpty() ? PlanningStatus.funded() : PlanningStatus.refill(false);
         var plan = new GraphPlan<>("T", 1, true, word, recipes, initial, seeds, missing, status, 0, 0);
         PlanVerifier.verify(plan.fundedForVerification());
         if (!executions.equals(plan.patternTimesExact().values().stream().reduce(BigInteger.ZERO, BigInteger::add)))

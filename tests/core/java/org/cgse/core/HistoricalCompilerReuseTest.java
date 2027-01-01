@@ -19,8 +19,8 @@ public final class HistoricalCompilerReuseTest {
     var stock=new LinkedHashMap<String,Long>();stock.put("p0",trial%2==0?Long.MAX_VALUE:100000L);for(int i=1;i<depth;i++)stock.put("p"+i,(long)r.nextInt(20));stock.put("T",100L);stock.put("U",200L);
     long amount=trial==7?Long.MAX_VALUE:1L+r.nextInt(5000);String target=trial%2==0?"T":"U";var g=target.equals("T")?next:other;var ports=target.equals("T")?rebound:program;
     var cold=solve(g,target,amount,stock,null,b);var warm=solve(g,target,amount,stock,ports,b);
-    if(cold.result()!=warm.result()||!cold.patternTimesExact().equals(warm.patternTimesExact())||!cold.initialExact().equals(warm.initialExact())||!cold.missingExact().equals(warm.missingExact()))throw new AssertionError("changed arithmetic "+seed+"/"+trial);
-    if(warm.feasible()){PlanVerifier.verify(warm);PlanVerifier.verifyRuntimeInventory(warm);}plans++;
+    if(!cold.status().equals(warm.status())||!cold.patternTimesExact().equals(warm.patternTimesExact())||!cold.initialExact().equals(warm.initialExact())||!cold.missingExact().equals(warm.missingExact()))throw new AssertionError("changed arithmetic "+seed+"/"+trial);
+    if(warm.status().executable()){PlanVerifier.verify(warm);PlanVerifier.verifyRuntimeInventory(warm);}plans++;
    }
    var changed=new ArrayList<>(rs);changed.set(depth-1,recipe("r"+(depth-1),Map.of("p"+(depth-1),1L),Map.of("T",7L,"U",11L)));
    var foreign=graph(new GraphCompiler<>(changed),"T",b);try{solve(foreign,"T",1,Map.of("p0",1L),program,b);throw new AssertionError("foreign topology accepted");}catch(IllegalArgumentException expected){}

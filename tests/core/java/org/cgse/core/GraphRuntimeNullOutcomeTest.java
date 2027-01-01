@@ -107,7 +107,7 @@ public final class GraphRuntimeNullOutcomeTest {
     private static GraphPlan<String> plan(long amount, boolean returnedCatalyst) {
         var recipe = new GraphRecipe<>("make", "make", List.of(new GraphRecipe.Slot<>("R", 1L, 0)), returnedCatalyst ? Map.of("R", 1L, "P", 1L) : Map.of("P", 1L));
         return new GraphPlan<>("P", amount, false, new PlanStep.Batch("make", amount), Map.of("make", recipe),
-                Map.of("R", returnedCatalyst ? Long.MAX_VALUE : amount), Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of("R", returnedCatalyst ? Long.MAX_VALUE : amount), Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
     }
 
     private static final class Host implements GraphJobRuntime.Adapter<String> {

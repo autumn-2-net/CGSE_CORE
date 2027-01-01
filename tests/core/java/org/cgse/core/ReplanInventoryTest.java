@@ -71,7 +71,7 @@ public final class ReplanInventoryTest implements GraphJobRuntime.Adapter<String
         PlanStep steps = new PlanStep.Batch(old.id(), 1);
         if (prefix) steps = new PlanStep.Sequence(List.of(new PlanStep.Batch(before.id(), 1), steps));
         return new GraphPlan<>("T", 1, false, steps, Map.of(old.id(), old, before.id(), before),
-                Map.of(prefix ? "Y" : "X", 1L), Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of(prefix ? "Y" : "X", 1L), Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
     }
 
     private void transfer(String state, boolean save, boolean capture) {
@@ -83,7 +83,7 @@ public final class ReplanInventoryTest implements GraphJobRuntime.Adapter<String
         if (save) job = new GraphJobRuntime<>(job.snapshot());
         var cp = job.beginReplan();
         var replacement = plan(cp, "X", 1, unit, capture, true);
-        check(replacement.feasible() && replacement.patternTimes().equals(Map.of("fresh#0", 1L)), replacement.result());
+        check(replacement.status().executable() && replacement.patternTimes().equals(Map.of("fresh#0", 1L)), replacement.status());
         var offer = job.quoteSuffix(cp.epoch(), replacement, Map.of());
         check(offer.minimumExact().isEmpty() && offer.wanted().equals(flight || held ? Map.of() : unit), offer.wanted());
         if (state.equals("arrival")) {
@@ -110,8 +110,8 @@ public final class ReplanInventoryTest implements GraphJobRuntime.Adapter<String
         var one = Map.of("X", 1L);
         job = new GraphJobRuntime<>(old(false), Map.of(), one, Map.of(), backend);
         var cp = job.beginReplan();
-        check(!plan(cp, "X", 2, one, false, false).feasible(), "double funding");
-        check(!plan(cp, "C", 1, Map.of("T", 1L), true, false).feasible(), "bought forced target");
+        check(!plan(cp, "X", 2, one, false, false).status().executable(), "double funding");
+        check(!plan(cp, "C", 1, Map.of("T", 1L), true, false).status().executable(), "bought forced target");
         var other = new GraphJobRuntime<>(old(false), Map.of(), one, Map.of(), backend, Map.of());
         other = new GraphJobRuntime<>(other.snapshot());
         var epoch = other.beginReplan().epoch();
@@ -129,7 +129,7 @@ public final class ReplanInventoryTest implements GraphJobRuntime.Adapter<String
         var recipe = make("wide", "W", Long.MAX_VALUE, "T");
         var batch = new PlanStep.Batch(recipe.id(), 1);
         var plan = new GraphPlan<>("T", 2, false, new PlanStep.Sequence(List.of(batch, batch)),
-                Map.of(recipe.id(), recipe), huge, Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of(recipe.id(), recipe), huge, Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
         var strict = new GraphJobRuntime<>(plan, Map.of(), Map.of("W", Long.MAX_VALUE), Map.of("W", max), backend, Map.of());
         var quote = strict.quoteSuffix(strict.beginReplan().epoch(), plan, Map.of());
         check(quote.minimumExact().equals(huge) && quote.wanted().equals(Map.of("W", Long.MAX_VALUE)), "saturated quote");
@@ -153,7 +153,7 @@ public final class ReplanInventoryTest implements GraphJobRuntime.Adapter<String
         var r = new GraphRecipe<>("r", "r", List.of(new GraphRecipe.Slot<>("M", 1),
                 new GraphRecipe.Slot<>("ore", 1)), Map.of("M", 1L, "T", 1L));
         var plan = new GraphPlan<>("T", 4, true, new PlanStep.Batch("r", 4), Map.of("r", r),
-                Map.of("M", 4L, "ore", 4L), Map.of("M", 1L), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of("M", 4L, "ore", 4L), Map.of("M", 1L), Map.of(), PlanningStatus.funded(), 0, 0);
         job = new GraphJobRuntime<>(plan, plan.initial(), Map.of(), Map.of(), backend);
         var b = new PlanningBudget(0, 200_000, () -> false);
         var request = new RequestPlanningWork<>(new GraphCompiler<>(List.of(r)), "T", 4, Map.of(), Set.of(),

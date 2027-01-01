@@ -25,9 +25,9 @@ public final class HistoricalAdmissionTest {
    if(!cancelled.get())throw new AssertionError("Cancellation without a caller request",expected);
   }finally{work.close();work.close();}
   // chain-(n-1) ... chain-0, good-t spends only cN. The X/T cycle is unused.
-  if(work.latest().originalInfeasible()||plan!=null&&plan.result()==GraphPlan.Result.INFEASIBLE)
+  if(work.latest().status().originalInfeasible()||plan!=null&&plan.status().proof() == PlanningStatus.Proof.INFEASIBLE)
    throw new AssertionError("Funded chain reported infeasible n="+n+" memory="+memory);
-  if(plan!=null&&plan.feasible()){
+  if(plan!=null&&plan.status().executable()){
    if(!"T".equals(plan.target())||plan.amount()!=1||!plan.preserveSeeds()||!plan.missingExact().isEmpty()
            ||!plan.initialExact().equals(Map.of("c"+n,BigInteger.ONE)))
     throw new AssertionError("Wrong chain order or initial inventory n="+n);
@@ -37,8 +37,8 @@ public final class HistoricalAdmissionTest {
    PlanVerifier.verify(plan);PlanVerifier.verifyRuntimeInventory(plan);
   }
   if(budget.reservedBytes()!=0)throw new AssertionError("leak n="+n+" bytes="+budget.reservedBytes()+" cancelAt="+cancelAt);
-  if(mustDeliver&&(plan==null||!plan.feasible()))throw new AssertionError("funded chain missed " + (plan==null?"null":plan.result())+" "+budget.diagnostics());
-  System.out.println("n="+n+" memory="+memory+" cancelAt="+cancelAt+" result="+(plan==null?"CANCELLED":plan.result())+" work="+budget.nodes()+" bytes="+budget.reservedBytes());
+  if(mustDeliver&&(plan==null||!plan.status().executable()))throw new AssertionError("funded chain missed " + (plan==null?"null":plan.status())+" "+budget.diagnostics());
+  System.out.println("n="+n+" memory="+memory+" cancelAt="+cancelAt+" result="+(plan==null?"CANCELLED":plan.status())+" work="+budget.nodes()+" bytes="+budget.reservedBytes());
  }
  public static void main(String[]args){
   run(800,500_000,128L<<20,Long.MAX_VALUE,true);run(2000,2_000_000,128L<<20,Long.MAX_VALUE,true);run(7000,4_000_000,128L<<20,Long.MAX_VALUE,true);

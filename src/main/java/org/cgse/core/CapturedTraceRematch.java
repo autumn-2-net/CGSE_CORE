@@ -49,7 +49,7 @@ final class CapturedTraceRematch<K> implements AutoCloseable {
     private final Map<K, BigInteger> stock = new LinkedHashMap<>();
     private final List<Pick> picks = new ArrayList<>();
     private Iterator<Map.Entry<K, Balance>> accounts;
-    private CountLcg search;
+    private AlgorithmRequests.Handle<BigInteger[]> search;
     private BigInteger[] counts;
     private CapturedAllocationRecovery<K> recovery;
     private Iterator<BigInteger> ordinals;
@@ -77,7 +77,7 @@ final class CapturedTraceRematch<K> implements AutoCloseable {
         if (counts != null) recover(frames.get(frame));
         else if (search != null) {
             if (!search.step()) return false;
-            counts = search.counts();
+            counts = search.result();
             search.close();
             search = null;
             if (counts == null) done = true;
@@ -87,7 +87,7 @@ final class CapturedTraceRematch<K> implements AutoCloseable {
             if (!reserve(48L * upper.size())) return true;
             var low = new BigInteger[upper.size()];
             Arrays.fill(low, ZERO);
-            search = CountLcg.proposal(rows, low, upper.toArray(BigInteger[]::new), budget, true);
+            search = CountRequests.proposal(rows, low, upper.toArray(BigInteger[]::new), budget, true);
         }
         return done;
     }

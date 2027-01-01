@@ -537,7 +537,11 @@ final class AnytimeQueue {
                 // Only local work adds a new charge. A relay can advance
                 // by zero when a sibling is still on the same service.
                 double service = priceAt(ticket, advance(paid), paid, focus);
-                if (outer == null) {
+                // Inside a delegated request, settle internal competitors
+                // locally. The lending turn already meters the worker delta.
+                // Do not forward a second discount, focus or new lanes.
+                if (outer == null || outer == budget.measuredWorker().requestTurn) {
+                    if (outer != null) outer.transitions += Math.min(Long.MAX_VALUE - outer.transitions, transitions);
                     if (lanes > 0) ticket.lanes = lanes;
                     ticket.settle(service, ticket.competitor);
                 } else {

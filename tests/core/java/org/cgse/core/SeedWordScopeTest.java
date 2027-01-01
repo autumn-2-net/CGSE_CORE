@@ -43,7 +43,7 @@ public final class SeedWordScopeTest {
         });
         var initial = new GraphPlan<>("T", 1, true, new PlanStep.Batch(old.id(), 1), Map.of(old.id(), old),
                 old.inputs(), before, gap,
-                gap.isEmpty() ? GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL : GraphPlan.Result.MISSING_INPUT, 0, 0);
+                gap.isEmpty() ? PlanningStatus.funded() : PlanningStatus.refill(false), 0, 0);
         verify(initial, stock);
         var b = budget();
         try (var trial = new SeedOptimization<>(compiler, initial, stock, mandatory, Set.of(), Set.of(), force, b)) {

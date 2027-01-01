@@ -18,7 +18,7 @@ public final class CountDemandExactLowerTest {
                 budget, System.nanoTime()).structuralOnly()) {
             while (!work.step()) {}
             var plan = work.result();
-            check(plan != null && plan.feasible(), "Structural candidate missing: " + budget.diagnostics());
+            check(plan != null && plan.status().executable(), "Structural candidate missing: " + budget.diagnostics());
             PlanVerifier.verify(plan);
             PlanVerifier.verifyRuntimeInventory(plan);
             return plan;
@@ -76,7 +76,7 @@ public final class CountDemandExactLowerTest {
             memory.limit(64L << 20);
             while (!work.step()) {}
             var plan = work.result();
-            check(plan != null && plan.feasible() && plan.patternTimesExact().equals(Map.of("source", BigInteger.ONE)),
+            check(plan != null && plan.status().executable() && plan.patternTimesExact().equals(Map.of("source", BigInteger.ONE)),
                     "Memory refusal erased the execution");
             PlanVerifier.verify(plan);
             PlanVerifier.verifyRuntimeInventory(plan);

@@ -28,7 +28,7 @@ public final class CountReturnCurveTest {
             try (var flow = new BalanceTrial<>(compiler, "T", n, stock, Set.of(), false, true, b, System.nanoTime())) {
                 while (!flow.step()) {}
                 var plan = flow.result();
-                if (plan == null || (z == 0) != plan.feasible() || !expected.equals(plan.missingExact()))
+                if (plan == null || (z == 0) != plan.status().executable() || !expected.equals(plan.missingExact()))
                     throw new AssertionError("n=" + n + ", stock=" + stock + ", " + rules + ", " + b.diagnostics());
                 var initial = PlanVerifier.initialExact(plan.steps(), plan.recipes(), "T", n, plan.seeds());
                 var actual = new HashMap<String, BigInteger>();
@@ -38,7 +38,7 @@ public final class CountReturnCurveTest {
                 });
                 if (!actual.equals(expected) || !initial.equals(plan.initialExact())) throw new AssertionError(actual);
                 var paid = new GraphPlan<>("T", n, false, plan.steps(), plan.recipes(), initial, plan.seeds(),
-                        Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                        Map.of(), PlanningStatus.funded(), 0, 0);
                 PlanVerifier.verify(paid);
                 PlanVerifier.verifyRuntimeInventory(paid);
             }
@@ -195,12 +195,12 @@ public final class CountReturnCurveTest {
                 while (!run.step()) {}
                 var plan = run.result();
                 if (mode == 0) {
-                    if (plan != null && plan.feasible()) throw new AssertionError("Starter appeared from its own return");
+                    if (plan != null && plan.status().executable()) throw new AssertionError("Starter appeared from its own return");
                     if (plan == null) continue; // A declined proposal says nothing about the full graph.
-                } else if (plan == null || !plan.feasible()) {
+                } else if (plan == null || !plan.status().executable()) {
                     throw new AssertionError("Lost an independent opening " + mode);
                 }
-                var replay = plan.feasible() ? plan : plan.fundedForVerification();
+                var replay = plan.status().executable() ? plan : plan.fundedForVerification();
                 PlanVerifier.verify(replay);
                 PlanVerifier.verifyRuntimeInventory(replay);
                 var debt = new HashMap<String, BigInteger>();

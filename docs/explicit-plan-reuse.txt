@@ -74,7 +74,7 @@ the following.
   planning. Matching recipe counts alone is insufficient.
 
 Success shares the immutable PlanStep tree and immutable recipes, returning new
-request accounting. It reports FEASIBLE_NOT_PROVEN_OPTIMAL and discards old
+request accounting. It reports FUNDED on a full delivery and discards old
 optimality/alternative claims. Host submission must still recheck live provider
 bindings and perform atomic stock reservation/extraction. A portable snapshot
 cannot promise that the external world stays unchanged.

@@ -41,7 +41,7 @@ public final class ResultHandoffOrderTest {
             }
             if (exit == Exit.CANCEL) budget.cancel();
             if (exit == Exit.LIMIT) budget.charge(budget.remainingWork());
-            var reason = exit == Exit.MEMORY ? PlanningBudget.Limit.MEMORY_LIMIT : PlanningBudget.Limit.SEARCH_LIMIT;
+            var reason = exit == Exit.MEMORY ? PlanningStatus.Stop.MEMORY_LIMIT : PlanningStatus.Stop.SEARCH_LIMIT;
             long before = budget.nodes();
             try {
                 var answer = work.limited(new PlanningBudget.Exhausted(reason));
@@ -64,10 +64,10 @@ public final class ResultHandoffOrderTest {
     }
 
     private static void verifyRaw(GraphPlan<String> plan, long amount, int extras) {
-        if (plan.feasible() || !plan.seeds().isEmpty() || !plan.netProductionVerified() ||
+        if (plan.status().executable() || !plan.seeds().isEmpty() || !plan.netProductionVerified() ||
                 !plan.initialExact().equals(plan.missingExact()) || plan.missingExact().size() != extras + 1 ||
                 !BigInteger.valueOf(amount).equals(plan.missingExact().get("raw")))
-            throw new AssertionError("Unexpected price " + plan.result() + " " + plan.missingExact());
+            throw new AssertionError("Unexpected price " + plan.status() + " " + plan.missingExact());
         for (int i = 0; i < extras; i++)
             if (!BigInteger.valueOf(i + 7).equals(plan.missingExact().get("side" + i)))
                 throw new AssertionError("Missing side input " + i);
@@ -145,7 +145,7 @@ public final class ResultHandoffOrderTest {
             PlanVerifier.verify(best.fundedForVerification());
             var result = f.finish(exit);
             if (result == null) return;
-            if (result.feasible() || !result.initialExact().equals(best.initialExact()) ||
+            if (result.status().executable() || !result.initialExact().equals(best.initialExact()) ||
                     !result.missingExact().equals(best.missingExact()) || !result.seeds().equals(best.seeds()) ||
                     !covers(result.seedOptimality(), proof) || !result.steps().equals(best.steps()) ||
                     !result.patternTimes().equals(owner ? Map.of("cast", 1L, "make", 1L) : Map.of("make", 1L)))
@@ -207,11 +207,11 @@ public final class ResultHandoffOrderTest {
             } else if (exit == Exit.LIMIT) b.charge(b.remainingWork());
             else if (exit == Exit.CANCEL) b.cancel();
             var result = settled ? owner.result() : owner.limited(new PlanningBudget.Exhausted(
-                    exit == Exit.MEMORY ? PlanningBudget.Limit.MEMORY_LIMIT : PlanningBudget.Limit.SEARCH_LIMIT));
+                    exit == Exit.MEMORY ? PlanningStatus.Stop.MEMORY_LIMIT : PlanningStatus.Stop.SEARCH_LIMIT));
             // A stronger search can already choose "spare" inside the
             // seed child. Transfer proof only with its own physical word.
             boolean cheaper = !best.missing().equals(Map.of("R", expensive && !alternate ? 100L : 1L));
-            if (exit == Exit.CANCEL || result.feasible() ||
+            if (exit == Exit.CANCEL || result.status().executable() ||
                     !result.missing().equals(Map.of("R", expensive && !alternate ? 100L : 1L)) ||
                     !cheaper && (!covers(result.seedOptimality(), proof) || !result.patternTimes().equals(best.patternTimes())) ||
                     cheaper && result.seedOptimality() != null)

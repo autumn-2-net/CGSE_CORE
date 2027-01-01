@@ -42,7 +42,7 @@ public final class ColdCapturedBindingTest {
                 if (cancel && b.compilationWork() > WIDTH + WIDTH / 2) b.cancel();
             } while (!done);
             var plan = work.result().plan();
-            check(!cancel && plan.feasible() && b.compilationWork() >= 2 * WIDTH && b.searchWork() > 0,
+            check(!cancel && plan.status().executable() && b.compilationWork() >= 2 * WIDTH && b.searchWork() > 0,
                     "unbilled decoding or validation");
             check(previous == null || previous.steps() == plan.steps() &&
                     previous.recipes().get("make#0") != plan.recipes().get("make#0"), "lost proposal or borrowed input");

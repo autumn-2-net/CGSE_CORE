@@ -38,7 +38,7 @@ public final class CapturedBindingLookupTest {
             while (!work.step()) {}
             var result = work.result();
             var plan = result.plan();
-            check(plan.feasible() && plan.initialExact().equals(Map.of("raw", BigInteger.valueOf(WIDTH))) &&
+            check(plan.status().executable() && plan.initialExact().equals(Map.of("raw", BigInteger.valueOf(WIDTH))) &&
                     plan.recipes().get("make#0").slots().size() == WIDTH, "wrong physical binding");
             PlanVerifier.verify(plan);
             PlanVerifier.verifyRuntimeInventory(plan);
@@ -67,17 +67,17 @@ public final class CapturedBindingLookupTest {
         slots.set(WIDTH - 1, new GraphRecipe.Slot<>("other", 1, WIDTH - 1));
         var changed = new GraphRecipe<>("make#0", "bench", slots, binding.outputs());
         var stale = new GraphPlan<>("out", 1, false, retained.steps(), Map.of("make#0", changed),
-                Map.of("other", 1L, "raw", WIDTH - 1L), Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of("other", 1L, "raw", WIDTH - 1L), Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
         PlanVerifier.verifyRuntimeInventory(stale);
         var matched = budget(account.searchWork(), account.compilationWork(), 64L << 10, 0);
         var fresh = order(c, matched, stale);
-        check(fresh.result() == borrowed.result() && !matched.workRejected() &&
+        check(fresh.status().equals(borrowed.status()) && !matched.workRejected() &&
                 matched.cacheAccessWork() >= WIDTH / 4 && matched.diagnostics().contains("reason=recipe_semantics"),
                 "stale final port spent the new solve's work");
         var lost = budget(WORK, WORK, 16L << 20, 0);
         try (var work = c.begin("out", 1, Map.of(), false, true, lost).reuseCandidate(retained)) {
             while (!work.step()) {}
-            check(!work.result().plan().feasible() && lost.searchWork() > 0, "borrowed old funds");
+            check(!work.result().plan().status().executable() && lost.searchWork() > 0, "borrowed old funds");
         }
         check(lost.reservedBytes() == 0 && resident == c.retainedCacheBytes(), "changed retained storage");
     }

@@ -39,7 +39,7 @@ public final class AllocationWorkTest {
                     if (search.searchWork() != PlanningBudget.units(own)) throw new AssertionError("Lost allocation work");
                 }
                 if (done) {
-                    if (interrupt || search.result() == null || !search.result().feasible())
+                    if (interrupt || search.result() == null || !search.result().status().executable())
                         throw new AssertionError("Expected the retained executable frontier");
                     PlanVerifier.verify(search.result());
                     PlanVerifier.verifyRuntimeInventory(search.result());

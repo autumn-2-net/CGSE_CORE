@@ -122,8 +122,7 @@ final class AlgorithmTrace {
         if (improved) origin.verified(search, compile, elapsed);
         history.add(new AlgorithmMetrics.Adoption(channel, report.revision(), improved, newProof,
                 origin.name, origin.id, elapsed, search, compile,
-                plan == null ? report.requestedAmount() : plan.amount(), plan != null && plan.feasible(),
-                report.originalInfeasible(), plan == null ? null : plan.result()));
+                plan == null ? report.requestedAmount() : plan.amount(), report.status()));
     }
 
     Probe currentProbe() {

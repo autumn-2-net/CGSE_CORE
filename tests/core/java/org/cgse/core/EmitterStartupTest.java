@@ -22,13 +22,13 @@ public final class EmitterStartupTest {
     private static GraphPlan<String> prior(boolean cycle) {
         var word = cycle ? new PlanStep.Sequence(List.of(new PlanStep.Batch("fresh",1L), new PlanStep.Batch("again",2L))) : new PlanStep.Batch("gain",1L);
         var recipes = cycle ? Map.of("fresh",fresh,"again",churn) : Map.of("gain",growth);
-        var p = new GraphPlan<>(T, 3L, false, word, recipes, Map.of(R,1L,T,2L), Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0L, 0L);
+        var p = new GraphPlan<>(T, 3L, false, word, recipes, Map.of(R,1L,T,2L), Map.of(), Map.of(), PlanningStatus.funded(), 0L, 0L);
         PlanVerifier.verify(p);
         return p;
     }
     private static void inspect(GraphPlan<String> p, boolean turnover, String label, Map<String,Long> stock) {
-        if (!p.feasible() && p.missingExact().isEmpty()) return;
-        PlanVerifier.verify(p.feasible() ? p : p.fundedForVerification());
+        if (!p.status().executable() && p.missingExact().isEmpty()) return;
+        PlanVerifier.verify(p.status().executable() ? p : p.fundedForVerification());
         if (p.missingExact().containsKey(T)) throw new AssertionError(label+" billed emitter");
         long runs = p.patternTimesExact().getOrDefault(turnover ? "fresh":"gain", BigInteger.ZERO).longValueExact();
         if (runs < (turnover ? 3L : 1L)) throw new AssertionError(label+" manufactured credit "+p.patternTimesExact());
@@ -50,15 +50,15 @@ public final class EmitterStartupTest {
             var p = w.result();
             if (!preview && !p.missingExact().isEmpty()) throw new AssertionError("disabled preview " + label);
             inspect(p,turnover,label,stock);
-            if (p!=w.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT)))
+            if (p!=w.limited(new PlanningBudget.Exhausted(PlanningStatus.Stop.SEARCH_LIMIT)))
                 throw new AssertionError(label+" unstable");
-            if (!full && (p.feasible() || w.originalProofComplete() || p.result()==GraphPlan.Result.INFEASIBLE))
+            if (!full && (p.status().executable() || w.originalProofComplete() || p.status().proof() == PlanningStatus.Proof.INFEASIBLE))
                 throw new AssertionError(label+" ACYCLIC traversed excluded source or overclaimed");
             boolean witness = !turnover && stock.getOrDefault(R,0L)>0;
-            if (witness && (w.originalProofComplete() || p.result()==GraphPlan.Result.INFEASIBLE))
+            if (witness && (w.originalProofComplete() || p.status().proof() == PlanningStatus.Proof.INFEASIBLE))
                 throw new AssertionError(label+" false impossibility");
-            if (!witness && p.feasible()) throw new AssertionError(label+" false feasible");
-            if ((reuse ? budget>=128L : budget>=1_000_000L) && full && witness && !p.feasible())
+            if (!witness && p.status().executable()) throw new AssertionError(label+" false feasible");
+            if ((reuse ? budget>=128L : budget>=1_000_000L) && full && witness && !p.status().executable())
                 throw new AssertionError(label+" missed 2T+R -> 3T");
             if (budget>=1_000_000L && full && preview && !witness && !turnover &&
                     !Map.of(R,BigInteger.ONE).equals(p.missingExact()))

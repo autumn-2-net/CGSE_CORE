@@ -22,7 +22,7 @@ public final class SeedIncumbentRetentionTest {
     private static GraphPlan<String> original() {
         var plan = new GraphPlan<>("T", 1, true, new PlanStep.Batch(ORIGINAL.id(), 1),
                 Map.of(ORIGINAL.id(), ORIGINAL), Map.of("A", 8L, "R", 1L), STOCK, Map.of("R", 1L),
-                GraphPlan.Result.MISSING_INPUT, 0, 0);
+                PlanningStatus.refill(false), 0, 0);
         PlanVerifier.verify(plan.fundedForVerification());
         return plan;
     }
@@ -32,9 +32,9 @@ public final class SeedIncumbentRetentionTest {
     }
 
     private static void check(GraphPlan<String> winner, long seen) {
-        System.out.println("firstPaid=" + seen + " primary=" + winner.result() + " seed=" + winner.seeds() +
+        System.out.println("firstPaid=" + seen + " primary=" + winner.status() + " seed=" + winner.seeds() +
                 " bill=" + winner.missingExact() + " alternatives=" + winner.alternatives().size());
-        if (!winner.feasible() || !winner.missingExact().isEmpty() || !winner.initialExact().keySet().equals(Set.of("A"))
+        if (!winner.status().executable() || !winner.missingExact().isEmpty() || !winner.initialExact().keySet().equals(Set.of("A"))
                 || winner.initial().get("A") > 8L || !winner.recipes().containsKey(SUPPLIED.id()))
             throw new AssertionError("a smaller startup loan discarded an entirely paid production");
         PlanVerifier.verify(winner);
@@ -48,7 +48,7 @@ public final class SeedIncumbentRetentionTest {
         if (mode.equals("portfolio")) {
             try (var search = new SeedPortfolio<>(compiler, original(), STOCK, Map.of(), Set.of(), Set.of(), true, budget)) {
                 while (!search.step()) {
-                    if (seen == 0 && search.result().feasible()) seen = budget.nodes();
+                    if (seen == 0 && search.result().status().executable()) seen = budget.nodes();
                 }
                 winner = search.result();
             }
@@ -56,7 +56,7 @@ public final class SeedIncumbentRetentionTest {
             try (var search = new SeedOptimization<>(compiler, original(), STOCK, Map.of(), Set.of(), Set.of(),
                     true, budget, mode.equals("flex"))) {
                 while (!search.step()) {
-                    if (seen == 0 && search.result().feasible()) seen = budget.nodes();
+                    if (seen == 0 && search.result().status().executable()) seen = budget.nodes();
                 }
                 winner = search.result();
             }

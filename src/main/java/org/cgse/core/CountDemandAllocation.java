@@ -7,7 +7,8 @@ import java.util.*;
 
 /** Request-local capacity propagation and reversible source allocation.
  * Only proposes counts: neither failed choices nor a cutoff prove infeasibility. */
-final class CountDemandAllocation implements AutoCloseable {
+final class CountDemandAllocation implements AlgorithmRequests.Task<BigInteger[]> {
+    static final String ID = "count_demand_allocation";
     private record Edge(int row, BigInteger coefficient) {}
     private record Change(int variable, boolean minimum, BigInteger old, int previousDepth) {}
     private record Choice(int mark, int variable, BigInteger value) {}
@@ -29,39 +30,79 @@ final class CountDemandAllocation implements AutoCloseable {
     private BigInteger[] priorDebts;
     private int checkpointDepth = -1;
     private boolean done;
+    private final int variables;
+    private long entries;
+    private int measured, indexed, scan, producer, available, selected, width, saved;
+    private int pass;
+    private boolean choosing, progress;
+    private Choice undoing;
+    private Iterator<Map.Entry<Integer, BigInteger>> terms;
 
     CountDemandAllocation(int variables, List<ExactLinearProgram.Constraint> rows, List<int[]> producers,
                           PlanningBudget budget) {
         this.rows = rows; this.producers = producers; this.budget = budget;
-        long terms = 0;
-        for (var row : rows) { budget.check(); terms += row.terms().size(); }
-        if (variables > (Integer.MAX_VALUE - 8) / 2) { done = true; return; }
-        long fixed = 4096L + 648L * variables + 512L * rows.size() + CountLowerCycle.bytes(variables);
-        if (terms > (Long.MAX_VALUE - fixed) / 64L) { done = true; return; }
-        long bytes = fixed + 64L * terms;
-        if (!budget.tryReserve(bytes)) { done = true; return; }
-        memory = bytes;
-        try {
+        this.variables = variables;
+        done = variables > (Integer.MAX_VALUE - 8) / 2 || !budget.algorithmEnabled(ID);
+    }
+
+    private boolean prepare() {
+        while (measured < rows.size()) {
+            budget.check();
+            entries += rows.get(measured++).terms().size();
+            if (budget.yieldRequested()) return false;
+        }
+        if (low == null) {
+            long fixed = 4096L + 648L * variables + 512L * rows.size() + CountLowerCycle.bytes(variables);
+            if (entries > (Long.MAX_VALUE - fixed) / 64L || !budget.tryReserve(fixed + 64L * entries))
+                return done = true;
+            memory = fixed + 64L * entries;
             low = new BigInteger[variables]; high = new BigInteger[variables];
             lowDepth = new int[variables]; highDepth = new int[variables];
             Arrays.fill(low, BigInteger.ZERO);
             feedback = new CountLowerCycle(rows, low, high, budget, budget::check, null);
             deficits = new BigInteger[rows.size()];
-            for (int i = 0; i < variables; i++) columns.add(new ArrayList<>());
-            for (int r = 0; r < rows.size(); r++) {
-                budget.check(); deficits[r] = rows.get(r).upper().negate();
-                for (var term : rows.get(r).terms().entrySet()) {
-                    budget.check();
-                    if (term.getValue().signum() > 0) consumed.set(r);
-                    columns.get(term.getKey()).add(new Edge(r, term.getValue()));
-                }
+        }
+        while (columns.size() < variables) {
+            budget.wordOperations(0, 1);
+            columns.add(new ArrayList<>());
+            if (budget.yieldRequested()) return false;
+        }
+        while (indexed < rows.size()) {
+            if (terms == null) {
+                budget.check();
+                deficits[indexed] = rows.get(indexed).upper().negate();
+                terms = rows.get(indexed).terms().entrySet().iterator();
             }
-            enqueueAll();
-        } catch (RuntimeException | Error error) { close(); throw error; }
+            while (terms.hasNext()) {
+                budget.check();
+                var term = terms.next();
+                if (term.getValue().signum() > 0) consumed.set(indexed);
+                columns.get(term.getKey()).add(new Edge(indexed, term.getValue()));
+                if (budget.yieldRequested()) return false;
+            }
+            indexed++;
+            terms = null;
+            if (budget.yieldRequested()) return false;
+        }
+        // Install raw capacities first, then the other rows in source order.
+        while (pass < 2) {
+            while (scan < rows.size()) {
+                budget.check();
+                if (pass != 0 || producers.get(scan).length == 0) enqueue(scan);
+                scan++;
+                if (budget.yieldRequested()) return false;
+            }
+            scan = 0;
+            pass++;
+        }
+        return false;
     }
 
-    boolean step() {
+    @Override public boolean step() {
         if (done) return true;
+        if (undoing != null) { backtrack(); return done; }
+        if (pass < 2) return prepare();
+        if (choosing) return choose();
         // One sparse row per slice also bounds cancellation latency on long
         // upstream chains. The owner accounts all work against its scout cap.
         budget.check();
@@ -70,22 +111,39 @@ final class CountDemandAllocation implements AutoCloseable {
             if (!propagate(r) && !done) backtrack();
             return done;
         }
-        int row = -1, width = Integer.MAX_VALUE;
-        boolean progress = checkpointDepth < 0;
-        for (int r = 0; r < deficits.length; r++) {
-            budget.check();
-            if (!progress && (consumed.get(r) || priorDebts[r].signum() > 0) &&
-                    deficits[r].compareTo(priorDebts[r]) < 0) progress = true;
-            if (deficits[r].signum() <= 0) continue;
-            int available = 0;
-            for (int variable : producers.get(r)) {
+        choosing = true;
+        selected = -1;
+        width = Integer.MAX_VALUE;
+        progress = checkpointDepth < 0;
+        producer = -1;
+        saved = scan = 0;
+        return choose();
+    }
+
+    private boolean choose() {
+        while (scan < deficits.length) {
+            if (producer < 0) {
                 budget.check();
-                if (high[variable] == null || high[variable].compareTo(low[variable]) > 0) available++;
+                if (!progress && (consumed.get(scan) || priorDebts[scan].signum() > 0) &&
+                        deficits[scan].compareTo(priorDebts[scan]) < 0) progress = true;
+                if (deficits[scan].signum() <= 0) scan++;
+                else producer = available = 0;
+            } else {
+                int[] options = producers.get(scan);
+                while (producer < options.length) {
+                    budget.check();
+                    int variable = options[producer++];
+                    if (high[variable] == null || high[variable].compareTo(low[variable]) > 0) available++;
+                    if (budget.yieldRequested()) return false;
+                }
+                if (available == 0) { backtrack(); return done; }
+                if (available < width) { selected = scan; width = available; }
+                producer = -1;
+                scan++;
             }
-            if (available == 0) { backtrack(); return done; }
-            if (available < width) { row = r; width = available; }
+            if (budget.yieldRequested()) return false;
         }
-        if (row < 0) { result = low.clone(); return done = true; }
+        if (selected < 0) { result = low.clone(); return done = true; }
         // Along this branch lower bounds have only increased. If none of
         // the original inequalities improved, the whole increment has
         // nonnegative net cost. Extra production in an already satisfied
@@ -101,11 +159,16 @@ final class CountDemandAllocation implements AutoCloseable {
                 memory += bytes;
                 priorDebts = new BigInteger[deficits.length];
             }
-            budget.charge(deficits.length);
-            System.arraycopy(deficits, 0, priorDebts, 0, deficits.length);
+            while (saved < deficits.length) {
+                budget.check();
+                priorDebts[saved] = deficits[saved];
+                saved++;
+                if (budget.yieldRequested()) return false;
+            }
             checkpointDepth = depth;
         }
-        return branch(row);
+        choosing = false;
+        return branch(selected);
     }
 
     private boolean propagate(int id) {
@@ -219,10 +282,14 @@ final class CountDemandAllocation implements AutoCloseable {
     }
 
     private void backtrack() {
-        if (choices.isEmpty()) { done = true; return; }
-        var choice = choices.pop();
-        if (choices.size() <= checkpointDepth) checkpointDepth = -1;
-        trailMemory -= CHANGE_BYTES; budget.release(CHANGE_BYTES);
+        if (undoing == null) {
+            choosing = false;
+            if (choices.isEmpty()) { done = true; return; }
+            undoing = choices.pop();
+            if (choices.size() <= checkpointDepth) checkpointDepth = -1;
+            trailMemory -= CHANGE_BYTES; budget.release(CHANGE_BYTES);
+        }
+        var choice = undoing;
         for (int i = trail.size() - 1; i >= choice.mark; i--) {
             budget.check(); var change = trail.remove(i);
             (change.minimum ? lowDepth : highDepth)[change.variable] = change.previousDepth;
@@ -232,20 +299,15 @@ final class CountDemandAllocation implements AutoCloseable {
                 updateDebts(change.variable, previous);
             } else high[change.variable] = change.old;
             trailMemory -= CHANGE_BYTES; budget.release(CHANGE_BYTES);
+            if (budget.yieldRequested()) return;
         }
+        undoing = null;
         feedback.restore(sequence);
         queue.clear(); queued.clear();
         // Reverse the allocation, not the whole recipe. This preserves mixed
         // solutions using fewer runs of this source plus another finite feed.
         if (!tighten(choice.variable, false, choice.value.subtract(BigInteger.ONE), -1)) { done = true; return; }
-        enqueueAll();
-    }
-
-    private void enqueueAll() {
-        // Install finite raw capacities before walking around feedback debts.
-        // The second pass retains the original order of all other rows.
-        for (int r = 0; r < rows.size(); r++) { budget.check(); if (producers.get(r).length == 0) enqueue(r); }
-        for (int r = 0; r < rows.size(); r++) { budget.check(); enqueue(r); }
+        pass = scan = 0;
     }
 
     /** A rejected physical word may try another allocation, never become UNSAT. */
@@ -259,10 +321,11 @@ final class CountDemandAllocation implements AutoCloseable {
         if (!queued.get(row)) { queued.set(row); queue.addLast(row); }
     }
 
-    BigInteger[] result() { return result; }
+    @Override public BigInteger[] result() { return result; }
 
     @Override public void close() {
         budget.release(memory + trailMemory); memory = 0; trailMemory = 0;
+        done = true;
         trail.clear(); choices.clear();
     }
 }

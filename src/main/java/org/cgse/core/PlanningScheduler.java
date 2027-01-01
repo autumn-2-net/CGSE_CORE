@@ -150,7 +150,7 @@ public final class PlanningScheduler implements AutoCloseable {
         }
         if (admitted.incrementAndGet() > maxRequests) {
             admitted.decrementAndGet();
-            var refusal = new PlanningBudget.Exhausted(PlanningBudget.Limit.QUEUE_LIMIT);
+            var refusal = new PlanningBudget.Exhausted(PlanningStatus.Stop.QUEUE_LIMIT);
             // Admission failures are terminal. Do not run arbitrary user
             // work (including limited()) when a request never owned a slot.
             if (work instanceof RequestPlanningWork<?> request) request.reject(refusal);

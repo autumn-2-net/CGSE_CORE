@@ -42,7 +42,7 @@ public final class CountPairedRefundTest {
         var word = new PlanStep.Sequence(List.of(new PlanStep.Batch("pA", 2),
                 new PlanStep.Batch("qB", 1), new PlanStep.Batch("end", 1)));
         var paid = new GraphPlan<>("T", 1, false, word, catalog, Map.of("p", TWO, "q", ONE),
-                Map.of(), Map.of("p", ONE), GraphPlan.Result.MISSING_INPUT, 0, 0);
+                Map.of(), Map.of("p", ONE), PlanningStatus.refill(false), 0, 0);
         PlanVerifier.verify(paid.fundedForVerification());
         var rows = new ArrayList<BalancedFlow.Material<String>>();
         for (String key : List.of("T", "p", "q", "P", "Q", "A", "B")) {

@@ -57,7 +57,7 @@ public final class CountLastFiringTest {
                     throw new AssertionError("two blanks pay for both opening jobs");
                 var plan = new GraphPlan<>("plate", 1, false, schedule.witness(),
                         Map.of("press", press, "roll", roll, "stamp", stamp),
-                        Map.of("blank", 2L), Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                        Map.of("blank", 2L), Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
                 PlanVerifier.verify(plan);
                 if (!plan.patternTimesExact().equals(Map.of("press", one, "roll", one, "stamp", one)))
                     throw new AssertionError("changed the fixed multiset");

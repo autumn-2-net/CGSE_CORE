@@ -107,14 +107,14 @@ public final class CountPairLotsTest {
                         true, b, System.nanoTime())) {
                     while (!trial.step()) {}
                     var plan = trial.result();
-                    if (plan == null || plan.feasible() != (gap == 0) ||
+                    if (plan == null || plan.status().executable() != (gap == 0) ||
                             !plan.missingExact().equals(gap == 0 ? Map.of() : Map.of("R", valueOf(gap))))
                         throw new AssertionError("lost stock or order " + rotation + "/" + gap);
                     var initial = PlanVerifier.initialExact(plan.steps(), plan.recipes(), "T", 32, plan.seeds());
                     if (!initial.equals(Map.of("A", valueOf(85), "B", valueOf(7), "R", valueOf(580))))
                         throw new AssertionError(initial);
                     PlanVerifier.verifyRuntimeInventory(new GraphPlan<>("T", 32, false, plan.steps(),
-                            plan.recipes(), initial, plan.seeds(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0));
+                            plan.recipes(), initial, plan.seeds(), Map.of(), PlanningStatus.funded(), 0, 0));
                 }
                 if (b.reservedBytes() != 0) throw new AssertionError("schedule leak");
             }

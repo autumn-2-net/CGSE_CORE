@@ -152,7 +152,7 @@ public final class CountSweepInductionTest {
                 }
                 return budget.searchWork();
             } catch (PlanningBudget.Exhausted exhausted) {
-                check(!stop && exhausted.limit() == PlanningBudget.Limit.SEARCH_LIMIT, "wrong external cutoff");
+                check(!stop && exhausted.limit() == PlanningStatus.Stop.SEARCH_LIMIT, "wrong external cutoff");
             } catch (CancellationException interrupted) {
                 check(stop, "unexpected cancellation");
             }

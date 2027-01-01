@@ -45,11 +45,11 @@ public final class FactoryBoundaryRelayTest {
                     budget.cancel();
                     boolean cancelled = false;
                     GraphPlan<String> returned = null;
-                    try { returned = owner.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT)); }
+                    try { returned = owner.limited(new PlanningBudget.Exhausted(PlanningStatus.Stop.SEARCH_LIMIT)); }
                     catch (CancellationException stop) { cancelled = true; }
                     System.out.println(key + " step=false earlyResult=" + (exposed != null) +
                             " latest=" + owner.latest().revision() + " threwCancel=" + cancelled +
-                            " returned=" + (returned == null ? "-" : returned.result()));
+                            " returned=" + (returned == null ? "-" : returned.status()));
                     check(cancelled && returned == null, "accepted a cancelled, visibly unfinished owner");
                     check(exposed == null, "result exposed before completion");
                     return;

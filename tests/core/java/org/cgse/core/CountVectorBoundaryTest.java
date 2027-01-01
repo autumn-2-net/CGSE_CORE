@@ -95,7 +95,7 @@ public final class CountVectorBoundaryTest {
                 boolean done;
                 try { done=s.advance().getAsBoolean(); }
                 catch (PlanningBudget.Exhausted limit) {
-                    if(cut==null || !shortOne || limit.limit()!=PlanningBudget.Limit.SEARCH_LIMIT)
+                    if(cut==null || !shortOne || limit.limit()!=PlanningStatus.Stop.SEARCH_LIMIT)
                         throw new AssertionError("paid result dropped at "+cut,limit);
                     if(s.receipt().get()!=null)throw new AssertionError("unpaid final check exposed a point");
                     return cut;

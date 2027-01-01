@@ -218,7 +218,7 @@ public final class PlanSourceCyclesTest {
             var initial = PlanVerifier.initial(original, recipes, "goal", 64, seeds);
             for (PlanStep word : List.of(original, revised)) {
                 var plan = new GraphPlan<>("goal", 64, true, word, recipes, initial, seeds, Map.of(),
-                        GraphPlan.Result.FEASIBLE, 0, 0);
+                        PlanningStatus.funded(), 0, 0);
                 PlanVerifier.verifyRuntimeInventory(plan); new Host(plan).run();
             }
         }
@@ -296,7 +296,7 @@ public final class PlanSourceCyclesTest {
                 long goal = seeds.getOrDefault(key, 0L) + (key.equals("T") ? fixture.target : 0);
                 initial.put(key, before.required(key).max(BigInteger.valueOf(goal).subtract(before.delta(key))).longValueExact());
             }
-            var plan = new GraphPlan<>("T", fixture.target, true, changed, fixture.recipes, initial, seeds, Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+            var plan = new GraphPlan<>("T", fixture.target, true, changed, fixture.recipes, initial, seeds, Map.of(), PlanningStatus.funded(), 0, 0);
             var budget = budget(1_000_000, 32L << 20);
             try (var proof = new PlanVerification<>(plan, budget)) { while (!proof.step()) {} }
             check(budget.reservedBytes() == 0, "Verification reservation leaked");
@@ -322,7 +322,7 @@ public final class PlanSourceCyclesTest {
             for (long work : new long[]{1, 131072, 150000, 1000000}) for (long memory : new long[]{1024, 8192, 65536, 32L << 20}) {
                 var budget = budget(work, memory);
                 try { verify(fixture, ProgramChecks.sources(fixture.word, fixture.recipes, budget), Map.of()); }
-                catch (PlanningBudget.Exhausted exhausted) { check(exhausted.limit() != PlanningBudget.Limit.MEMORY_LIMIT, "Optional allocation became fatal"); }
+                catch (PlanningBudget.Exhausted exhausted) { check(exhausted.limit() != PlanningStatus.Stop.MEMORY_LIMIT, "Optional allocation became fatal"); }
                 check(budget.reservedBytes() == 0, "Cutoff reservation leaked");
             }
             var cancelled = new PlanningBudget(0, 1000000, 32L << 20, () -> true, System::nanoTime);

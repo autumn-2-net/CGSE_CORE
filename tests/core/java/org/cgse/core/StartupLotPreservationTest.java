@@ -29,7 +29,7 @@ public final class StartupLotPreservationTest {
     }
 
     private static void verify(String label, GraphPlan<String> plan, Map<String, Long> stock) {
-        check(plan.feasible() && plan.missingExact().isEmpty(), label + " " + plan.result() + " " + plan.missingExact());
+        check(plan.status().executable() && plan.missingExact().isEmpty(), label + " " + plan.status() + " " + plan.missingExact());
         PlanVerifier.verify(plan);
         plan.initialExact().forEach((k, n) ->
                 check(n.compareTo(BigInteger.valueOf(stock.getOrDefault(k, 0L))) <= 0, label + " overdrew " + k));
@@ -156,7 +156,7 @@ public final class StartupLotPreservationTest {
         if (entries.size() > 3) sources.put("Z", List.of(3));
         var make = new GraphRecipe<>("make#0", "make", List.of(new GraphRecipe.Slot<>("A", 1, 0)), Map.of("T", 1L));
         var word = new GraphPlan<>("T", 1, true, new PlanStep.Batch(make.id(), 1), Map.of(make.id(), make),
-                Map.of("A", 1L), Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of("A", 1L), Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
         PlanVerifier.verify(word);
         var catalog = new CapturedCatalog<>(entries, complete);
         for (long n : new long[]{2, 3}) {

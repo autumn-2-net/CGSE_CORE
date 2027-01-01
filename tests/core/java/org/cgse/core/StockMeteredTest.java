@@ -53,7 +53,7 @@ public final class StockMeteredTest {
         try {
             while (!work.step()) {}
             var plan = work.result();
-            if (!plan.feasible() || !plan.missingExact().isEmpty()) throw new AssertionError(plan.result());
+            if (!plan.status().executable() || !plan.missingExact().isEmpty()) throw new AssertionError(plan.status());
             PlanVerifier.verify(plan);
             replay(plan.steps(), graph, stock, 1);
         } finally { work.close(); }
@@ -113,7 +113,7 @@ public final class StockMeteredTest {
         try (var ignored = CapturedStockFrontier.metered(graph, "T", 1, stock, shortScan)) {
             throw new AssertionError("admitted incomplete stock index");
         } catch (PlanningBudget.Exhausted limit) {
-            if (limit.limit() != PlanningBudget.Limit.SEARCH_LIMIT || !shortScan.workRejected()
+            if (limit.limit() != PlanningStatus.Stop.SEARCH_LIMIT || !shortScan.workRejected()
                     || shortScan.compilationWork() != compilation) throw limit;
         }
         if (shortScan.reservedBytes() != 0) throw new AssertionError("interrupted admission leak");

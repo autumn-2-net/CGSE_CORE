@@ -92,7 +92,7 @@ public final class PlanningComparison {
                         // Older revisions did not expose persistent cache estimates.
                     }
                     var pipeline = pipeline(budget);
-                    if (report) System.out.println(String.join("\t", name, cache, mode, capped ? "HARNESS_TOTAL_LIMIT" : plan.result().name(),
+                    if (report) System.out.println(String.join("\t", name, cache, mode, capped ? "HARNESS_TOTAL_LIMIT" : plan.status().toString(),
                             Long.toString(budget.searchWork()), Long.toString(budget.compilationWork()), Long.toString(budget.nodes()),
                             Long.toString(prepare), Long.toString(elapsed), Long.toString(budget.peakBytes()),
                             Long.toString(firstSearch), Long.toString(firstCompile), Long.toString(firstNanos), clean(origins), clean(budget.failureDetail()),
@@ -137,9 +137,9 @@ public final class PlanningComparison {
     }
 
     private static void validate(String name, String truth, GraphPlan<String> plan, Map<String, Long> stock, List<GraphRecipe<String>> recipes) {
-        boolean negative = Set.of(GraphPlan.Result.MISSING_INPUT, GraphPlan.Result.MISSING_SEED, GraphPlan.Result.INFEASIBLE).contains(plan.result());
-        if (truth.equals("SAT") && negative || truth.equals("UNSAT") && plan.feasible()) throw new AssertionError(name + ": false conclusion " + plan.result());
-        if (!plan.feasible()) return;
+        boolean negative = plan.status().originalInfeasible();
+        if (truth.equals("SAT") && negative || truth.equals("UNSAT") && plan.status().executable()) throw new AssertionError(name + ": false conclusion " + plan.status());
+        if (!plan.status().executable()) return;
         Map<String, GraphRecipe<String>> primitives = new LinkedHashMap<>();
         recipes.forEach(recipe -> primitives.put(recipe.id(), recipe));
         var summary = PrimitivePlanOracle.summary(plan.steps(), primitives, new IdentityHashMap<>());

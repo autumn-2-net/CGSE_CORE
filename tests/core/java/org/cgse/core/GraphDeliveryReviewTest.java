@@ -17,13 +17,13 @@ public final class GraphDeliveryReviewTest {
         var recipe = new GraphRecipe<>(raw, raw, List.of(new GraphRecipe.Slot<>(raw, 1)), Map.of("T", 1L));
         var bill = funded ? Map.of(raw, 1L, "keep", 1L) : RESERVE;
         return new GraphPlan<>(new String("T"), 1, true, new PlanStep.Batch(raw, 1),
-                Map.of(raw, recipe), bill, reserve ? RESERVE : Map.of(), bill, GraphPlan.Result.MISSING_INPUT, 0, 0);
+                Map.of(raw, recipe), bill, reserve ? RESERVE : Map.of(), bill, PlanningStatus.refill(false), 0, 0);
     }
 
     private static GraphPlan<String> borrowed() {
         var bill = Map.of("keep", 1L, "T", 1L);
         return new GraphPlan<>("T", 1, true, new PlanStep.Sequence(List.of()), Map.of(), bill, RESERVE, bill,
-                GraphPlan.Result.MISSING_INPUT, 0, 0);
+                PlanningStatus.refill(false), 0, 0);
     }
 
     private static GraphPlan<String> review(GraphPlan<String> plan, long limit, boolean alreadyChecked) {
@@ -41,7 +41,7 @@ public final class GraphDeliveryReviewTest {
             try {
                 while (cursor.advance() != TaskState.FINISHED) budget.checkCancellation();
             } catch (PlanningBudget.Exhausted stopped) {
-                if (stopped.limit() != PlanningBudget.Limit.SEARCH_LIMIT) throw stopped;
+                if (stopped.limit() != PlanningStatus.Stop.SEARCH_LIMIT) throw stopped;
             }
             return cursor.prefix();
         } finally {
@@ -52,26 +52,26 @@ public final class GraphDeliveryReviewTest {
     private static void deliveryUpgrade() {
         var supply = make("raw", true, true);
         var preview = GraphPlan.ownedRefill(supply, supply.steps(), supply.recipes(), supply.initialExact(),
-                Map.of("raw", BigInteger.ONE), GraphPlan.Result.INCOMPLETE_MODEL, 0);
+                Map.of("raw", BigInteger.ONE), PlanningStatus.unresolved(PlanningStatus.Model.INCOMPLETE), 0);
         var first = make("first", true, true).fundedForVerification();
         var second = make("second", true, true).fundedForVerification();
         var unknown = make("unknown", true, true).fundedForVerification();
         var alias = make("first", true, true).fundedForVerification();
         var negative = GraphPlan.ownedRefill(first, first.steps(), first.recipes(),
                 Map.of("keep", BigInteger.ONE, "first", BigInteger.ONE, "X", BigInteger.ONE.negate()),
-                Map.of(), GraphPlan.Result.FEASIBLE, 0);
+                Map.of(), PlanningStatus.funded(), 0);
         var missingBinding = GraphPlan.ownedRefill(first, first.steps(), Map.of(), first.initialExact(),
-                Map.of(), GraphPlan.Result.FEASIBLE, 0);
+                Map.of(), PlanningStatus.funded(), 0);
         var plan = preview.withAlternatives(List.of(unknown, alias, negative, missingBinding,
-                preview.fundedForVerification(), preview.reportedInDomain(GraphPlan.Result.FEASIBLE, 0, 0), first, second));
+                preview.fundedForVerification(), preview.reportedInDomain(PlanningStatus.funded(), 0, 0), first, second));
         var compiler = new GraphCompiler<>(List.of(supply.recipes().get("raw"), first.recipes().get("first"),
                 second.recipes().get("second")));
         var stock = Map.of("keep", 1L, "first", 1L, "second", 1L, "unknown", 1L);
         boolean delivered = false, complete = false;
         for (int limit = 1; limit <= 256; limit++) {
             var accepted = review(plan, limit, true, compiler, stock);
-            if (accepted == null || delivered && !accepted.feasible()) throw new AssertionError("Lost paid prefix");
-            if (!accepted.feasible()) {
+            if (accepted == null || delivered && !accepted.status().executable()) throw new AssertionError("Lost paid prefix");
+            if (!accepted.status().executable()) {
                 if (!accepted.alternatives().isEmpty()) throw new AssertionError("Invalid or hidden delivery");
                 continue;
             }

@@ -25,7 +25,7 @@ public final class CatalystProofReceiptTest {
                 if (mode.startsWith("cancel")) throw new CancellationException();
                 if (mode.startsWith("fatal")) throw new CompletionException(new AssertionError("fatal trial"));
                 if (mode.startsWith("wrapped")) throw new CompletionException(new IllegalStateException("factory"));
-                if (mode.startsWith("exhausted")) throw new PlanningBudget.Exhausted(PlanningBudget.Limit.TIMEOUT);
+                if (mode.startsWith("exhausted")) throw new PlanningBudget.Exhausted(PlanningStatus.Stop.TIMEOUT);
                 if (!missing && !stop) throw new IllegalStateException("factory");
             }
             return new GraphPlanningWork<>(SOURCE, "g", 2, Map.of(), Set.of(), Map.of(), false, true,
@@ -39,22 +39,22 @@ public final class CatalystProofReceiptTest {
                 }
             } else {
                 while (!owner.step()) if (calls.get() > 1 && stop) break;
-                plan = stop ? owner.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT)) : owner.result();
+                plan = stop ? owner.limited(new PlanningBudget.Exhausted(PlanningStatus.Stop.SEARCH_LIMIT)) : owner.result();
             }
             if (restricted && stop) {
-                if (owner.originalProofComplete() || plan.result() == GraphPlan.Result.INFEASIBLE)
+                if (owner.originalProofComplete() || plan.status().proof() == PlanningStatus.Proof.INFEASIBLE)
                     throw new AssertionError("Restricted proof escaped");
                 return;
             }
             if (restricted || mode.startsWith("fatal") || mode.startsWith("cancel")) throw new AssertionError("masked failure");
             if (calls.get() != 2 || !owner.originalProofComplete() ||
-                    plan.result() != (missing ? GraphPlan.Result.MISSING_INPUT : GraphPlan.Result.INFEASIBLE))
-                throw new AssertionError("Lost proof " + calls + " " + plan.result());
+                    plan.status().preview() != missing)
+                throw new AssertionError("Lost proof " + calls + " " + plan.status());
             if (missing) {
                 if (!plan.missing().equals(Map.of("ore", 2L))) throw new AssertionError("bill");
                 PlanVerifier.verify(plan.fundedForVerification());
             } else if (!plan.recipes().isEmpty() || !plan.missingExact().isEmpty()) throw new AssertionError("partial word");
-            if (!owner.step() || owner.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.MEMORY_LIMIT)) != plan)
+            if (!owner.step() || owner.limited(new PlanningBudget.Exhausted(PlanningStatus.Stop.MEMORY_LIMIT)) != plan)
                 throw new AssertionError("redelivery");
         } catch (CancellationException expected) {
             if (!mode.startsWith("cancel")) throw expected;

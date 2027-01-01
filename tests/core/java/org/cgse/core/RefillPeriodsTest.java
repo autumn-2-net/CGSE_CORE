@@ -69,8 +69,8 @@ public final class RefillPeriodsTest {
             var gap = count.subtract(BigInteger.valueOf(stock.getOrDefault(key, 0L)));
             if (gap.signum() > 0) gaps.put(key, gap);
         });
-        if (!p.missingExact().equals(gaps) || p.feasible() != gaps.isEmpty()) throw new AssertionError(p.result());
-        var paid = p.feasible() ? p : p.fundedForVerification();
+        if (!p.missingExact().equals(gaps) || p.status().executable() != gaps.isEmpty()) throw new AssertionError(p.status());
+        var paid = p.status().executable() ? p : p.fundedForVerification();
         PlanVerifier.verify(paid);
         PlanVerifier.verifyRuntimeInventory(paid);
     }
@@ -87,8 +87,8 @@ public final class RefillPeriodsTest {
                 new GraphPlanner<>(new GraphCompiler<>(rules)).plan(TARGET, amount, stock, preserve, true, b);
         if (b.reservedBytes() != 0) throw new AssertionError("Leaked " + b.reservedBytes());
         var expected = have >= lot ? Map.of() : Map.of(START, BigInteger.valueOf(lot - have));
-        if (!expected.equals(p.missingExact()) || (have >= lot) != p.feasible())
-            throw new AssertionError(expected + " vs " + p.result() + " " + p.missingExact() + " " + p.steps());
+        if (!expected.equals(p.missingExact()) || (have >= lot) != p.status().executable())
+            throw new AssertionError(expected + " vs " + p.status() + " " + p.missingExact() + " " + p.steps());
         verify(p, stock);
         boolean exchange = false;
         for (var alt : p.alternatives()) {

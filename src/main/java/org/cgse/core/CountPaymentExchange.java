@@ -279,7 +279,7 @@ final class CountPaymentExchange<K> implements AutoCloseable {
             schedule = CountSchedule.forFlow(funded, values, budget, false).retainWitnessForAssembly();
             return false;
         } catch (PlanningBudget.Exhausted capped) {
-            if (capped.limit() != PlanningBudget.Limit.MEMORY_LIMIT) throw capped;
+            if (capped.limit() != PlanningStatus.Stop.MEMORY_LIMIT) throw capped;
             return true;
         } finally {
             budget.parked(parked);

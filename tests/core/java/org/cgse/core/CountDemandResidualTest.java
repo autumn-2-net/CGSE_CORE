@@ -88,7 +88,7 @@ public final class CountDemandResidualTest {
             while (!search.step()) {}
             plan = search.result();
         }
-        check(plan != null && plan.feasible() && plan.missingExact().isEmpty(), "Repaired count point did not reach physical validation");
+        check(plan != null && plan.status().executable() && plan.missingExact().isEmpty(), "Repaired count point did not reach physical validation");
         var original = new HashMap<String, GraphRecipe<String>>(); recipes.forEach(r -> original.put(r.id(), r));
         var inventory = new HashMap<>(plan.initialExact());
         inventory.forEach((key, value) -> check(value.compareTo(BigInteger.valueOf(stock.getOrDefault(key, 0L))) <= 0,

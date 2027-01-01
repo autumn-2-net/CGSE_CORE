@@ -43,12 +43,12 @@ public final class CountStartupTransferTest {
             if (transferred) while (!search.step()) {}
             var found=search.result();
             System.out.println(mode+" disposition="+disposition+" adopted="+(proofs.model!=null)+
-                    " plan="+(found==null?"-":found.result()+" "+found.seeds())+" work="+b.nodes());
+                    " plan="+(found==null?"-":found.status()+" "+found.seeds())+" work="+b.nodes());
             if (!accept) {
                 if (disposition!=IntegerCountSearch.Handoff.DECLINED || proofs.model!=null)
                     throw new AssertionError("different startup scope reused");
             } else {
-                if (!transferred || found==null || !found.feasible()) throw new AssertionError("compatible handoff declined");
+                if (!transferred || found==null || !found.status().executable()) throw new AssertionError("compatible handoff declined");
                 PlanVerifier.verify(found);
                 PlanVerifier.verifyRuntimeInventory(found);
             }

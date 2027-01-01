@@ -57,7 +57,7 @@ public final class ReplanDeliveryTest implements GraphJobRuntime.Adapter<ReplanD
     private void run(String arg) {
         order = mode.equals("partial") ? 2 : 1;
         var original = new GraphPlan<>(goal, order, true, new PlanStep.Sequence(List.of()), Map.of(),
-                Map.of(goal, order + 1), Map.of(goal, 1L), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of(goal, order + 1), Map.of(goal, 1L), Map.of(), PlanningStatus.funded(), 0, 0);
         PlanVerifier.verifyRuntimeInventory(original);
         job = new GraphJobRuntime<>(original, original.initial(), Map.of(), Map.of(),
                 arg.endsWith("Jit") ? GraphJobRuntime.Backend.JIT_GRAPH : GraphJobRuntime.Backend.GRAPH);

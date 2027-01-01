@@ -45,7 +45,7 @@ public final class CountReorderingIsolationTest {
         var initial = pair("L", "C");
         initial.putAll(missing);
         return new GraphPlan<>("G", 1, false, word, index(rows), initial, Map.of(), missing,
-                GraphPlan.Result.MISSING_INPUT, 0, 0);
+                PlanningStatus.refill(false), 0, 0);
     }
 
     private static Set<String> isolate(String... disabled) {
@@ -98,8 +98,8 @@ public final class CountReorderingIsolationTest {
                 check(cancel == null, "ignored cancellation");
             } catch (PlanningBudget.Exhausted stop) {
                 if (cancel != null || (work == 500_000 && bytes == MEMORY)) throw stop;
-                check(stop.limit() == PlanningBudget.Limit.SEARCH_LIMIT ||
-                        stop.limit() == PlanningBudget.Limit.MEMORY_LIMIT, stop);
+                check(stop.limit() == PlanningStatus.Stop.SEARCH_LIMIT ||
+                        stop.limit() == PlanningStatus.Stop.MEMORY_LIMIT, stop);
             } catch (CancellationException stopped) {
                 if (cancel == null) throw stopped;
                 return b.nodes();
@@ -150,7 +150,7 @@ public final class CountReorderingIsolationTest {
             while (!payment.step()) {}
             var answer = payment.result();
             replay(answer, 128);
-            check(b.lastObservedLimit() == PlanningBudget.Limit.MEMORY_LIMIT, "memory refusal missed");
+            check(b.lastObservedLimit() == PlanningStatus.Stop.MEMORY_LIMIT, "memory refusal missed");
             check("retained".equals(b.failureDetail()), "lost request diagnostic");
             check(answer.missing().equals(Map.of("V", 1L)) &&
                     answer.patternTimesExact().equals(input.patternTimesExact()), "lost sibling");

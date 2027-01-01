@@ -1,5 +1,6 @@
 package org.gtlcore.gtlcore.integration.ae2.graph;
 
+import org.cgse.core.PlanningStatus;
 import appeng.api.stacks.AEKey;
 import org.cgse.core.GraphPlan;
 import org.cgse.core.PlanStep;
@@ -134,7 +135,7 @@ public final class GraphConfirmationResumeTest implements Opcodes {
     private static AeGraphPlan plan(AEKey target, boolean missing) {
         var graph = new GraphPlan<>(target, 1, false, new PlanStep.Sequence(List.of()), Map.of(),
                 Map.of(target, 1L), Map.of(), missing ? Map.of(target, 1L) : Map.of(),
-                missing ? GraphPlan.Result.MISSING_INPUT : GraphPlan.Result.FEASIBLE, 0, 0);
+                missing ? PlanningStatus.refill(false) : PlanningStatus.funded(), 0, 0);
         return new AeGraphPlan(graph, Map.of(), Set.of(), missing ? Map.of() : Map.of(target, 1L));
     }
 

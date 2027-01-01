@@ -30,7 +30,7 @@ public final class RuntimeFundingReuseTest {
         PlanStep steps = nested ? new PlanStep.Repeat(new PlanStep.Batch("p", 1), 2)
                 : new PlanStep.Sequence(List.of(new PlanStep.Batch("p", 2)));
         var plan = new GraphPlan<>(goal, 2, false, steps, Map.of("p", recipe),
-                Map.of(feed, 2L), Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of(feed, 2L), Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
         PlanVerifier.verify(plan);
         int before = feed.reads;
         plan.verifyFunding(true);
@@ -44,22 +44,22 @@ public final class RuntimeFundingReuseTest {
         reject(() -> new GraphJobRuntime<>(plan, Map.of(feed, 1L), Map.of(), Map.of(), backend));
         reject(() -> new GraphJobRuntime<>(plan, Map.of(feed, 2L), Map.of(feed, 1L), Map.of(), backend));
         var shorted = GraphPlan.ownedRefill(plan, steps, plan.recipes(), Map.of(feed, BigInteger.ONE),
-                Map.of(), plan.result(), 0);
+                Map.of(), plan.status(), 0);
         shorted.markNetProductionVerified();
         var changed = GraphPlan.ownedRefill(plan, new PlanStep.Batch("p", 3), plan.recipes(), plan.initialExact(),
-                Map.of(), plan.result(), 0);
+                Map.of(), plan.status(), 0);
         var other = new GraphRecipe<>("p", "p", List.of(new GraphRecipe.Slot<>(feed, 2)), Map.of(goal, 1L));
         var rebound = GraphPlan.ownedRefill(plan, steps, Map.of("p", other), plan.initialExact(),
-                Map.of(), plan.result(), 0);
+                Map.of(), plan.status(), 0);
         var deficit = GraphPlan.ownedRefill(plan, steps, plan.recipes(), plan.initialExact(),
-                Map.of(feed, BigInteger.ONE), plan.result(), 0);
+                Map.of(feed, BigInteger.ONE), plan.status(), 0);
         for (var bad : List.of(shorted, changed, rebound, deficit)) {
             reject(() -> bad.verifyFunding(true));
             reject(() -> new GraphJobRuntime<>(bad, bad.initial(), Map.of(), Map.of(), backend));
         }
 
         var tooWide = GraphPlan.ownedRefill(plan, steps, plan.recipes(),
-                Map.of(feed, BigInteger.ONE.shiftLeft(63)), Map.of(), plan.result(), 0);
+                Map.of(feed, BigInteger.ONE.shiftLeft(63)), Map.of(), plan.status(), 0);
         PlanVerifier.verify(tooWide);
         try {
             PlanVerifier.checkInventory(tooWide, true);

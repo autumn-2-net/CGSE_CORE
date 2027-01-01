@@ -70,7 +70,7 @@ public final class NextFixedToolTest {
         try (var scheduler = new PlanningScheduler(1, 2, 4096, 2_000_000)) {
             var plan = scheduler.submit(work, budget).get(20, TimeUnit.SECONDS);
             var initial = plan.initial();
-            check(!work.fallbackMode() && plan.feasible() && plan.amount() == amount, "Wrong result " + plan.result());
+            check(!work.fallbackMode() && plan.status().executable() && plan.amount() == amount, "Wrong result " + plan.status());
             check(initial.getOrDefault("fixed/1", 0L) == (fixed ? 1L : 0L) &&
                     initial.getOrDefault("iron/246", 0L) == (iron ? 1L : 0L), "Tool selection " + initial);
             var summary = SequenceSummary.of(plan.steps(), plan.recipes());
@@ -94,7 +94,7 @@ public final class NextFixedToolTest {
         try (var work = catalog.begin("T", 2, stock, Set.of(), Map.of(), true, true, b)) {
             while (!work.step()) {}
             var p = work.result().plan();
-            check(p.feasible() && p.initial().equals(Map.of("fixed/1", 1L, "other/1", 1L)),
+            check(p.status().executable() && p.initial().equals(Map.of("fixed/1", 1L, "other/1", 1L)),
                     "Competing slots need both fixed points: " + p.initial());
             PlanVerifier.verify(p);
         }

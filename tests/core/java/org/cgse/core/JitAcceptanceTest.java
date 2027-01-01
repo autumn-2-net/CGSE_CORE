@@ -52,7 +52,7 @@ public final class JitAcceptanceTest implements GraphJobRuntime.Adapter<JitAccep
     private void run() {
         var r = new GraphRecipe<>("make", "make", List.of(new GraphRecipe.Slot<>(raw, 1)), Map.of(target, 1L));
         var plan = new GraphPlan<>(target, 1, false, new PlanStep.Batch("make", 1), Map.of("make", r),
-                Map.of(raw, 1L), Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                Map.of(raw, 1L), Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
         PlanVerifier.verifyRuntimeInventory(plan);
         job = new GraphJobRuntime<>(plan, plan.initial(), Map.of(), Map.of(), GraphJobRuntime.Backend.JIT_GRAPH);
         job.intelligentScheduling(true);

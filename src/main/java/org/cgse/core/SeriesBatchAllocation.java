@@ -729,7 +729,7 @@ final class SeriesBatchAllocation<K> implements AutoCloseable {
     // about another objective, an invoice, or a failed search.
     boolean mandatoryDebits() {
         return !routed && shipment != null && shipment.rawOnly && shipment.allocatingRequired &&
-                result != null && result.feasible() && result.missingExact().isEmpty() && result.seeds().isEmpty() &&
+                result != null && result.status().executable() && result.missingExact().isEmpty() && result.seeds().isEmpty() &&
                 seeds.isEmpty() && (force || PlanningInventory.exactAmount(stock, target).signum() == 0);
     }
 

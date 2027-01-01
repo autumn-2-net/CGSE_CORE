@@ -64,7 +64,7 @@ public final class CountFeedbackCloseTest {
             var model = exchange.model;
             int i = model.recipes.get(0).id().equals("dear") ? 0 : 1;
             var dearPlan = new GraphPlan<>(t, 1, false, new PlanStep.Batch("dear", 1), Map.of("dear", dear),
-                    stock, Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                    stock, Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
             PlanVerifier.verify(dearPlan);
             var incumbent = PlanPreference.of(dearPlan, SequenceSummary.recipe(dear), O);
             // This disjoint branch can only choose cheap. Its physical receipt
@@ -95,7 +95,7 @@ public final class CountFeedbackCloseTest {
                         }
                     }
                 } catch (RuntimeException | Fatal ex) { stopped = PlanRetention.cause(ex); }
-                if (branch.state != IntegerCountBranch.State.FOUND || branch.plan == null || !branch.plan.feasible() ||
+                if (branch.state != IntegerCountBranch.State.FOUND || branch.plan == null || !branch.plan.status().executable() ||
                         !branch.plan.patternTimesExact().equals(Map.of("cheap", O)))
                     throw new AssertionError("no view winner " + branch.state, stopped);
                 probe.closing = true;
@@ -114,7 +114,7 @@ public final class CountFeedbackCloseTest {
                 throw new AssertionError("lost stop",stopped);
             return;
         }
-        if (stopped!=null || answer==null || !answer.feasible() || !answer.patternTimesExact().equals(Map.of("cheap",O)))
+        if (stopped!=null || answer==null || !answer.status().executable() || !answer.patternTimesExact().equals(Map.of("cheap",O)))
             throw new AssertionError("failed optional comparison dropped verified winner",stopped);
     }
     public static void main(String[] args) throws Exception {

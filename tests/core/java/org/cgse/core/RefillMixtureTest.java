@@ -58,7 +58,7 @@ public final class RefillMixtureTest {
             var recipes = new ArrayList<>(simple(10));
             if (reversed) Collections.swap(recipes, 0, 1);
             var plan = solve(recipes, Map.of("R", 5L, "S", 5L));
-            check(plan.feasible() && plan.patternTimes().equals(Map.of("one", 5L, "two", 5L, "finish", 1L)), "Mixed source order");
+            check(plan.status().executable() && plan.patternTimes().equals(Map.of("one", 5L, "two", 5L, "finish", 1L)), "Mixed source order");
         }
         var one = r("one", Map.of("R", 1L), Map.of("A", 1L));
         var two = r("two", Map.of("S", 1L), Map.of("A", 1L));
@@ -79,7 +79,7 @@ public final class RefillMixtureTest {
         var recipes = simple(10); var stock = Map.of("R", 5L, "S", 5L);
         var finish = recipes.get(2);
         var original = new GraphPlan<>("G", 1, true, new PlanStep.Batch("finish", 1), Map.of("finish", finish),
-                Map.of("A", 10L, "R", 2L), Map.of("R", 2L), Map.of("A", 10L), GraphPlan.Result.MISSING_INPUT, 0, 0);
+                Map.of("A", 10L, "R", 2L), Map.of("R", 2L), Map.of("A", 10L), PlanningStatus.refill(false), 0, 0);
         var plan = MissingMaterialExpansionTest.expand(recipes, original, stock);
         check(plan.missing().equals(Map.of("R", 2L)) && plan.seeds().equals(Map.of("R", 2L)), "Mix spent a final seed");
         var grow = List.of(r("one", ordered("A", 2, "R", 1), Map.of("A", 3L)),
@@ -87,16 +87,16 @@ public final class RefillMixtureTest {
         var growthStock = Map.of("A", 2L, "R", 3L, "S", 3L);
         var ordinary = MissingMaterialExpansionTest.expand(grow,
                 MissingMaterialExpansionTest.partial(grow.get(2), growthStock, false), growthStock);
-        check(ordinary.feasible(), "Ordinary stock-funded growth mixture");
+        check(ordinary.status().executable(), "Ordinary stock-funded growth mixture");
         // Six fed growth firings deliver eight A but leave zero. PRESERVE
         // needs two further net A; do not call the exhausting word feasible.
         var preserved = solve(grow, growthStock);
-        check(!preserved.feasible() && !preserved.missingExact().isEmpty(), "Growth mixture consumed its last startup");
+        check(!preserved.status().executable() && !preserved.missingExact().isEmpty(), "Growth mixture consumed its last startup");
         var finalA = SequenceSummary.of(preserved.steps(), preserved.recipes()).delta("A")
                 .add(BigInteger.valueOf(growthStock.get("A")))
                 .add(preserved.missingExact().getOrDefault("A", BigInteger.ZERO));
         check(finalA.compareTo(BigInteger.TWO) >= 0, "Funded mixture cannot restart");
-        check(solve(grow, Map.of("A", 2L, "R", 5L, "S", 3L)).feasible(),
+        check(solve(grow, Map.of("A", 2L, "R", 5L, "S", 3L)).status().executable(),
                 "A fully funded mixture failed to retain its startup");
     }
     private static void protectWholeBill() throws Exception {
@@ -152,7 +152,7 @@ public final class RefillMixtureTest {
             } while (!done);
             // Four batches of r0-0, five of r1-0, one of r1-1,
             // one of r2-1 and nine of r4-1 deliver the order from stock.
-            check(work.result().feasible() && work.result().missing().isEmpty(),
+            check(work.result().status().executable() && work.result().missing().isEmpty(),
                     "A priced word displaced an in-stock mixture");
             MissingMaterialExpansionTest.verify(work.result(), stock);
         }
@@ -175,7 +175,7 @@ public final class RefillMixtureTest {
         try (var expansion = new CountPayments<>(new GraphCompiler<>(externalRecipes), suffix(externalRecipes, stock), stock,
                 Set.of("external"), Set.of(), true, false, b)) {
             while (!expansion.step()) {}
-            check(expansion.result().feasible(), "External supply incorrectly capped a mixture");
+            check(expansion.result().status().executable(), "External supply incorrectly capped a mixture");
             MissingMaterialExpansionTest.verify(expansion.result(), Map.of("R", 5L, "S", 5L, "external", 1500L));
         }
         check(b.reservedBytes() == 0, "External mixture workspace");
@@ -188,7 +188,7 @@ public final class RefillMixtureTest {
         var work = new GraphPlanningWork<>(compiler, "G", 1, stock, true, true, mainBudget);
         try {
             while (!work.step()) {}
-            check(work.result().feasible(), "Whole planner no longer found the existing mixed solution");
+            check(work.result().status().executable(), "Whole planner no longer found the existing mixed solution");
         } finally { work.close(); }
         check(mainBudget.reservedBytes() == 0, "Whole planner workspace");
     }
@@ -196,12 +196,12 @@ public final class RefillMixtureTest {
         var recipes = simple(Long.MAX_VALUE); var finish = recipes.get(2); var stock = Map.of("R", Long.MAX_VALUE, "S", Long.MAX_VALUE);
         var demand = BigInteger.valueOf(Long.MAX_VALUE).multiply(BigInteger.TWO);
         var original = new GraphPlan<>("G", 2, false, new PlanStep.Batch("finish", 2), Map.of("finish", finish),
-                Map.of("A", demand), Map.of(), Map.of("A", demand), GraphPlan.Result.MISSING_INPUT, 0, 0);
+                Map.of("A", demand), Map.of(), Map.of("A", demand), PlanningStatus.refill(false), 0, 0);
         var b = MissingMaterialExpansionTest.budget(100_000);
         try (var expansion = new CountPayments<>(new GraphCompiler<>(recipes), original, stock, Set.of(), Set.of(), true, false, b)) {
             while (!expansion.step()) {}
             var plan = expansion.result();
-            check(plan.feasible(), "Exact mixture clipped to long");
+            check(plan.status().executable(), "Exact mixture clipped to long");
             check(plan.initialExact().equals(Map.of("R", BigInteger.valueOf(Long.MAX_VALUE), "S", BigInteger.valueOf(Long.MAX_VALUE))), "Large initial supply");
             check(plan.patternTimesExact().equals(Map.of("one", BigInteger.valueOf(Long.MAX_VALUE), "two", BigInteger.valueOf(Long.MAX_VALUE), "finish", BigInteger.TWO)), "Large mixture counts");
         }
@@ -227,9 +227,9 @@ public final class RefillMixtureTest {
                     try { while (!expansion.step()) {} }
                     catch (PlanningBudget.Exhausted exhausted) {
                         var expected = switch (mode) {
-                            case "time" -> PlanningBudget.Limit.TIMEOUT;
-                            case "work" -> PlanningBudget.Limit.SEARCH_LIMIT;
-                            case "memory" -> PlanningBudget.Limit.MEMORY_LIMIT;
+                            case "time" -> PlanningStatus.Stop.TIMEOUT;
+                            case "work" -> PlanningStatus.Stop.SEARCH_LIMIT;
+                            case "memory" -> PlanningStatus.Stop.MEMORY_LIMIT;
                             default -> throw new AssertionError(exhausted);
                         };
                         check(exhausted.limit() == expected, "Unexpected stop " + exhausted);
@@ -238,7 +238,7 @@ public final class RefillMixtureTest {
                     check(!mode.equals("cancel") && PlanRetention.sameWitness(actual, retained) &&
                             actual.missingExact().equals(retained.missingExact()) &&
                             actual.initialExact().equals(retained.initialExact()) &&
-                            actual.result() == retained.result(), "Limit lost the verified incumbent");
+                            actual.status().equals(retained.status()), "Limit lost the verified incumbent");
                     MissingMaterialExpansionTest.verify(actual, stock);
                 } catch (CancellationException expected) { check(mode.equals("cancel"), "Unexpected cancellation"); }
                 finally { b.release(held); }
@@ -253,10 +253,10 @@ public final class RefillMixtureTest {
                 expansion.retainUnchanged(false);
                 try { while (!expansion.step()) {} }
                 catch (PlanningBudget.Exhausted limit) {
-                    check(limit.limit() == PlanningBudget.Limit.SEARCH_LIMIT, "Unexpected stop " + limit);
+                    check(limit.limit() == PlanningStatus.Stop.SEARCH_LIMIT, "Unexpected stop " + limit);
                 }
                 var plan = expansion.result(); MissingMaterialExpansionTest.verify(plan, stock);
-                check(plan.feasible() || plan.missing().equals(Map.of("R", 5L)), "Soft cutoff published a partial mixture");
+                check(plan.status().executable() || plan.missing().equals(Map.of("R", 5L)), "Soft cutoff published a partial mixture");
             }
             check(b.reservedBytes() == 0, "Soft cutoff leaked");
         }
@@ -295,7 +295,7 @@ public final class RefillMixtureTest {
                 }, MissingMaterialExpansionTest.budget(1000));
                 released.countDown();
                 check(marker.get(10, TimeUnit.SECONDS) <= 64, "Funding scan monopolized the scheduler");
-                try { check(future.get(10, TimeUnit.SECONDS).feasible() && !cancel, "Mixture schedule result"); }
+                try { check(future.get(10, TimeUnit.SECONDS).status().executable() && !cancel, "Mixture schedule result"); }
                 catch (CancellationException expected) { check(cancel, "Unexpected cancellation"); }
                 catch (ExecutionException failure) { check(cancel && failure.getCause() instanceof CancellationException, "Unexpected failure " + failure); }
             } finally { released.countDown(); }

@@ -29,7 +29,7 @@ public final class RefillCoordinateStockTest {
                 var finish = recipes.stream().filter(r -> r.id().equals("finish")).findFirst().orElseThrow();
                 var initial = Map.of("a0", BigInteger.ONE, "q", BigInteger.ONE);
                 var original = new GraphPlan<>("g", 1, false, new PlanStep.Batch("finish", 1), Map.of("finish", finish),
-                        initial, Map.of(), initial, GraphPlan.Result.MISSING_INPUT, 0, 0);
+                        initial, Map.of(), initial, PlanningStatus.refill(false), 0, 0);
                 var stock = available ? Map.of("ready", 1L) : Map.<String, Long>of();
                 var excludedIds = excluded ? Set.of("shortcut") : Set.<String>of();
                 GraphPlan<String> result;
@@ -83,8 +83,8 @@ public final class RefillCoordinateStockTest {
                         } catch (CancellationException expected) {
                             check(mode.equals("cancel"), "Unexpected cancellation"); cancellations++;
                     } catch (PlanningBudget.Exhausted limit) {
-                        check(limit.limit() == (mode.equals("memory") ? PlanningBudget.Limit.MEMORY_LIMIT :
-                                PlanningBudget.Limit.SEARCH_LIMIT), "Wrong interruption " + mode);
+                        check(limit.limit() == (mode.equals("memory") ? PlanningStatus.Stop.MEMORY_LIMIT :
+                                PlanningStatus.Stop.SEARCH_LIMIT), "Wrong interruption " + mode);
                         limited++;
                     }
                     }
@@ -103,7 +103,7 @@ public final class RefillCoordinateStockTest {
                 search.retainUnchanged(false);
                 try { while (!search.step()) {} }
                 catch (PlanningBudget.Exhausted ex) {
-                    check(ex.limit() == PlanningBudget.Limit.SEARCH_LIMIT, "Wrong short-budget stop");
+                    check(ex.limit() == PlanningStatus.Stop.SEARCH_LIMIT, "Wrong short-budget stop");
                 }
                 verifyExact(search.result(), stock, recipes);
                 for (var e : search.result().missingExact().entrySet())
@@ -140,7 +140,7 @@ public final class RefillCoordinateStockTest {
         var original = new GraphPlan<>("g", 1, true, new PlanStep.Batch("finish", 1), Map.of("finish", finish),
                 Map.of("a0", BigInteger.ONE, "q", BigInteger.valueOf(3), "ready", BigInteger.ONE),
                 Map.of("ready", 1L, "q", 2L), Map.of("a0", BigInteger.ONE, "q", BigInteger.valueOf(3)),
-                GraphPlan.Result.MISSING_INPUT, 0, 0);
+                PlanningStatus.refill(false), 0, 0);
         for (long available : new long[] {2, 1, 2}) {
             var stock = Map.of("ready", available);
             verifyExact(original, stock, recipes);
@@ -181,7 +181,7 @@ public final class RefillCoordinateStockTest {
         initial.put("a0", required); initial.put("q", BigInteger.valueOf(runs));
         seeds.forEach((k, v) -> initial.put(k, BigInteger.valueOf(v)));
         return new GraphPlan<>("g", runs, !seeds.isEmpty(), new PlanStep.Batch("finish", runs), Map.of("finish", finish),
-                initial, seeds, Map.of("a0", required, "q", BigInteger.valueOf(runs)), GraphPlan.Result.MISSING_INPUT, 0, 0);
+                initial, seeds, Map.of("a0", required, "q", BigInteger.valueOf(runs)), PlanningStatus.refill(false), 0, 0);
     }
 
     private static GraphPlan<String> improve(GraphCompiler<String> compiler, GraphPlan<String> original, Map<String, Long> stock) {

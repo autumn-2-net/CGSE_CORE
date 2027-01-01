@@ -55,8 +55,8 @@ public final class SeedTerminalConversionTest {
             var reserve = explicit ? Map.of(1, 1L) : Map.<Integer, Long>of();
             var request = new GraphPlanningWork<>(compiler, 0, 1, Map.of(1, initial), Set.of(), reserve, true, false, b);
             var result = PlanRetention.solve(request, b);
-            check(result.feasible() == (!explicit || initial == 2), "Explicit inventory bypass");
-            if (result.feasible()) {
+            check(result.status().executable() == (!explicit || initial == 2), "Explicit inventory bypass");
+            if (result.status().executable()) {
                 check(result.seeds().equals(reserve), "Wrong final reserve");
                 check(result.patternTimesExact().equals(Map.of("out", BigInteger.ONE)), "Unexpected primary");
             }

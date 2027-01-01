@@ -18,13 +18,13 @@ public final class SeedArchiveTest {
     private static GraphPlan<String> candidate(GraphRecipe<String> r) {
         var word=new PlanStep.Batch(r.id(),1);
         return new GraphPlan<>("G",1,true,word,Map.of(r.id(),r),r.inputs(),STOCK,Map.of(r.id(),1L),
-                GraphPlan.Result.MISSING_INPUT,0,0);
+                PlanningStatus.refill(false),0,0);
     }
     private static RefillWitnessCheck<String> checker(PlanningBudget b) {
         return new RefillWitnessCheck<>(C,STOCK,Set.of(),STOCK,Set.of(),true,b);
     }
     private static void verify(GraphPlan<String> p) {
-        if(p.feasible() || !p.seeds().equals(STOCK) || !"G".equals(p.target()) || p.amount()!=1 || !p.preserveSeeds())
+        if(p.status().executable() || !p.seeds().equals(STOCK) || !"G".equals(p.target()) || p.amount()!=1 || !p.preserveSeeds())
             throw new AssertionError("wrong scope");
         var b=new PlanningBudget(0,100_000,8L<<20,()->false,System::nanoTime);
         var check=checker(b);
@@ -57,7 +57,7 @@ public final class SeedArchiveTest {
                 if(mode.startsWith("limit")) {
                     b.charge(b.remainingWork());
                     try { portfolio.step(); }
-                    catch(PlanningBudget.Exhausted ex) {if(ex.limit()!=PlanningBudget.Limit.SEARCH_LIMIT) throw ex;}
+                    catch(PlanningBudget.Exhausted ex) {if(ex.limit()!=PlanningStatus.Stop.SEARCH_LIMIT) throw ex;}
                 }
                 answer=portfolio.result();
             }

@@ -64,10 +64,10 @@ public final class HistoricalOrderRegressionTest {
         check(evidence.requestedAmount()==amount,label+" wrong proof scope");
         // A bill by itself describes the displayed word. The independent
         // proof bit belongs to the original inventory and requested amount.
-        if(funded)check(!evidence.originalInfeasible()&&p.result()!=GraphPlan.Result.INFEASIBLE,
-                label+" false original infeasibility "+p.result());
-        if(p.feasible())check("C".equals(p.target())&&p.amount()==amount&&!p.preserveSeeds()&&
-                p.missingExact().isEmpty()&&!evidence.originalInfeasible(),label+" wrong funded order");
+        if(funded)check(!evidence.status().originalInfeasible()&&p.status().proof() != PlanningStatus.Proof.INFEASIBLE,
+                label+" false original infeasibility "+p.status());
+        if(p.status().executable())check("C".equals(p.target())&&p.amount()==amount&&!p.preserveSeeds()&&
+                p.missingExact().isEmpty()&&!evidence.status().originalInfeasible(),label+" wrong funded order");
     }
     static void randomized(){
         var rng=new Random(2026100301L);
@@ -82,10 +82,10 @@ public final class HistoricalOrderRegressionTest {
                     var work=new GraphPlanner<>(new GraphCompiler<>(rs)).begin("C",amount,stock,false,force,budget);
                     var p=PlanRetention.solve(work,budget);cases++;
                     review(p,work.latest(),amount,funded,"sample="+sample+" force="+force+" order="+order);
-                    check(!p.feasible()||ref,"false feasible sample="+sample+" force="+force+" stock="+stock+" amount="+amount+" first="+rs.get(0).id()+" result="+p.result()+" missing="+p.missing()+" counts="+p.patternTimes());
-                    if(ref&&!p.feasible()){if(p.missing().isEmpty())unknown++;else missing++;}
-                    System.out.println("CASE "+sample+" "+force+" "+order+" "+ref+" "+p.result()+" "+stock+" "+amount);
-                    if(p.feasible())verify(p,stock,force);
+                    check(!p.status().executable()||ref,"false feasible sample="+sample+" force="+force+" stock="+stock+" amount="+amount+" first="+rs.get(0).id()+" result="+p.status()+" missing="+p.missing()+" counts="+p.patternTimes());
+                    if(ref&&!p.status().executable()){if(p.missing().isEmpty())unknown++;else missing++;}
+                    System.out.println("CASE "+sample+" "+force+" "+order+" "+ref+" "+p.status()+" "+stock+" "+amount);
+                    if(p.status().executable())verify(p,stock,force);
                 }
             }
             if(sample%30==29)System.out.println("RANDOM samples="+(sample+1)+" cases="+cases+" verified="+verified);
@@ -109,8 +109,8 @@ public final class HistoricalOrderRegressionTest {
             var rs=List.of(recipe("out",Map.of("C",1L),Map.of("A",1L)),recipe("back",fuel?Map.of("A",1L,"fuel",1L):Map.of("A",1L),Map.of("C",1L)));
             var stock=Map.of("C",100L,"fuel",100L);
             var p=solve(rs,3,stock,true);
-            check(!p.feasible(),"unproductive turnover accepted fuel="+fuel+" counts="+p.patternTimes());cases++;
-            p=solve(rs,3,stock,false);check(p.feasible(),"stored output nonforce");verify(p,stock,false);cases++;
+            check(!p.status().executable(),"unproductive turnover accepted fuel="+fuel+" counts="+p.patternTimes());cases++;
+            p=solve(rs,3,stock,false);check(p.status().executable(),"stored output nonforce");verify(p,stock,false);cases++;
         }
         var productive=List.of(recipe("out",Map.of("C",1L),Map.of("A",1L)),recipe("back",Map.of("A",1L,"fuel",1L),Map.of("C",1L,"bonus",1L)));
         var byId=new LinkedHashMap<String,GraphRecipe<String>>();productive.forEach(r->byId.put(r.id(),r));
@@ -120,13 +120,13 @@ public final class HistoricalOrderRegressionTest {
             while(!candidate.step()){}check(candidate.plan==null,"baseline zero-target-gain protection changed");cases++;
         }
         var rs=List.of(recipe("make",Map.of("raw",1L),Map.of("C",1L)));
-        var p=solve(rs,3,Map.of("C",100L,"raw",3L),true);check(p.feasible()&&p.patternTimes().get("make")==3,"large existing target skips fresh production");verify(p,Map.of("C",100L,"raw",3L),true);cases++;
+        var p=solve(rs,3,Map.of("C",100L,"raw",3L),true);check(p.status().executable()&&p.patternTimes().get("make")==3,"large existing target skips fresh production");verify(p,Map.of("C",100L,"raw",3L),true);cases++;
         System.out.println("LOOPS AND STORED TARGET passed");
     }
     static void mixedAndLowBudget(){
         var rs=List.of(recipe("out",Map.of("C",1L),Map.of("A",1L)),recipe("back",Map.of("A",1L,"fuel",1L),Map.of("C",1L)),recipe("make",Map.of("raw",1L),Map.of("C",1L)));
         var stock=Map.of("C",100L,"fuel",100L,"raw",1L);
-        var p=solve(rs,3,stock,true);check(!p.feasible(),"real output plus wasted circulation accepted");cases++;
+        var p=solve(rs,3,stock,true);check(!p.status().executable(),"real output plus wasted circulation accepted");cases++;
         var map=new LinkedHashMap<String,GraphRecipe<String>>();rs.forEach(r->map.put(r.id(),r));
         for(long repetitions:new long[]{2,100,Long.MAX_VALUE})for(long work:new long[]{4000,100000}){
             var program=new PlanStep.Sequence(List.of(new PlanStep.Batch("out",repetitions),new PlanStep.Batch("back",repetitions),new PlanStep.Batch("make",1)));

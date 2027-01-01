@@ -18,12 +18,12 @@ public final class HistoricalFallbackEdgeTest {
   GraphPlan<String> plan;
   try {while(!work.step()){}plan=work.result();}finally{work.close();}
   check(budget.reservedBytes()==0,"workspace leak="+budget.reservedBytes());
-  if(plan.feasible()){
+  if(plan.status().executable()){
    check("C".equals(plan.target())&&plan.amount()==amount&&!plan.preserveSeeds()&&plan.missingExact().isEmpty(),
            "wrong funded order");
    verify(plan,stock,force);
   }
-  else if(mode==GraphMode.ACYCLIC)check(plan.result()==GraphPlan.Result.INCOMPLETE_MODEL,"restricted negative escaped: "+plan.result());
+  else if(mode==GraphMode.ACYCLIC)check(plan.status().model() == PlanningStatus.Model.RESTRICTED,"restricted negative escaped: "+plan.status());
   checks++;return plan;
  }
  static void verify(GraphPlan<String> plan,Map<String,Long> stock,boolean force){
@@ -48,23 +48,23 @@ public final class HistoricalFallbackEdgeTest {
  static void run(){
   var tool=List.of(recipe("tool",Map.of("A",1L,"B",1L),Map.of("A",1L,"C",1L)));
   var p=plan(tool,7,Map.of("A",1L,"B",7L,"C",100L),Map.of("A",1L),true,131072,64L<<20);
-  check(mode == GraphMode.ACYCLIC ? !p.feasible() : p.feasible() && p.patternTimes().get("tool")==7,"returned tool requires only one copy in FULL; excluded physical self-return in ACYCLIC");
-  check(!plan(tool,7,Map.of("B",7L),Map.of(),true,131072,64L<<20).feasible(),"missing tool invented");
+  check(mode == GraphMode.ACYCLIC ? !p.status().executable() : p.status().executable() && p.patternTimes().get("tool")==7,"returned tool requires only one copy in FULL; excluded physical self-return in ACYCLIC");
+  check(!plan(tool,7,Map.of("B",7L),Map.of(),true,131072,64L<<20).status().executable(),"missing tool invented");
   var rs=List.of(recipe("need",Map.of("X",1L,"Y",1L),Map.of("C",1L)),recipe("cheapX",Map.of("A",1L),Map.of("X",1L)),recipe("expensiveY",Map.of("A",1L),Map.of("Y",1L)),recipe("otherX",Map.of("B",1L),Map.of("X",1L)));
-  check(plan(rs,3,Map.of("A",3L,"B",3L),Map.of(),true,131072,64L<<20).feasible(),"sibling resource backtrack");
+  check(plan(rs,3,Map.of("A",3L,"B",3L),Map.of(),true,131072,64L<<20).status().executable(),"sibling resource backtrack");
   var loops=List.of(recipe("out",Map.of("C",1L),Map.of("A",1L)),recipe("back",Map.of("A",1L,"B",1L),Map.of("C",1L)));
-  check(!plan(loops,3,Map.of("C",100L,"B",100L),Map.of(),true,131072,64L<<20).feasible(),"zero-output fuel loop");
+  check(!plan(loops,3,Map.of("C",100L,"B",100L),Map.of(),true,131072,64L<<20).status().executable(),"zero-output fuel loop");
   var simple=List.of(recipe("make",Map.of("A",1L),Map.of("C",1L)));
   p=plan(simple,3,Map.of("A",3L,"C",100L),Map.of(),true,131072,64L<<20);
-  check(p.feasible()&&p.patternTimesExact().equals(Map.of("make",BigInteger.valueOf(3))),"force stored zero-run");
+  check(p.status().executable()&&p.patternTimesExact().equals(Map.of("make",BigInteger.valueOf(3))),"force stored zero-run");
   p=plan(simple,3,Map.of("A",3L,"C",100L),Map.of(),false,131072,64L<<20);
-  check(p.feasible()&&p.patternTimesExact().isEmpty(),"non-force stock");
+  check(p.status().executable()&&p.patternTimesExact().isEmpty(),"non-force stock");
   var parentTool=List.of(recipe("parent",Map.of("A",1L,"X",1L),Map.of("C",1L)),recipe("child",Map.of("A",1L,"B",1L),Map.of("A",1L,"X",1L)));
-  check(plan(parentTool,1,Map.of("A",1L,"B",1L),Map.of(),true,131072,64L<<20).feasible() == (mode == GraphMode.FULL),"parent input tool borrow retained in FULL; excluded physical self-return in ACYCLIC");
+  check(plan(parentTool,1,Map.of("A",1L,"B",1L),Map.of(),true,131072,64L<<20).status().executable() == (mode == GraphMode.FULL),"parent input tool borrow retained in FULL; excluded physical self-return in ACYCLIC");
   var partial=List.of(recipe("first",Map.of("X",1L),Map.of("C",1L)),recipe("second",Map.of("Y",1L),Map.of("C",1L)),recipe("x",Map.of("A",1L),Map.of("X",1L)),recipe("y",Map.of("B",1L),Map.of("Y",1L)));
-  check(plan(partial,10,Map.of("A",4L,"B",6L),Map.of(),true,131072,64L<<20).feasible(),"indirect exact partial source 4+6");
+  check(plan(partial,10,Map.of("A",4L,"B",6L),Map.of(),true,131072,64L<<20).status().executable(),"indirect exact partial source 4+6");
   var many=new ArrayList<GraphRecipe<String>>();for(int n=0;n<32;n++)many.add(recipe("dead"+n,Map.of("missing"+n,1L),Map.of("C",1L)));many.addAll(simple);
-  check(plan(many,3,Map.of("A",3L),Map.of(),true,131072,64L<<20).feasible(),"ordinary alternatives beyond old 16 source cap");
+  check(plan(many,3,Map.of("A",3L),Map.of(),true,131072,64L<<20).status().executable(),"ordinary alternatives beyond old 16 source cap");
  }
  public static void main(String[]args){for(var domain:GraphMode.values()){mode=domain;run();}check(checks==18,"input count changed");System.out.println("HistoricalFallbackEdgeTest PASS inputs="+checks);}
 }

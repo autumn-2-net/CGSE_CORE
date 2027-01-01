@@ -85,7 +85,7 @@ public final class GraphUiRegressionTest {
         var recipe = new GraphRecipe<AEKey>("display", "display", List.of(new GraphRecipe.Slot<>(input,1)),Map.of(input,1L,output,1L));
         var children=new ArrayList<PlanStep>();
         for(int i=0;i<6524;i++)children.add(new PlanStep.Batch("display",1));
-        var plan=new GraphPlan<>(output,6524,true,new PlanStep.Sequence(children),Map.of("display",recipe),Map.of(input,1L),Map.of(input,1L),Map.of(),GraphPlan.Result.FEASIBLE,0,0);
+        var plan=new GraphPlan<>(output,6524,true,new PlanStep.Sequence(children),Map.of("display",recipe),Map.of(input,1L),Map.of(input,1L),Map.of(),PlanningStatus.funded(),0,0);
         var view=new GraphRingView(UUID.randomUUID(),plan,Map.of("display",6524L));
         int offset=0,pages=0,bytes=0;
         do {
@@ -105,7 +105,7 @@ public final class GraphUiRegressionTest {
         PlanStep shared=new PlanStep.Batch("display",1);
         for(int i=0;i<80;i++)shared=new PlanStep.Sequence(List.of(shared,shared));
         var huge = java.math.BigInteger.ONE.shiftLeft(120).add(java.math.BigInteger.ONE);
-        plan=new GraphPlan<>(output,1,true,shared,Map.of("display",recipe),Map.of(input,huge),Map.of(input,1L),Map.of(input,huge.subtract(java.math.BigInteger.ONE)),GraphPlan.Result.MISSING_INPUT,0,0);
+        plan=new GraphPlan<>(output,1,true,shared,Map.of("display",recipe),Map.of(input,huge),Map.of(input,1L),Map.of(input,huge.subtract(java.math.BigInteger.ONE)),PlanningStatus.refill(false),0,0);
         view=new GraphRingView(UUID.randomUUID(),plan,Map.of("display",Long.MAX_VALUE));
         check(view.page(0).total()==163,"Shared program expanded exponentially");
         check(view.page(0).rows().stream().filter(r->r.kind()==GraphRingView.Kind.REFERENCE).count()==80,"Missing program references");
@@ -168,7 +168,7 @@ public final class GraphUiRegressionTest {
         for (boolean fallback : List.of(false, true)) {
             var compiler = new GraphCompiler<>(recipes);
             var budget = new PlanningBudget(0, 4_000_000, 4_000_000, 8192, 64L << 20, () -> false, System::nanoTime);
-            var plan = fallback ? GraphFallback.plan(compiler, target, Long.MAX_VALUE, Map.of(), Set.of(), Map.of(), false, true, budget) :
+            var plan = fallback ? GraphPlanner.plan(GraphMode.ACYCLIC, compiler, target, Long.MAX_VALUE, Map.of(), Set.of(), Map.of(), false, true, budget) :
                     new GraphPlanner<>(compiler).plan(target, Long.MAX_VALUE, Map.of(), false, true, budget);
             var originalCounts = plan.patternTimesExact(); var originalMissing = plan.missingExact();
             var view = new GraphRingView(UUID.randomUUID(), plan, plan.patternTimes());
@@ -199,7 +199,7 @@ public final class GraphUiRegressionTest {
                         "Acyclic retry reintroduced source-cycle analysis in the native view");
                 check(!plan.missingExact().isEmpty(), "Empty-stock acyclic fixture lost its supply bill");
                 PlanVerifier.verify(new GraphPlan<>(plan.target(), plan.amount(), plan.preserveSeeds(), plan.steps(),
-                        plan.recipes(), plan.initialExact(), plan.seeds(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0));
+                        plan.recipes(), plan.initialExact(), plan.seeds(), Map.of(), PlanningStatus.funded(), 0, 0));
             } else {
                 check(references > 0, "Missing FULL cycle source recipe in native view");
                 check(!sourceGroups.isEmpty(), "Reference cycle looks like an execution cycle");

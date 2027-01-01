@@ -110,10 +110,10 @@ public final class CountAllocationGrantTest {
     }
 
     private void verify(GraphPlan<String> plan, boolean priced) {
-        check(plan != null && plan.feasible() != priced, "Unexpected inventory status");
+        check(plan != null && plan.status().executable() != priced, "Unexpected inventory status");
         var paid = plan.missingExact();
         check(paid.equals(priced ? Map.of("ore0", BigInteger.ONE) : Map.of()),
-                "Expected exact original shortfall, received " + plan.result() + " " + paid);
+                "Expected exact original shortfall, received " + plan.status() + " " + paid);
         var byId = new HashMap<String, GraphRecipe<String>>();
         recipes.forEach(r -> byId.put(r.id(), r));
         var summary = HistoricalFixtures.summary(plan.steps(), byId);

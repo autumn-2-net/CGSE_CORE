@@ -88,7 +88,7 @@ public final class CountFactReadersTest {
                         b.serviceTicks() - service <= PlanningBudget.WORK_SCALE)
                     throw new AssertionError("One delivery unit must cover only an existing certificate");
             } catch (PlanningBudget.Exhausted expected) {
-                if (!evict || expected.limit() != PlanningBudget.Limit.SEARCH_LIMIT) throw expected;
+                if (!evict || expected.limit() != PlanningStatus.Stop.SEARCH_LIMIT) throw expected;
             }
             verify(b.proofJournal(), 1);
         }

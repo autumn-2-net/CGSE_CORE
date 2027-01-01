@@ -33,7 +33,7 @@ public final class CapturedOpeningProofTest {
         var b = new PlanningBudget(0, WORK, WORK, 8192, memory, () -> false, System::nanoTime);
         var order = new CapturedBounds.Order<>("T", 1, stock, external, Map.of(), force);
         var empty = new GraphPlan<>("T", 1, false, new PlanStep.Sequence(List.of()), Map.of(), Map.of(), Map.of(),
-                Map.of(), GraphPlan.Result.UNKNOWN, 0, 0);
+                Map.of(), PlanningStatus.unresolved(PlanningStatus.Model.COMPLETE), 0, 0);
         try (var proof = new CapturedCertification<>(recipes, order, empty, b)) {
             while (!proof.step()) check(proof.paid().claims().isEmpty(), "partial stock proof");
             var facts = proof.paid();

@@ -96,11 +96,11 @@ public final class CountSupplyArchiveTest {
             if (expand) graph.exploreRefillAllocations();
             while (!graph.step()) {
                 var snapshot = graph.latest();
-                if (!stop || !snapshot.originalInfeasible() || snapshot.plan() == null) continue;
+                if (!stop || !snapshot.status().originalInfeasible() || snapshot.plan() == null) continue;
                 if (!coversEnds(snapshot.plan(), common)) continue;
                 long nodes = b.nodes();
                 expire[0] = true;
-                var answer = graph.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.TIMEOUT));
+                var answer = graph.limited(new PlanningBudget.Exhausted(PlanningStatus.Stop.TIMEOUT));
                 if (b.nodes() != nodes || graph.result() != answer) throw new AssertionError("Replayed after timeout");
                 interrupted = true;
                 break;

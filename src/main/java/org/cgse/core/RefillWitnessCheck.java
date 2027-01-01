@@ -141,8 +141,8 @@ final class RefillWitnessCheck<K> {
         // A changed inventory does not inherit optimality, source
         // annotations or a proof that purchases are necessary.
         return GraphPlan.ownedRefill(subject, subject.steps(), subject.recipes(), subject.initialExact(),
-                gaps, gaps.isEmpty() ? GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL :
-                GraphPlan.Result.INCOMPLETE_MODEL, budget.nodes());
+                gaps, gaps.isEmpty() ? PlanningStatus.funded() :
+                PlanningStatus.refill(false), budget.nodes());
     }
 
     private boolean rebuildPrice() {
@@ -186,7 +186,7 @@ final class RefillWitnessCheck<K> {
                 else reserveCheck = plan.seeds().entrySet().iterator();
             }
             recipes = plan.recipes().entrySet().iterator();
-            if (plan.feasible() != plan.missingExact().isEmpty() || !PlanRetention.usable(plan)) return true;
+            if (plan.status().executable() != plan.missingExact().isEmpty() || !PlanRetention.usable(plan)) return true;
         }
         for (boolean first = true; replay == null && (first || budget.continueTurn()); first = false) {
             budget.check();
@@ -251,7 +251,7 @@ final class RefillWitnessCheck<K> {
                     return true;
                 }
                 var funded = GraphPlan.ownedRefill(plan, plan.steps(), plan.recipes(), plan.initialExact(), Map.of(),
-                        GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL, plan.searchNodes());
+                        PlanningStatus.funded(), plan.searchNodes());
                 if (assembled != plan) replay = replayFactory == null
                         ? PlanVerification.delivery(funded, budget, force) : replayFactory.apply(funded);
                 else if (!force ||

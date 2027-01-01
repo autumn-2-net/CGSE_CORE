@@ -24,7 +24,7 @@ public final class EmittedProducerTest {
         try {
             while (!work.step()) {}
             var p = work.result();
-            if (p.feasible()) {
+            if (p.status().executable()) {
                 if (!p.missing().isEmpty() || work.originalProofComplete())
                     throw new AssertionError("Conflicting conclusions");
                 PlanVerifier.verify(p);
@@ -49,14 +49,14 @@ public final class EmittedProducerTest {
             for (boolean preview : new boolean[]{true, false}) {
                 for (long kib : n == 2 ? new long[]{128, 65_536} : new long[]{65_536}) {
                     var p = plan(compiler, Set.of(source), forced, Map.of(), Map.of(), true, mode, kib, preview);
-                    if (!p.feasible() || !p.initial().equals(Map.of(source, 1L)) ||
+                    if (!p.status().executable() || !p.initial().equals(Map.of(source, 1L)) ||
                             !p.patternTimes().equals(Map.of("r"+n,1L)))
                         throw new AssertionError("External key expanded, n="+n+" mode="+mode+
-                                " kib="+kib+" "+p.result()+" "+p.missing());
+                                " kib="+kib+" "+p.status()+" "+p.missing());
                 }
                 var original = plan(compiler, Set.of(), forced, Map.of("g0",1L), Map.of(),
                         true, mode, 65_536, preview);
-                if (!original.feasible() || original.patternTimes().size()!=n ||
+                if (!original.status().executable() || original.patternTimes().size()!=n ||
                         !original.initial().equals(Map.of("g0",1L)))
                     throw new AssertionError("External or stale branch leaked into regular order");
             }
@@ -73,15 +73,15 @@ public final class EmittedProducerTest {
             var supplied = emit ? Set.of("gas") : Set.<String>of();
             long n = emit ? 1 : 50;
             var p = plan(compiler,supplied,"T",Map.of("feed",n),Map.of(),true,mode,128,true);
-            if (!p.feasible() || !p.patternTimes().equals(Map.of("pair",n,"finish",1L)) ||
+            if (!p.status().executable() || !p.patternTimes().equals(Map.of("pair",n,"finish",1L)) ||
                     p.initial().getOrDefault("gas",0L)!=(emit?98L:0L))
-                throw new AssertionError("Co-product: "+emit+" "+mode+" "+p.result()+
+                throw new AssertionError("Co-product: "+emit+" "+mode+" "+p.status()+
                         " initial="+p.initial()+" missing="+p.missing()+" counts="+p.patternTimes());
         }
         var force = plan(compiler, Set.of("gas"), "gas", Map.of("feed", 1L), Map.of(),
                 true, mode, 65_536, true);
-        if (!force.feasible() || !force.patternTimes().equals(Map.of("pair",1L)))
-            throw new AssertionError("Forced production incorrectly elided "+force.result()+" "+force.patternTimes());
+        if (!force.status().executable() || !force.patternTimes().equals(Map.of("pair",1L)))
+            throw new AssertionError("Forced production incorrectly elided "+force.status()+" "+force.patternTimes());
     }
 
     private static void cyclic(GraphMode mode) {
@@ -90,9 +90,9 @@ public final class EmittedProducerTest {
                 row("back", Map.of("M",1L, "ore",1L), Map.of("gas", 4L)),
                 row("finish", Map.of("M",1L), Map.of("T",1L))));
         var p = plan(compiler, Set.of("gas"), "T", Map.of(), Map.of("gas",3L), true, mode, 65_536, true);
-        if (!p.feasible() || !p.patternTimes().equals(Map.of("in",1L,"finish",1L)) ||
+        if (!p.status().executable() || !p.patternTimes().equals(Map.of("in",1L,"finish",1L)) ||
                 !p.initial().equals(Map.of("gas",5L)))
-            throw new AssertionError("Emission cycle or explicit seed "+mode+" "+p.result()+" "+p.initial()+" "+p.missing());
+            throw new AssertionError("Emission cycle or explicit seed "+mode+" "+p.status()+" "+p.initial()+" "+p.missing());
     }
 
     public static void main(String[] args) {

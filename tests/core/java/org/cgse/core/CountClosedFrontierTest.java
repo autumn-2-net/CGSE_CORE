@@ -28,7 +28,7 @@ public final class CountClosedFrontierTest {
                         throw new AssertionError("Incomplete parent set must stay unresolved");
                 }
             } catch (PlanningBudget.Exhausted ex) {
-                if (!partial || ex.limit() != PlanningBudget.Limit.SEARCH_LIMIT ||
+                if (!partial || ex.limit() != PlanningStatus.Stop.SEARCH_LIMIT ||
                         arm.infeasible() || arm.counts() != null || !journal.diagrams().isEmpty())
                     throw new AssertionError("Paid MDD layer lost or unpaid proof published", ex);
                 return 0;

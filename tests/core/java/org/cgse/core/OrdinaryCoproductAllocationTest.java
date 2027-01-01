@@ -37,7 +37,7 @@ public final class OrdinaryCoproductAllocationTest {
             var missing = new LinkedHashMap<String, BigInteger>(); if (raw < 2) missing.put("raw", BigInteger.valueOf(2 - raw)); if (reserve) missing.put("reserve", BigInteger.ONE);
             check(plan.missingExact().equals(missing), "wrong finite purchases: " + plan.missingExact());
             if (mode == GraphMode.ACYCLIC) {
-                check(!work.latest().originalInfeasible(), "Restricted domain claimed a full-domain shortage proof");
+                check(!work.latest().status().originalInfeasible(), "Restricted domain claimed a full-domain shortage proof");
                 check(plan.seedOptimality() == null, "Restricted domain claimed automatic seed optimization");
                 for (var alternative : plan.alternatives()) {
                     physical(alternative);
@@ -65,7 +65,7 @@ public final class OrdinaryCoproductAllocationTest {
             GraphPlan<String> incumbent;
             for (;;) {
                 incumbent = work.latest().plan();
-                if (incumbent != null && (funded ? incumbent.feasible()
+                if (incumbent != null && (funded ? incumbent.status().executable()
                         : incumbent.missingExact().keySet().equals(Set.of("raw")))) break;
                 if (!work.step()) continue;
                 check(!reserve && !funded && mode == GraphMode.FULL, "required interruption not reached");
@@ -73,7 +73,7 @@ public final class OrdinaryCoproductAllocationTest {
                 physical(early);
                 // A and B each have one private producer consuming a raw
                 // unit. Two is an independent lower bound for this order.
-                check(work.originalProofComplete() && early.result() == GraphPlan.Result.MISSING_INPUT,
+                check(work.originalProofComplete() && early.status().plan() == PlanningStatus.Plan.REFILL,
                         "unproved early exit");
                 check(early.initialExact().equals(Map.of("raw", BigInteger.TWO)), "wrong opening debit");
                 check(early.missingExact().equals(Map.of("raw", BigInteger.TWO)) && early.seeds().isEmpty() &&
@@ -86,11 +86,11 @@ public final class OrdinaryCoproductAllocationTest {
                 budget.charge(budget.remainingWork() + 1);
                 throw new AssertionError("Budget ceiling bypassed");
             } catch (PlanningBudget.Exhausted expected) {
-                check(expected.limit() == PlanningBudget.Limit.SEARCH_LIMIT, "wrong budget boundary");
+                check(expected.limit() == PlanningStatus.Stop.SEARCH_LIMIT, "wrong budget boundary");
             }
             while (!work.step()) {}
             var retained = work.result(); physical(retained);
-            check(funded ? retained.feasible() : !retained.missingExact().isEmpty(), "optional joint limit erased a verified incumbent");
+            check(funded ? retained.status().executable() : !retained.missingExact().isEmpty(), "optional joint limit erased a verified incumbent");
             if (!funded) {
                 check(retained.seeds().equals(reserved), "joint recovery dropped terminal reserve");
                 // The old route is an upper bound. Interruption can

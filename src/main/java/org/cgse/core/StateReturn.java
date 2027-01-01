@@ -61,7 +61,7 @@ public final class StateReturn<K> {
      * graph, a missing-material proof, or a fabricated physical return.
      */
     public Map<K, Long> requireExact() {
-        if (!deterministic()) throw new PlanningFailure(GraphPlan.Result.UNSUPPORTED_PATTERN_SEMANTICS,
+        if (!deterministic()) throw new PlanningFailure(PlanningStatus.stopped(PlanningStatus.Stop.UNSUPPORTED_PATTERN_SEMANTICS),
                 "state_return_requires_outcome_execution; semantics=" + semantics + "; complete=" + complete +
                         "; outcomes=" + outcomes.size());
         return outcomes.get(0);
@@ -75,7 +75,7 @@ public final class StateReturn<K> {
             var entry = returned.entrySet().iterator().next();
             if (entry.getValue() == 1L) return entry.getKey();
         }
-        throw new PlanningFailure(GraphPlan.Result.UNSUPPORTED_PATTERN_SEMANTICS,
+        throw new PlanningFailure(PlanningStatus.stopped(PlanningStatus.Stop.UNSUPPORTED_PATTERN_SEMANTICS),
                 "state_return_requires_multiple_remainders; semantics=" + semantics);
     }
 

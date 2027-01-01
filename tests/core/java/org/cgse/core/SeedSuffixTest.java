@@ -40,7 +40,7 @@ public final class SeedSuffixTest {
         var bill = cash ? Map.<String, Long>of() : Map.of("A", 1L);
         var initial = new GraphPlan<>("T", n, true, original(n), Map.of("old", OLD, "source", SOURCE),
                 Map.of("A", 1L, "B", n), Map.of("A", 1L), bill,
-                cash ? GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL : GraphPlan.Result.MISSING_INPUT, 0, 0);
+                cash ? PlanningStatus.funded() : PlanningStatus.refill(false), 0, 0);
         PlanVerifier.verifyRuntimeInventory(initial.fundedForVerification());
         var copy = row("copy", OLD.inputs(), OLD.outputs());
         var rows = new ArrayList<>(List.of(OLD, copy, tool(extra), SOURCE));

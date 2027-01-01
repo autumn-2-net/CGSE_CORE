@@ -222,7 +222,7 @@ public final class JitInlineRetryTest {
             this.outputs = outputs;
             var recipe = new GraphRecipe<>("P", "P", List.of(new GraphRecipe.Slot<>("raw", 1)), outputs);
             var plan = new GraphPlan<>("out", runs, false, new PlanStep.Batch("P", runs), Map.of("P", recipe),
-                    Map.of("raw", (long) runs), Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                    Map.of("raw", (long) runs), Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
             PlanVerifier.verify(plan);
             job = new GraphJobRuntime<>(plan, plan.initial(), Map.of(), Map.of(), Backend.JIT_GRAPH);
         }

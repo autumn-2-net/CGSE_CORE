@@ -27,10 +27,10 @@ public final class AllocationFrontierTest {
     }
 
     private static void verify(GraphPlan<String> plan, Map<String, Long> stock, Map<String, Long> missing) {
-        if (plan == null || plan.feasible() != missing.isEmpty() || !plan.missing().equals(missing))
+        if (plan == null || plan.status().executable() != missing.isEmpty() || !plan.missing().equals(missing))
             throw new AssertionError("Expected " + missing + ", got " +
-                    (plan == null ? "no result" : plan.result() + " " + plan.missing()));
-        var paid = plan.feasible() ? plan : plan.fundedForVerification();
+                    (plan == null ? "no result" : plan.status() + " " + plan.missing()));
+        var paid = plan.status().executable() ? plan : plan.fundedForVerification();
         PlanVerifier.verify(paid);
         PlanVerifier.verifyRuntimeInventory(paid);
         var audit = PrimitivePlanOracle.summary(plan.steps(), plan.recipes(), new IdentityHashMap<>());
