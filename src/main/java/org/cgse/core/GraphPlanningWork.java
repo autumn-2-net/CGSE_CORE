@@ -785,7 +785,9 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
             // returns. Give that dependency the initial count preference
             // only while it is the sole remaining gate on the first bill.
             boolean firstPrice = missingPreview && paying && balance == null && sourceStep == SourceStep.BALANCE_ENTRY && latest().plan() == null;
-            if (!refining && !terminal && prepare(slice)) return false;
+            // Terminal only retires SOURCE. The independent stock, quantity
+            // and allocation cursors may still have an entire search to run.
+            if (!refining && prepare(slice)) return false;
             var chosen = queue.select();
             if (chosen == null) return stepSource(slice, costs);
             var service = (Service) chosen.key();

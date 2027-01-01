@@ -258,7 +258,7 @@ final class CountPayments<K> implements AutoCloseable {
                 try (var turn = task.begin()) {
                     var trial = trial(task);
                     var before = book.result();
-                    if (trial.advance()) {
+                    if (trial.advance(turn)) {
                         task.finish();
                         // A pending receipt may still borrow a prefix or packet.
                         // A changed pruning can own the returned program itself.
@@ -493,8 +493,8 @@ final class CountPayments<K> implements AutoCloseable {
         private boolean compute() {
             switch (kind) {
                 case SOURCES -> {
-                    boolean atPriceBound = minimum || unitMinimum && retainsTerminal(base);
                     if (sources == null) {
+                        boolean atPriceBound = minimum || unitMinimum && retainsTerminal(base);
                         sources = new CountSourceMoves<>(compiler, base, stock, external, excluded, force, ignoreTarget,
                                 budget, order != null && order.get(request.target()) != null ? order : null);
                         if (atPriceBound) sources.exchangePayments();
@@ -575,9 +575,14 @@ final class CountPayments<K> implements AutoCloseable {
             }
         }
 
-        boolean advance() {
+        boolean advance(AnytimeQueue.Turn turn) {
             if (staged) return deliver();
-            if (canStage()) return compute() && deliver();
+            if (canStage()) {
+                do {
+                    if (compute()) return deliver();
+                } while (turn.continuePrivate());
+                return false;
+            }
             switch (kind) {
                 case PREFIX -> {
                     start();

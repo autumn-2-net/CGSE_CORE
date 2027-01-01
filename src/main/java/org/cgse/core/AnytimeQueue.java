@@ -545,6 +545,14 @@ final class AnytimeQueue {
 
         boolean yielded() { return budget.yieldRequested(this); }
 
+        // A private cursor can keep a completely uncontested admission.
+        // Its initial cost is an estimate for choosing between peers, not
+        // a reason to unwind the entire stack after every operation.
+        boolean continuePrivate() {
+            var visit = budget.measuredWorker().visit;
+            return transparent && !variants && visit != null && !visit.shouldYield();
+        }
+
         boolean spent(long now) { return remainingService(now) == 0; }
 
         long remainingService(long now) {
