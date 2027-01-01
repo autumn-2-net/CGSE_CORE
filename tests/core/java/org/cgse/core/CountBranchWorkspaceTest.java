@@ -83,7 +83,11 @@ public final class CountBranchWorkspaceTest {
                             "a refused top-up published a result");
                     return;
                 }
-                check(branch.state == IntegerCountBranch.State.FOUND && s.confirmedPlan() == branch.plan,
+                // Publishing stamps a running status. Both shells must share
+                // the exact paid execution, bindings and physical inventory.
+                var published = s.confirmedPlan();
+                check(branch.state == IntegerCountBranch.State.FOUND &&
+                                PlanRetention.sameWitness(published, branch.plan) && published.status().executable(),
                         "missing physically checked result before handoff");
                 active = branch.workspace();
                 if (shape.equals("repeat")) check(branch.workspace() < (256L << 10), "charged per repeated firing");
@@ -95,7 +99,8 @@ public final class CountBranchWorkspaceTest {
                     s.collectSettled(List.of(branch));
                     s.collectSettled(List.of(branch));
                     check(branch.workspace() == 0 && b.availableBytes() == 0, "unpaid or duplicate transfer");
-                    check(s.confirmedPlan() == branch.plan, "lost a published plan");
+                    check(s.confirmedPlan() == published && PlanRetention.sameWitness(published, branch.plan),
+                            "lost a published plan");
                 } finally {
                     b.release(held);
                 }

@@ -6,7 +6,7 @@ package org.cgse.core;
 import java.util.ArrayList;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
-import java.util.function.Consumer;
+import java.util.function.BiConsumer;
 import java.util.function.Supplier;
 
 /**
@@ -126,37 +126,62 @@ final class AnytimeQueue {
      * A simultaneous visit need not yield after one operation to another
      * running peer. Each worker keeps its slice and any parent grant.
      */
-    PlanningWave parallel(PlanningScheduler.Slice slice, int independent, Consumer<Ticket> advance) {
+    PlanningWave parallel(PlanningScheduler.Slice slice, int independent, PlanningSnapshot.Source<?> channel,
+                          BiConsumer<Ticket, PlanningWave.Exchange> advance) {
         if (variants || slice.budget() != budget || readyPeers() != independent) return null;
         int width = Math.min(independent, slice.availableWidth());
         if (width < 2) return null;
         long grant = slice.concurrentGrant(width);
         if (grant == 0) return null;
+        var exchange = new PlanningWave.Exchange(channel);
+        long round = ++cohort;
         var work = new ArrayList<Supplier<Boolean>>(width);
         for (int i = 0; i < width; i++) {
-            var ticket = select();
-            ticket.quantum = grant;
-            ticket.hasPeer = true;
+            var first = select(round);
             work.add(() -> {
-                try (var turn = ticket.begin()) {
-                    advance.accept(ticket);
-                    return true;
+                var ticket = first;
+                long start = budget.turnTicks();
+                while (ticket != null) {
+                    long used = budget.turnTicks() - start;
+                    if (exchange.changed() || Long.compareUnsigned(used, grant - PlanningBudget.WORK_SCALE) > 0) {
+                        ticket.release();
+                        break;
+                    }
+                    ticket.quantum = grant - used;
+                    ticket.hasPeer = true;
+                    try (var turn = ticket.begin()) {
+                        advance.accept(ticket, exchange);
+                    }
+                    // A short visit may hand its unused room to a yet
+                    // unserved sibling, never to itself or a second visit.
+                    if (width == independent || exchange.changed() ||
+                            Long.compareUnsigned(budget.turnTicks() - start, grant - PlanningBudget.WORK_SCALE) > 0) break;
+                    ticket = select(round);
+                    if (ticket != null && !slice.tryDispatchWorker()) {
+                        ticket.release();
+                        break;
+                    }
                 }
+                return true;
             });
         }
         return new PlanningWave(slice, PlanningBudget.Phase.SOLVE, work);
     }
 
-    synchronized Ticket select() {
+    private long cohort;
+
+    Ticket select() { return select(0); }
+
+    private synchronized Ticket select(long round) {
         var trace = budget.traceAlgorithms();
-        if (trace == null) return lease();
+        if (trace == null) return lease(round);
         long start = System.nanoTime();
-        Ticket next = lease();
+        Ticket next = lease(round);
         trace.selection(start);
         return next;
     }
 
-    private Ticket lease() {
+    private Ticket lease(long round) {
         Ticket best = null;
         long lanes = 0;
         double other = Double.POSITIVE_INFINITY;
@@ -165,7 +190,7 @@ final class AnytimeQueue {
             if (!t.ready) continue;
             minimum = Math.min(minimum, t.service);
             if (!variants) lanes += t.lanes;
-            if (t.leased) continue;
+            if (t.leased || round != 0 && t.cohort == round) continue;
             if (best == null || t.precedes(best)) {
                 if (best != null) other = best.service;
                 best = t;
@@ -177,6 +202,7 @@ final class AnytimeQueue {
         floor = Math.max(floor, minimum);
         admission = Math.max(admission, floor);
         best.leased = true;
+        best.cohort = round;
         best.rivals = variants ? 0 : lanes - best.lanes;
         best.hasPeer = Double.isFinite(other);
         best.competitor = other;
@@ -197,7 +223,7 @@ final class AnytimeQueue {
         // views have no minimum to forward, so each keeps the outstanding
         // spread of its own children instead.
         private double deferred;
-        private long order = sequence++, cost = 1, quantum;
+        private long order = sequence++, cost = 1, quantum, cohort;
         private volatile boolean ready;
         private boolean leased, active, done, progress, settling;
         private boolean hasPeer;

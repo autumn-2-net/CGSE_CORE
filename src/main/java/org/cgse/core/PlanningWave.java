@@ -14,6 +14,26 @@ import java.util.function.Supplier;
  * still owe a merge or an exceptional result to its coordinator.
  */
 final class PlanningWave {
+    /**
+     * One-way notification for siblings of one order, valid for one wave.
+     * A channel revision exposes only immutable, checked results. A private
+     * handoff asks the owner to inspect a cursor after drain, with no claim
+     * about what that cursor proved. Neither event cancels a continuation.
+     */
+    static final class Exchange {
+        private final PlanningSnapshot.Source<?> channel;
+        private final PlanningSnapshot<?> opening;
+        private volatile boolean handoff;
+
+        Exchange(PlanningSnapshot.Source<?> channel) {
+            this.channel = channel;
+            opening = channel.latest();
+        }
+
+        void requestOwner() { handoff = true; }
+        boolean changed() { return handoff || channel.latest() != opening; }
+    }
+
     private final PlanningScheduler.Slice owner;
     private final CompletableFuture<?> completion;
 

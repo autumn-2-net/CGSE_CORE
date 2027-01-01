@@ -153,10 +153,10 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
         };
     }
 
-    void prepare() {
+    void prepare(PlanningWave.Exchange exchange) {
         do {
             if (step()) return;
-        } while (canPrepare() && budget.continueTurn());
+        } while (!exchange.changed() && canPrepare() && budget.continueTurn());
     }
 
     boolean step() {

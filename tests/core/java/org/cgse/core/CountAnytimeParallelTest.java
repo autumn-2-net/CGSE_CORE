@@ -12,6 +12,8 @@ public final class CountAnytimeParallelTest {
     static final class Barrier {
         final CountDownLatch verifying=new CountDownLatch(2), verified=new CountDownLatch(2);
         final CountDownLatch replay=new CountDownLatch(1), price=new CountDownLatch(1);
+        final CountDownLatch firstPublished=new CountDownLatch(1);
+        int delayed;
         volatile boolean active;
         PlanningBudget budget;
         List<IntegerCountBranch<Key>> branches;
@@ -24,11 +26,13 @@ public final class CountAnytimeParallelTest {
                 checking.set(id);
                 verifying.countDown();
                 waitFor(replay);
+                if (id == delayed) waitFor(firstPublished);
             }
             // Read only this worker's branch after its exact execution
             // count was computed, before scoring its initial debit.
             if (Objects.equals(checking.get(), id) && price.getCount() > 0 &&
                     branches.get(id - 1).witnessExecutions != null) {
+                firstPublished.countDown();
                 verified.countDown();
                 waitFor(price);
             }
@@ -87,7 +91,13 @@ public final class CountAnytimeParallelTest {
     }
 
     public static void main(String[] args) throws Exception {
+        // Allow either replay to be overtaken at a verifier checkpoint.
+        for (int delayed = 0; delayed <= 2; delayed++) run(delayed);
+    }
+
+    private static void run(int delayed) throws Exception {
         var gate = new Barrier();
+        gate.delayed = delayed;
         var b = new PlanningBudget(0, 1_000_000, 1_000_000, 0, 64L << 20, () -> false, System::nanoTime);
         b.enableMetrics();
         var wave = competing(b, i -> new Key(i, gate), true, false);
@@ -144,6 +154,7 @@ public final class CountAnytimeParallelTest {
                 check(!result.isDone() && !s.waitingFor().isDone(),"workers escaped gate");
             } finally {
                 gate.active=false;
+                gate.firstPublished.countDown();
                 gate.replay.countDown();
                 gate.price.countDown();
             }

@@ -569,7 +569,9 @@ final class IntegerCountSearch<K> implements AutoCloseable {
         // actual neighborhood may read the known, sparse original counts.
         final Map<String, BigInteger> counts = best == null ? null : best.plan().knownPatternTimes();
 
-        void visit(IntegerCountBranch<K> branch) {
+        void visit(IntegerCountBranch<K> branch) { visit(branch, stopped::get); }
+
+        void visit(IntegerCountBranch<K> branch, java.util.function.BooleanSupplier pause) {
             if (!sameOrder(branch)) return;
             branch.publisher = IntegerCountSearch.this;
             branch.incumbentCounts = counts;
@@ -577,7 +579,7 @@ final class IntegerCountSearch<K> implements AutoCloseable {
                 branch.run(materials, support, choices, incumbent,
                         branch.role.proofOnly() ? CountPortfolioPolicy.Mode.PROOF :
                         incumbent == null ? CountPortfolioPolicy.Mode.FIRST_WITNESS : CountPortfolioPolicy.Mode.IMPROVEMENT,
-                        stopped::get);
+                        pause);
             } finally {
                 branch.incumbentCounts = null;
             }
@@ -595,6 +597,7 @@ final class IntegerCountSearch<K> implements AutoCloseable {
         final PlanningScheduler.Slice slice;
         final List<IntegerCountBranch<K>> live;
         volatile Guidance guidance;
+        final PlanningWave.Exchange exchange = new PlanningWave.Exchange(outcomes);
 
         TreeTurn(PlanningScheduler.Slice slice, List<IntegerCountBranch<K>> wave, Guidance guidance) {
             this.slice = slice;
@@ -613,7 +616,20 @@ final class IntegerCountSearch<K> implements AutoCloseable {
         private Boolean service(IntegerCountBranch<K> branch) {
             try (var retained = budget.retained(checkpoints)) {
                 while (true) {
-                    guidance.visit(branch);
+                    var observed = guidance;
+                    // The frontier keeps active physical replays after a first
+                    // witness. Do not preempt that same work here and force
+                    // an extra visit just to finish a promised comparison.
+                    // Cancellation and the original grant still apply.
+                    var current = branch;
+                    observed.visit(current, () -> stopped.get() ||
+                            current.replay == null && (exchange.changed() || observed != guidance));
+                    if (exchange.changed()) return true;
+                    // A sibling merged new conflicts while this branch was
+                    // running. Import only a complete immutable snapshot at
+                    // a cursor boundary, still inside this worker's visit.
+                    if (observed != guidance && branch.plan == null && branch.children.isEmpty() &&
+                            branch.state == IntegerCountBranch.State.OPEN && slice.tryDispatchWorker()) continue;
                     // Completed witnesses are already visible to the anytime
                     // publisher. Keep their comparison in frontier order so
                     // completion races do not break ties on incomparable costs.

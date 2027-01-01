@@ -673,27 +673,30 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
                 return false;
             if (paying && (positiveRefillVerified != null || !supplySearch.canPrepare())) return false;
             int peers = 2 + (paying ? 1 : 0) + (countSearch != null ? 1 : 0);
-            preparation = queue.parallel(slice, peers, this::advance);
+            preparation = queue.parallel(slice, peers, outcomes, this::advance);
             return preparation != null;
         }
 
-        private void advance(AnytimeQueue.Ticket ticket) {
+        private void advance(AnytimeQueue.Ticket ticket, PlanningWave.Exchange exchange) {
             switch ((Service) ticket.key()) {
                 case SOURCE -> {
                     try (var stage = budget.algorithm(sourceStep.id)) {
-                        balance.prepare();
+                        balance.prepare(exchange);
                     }
                 }
-                case FUNDING -> supplySearch.prepare();
+                case FUNDING -> supplySearch.prepare(exchange);
                 case COUNTS -> {
                     do {
                         countReturned = countSearch.step();
-                    } while (!countReturned && countSearch.singleLane() && budget.continueTurn());
+                    } while (!countReturned && !exchange.changed() && countSearch.singleLane() && budget.continueTurn());
                 }
                 case QUANTITY -> {
                     do {
-                        if (quantities.step()) break;
-                    } while (!quantities.readyToShare() && budget.continueTurn());
+                        if (quantities.step()) {
+                            if (quantities.blocked()) exchange.requestOwner();
+                            break;
+                        }
+                    } while (!exchange.changed() && !quantities.readyToShare() && budget.continueTurn());
                 }
                 default -> throw new IllegalStateException("Unexpected preparation peer");
             }

@@ -145,11 +145,11 @@ final class BalanceTrial<K> implements AutoCloseable {
         return !exhausted && assembly == null && flow.offeredPacket() == null && !paymentPending();
     }
 
-    void prepare() {
+    void prepare(PlanningWave.Exchange exchange) {
         try {
             do {
                 exhausted = step();
-            } while (canPrepare() && budget.continueTurn());
+            } while (!exchange.changed() && canPrepare() && budget.continueTurn());
         } catch (PlanningBudget.Exhausted limit) {
             // As in stepBalance(), this optional trial can fail locally.
             if (limit.limit() != PlanningStatus.Stop.MEMORY_LIMIT) throw limit;

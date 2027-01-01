@@ -14,6 +14,8 @@ public final class AnytimeParallelLeaseTest {
     private static final int SCALE = PlanningBudget.WORK_SCALE;
 
     public static void main(String[] args) throws Exception {
+        transfer(false);
+        transfer(true);
         overlap(2);
         overlap(4);
         var serial = wake(false);
@@ -47,21 +49,18 @@ public final class AnytimeParallelLeaseTest {
         var queue = new AnytimeQueue(budget);
         for (int i = 0; i <= width; i++) queue.add(i);
         var entered = new CountDownLatch(width);
+        var results = new PlanChannel<String>(1);
         try (var scheduler = new PlanningScheduler(width, 1, 32, Long.MAX_VALUE)) {
             var job = scheduler.submit(new PlanningScheduler.Work<Integer>() {
                 PlanningWave pending;
 
                 public boolean advance(PlanningScheduler.Slice slice) {
                     if (pending != null) return true;
-                    if (queue.parallel(slice, width, ignored -> { throw new AssertionError(); }) != null)
+                    if (queue.parallel(slice, width, results, (ticket, signal) -> { throw new AssertionError(); }) != null)
                         throw new AssertionError("Leased a dependent cursor");
-                    pending = queue.parallel(slice, width + 1, ticket -> {
+                    pending = queue.parallel(slice, width + 1, results, (ticket, signal) -> {
                         entered.countDown();
-                        try {
-                            if (!entered.await(5, TimeUnit.SECONDS)) throw new AssertionError("No overlap");
-                        } catch (InterruptedException stop) {
-                            throw new AssertionError(stop);
-                        }
+                        await(entered);
                         do {
                             budget.charge(1);
                         } while (budget.continueTurn());
@@ -81,6 +80,62 @@ public final class AnytimeParallelLeaseTest {
             }, budget);
             if (job.get(10, TimeUnit.SECONDS) != width || budget.searchWork() != 7 * width)
                 throw new AssertionError("Parallel fairness or accounting: " + budget.searchWork());
+        }
+    }
+
+    private static void await(CountDownLatch event) {
+        try {
+            if (!event.await(5, TimeUnit.SECONDS)) throw new AssertionError("No concurrent handoff");
+        } catch (InterruptedException stop) {
+            throw new AssertionError(stop);
+        }
+    }
+
+    // The first lease waits for the third. A second worker finishing its
+    // own cursor must be able to pick that third cursor up in the same visit.
+    private static void transfer(boolean evidence) throws Exception {
+        var budget = new PlanningBudget(0, 16, () -> false);
+        var results = new PlanChannel<String>(1);
+        var queue = new AnytimeQueue(budget);
+        for (int i = 0; i < 3; i++) queue.add(i);
+        var started = new CountDownLatch(1);
+        var handed = new CountDownLatch(1);
+        var visits = new java.util.concurrent.atomic.AtomicIntegerArray(3);
+        try (var scheduler = new PlanningScheduler(2, 1, 32, Long.MAX_VALUE)) {
+            scheduler.submit(new PlanningScheduler.Work<Boolean>() {
+                PlanningWave pending;
+
+                public boolean advance(PlanningScheduler.Slice slice) {
+                    if (pending != null) return true;
+                    pending = queue.parallel(slice, 3, results, (ticket, exchange) -> {
+                        int id = (int) ticket.key();
+                        if (visits.incrementAndGet(id) != 1) throw new AssertionError("Duplicate cursor");
+                        budget.charge(1);
+                        if (id == 0) {
+                            started.countDown();
+                            await(handed);
+                            if (!exchange.changed()) throw new AssertionError("Missed peer notification");
+                        } else if (id == 1) {
+                            await(started);
+                        } else {
+                            while (budget.continueTurn()) budget.charge(1);
+                            if (evidence) results.proveOriginal();
+                            else exchange.requestOwner();
+                            handed.countDown();
+                        }
+                    });
+                    if (pending == null) throw new AssertionError("Missing wave");
+                    return false;
+                }
+
+                public CompletableFuture<?> waitingFor() { return PlanningWave.observe(pending); }
+                public Boolean result() { pending.join(); return true; }
+            }, budget).get(10, TimeUnit.SECONDS);
+            // One operation on the first lane. The second lane has eight
+            // service units, including one unbilled transfer.
+            if (budget.searchWork() != 8 || budget.managementMetrics().dispatchUnits() != 1 ||
+                    evidence != results.latest().status().originalInfeasible())
+                throw new AssertionError("Unexpected service " + budget.searchWork() + " " + budget.managementMetrics());
         }
     }
 
