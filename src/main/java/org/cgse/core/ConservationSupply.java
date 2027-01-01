@@ -65,7 +65,7 @@ final class ConservationSupply<K> implements AutoCloseable {
         this.budget = budget;
         this.offer = required.isEmpty();
         long counters = 128L + 8L * recipes.size() + 4L * keys.size();
-        long values = 2 * ConservationElimination.rowBytes(keys.size(), 0);
+        long values = 2 * (48L + 8L * keys.size());
         budget.reserve(counters + values);
         workspace = counters;
         numeric = values;

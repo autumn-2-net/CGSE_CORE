@@ -27,10 +27,13 @@ public final class ConservationArithmeticTest {
                 if (gcd.signum() > 0) for (int j = 0; j < n; j++) expected[j] = expected[j].divide(gcd);
             }
             var budget = budget();
-            try (var elimination = new ConservationElimination(new BigInteger[][]{pivot, row}, n, budget)) {
+            try (var elimination = solve(new BigInteger[][]{pivot, row}, n, budget)) {
                 while (!elimination.step()) {}
                 check(elimination.basis() != null, "Precision truncated the row at " + sample);
-                check(Arrays.equals(row, expected), "Eliminated row changed at " + sample);
+                // Pivot order can change. Compare the full primitive basis
+                // against the independently reduced, exact second row.
+                checkBasis(new BigInteger[][]{pivot, expected}, n, elimination.basis());
+                for (var v : elimination.basis()) check(dot(row, v).signum() == 0, "Original row violated");
             }
             check(budget.reservedBytes() == 0, "Elimination workspace leaked");
             int rank = random.nextInt(n);
@@ -52,13 +55,13 @@ public final class ConservationArithmeticTest {
                 expectedVector[i] = sum.multiply(scale).negate().divide(matrix[i][i]);
             }
             budget = budget();
-            try (var elimination = new ConservationElimination(matrix, n, budget)) {
+            try (var elimination = solve(matrix, n, budget)) {
                 while (!elimination.step()) {}
                 var basis = elimination.basis();
                 check(basis != null && basis.size() == n - rank, "Partial vector escaped");
-                check(Arrays.equals(basis.get(0), expectedVector), "Nullspace scaling changed at " + sample);
+                check(Arrays.equals(dense(basis.get(0)), expectedVector), "Nullspace scaling changed at " + sample);
                 for (int i = 0; i < basis.size(); i++) {
-                    var actual = basis.get(i);
+                    var actual = dense(basis.get(i));
                     check(actual[rank + i].signum() != 0, "Zero vector");
                     for (var equation : matrix) {
                         var sum = BigInteger.ZERO;
@@ -74,6 +77,7 @@ public final class ConservationArithmeticTest {
         supplyChanges();
         implicitZeros();
         sparseRing();
+        sparsePairs();
         fillIn();
         System.out.println("Conservation arithmetic: 8192 exact row/vector comparisons, original nullspace equations, wide coefficients and changed supply passed");
     }
@@ -90,30 +94,110 @@ public final class ConservationArithmeticTest {
         return values;
     }
 
-    // Same arithmetic and pivot order, including fill-in, GCD reduction
-    // and row swaps. Only absent coefficients have a different encoding.
+    private static ConservationElimination solve(BigInteger[][] rows, int width, PlanningBudget budget) {
+        var pass = new ConservationElimination(width, budget);
+        for (var row : rows) {
+            for (int i = 0; i < width; i++) if (row[i] != null && !pass.add(i, row[i])) return pass;
+            pass.endRow();
+        }
+        return pass;
+    }
+
+    private static BigInteger[] dense(ConservationRay v) {
+        var result = new BigInteger[v.width()];
+        Arrays.fill(result, BigInteger.ZERO);
+        for (int i = 0; i < v.size(); i++) result[v.column(i)] = v.weight(i);
+        return result;
+    }
+
+    private static BigInteger dot(BigInteger[] row, ConservationRay v) {
+        BigInteger sum = BigInteger.ZERO;
+        for (int i = 0; i < v.size(); i++) sum = sum.add(row[v.column(i)].multiply(v.weight(i)));
+        return sum;
+    }
+
+    // Independent dense elimination in original row order, with no
+    // degree pivoting, support index or deferred rescaling.
+    private static void checkBasis(BigInteger[][] rows, int width, List<ConservationRay> actual) {
+        var matrix = Arrays.stream(rows).map(BigInteger[]::clone).toArray(BigInteger[][]::new);
+        var pivots = new int[width];
+        int rank = 0, index = 0;
+        for (int c = 0; c < width; c++) {
+            int i = rank;
+            while (i < matrix.length && matrix[i][c].signum() == 0) i++;
+            if (i == matrix.length) {
+                var expected = new BigInteger[width];
+                Arrays.fill(expected, BigInteger.ZERO);
+                expected[c] = BigInteger.ONE;
+                for (int k = rank - 1; k >= 0; k--) {
+                    BigInteger sum = BigInteger.ZERO;
+                    for (int j = pivots[k] + 1; j <= c; j++)
+                        sum = sum.add(matrix[k][j].multiply(expected[j]));
+                    var divisor = matrix[k][pivots[k]];
+                    var scale = divisor.abs().divide(divisor.gcd(sum));
+                    for (int j = 0; j <= c; j++) expected[j] = expected[j].multiply(scale);
+                    expected[pivots[k]] = sum.multiply(scale).negate().divide(divisor);
+                }
+                var vector = actual.get(index++);
+                check(Arrays.equals(expected, dense(vector)), "Sparse basis differs from dense oracle");
+                for (var eq : rows) check(dot(eq, vector).signum() == 0, "Nonzero residual");
+                continue;
+            }
+            var pivot = matrix[i];
+            matrix[i] = matrix[rank];
+            matrix[rank] = pivot;
+            for (i = rank + 1; i < matrix.length; i++) {
+                var row = matrix[i];
+                var factor = row[c];
+                if (factor.signum() == 0) continue;
+                for (int j = c; j < width; j++)
+                    row[j] = row[j].multiply(pivot[c]).subtract(factor.multiply(pivot[j]));
+                var gcd = BigInteger.ZERO;
+                for (var v : row) gcd = gcd.gcd(v);
+                if (gcd.signum() > 0) for (int j = c; j < width; j++) row[j] = row[j].divide(gcd);
+            }
+            pivots[rank++] = c;
+        }
+        check(index == actual.size(), "Wrong nullity");
+    }
+
     private static void implicitZeros() {
         var random = new Random(839467);
         for (int sample = 0; sample < 512; sample++) {
             int width = 1 + random.nextInt(23), height = random.nextInt(2 * width + 1);
-            var sparse = new BigInteger[height][width];
-            var dense = new BigInteger[height][width];
-            for (int i = 0; i < height; i++) for (int j = 0; j < width; j++) {
-                var value = BigInteger.valueOf(random.nextInt(9) - 4);
-                if (random.nextBoolean()) sparse[i][j] = dense[i][j] = value;
-                else dense[i][j] = BigInteger.ZERO;
-            }
+            var rows = new BigInteger[height][width];
+            for (var row : rows) for (int j = 0; j < width; j++)
+                row[j] = random.nextBoolean() ? BigInteger.valueOf(random.nextInt(9) - 4) : BigInteger.ZERO;
             var b = budget();
-            try (var pass = new ConservationElimination(sparse, width, b);
-                 var reference = new ConservationElimination(dense, width, b)) {
+            try (var pass = solve(rows, width, b)) {
                 while (!pass.step()) {}
-                while (!reference.step()) {}
-                check(pass.basis() != null && reference.basis() != null &&
-                        Arrays.deepEquals(pass.basis().toArray(), reference.basis().toArray()),
-                        "Implicit zero mismatch " + sample);
+                checkBasis(rows, width, pass.basis());
             }
             check(b.reservedBytes() == 0, "Implicit workspace leaked");
         }
+    }
+
+    private static void sparsePairs() {
+        int n = 4096;
+        var budget = new PlanningBudget(0, 1_000_000, 2L << 20, () -> false, System::nanoTime);
+        try (var pass = new ConservationElimination(n, budget)) {
+            for (int i = 0; i < n; i += 2) {
+                check(pass.add(i, BigInteger.ONE.negate()) && pass.add(i + 1, BigInteger.ONE), "Pair rejected");
+                pass.endRow();
+            }
+            int visits = 0;
+            while (!CountFrontierChecks.visit(budget, 1, pass::step))
+                check(++visits < 1_000_000, "No progress in sparse substitution");
+            var basis = pass.basis();
+            check(basis != null && basis.size() == n / 2, "Lost a free coordinate");
+            for (int i = 0; i < basis.size(); i++) {
+                var ray = basis.get(i);
+                check(ray.size() == 2 && ray.get(2 * i).equals(BigInteger.ONE) &&
+                        ray.get(2 * i + 1).equals(BigInteger.ONE), "Incorrect sparse pair");
+            }
+            check(budget.reservedBytes() < budget.peakBytes(), "Held matrix throughout validation");
+        }
+        check(budget.reservedBytes() == 0, "Pair workspace leaked");
     }
 
     private static void sparseRing() {
@@ -136,18 +220,22 @@ public final class ConservationArithmeticTest {
     }
 
     private static void fillIn() {
-        // A dense pivot fills the previously empty tail of a singleton row.
-        // The caller already owns the input. Only growth is charged here.
+        // Equal-size supports with only their leading entry in common:
+        // either pivot introduces 31 new columns into the other row.
         var matrix = new BigInteger[2][64];
-        Arrays.fill(matrix[0], BigInteger.ONE);
-        Arrays.fill(matrix[1], BigInteger.ZERO);
+        Arrays.fill(matrix[0], 0, 32, BigInteger.ONE);
+        Arrays.fill(matrix[1], 32, 63, BigInteger.ONE);
         matrix[1][0] = BigInteger.ONE;
-        var b = new PlanningBudget(0, 1_000_000, 1024, () -> false, System::nanoTime);
-        try (var pass = new ConservationElimination(matrix, 64, b)) {
-            while (!pass.step()) {}
-            check(pass.basis() == null && b.peakBytes() > 0, "uncharged fill-in or partial basis");
+        for (long limit : new long[]{1024, ConservationElimination.estimate(64, 2, 64)}) {
+            var b = new PlanningBudget(0, 1_000_000, limit, () -> false, System::nanoTime);
+            try (var pass = solve(matrix, 64, b)) {
+                long input = b.reservedBytes();
+                if (limit > 1024) check(input > 0 && input == limit, "Did not reach fill-in");
+                while (!pass.step()) {}
+                check(pass.basis() == null && b.peakBytes() <= limit, "Uncharged fill-in or partial basis");
+            }
+            check(b.reservedBytes() == 0, "Declined elimination leaked");
         }
-        check(b.reservedBytes() == 0, "declined elimination leaked");
     }
 
     private static void supplyChanges() {

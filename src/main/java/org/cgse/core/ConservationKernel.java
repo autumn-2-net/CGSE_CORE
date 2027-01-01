@@ -9,7 +9,7 @@ import java.util.*;
 final class ConservationKernel<K> {
     static final long MAX_BYTES = 256L << 10;
     private final List<K> keys;
-    private final BigInteger[][] vectors;
+    private final ConservationRay[] vectors;
     final long bytes, weight;
     // Each elimination vector has a private positive free coordinate.
     // If all coefficients are nonnegative, these vectors generate the
@@ -24,30 +24,28 @@ final class ConservationKernel<K> {
         vectors = capture.vectors;
         bytes = capture.bytes;
         portable = capture.portable;
-        weight = keys.size() * (1L + vectors.length);
+        weight = keys.size() + capture.cells;
     }
 
-    /** The staging writer copies containers only. Coefficients and keys
-     * are already owned by the live elimination until the handoff. */
+    // Each ray is immutable before it reaches the cache. Staging only
+    // copies references. Residency also includes the retained coefficients.
     static long workspace(int columns, int rows) {
-        long shell = 192L + 16L * columns + 32L * rows;
-        long cells = (long) columns * rows;
-        return shell > MAX_BYTES || cells > (MAX_BYTES - shell) / 8 ? Long.MAX_VALUE : shell + 8L * cells;
+        return 192L + 16L * columns + 8L * rows;
     }
 
     /** One writer owns the compiler's bounded cache workspace. Only the
      * finished copy crosses attempts, never the elimination or its ledger. */
     static final class Capture<K> implements AutoCloseable {
         private final List<K> order;
-        private final List<BigInteger[]> source;
+        private final List<ConservationRay> source;
         private final java.util.function.Consumer<ConservationKernel<K>> publish;
         private List<K> keys;
-        private BigInteger[][] vectors;
-        private long bytes;
+        private ConservationRay[] vectors;
+        private long bytes, cells;
         private int row, column;
         private boolean portable = true, done;
 
-        Capture(List<K> order, List<BigInteger[]> source, java.util.function.Consumer<ConservationKernel<K>> publish) {
+        Capture(List<K> order, List<ConservationRay> source, java.util.function.Consumer<ConservationKernel<K>> publish) {
             this.order = order;
             this.source = source;
             this.publish = publish;
@@ -60,7 +58,7 @@ final class ConservationKernel<K> {
                 bytes = workspace(n, source.size());
                 if (bytes > MAX_BYTES) return finish(null);
                 keys = new ArrayList<>(n);
-                vectors = new BigInteger[source.size()][];
+                vectors = new ConservationRay[source.size()];
             }
             while (keys.size() < n) {
                 if (!budget.tryCacheScan(1)) return finish(null);
@@ -69,24 +67,26 @@ final class ConservationKernel<K> {
             }
             while (row < source.size()) {
                 var values = source.get(row);
-                if (values.length != n || n == 0) return finish(null);
-                if (column == 0) vectors[row] = new BigInteger[n];
-                while (column < n) {
-                    // Inspect and copy one immutable coefficient. The array
-                    // slot is already counted, standard constants are shared.
-                    if (!budget.tryCacheScan(2)) return finish(null);
-                    var value = values[column];
+                if (values.width() != n || n == 0) return finish(null);
+                if (column == 0) {
+                    bytes += ConservationRay.bytes(n, values.size());
+                    if (bytes > MAX_BYTES) return finish(null);
+                    cells += values.size();
+                }
+                while (column < values.size()) {
+                    if (!budget.tryCacheScan(1)) return finish(null);
+                    var value = values.weight(column);
                     if (value != BigInteger.ZERO && value != BigInteger.ONE && value != BigInteger.TWO &&
                             value != BigInteger.TEN) {
                         bytes += 56L + 4L * ((value.bitLength() + 31L) / 32);
                         if (bytes > MAX_BYTES) return finish(null);
                     }
                     portable &= value.signum() >= 0;
-                    vectors[row][column++] = value;
+                    column++;
                     if (budget.yieldRequested()) return false;
                 }
                 column = 0;
-                row++;
+                vectors[row++] = values;
             }
             return finish(new ConservationKernel<>(this));
         }
@@ -108,5 +108,5 @@ final class ConservationKernel<K> {
     K key(int column) { return keys.get(column); }
 
     // No caller can mutate a row shared with a second search or another order.
-    BigInteger value(int row, int column) { return vectors[row][column]; }
+    ConservationRay row(int row) { return vectors[row]; }
 }

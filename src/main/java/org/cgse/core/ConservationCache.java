@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.cgse.core;
 
-import java.math.BigInteger;
 import java.util.*;
 
 /** Compiler-owned structural bases. Only identity and bounded metadata
@@ -131,7 +130,7 @@ final class ConservationCache<K> {
 
         // First observations only place a marker. A repeated observation
         // holds that particular identity, even across eviction and re-entry.
-        ConservationKernel.Capture<K> retain(List<K> keys, List<BigInteger[]> rows) {
+        ConservationKernel.Capture<K> retain(List<K> keys, List<ConservationRay> rows) {
             if (!complete || exact == null || budget.remainingCachePreparationTicks() == 0) return null;
             long workspace = ConservationKernel.workspace(keys.size(), rows.size());
             synchronized (ConservationCache.this) {

@@ -24,9 +24,9 @@ final class ConservationAnalysis<K> implements AutoCloseable {
     private ConservationSupply<K> supply;
     private BigInteger singleSourceLimit;
     private boolean boundedInputsOnly;
-    private List<BigInteger[]> basis;
+    private List<ConservationRay> basis;
     private List<K> keys;
-    private BigInteger[][] matrix;
+    private int targetColumn;
     private Iterator<K> inputs, outputs;
     private int[] positive, remap;
     private ConservationCache<K>.Probe probe;
@@ -35,7 +35,7 @@ final class ConservationAnalysis<K> implements AutoCloseable {
     private enum Phase { INDEX, SUPPLY, LOOKUP, MATCH, MATRIX, REDUCE, RETAIN, SIGNS, SUPPORT, COPY, VALIDATE, DONE }
     private Phase phase = Phase.INDEX;
     private ConservationElimination elimination;
-    private BigInteger[] vector;
+    private Map<K, BigInteger> vector;
     private int ray;
     private BigInteger copies;
     private int index, coordinate, entry;
@@ -158,13 +158,12 @@ final class ConservationAnalysis<K> implements AutoCloseable {
         if (phase == Phase.LOOKUP) return borrowBasis();
         if (phase == Phase.MATCH) return matchBasis();
         if (phase == Phase.MATRIX) {
-            if (matrix == null) {
-                if (workspaceBytes() > budget.availableBytes() || !tryWorkspace(fixedBytes())) return finish(false);
-                matrix = new BigInteger[recipes.size()][];
+            if (elimination == null) {
+                if (!tryWorkspace(validationBytes())) return finish(false);
+                elimination = new ConservationElimination(keys.size(), budget);
             }
             if (index < recipes.size()) return buildRow();
             budget.charge(1);
-            elimination = new ConservationElimination(matrix, keys.size(), budget);
             phase = Phase.REDUCE;
         }
         if (phase == Phase.REDUCE) {
@@ -190,23 +189,21 @@ final class ConservationAnalysis<K> implements AutoCloseable {
 
     private boolean buildRow() {
         var recipe = recipes.get(index);
-        if (matrix[index] == null) {
+        if (outputs == null) {
             budget.charge(1);
-            if (!tryWorkspace(ConservationElimination.rowBytes(keys.size(), ports(recipe)))) return finish(false);
-            matrix[index] = new BigInteger[keys.size()];
             outputs = recipe.outputs().keySet().iterator();
             inputs = recipe.inputs().keySet().iterator();
             if (budget.yieldRequested()) return false;
         }
-        var row = matrix[index];
-        // The JVM already supplies the implicit zeros. Materialize
-        // only recipe ports; elimination also accepts explicit zeros.
         while (outputs.hasNext() || inputs.hasNext()) {
             budget.charge(1);
-            var key = outputs.hasNext() ? outputs.next() : inputs.next();
-            row[ids.get(key)] = RecipeCountModel.delta(recipe, key);
+            boolean out = outputs.hasNext();
+            var key = out ? outputs.next() : inputs.next();
+            if ((out || !recipe.outputs().containsKey(key)) &&
+                    !elimination.add(ids.get(key), RecipeCountModel.delta(recipe, key))) return finish(false);
             if (budget.yieldRequested()) return false;
         }
+        elimination.endRow();
         inputs = outputs = null;
         index++;
         return false;
@@ -247,7 +244,8 @@ final class ConservationAnalysis<K> implements AutoCloseable {
                 } else {
                     Integer current = ids.get(key);
                     if (current == null) return beginElimination();
-                    remap[current] = index;
+                    remap[index] = current;
+                    if (Objects.equals(key, target)) targetColumn = index;
                 }
                 index++;
                 if (budget.yieldRequested()) return false;
@@ -274,30 +272,14 @@ final class ConservationAnalysis<K> implements AutoCloseable {
         return false;
     }
 
-    private long validationBytes() {
-        return 32L + 4L * keys.size() + ConservationElimination.vectorBytes(keys.size());
-    }
+    private long validationBytes() { return 128L + 4L * keys.size(); }
 
-    private long fixedBytes() {
-        long rows = recipes.size();
-        return 128L + 8L * rows + 4L * Math.min(rows, keys.size()) + validationBytes();
-    }
-
-    private static long ports(GraphRecipe<?> recipe) {
-        return recipe.outputs().size() + (long) recipe.inputs().size();
-    }
-
+    // Scheduling estimate only. Actual cells and fill are admitted on demand.
     long workspaceBytes() {
-        long fixed = fixedBytes();
-        long rowBytes = ConservationElimination.rowBytes(keys.size(), 0);
-        if (recipes.size() > (Long.MAX_VALUE - fixed) / rowBytes) return Long.MAX_VALUE;
-        long arrays = fixed + recipes.size() * rowBytes;
-        long coefficient = ConservationElimination.COEFFICIENT_BYTES;
-        return matrixPorts > (Long.MAX_VALUE - arrays) / coefficient ? Long.MAX_VALUE : arrays + matrixPorts * coefficient;
+        long matrix = ConservationElimination.estimate(keys.size(), recipes.size(), matrixPorts);
+        return matrix > Long.MAX_VALUE - validationBytes() ? Long.MAX_VALUE : matrix + validationBytes();
     }
 
-    // Charge rows only as they are built. If a sibling consumes the remaining
-    // room, discard this partial matrix without exporting a proof.
     private boolean tryWorkspace(long workspace) {
         if (!budget.tryReserveSpare(workspace)) return false;
         memory += workspace;
@@ -306,12 +288,17 @@ final class ConservationAnalysis<K> implements AutoCloseable {
 
     private int rows() { return cached == null ? basis.size() : cached.rows(); }
 
-    private BigInteger value(int row, int column) {
-        if (cached == null) return basis.get(row)[column];
-        return cached.value(row, remap == null ? column : remap[column]);
+    private ConservationRay row(int r) {
+        return cached == null ? basis.get(r) : cached.row(r);
+    }
+
+    private int position(ConservationRay row, int at) {
+        int column = row.column(at);
+        return remap == null ? column : remap[column];
     }
 
     private void beginValidation() {
+        if (remap == null) targetColumn = ids.get(target);
         positive = new int[keys.size()];
         phase = Phase.SIGNS;
         index = entry = 0;
@@ -323,16 +310,20 @@ final class ConservationAnalysis<K> implements AutoCloseable {
             phase = Phase.COPY;
             return false;
         }
-        while (entry < keys.size()) {
+        var row = row(index);
+        while (entry < row.size()) {
             budget.operation(PlanningBudget.Operation.SCAN, 0);
-            int sign = value(index, entry).signum();
+            int sign = row.weight(entry).signum();
             if (phase == Phase.SIGNS) {
                 if (sign < 0) {
                     index++;
                     entry = 0;
                     return false;
                 }
-            } else if (sign > 0 && positive[entry] == 0) positive[entry] = index + 1;
+            } else {
+                int key = position(row, entry);
+                if (positive[key] == 0) positive[key] = index + 1;
+            }
             entry++;
             if (budget.yieldRequested()) return false;
         }
@@ -346,48 +337,55 @@ final class ConservationAnalysis<K> implements AutoCloseable {
     }
 
     private boolean validate() {
+        if (index == rows()) return finish(false);
+        var source = row(index);
         if (phase == Phase.COPY) {
             if (vector == null) {
-                if (index == rows()) return finish(false);
-                vector = new BigInteger[keys.size()];
-                negate = value(index, ids.get(target)).signum() < 0;
+                vector = new LinkedHashMap<>();
+                negate = source.get(targetColumn).signum() < 0;
                 growth = 0;
                 entry = 0;
             }
-            while (entry < vector.length) {
+            while (entry < source.size()) {
                 budget.operation(PlanningBudget.Operation.SCAN, 0);
-                var weight = value(index, entry);
-                vector[entry] = negate ? weight.negate() : weight;
-                growth += ConservationElimination.extra(vector[entry++]);
+                var weight = source.weight(entry);
+                growth += 144L + ConservationElimination.extra(weight);
+                if (!fitVector()) return skip();
+                vector.put(keys.get(position(source, entry++)), negate ? weight.negate() : weight);
                 if (budget.yieldRequested()) return false;
             }
-            index++;
-            if (!fitVector()) return skip();
             phase = Phase.VALIDATE;
             coordinate = entry = 0;
         }
-        // Once a coordinate is nonnegative, no nonnegative repair can
-        // decrease it. The complete deficit is evaluated after all repairs.
-        while (coordinate < vector.length) {
+        // A nonnegative repair cannot create another negative coefficient.
+        // Mixed-sign vectors are only borrowed in identical column order.
+        while (coordinate < source.size()) {
             if (ray == 0) {
                 budget.operation(PlanningBudget.Operation.SCAN, 0);
-                if (vector[coordinate].signum() >= 0) {
+                int key = position(source, coordinate);
+                var current = vector.get(keys.get(key));
+                if (current.signum() >= 0) {
                     coordinate++;
                     if (budget.yieldRequested()) return false;
                     continue;
                 }
-                ray = positive[coordinate];
+                ray = positive[key];
                 if (ray == 0) return skip();
-                copies = CheckedAmounts.ceilDiv(vector[coordinate].negate(), value(ray - 1, coordinate));
+                copies = CheckedAmounts.ceilDiv(current.negate(), row(ray - 1).get(key));
                 entry = 0;
             }
-            while (entry < vector.length) {
-                budget.operation(PlanningBudget.Operation.INTEGER, Math.max(copies.bitLength(), value(ray - 1, entry).bitLength()));
-                BigInteger old = vector[entry];
-                BigInteger value = old.add(value(ray - 1, entry).multiply(copies));
-                growth += ConservationElimination.extra(value) - ConservationElimination.extra(old);
+            var repair = row(ray - 1);
+            while (entry < repair.size()) {
+                var key = keys.get(position(repair, entry));
+                var old = vector.get(key);
+                var weight = repair.weight(entry);
+                budget.operation(PlanningBudget.Operation.INTEGER, Math.max(copies.bitLength(), weight.bitLength()));
+                var next = weight.multiply(copies);
+                if (old != null) next = next.add(old);
+                growth += ConservationElimination.extra(next) + (old == null ? 144L : -ConservationElimination.extra(old));
                 if (!fitVector()) return skip();
-                vector[entry++] = value;
+                vector.put(key, next);
+                entry++;
                 if (budget.yieldRequested()) return false;
             }
             ray = 0;
@@ -395,7 +393,7 @@ final class ConservationAnalysis<K> implements AutoCloseable {
         }
         if (original == null) {
             var query = new ResourceProof.Query<>(stock, external, this::goal, excluded, compiler.quantityReceipts);
-            original = new ResourceProof<>(query, recipes, keys, ids, vector, budget);
+            original = new ResourceProof<>(query, recipes, vector, budget);
         }
         if (!original.step()) return false;
         boolean valid = original.valid();
@@ -413,6 +411,7 @@ final class ConservationAnalysis<K> implements AutoCloseable {
     }
 
     private boolean skip() {
+        index++;
         ray = 0;
         vector = null;
         phase = Phase.COPY;
@@ -451,7 +450,6 @@ final class ConservationAnalysis<K> implements AutoCloseable {
         capture = null;
         if (elimination != null) elimination.close();
         elimination = null;
-        matrix = null;
         inputs = outputs = null;
         positive = remap = null;
         cached = null;
@@ -466,7 +464,7 @@ final class ConservationAnalysis<K> implements AutoCloseable {
     boolean eliminating() {
         // A deferred elimination cannot hold back the sparse bounds.
         // Wake a competing search only once this pass entered the matrix.
-        return phase == Phase.MATRIX && matrix != null || phase == Phase.REDUCE;
+        return phase == Phase.MATRIX && elimination != null || phase == Phase.REDUCE;
     }
 
     boolean readyForElimination() {
@@ -475,11 +473,11 @@ final class ConservationAnalysis<K> implements AutoCloseable {
 
     // A finite target bound gets its normal priority. More reactions than
     // material balances guarantee a nontrivial right nullspace, not feasible
-    // counts. Give sparse propagation a turn before dense elimination when
+    // counts. Give sparse propagation a turn before exact elimination when
     // activation bounded some inputs but left the target open. If no
     // finite input bound propagated, keep conservation first.
     boolean deferForCountBounds() {
-        return phase == Phase.MATRIX && matrix == null && !external.contains(target) &&
+        return phase == Phase.MATRIX && elimination == null && !external.contains(target) &&
                 boundedInputsOnly && recipes.size() > keys.size() &&
                 budget.availableBytes() - RecipeCountModel.BASE_WORKSPACE >= workspaceBytes();
     }

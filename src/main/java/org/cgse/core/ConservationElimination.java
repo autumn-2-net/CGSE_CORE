@@ -7,223 +7,352 @@ import java.util.*;
 
 import static org.cgse.core.PlanningBudget.Operation.*;
 
-/** Fraction-free row reduction and back substitution. The caller owns the
- * original long-coefficient matrix. A partial basis is never published. */
+/**
+ * Fraction-free nullspace over recipe deltas. A bucket contains exactly
+ * the rows led by that material. Natural column order preserves the free
+ * coordinates. Within a column the sparsest pivot limits possible fill.
+ * After a pivot is fixed only reverse dependencies survive for substitution.
+ */
 final class ConservationElimination implements AutoCloseable {
-    private final BigInteger[][] matrix;
-    private final int columns;
-    private final int[] pivots;
-    private final PlanningBudget budget;
-    private final List<BigInteger[]> basis = new ArrayList<>();
-    private int rank, column, row, j, free, nextPivot, filled;
-    private BigInteger factor, gcd, sum, scale;
-    private BigInteger[] vector;
-    private boolean reducing, dividing, solving, done, declined;
-    private long memory, growth, peakGrowth;
+    static final long COEFFICIENT_BYTES = 64;
+    // Tree node, boxed key and scalar. A frozen edge needs no boxed key.
+    private static final long ROW = 96, CELL = 72 + COEFFICIENT_BYTES, EDGE = 40 + COEFFICIENT_BYTES;
+    private static final long ACCUMULATOR = CELL + 32;
 
-    ConservationElimination(BigInteger[][] matrix, int columns, PlanningBudget budget) {
-        this.matrix = matrix;
+    private static final class Row {
+        final TreeMap<Integer, BigInteger> values = new TreeMap<>();
+        Row next;
+    }
+    private record Edge(int pivot, BigInteger weight, Edge next) {}
+    private record Scaled(BigInteger value, BigInteger scale) {}
+
+    private final int columns;
+    private final PlanningBudget budget;
+    private Row[] buckets;
+    private BigInteger[] diagonal;
+    private Edge[] incoming;
+    private final List<ConservationRay> basis = new ArrayList<>();
+    private long live, memory, retained;
+    private boolean declined, done;
+
+    private Row building, pivot, reducing;
+    private int column;
+    private Iterator<Map.Entry<Integer, BigInteger>> terms;
+    private BigInteger multiplier, factor, gcd;
+    private enum Phase { PIVOT, PICK, SCALE, MERGE, GCD, NORMALIZE, LINK, FREE, BACK, EMIT }
+    private Phase phase = Phase.PIVOT;
+
+    private int free, current;
+    private Edge edge;
+    private BigInteger scale, value;
+    private final TreeMap<Integer, Scaled> support = new TreeMap<>();
+    private Iterator<Map.Entry<Integer, Scaled>> output;
+    private ConservationRay.Builder vector;
+
+    ConservationElimination(int columns, PlanningBudget budget) {
         this.columns = columns;
         this.budget = budget;
-        pivots = new int[Math.min(matrix.length, columns)];
+        if (resize(shell(columns))) {
+            buckets = new Row[columns];
+            diagonal = new BigInteger[columns];
+            incoming = new Edge[columns];
+        }
     }
 
-    // Every slot needs a reference, but the zero slots share BigInteger.ZERO.
-    // Nonzero coefficients include the object and two magnitude words.
-    static final long COEFFICIENT_BYTES = 64L;
-
-    static long rowBytes(int columns, long entries) {
-        return 48L + 8L * columns + COEFFICIENT_BYTES * Math.min(columns, entries);
+    private static long shell(int columns) { return 512L + 24L * columns; }
+    static long estimate(int columns, int rows, long ports) {
+        long fixed = shell(columns) + ROW * rows;
+        return ports > (Long.MAX_VALUE - fixed) / CELL ? Long.MAX_VALUE : fixed + CELL * ports;
     }
 
-    static long vectorBytes(int n) { return rowBytes(n, n); }
+    static long extra(BigInteger value) { return 8L * (value.bitLength() / 64); }
 
-    /** Initialize only the part of an exact row paid for by this visit. */
-    static int initialize(BigInteger[] values, int from, PlanningBudget budget) {
-        do {
-            int size = budget.scanBatch(values.length - from);
-            budget.operations(SCAN, 0, size);
-            Arrays.fill(values, from, from + size, BigInteger.ZERO);
-            from += size;
-        } while (from < values.length && budget.continueTurn());
-        return from;
-    }
-
-    static long extra(BigInteger value) {
-        return 8L * (value.bitLength() / 64);
-    }
-
-    private boolean reserve(long bytes) {
-        if (!budget.tryReserveSpare(bytes)) {
+    private boolean resize(long delta) {
+        if (declined) return false;
+        long next = live + delta;
+        if (next < 0) throw new IllegalStateException("Conservation storage underflow");
+        if (next > memory && !budget.tryReserveSpare(next - memory)) {
             declined = true;
             return false;
         }
-        memory += bytes;
+        memory = Math.max(next, memory);
+        live = next;
         return true;
     }
 
-    private static BigInteger coefficient(BigInteger[] row, int column) {
-        var value = row[column];
-        return value == null ? BigInteger.ZERO : value;
+    /** Inputs and outputs can name the same port. Store its net delta once. */
+    boolean add(int key, BigInteger weight) {
+        if (declined || weight.signum() == 0) return !declined;
+        if (building == null) {
+            if (!resize(ROW)) return false;
+            building = new Row();
+        }
+        if (building.values.containsKey(key)) return true;
+        if (!resize(CELL + extra(weight))) return false;
+        building.values.put(key, weight);
+        return true;
     }
 
-    private boolean put(BigInteger[] values, int index, BigInteger value) {
-        var previous = coefficient(values, index);
-        growth += extra(value) - extra(previous);
-        if (previous.signum() == 0) growth += COEFFICIENT_BYTES;
-        if (value.signum() == 0) {
-            value = BigInteger.ZERO;
-            growth -= COEFFICIENT_BYTES;
+    void endRow() {
+        if (building != null) insert(building);
+        building = null;
+    }
+
+    private void insert(Row row) {
+        if (row.values.isEmpty()) {
+            resize(-ROW);
+            return;
         }
-        if (growth > peakGrowth) {
-            if (!reserve(growth - peakGrowth)) return false;
-            peakGrowth = growth;
+        int key = row.values.firstKey();
+        var head = buckets[key];
+        if (head == null || row.values.size() < head.values.size() ||
+                row.values.size() == head.values.size() &&
+                row.values.firstEntry().getValue().bitLength() < head.values.firstEntry().getValue().bitLength()) {
+            row.next = head;
+            buckets[key] = row;
+        } else {
+            row.next = head.next;
+            head.next = row;
         }
-        values[index] = value;
-        return true;
     }
 
     boolean step() {
         if (done) return true;
         do {
-            if (solving) solve();
-            else eliminate();
-        } while (!done && !declined && budget.continueTurn());
-        if (declined) done = true;
+            if (declined) return done = true;
+            switch (phase) {
+                case PIVOT -> {
+                    if (column == columns) { phase = Phase.FREE; break; }
+                    budget.operation(SCAN, 0);
+                    pivot = buckets[column];
+                    if (pivot == null) { column++; break; }
+                    buckets[column] = pivot.next;
+                    pivot.next = null;
+                    diagonal[column] = pivot.values.firstEntry().getValue();
+                    phase = Phase.PICK;
+                }
+                case PICK -> pick();
+                case SCALE, GCD, NORMALIZE -> transform();
+                case MERGE -> merge();
+                case LINK -> link();
+                case FREE -> startVector();
+                case BACK -> back();
+                case EMIT -> emit();
+            }
+        } while (!done && budget.continueTurn());
         return done;
     }
 
-    List<BigInteger[]> basis() {
+    List<ConservationRay> basis() {
         if (!done) throw new IllegalStateException("Incomplete conservation basis");
         return declined ? null : basis;
     }
 
-    private void eliminate() {
-        if (!reducing) {
-            if (column == columns || rank == matrix.length) {
-                solving = true;
-                return;
-            }
-            if (row == matrix.length) {
-                row = rank;
-                column++;
-                return;
-            }
-            budget.operation(SCAN, 0);
-            if (coefficient(matrix[row], column).signum() == 0) { row++; return; }
-            BigInteger[] swap = matrix[rank];
-            matrix[rank] = matrix[row];
-            matrix[row] = swap;
-            reducing = true;
-            row = rank + 1;
+    private void pick() {
+        reducing = buckets[column];
+        if (reducing == null) {
+            terms = pivot.values.entrySet().iterator();
+            phase = Phase.LINK;
             return;
         }
-        if (row == matrix.length) {
-            pivots[rank++] = column++;
-            reducing = false;
-            row = rank;
+        buckets[column] = reducing.next;
+        reducing.next = null;
+        var lead = reducing.values.firstEntry().getValue();
+        var divisor = diagonal[column];
+        budget.operation(INTEGER, Math.max(lead.bitLength(), divisor.bitLength()));
+        // A one-term equality simply fixes this coordinate to zero.
+        if (pivot.values.size() == 1) {
+            reducing.values.remove(column);
+            resize(-CELL - extra(lead));
+            insert(reducing);
+            reducing = null;
             return;
         }
-        BigInteger[] values = matrix[row], pivot = matrix[rank];
-        if (factor == null) {
-            budget.operation(SCAN, 0);
-            if (coefficient(values, column).signum() == 0) { row++; return; }
-            factor = values[column];
-            gcd = BigInteger.ZERO;
-            j = column;
+        // Make the pivot positive algebraically. A -1 pivot would otherwise
+        // negate every non-incident coefficient on every reduction.
+        var positive = divisor.abs();
+        var common = positive.equals(BigInteger.ONE) ? BigInteger.ONE : positive.gcd(lead);
+        multiplier = quotient(positive, common);
+        factor = quotient(divisor.signum() < 0 ? lead.negate() : lead, common);
+        if (multiplier.equals(BigInteger.ONE)) {
+            terms = pivot.values.entrySet().iterator();
+            phase = Phase.MERGE;
+        } else {
+            terms = reducing.values.entrySet().iterator();
+            phase = Phase.SCALE;
         }
-        while (j < columns) {
-            if (values[j] == null && (dividing || pivot[j] == null)) {
-                int from = j, end = from + budget.scanBatch(columns - from);
-                do j++; while (j < end && values[j] == null && (dividing || pivot[j] == null));
-                budget.operations(SCAN, 0, j - from);
-                if (budget.yieldRequested()) return;
-                continue;
-            }
-            BigInteger value = coefficient(values, j), above = coefficient(pivot, j);
-            int bits = Math.max(value.bitLength(), above.bitLength());
-            budget.operation(INTEGER, Math.max(bits, dividing ? gcd.bitLength()
-                    : Math.max(factor.bitLength(), pivot[column].bitLength())));
-            if (dividing) value = value.divide(gcd);
-            else {
-                value = value.multiply(pivot[column]).subtract(above.multiply(factor));
-                if (!gcd.equals(BigInteger.ONE)) gcd = gcd.gcd(value);
-            }
-            if (!put(values, j++, value) || budget.yieldRequested()) return;
-        }
-        if (!dividing && gcd.compareTo(BigInteger.ONE) > 0) {
-            dividing = true;
-            j = column;
-            return;
-        }
-        dividing = false;
-        factor = null;
-        row++;
     }
 
-    private void solve() {
-        if (vector == null) {
-            if (free == columns) { done = true; return; }
-            budget.operation(SCAN, 0);
-            if (nextPivot < rank && pivots[nextPivot] == free) {
-                nextPivot++;
-                free++;
-                return;
+    private static BigInteger quotient(BigInteger value, BigInteger divisor) {
+        return divisor.equals(BigInteger.ONE) ? value : value.divide(divisor);
+    }
+
+    private void transform() {
+        if (!terms.hasNext() || phase == Phase.GCD && gcd.equals(BigInteger.ONE)) {
+            if (phase == Phase.SCALE) {
+                terms = pivot.values.entrySet().iterator();
+                phase = Phase.MERGE;
+            } else if (phase == Phase.GCD && gcd.compareTo(BigInteger.ONE) > 0) {
+                terms = reducing.values.entrySet().iterator();
+                phase = Phase.NORMALIZE;
+            } else {
+                insert(reducing);
+                reducing = null;
+                terms = null;
+                factor = multiplier = gcd = null;
+                phase = Phase.PICK;
             }
-            if (!reserve(rowBytes(columns, 1))) return;
-            vector = new BigInteger[columns];
-            filled = 0;
-        }
-        if (filled < columns) {
-            filled = initialize(vector, filled, budget);
-            if (filled != columns) return;
-            vector[free++] = BigInteger.ONE;
-            row = rank - 1;
-            if (budget.yieldRequested()) return;
-        }
-        if (row < 0) {
-            basis.add(vector);
-            vector = null;
             return;
         }
-        int pivot = pivots[row];
-        BigInteger divisor = matrix[row][pivot];
-        if (sum == null) {
-            j = pivot + 1;
-            sum = BigInteger.ZERO;
+        var term = terms.next();
+        var old = term.getValue();
+        budget.operation(INTEGER, Math.max(old.bitLength(), (phase == Phase.SCALE ? multiplier : gcd).bitLength()));
+        if (phase == Phase.GCD) gcd = gcd.signum() == 0 ? old.abs() : gcd.gcd(old);
+        else {
+            var next = phase == Phase.SCALE ? old.multiply(multiplier) : old.divide(gcd);
+            if (resize(extra(next) - extra(old))) term.setValue(next);
         }
-        if (scale == null) {
-            while (j < columns) {
-                var values = matrix[row];
-                if (values[j] == null || vector[j].signum() == 0) {
-                    int from = j, end = from + budget.scanBatch(columns - from);
-                    do j++; while (j < end && (values[j] == null || vector[j].signum() == 0));
-                    budget.operations(SCAN, 0, j - from);
-                } else {
-                    budget.operation(INTEGER, Math.max(values[j].bitLength(), vector[j].bitLength()));
-                    sum = sum.add(values[j].multiply(vector[j]));
-                    j++;
-                }
-                if (budget.yieldRequested()) return;
+    }
+
+    private void merge() {
+        if (!terms.hasNext()) {
+            terms = reducing.values.entrySet().iterator();
+            gcd = BigInteger.ZERO;
+            phase = Phase.GCD;
+            return;
+        }
+        var term = terms.next();
+        int key = term.getKey();
+        var old = reducing.values.getOrDefault(key, BigInteger.ZERO);
+        budget.operation(INTEGER, Math.max(old.bitLength(), Math.max(factor.bitLength(), term.getValue().bitLength())));
+        var next = old.subtract(term.getValue().multiply(factor));
+        if (next.signum() == 0) {
+            reducing.values.remove(key);
+            resize(-CELL - extra(old));
+        } else if (resize((old.signum() == 0 ? CELL : 0) + extra(next) - extra(old))) {
+            reducing.values.put(key, next);
+        }
+    }
+
+    private void link() {
+        if (!terms.hasNext()) {
+            terms = null;
+            pivot = null;
+            resize(-ROW);
+            column++;
+            phase = Phase.PIVOT;
+            return;
+        }
+        budget.operation(SCAN, 0);
+        var term = terms.next();
+        int key = term.getKey();
+        if (key != column) {
+            if (!resize(EDGE)) return;
+            incoming[key] = new Edge(column, term.getValue(), incoming[key]);
+        }
+        terms.remove();
+        // Coefficients stay live in the diagonal or the reverse index.
+        resize(-CELL + (key == column ? COEFFICIENT_BYTES : 0));
+    }
+
+    private void startVector() {
+        if (free == columns) {
+            // Validation and cache admission only need the sealed rays.
+            buckets = null;
+            diagonal = null;
+            incoming = null;
+            budget.release(memory - retained);
+            live = memory = retained;
+            done = true;
+            return;
+        }
+        budget.operation(SCAN, 0);
+        int key = free++;
+        if (diagonal[key] != null || !resize(ACCUMULATOR)) return;
+        current = key;
+        value = scale = BigInteger.ONE;
+        support.put(key, new Scaled(value, scale));
+        edge = incoming[key];
+        phase = Phase.BACK;
+    }
+
+    // Every value is stored at its insertion scale. The current scale
+    // is a multiple of all earlier ones, so a pivot only rescales entries
+    // that it actually reads. Each edge goes to a strictly smaller index.
+    private BigInteger scaled(Scaled cell) {
+        if (cell == null) return BigInteger.ZERO;
+        if (scale == cell.scale) return cell.value;
+        budget.operation(INTEGER, Math.max(scale.bitLength(), cell.value.bitLength()));
+        return cell.value.multiply(scale.divide(cell.scale));
+    }
+
+    private void back() {
+        if (edge != null) {
+            var old = support.get(edge.pivot);
+            var before = scaled(old);
+            budget.operation(INTEGER, Math.max(before.bitLength(), Math.max(value.bitLength(), edge.weight.bitLength())));
+            var next = before.add(edge.weight.multiply(value));
+            if (next.signum() == 0) {
+                support.remove(edge.pivot);
+                resize(-ACCUMULATOR - extra(old.value));
+            } else if (resize(extra(next) + (old == null ? ACCUMULATOR : -extra(old.value)))) {
+                support.put(edge.pivot, new Scaled(next, scale));
             }
-            budget.operation(INTEGER, Math.max(divisor.bitLength(), sum.bitLength()));
-            BigInteger common = divisor.gcd(sum);
-            scale = divisor.abs().divide(common);
-            // Divide before scaling. The signed pivot times this value
-            // cancels the sum of the scaled, already solved coordinates.
-            sum = sum.divide(common);
-            if (divisor.signum() > 0) sum = sum.negate();
-            j = scale.equals(BigInteger.ONE) ? columns : pivot + 1;
+            edge = edge.next;
+            return;
         }
-        while (j < columns) {
-            budget.operation(INTEGER, Math.max(vector[j].bitLength(), scale.bitLength()));
-            if (!put(vector, j, vector[j].multiply(scale))) return;
-            j++;
-            if (budget.yieldRequested()) return;
+        var next = support.lowerEntry(current);
+        if (next == null) {
+            long bytes = ConservationRay.bytes(columns, support.size()) + 16L;
+            if (!resize(bytes)) return;
+            retained += bytes;
+            vector = new ConservationRay.Builder(columns, support.size());
+            output = support.entrySet().iterator();
+            phase = Phase.EMIT;
+            return;
         }
-        if (!put(vector, pivot, sum)) return;
-        scale = sum = null;
-        row--;
+        current = next.getKey();
+        var sum = scaled(next.getValue());
+        var divisor = diagonal[current];
+        budget.operation(INTEGER, Math.max(sum.bitLength(), divisor.bitLength()));
+        var positive = divisor.abs();
+        var common = positive.equals(BigInteger.ONE) ? BigInteger.ONE : positive.gcd(sum);
+        var multiple = quotient(positive, common);
+        if (!multiple.equals(BigInteger.ONE)) {
+            budget.operation(INTEGER, Math.max(scale.bitLength(), multiple.bitLength()));
+            scale = scale.multiply(multiple);
+            if (!resize(COEFFICIENT_BYTES + extra(scale))) return;
+            scaleBytes += COEFFICIENT_BYTES + extra(scale);
+        }
+        value = quotient(sum, common);
+        if (divisor.signum() > 0) value = value.negate();
+        if (!resize(extra(value) - extra(next.getValue().value))) return;
+        support.put(current, new Scaled(value, scale));
+        edge = incoming[current];
+    }
+
+    private long scaleBytes;
+
+    private void emit() {
+        if (!output.hasNext()) {
+            basis.add(vector.finish());
+            vector = null;
+            output = null;
+            scale = value = null;
+            resize(-scaleBytes);
+            scaleBytes = 0;
+            phase = Phase.FREE;
+            return;
+        }
+        budget.operation(SCAN, 0);
+        var term = output.next();
+        var coefficient = scaled(term.getValue());
+        long bytes = COEFFICIENT_BYTES + extra(coefficient);
+        if (!resize(bytes)) return;
+        retained += bytes;
+        vector.append(term.getKey(), coefficient);
+        resize(-ACCUMULATOR - extra(term.getValue().value));
+        output.remove();
     }
 
     @Override public void close() {

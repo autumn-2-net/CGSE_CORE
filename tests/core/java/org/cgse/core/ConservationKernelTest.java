@@ -163,7 +163,7 @@ public final class ConservationKernelTest {
 
     private static <K> ConservationKernel<K> freeze(List<K> keys, List<BigInteger[]> source, PlanningBudget budget) {
         var result = new java.util.concurrent.atomic.AtomicReference<ConservationKernel<K>>();
-        try (var capture = new ConservationKernel.Capture<>(keys, source, result::set)) {
+        try (var capture = new ConservationKernel.Capture<>(keys, ConservationCacheChecks.sparse(source), result::set)) {
             while (!capture.step(budget)) {}
         }
         return result.get();
@@ -248,10 +248,10 @@ public final class ConservationKernelTest {
         check(kernel != null && b.reservedBytes() == 0, "Kernel preparation leaked");
         vector[0] = BigInteger.TEN; keys.clear(); source.clear();
         check(kernel.rows() == 1 && kernel.columns() == 2 && kernel.key(0).equals("A") &&
-                kernel.value(0, 0).equals(BigInteger.ONE) && kernel.value(0, 1).equals(BigInteger.TWO),
+                kernel.row(0).get(0).equals(BigInteger.ONE) && kernel.row(0).get(1).equals(BigInteger.TWO),
                 "Capture borrowed a mutable vector or key list");
         // A caller can borrow scalar values but can no longer modify a shared row.
-        check(kernel.value(0, 0).add(BigInteger.ONE).equals(kernel.value(0, 1)), "Lost column coordinates");
+        check(kernel.row(0).get(0).add(BigInteger.ONE).equals(kernel.row(0).get(1)), "Lost column coordinates");
         var manyKeys = new ArrayList<String>(); for (int i = 0; i < 192; i++) manyKeys.add("K" + i);
         var vectors = new ArrayList<BigInteger[]>();
         for (int i = 0; i < 12; i++) {
@@ -281,9 +281,17 @@ public final class ConservationKernelTest {
     private static void limits() throws Exception {
         var compiler = new GraphCompiler<>(recipes(32));
         for (int i = 0; i < 2; i++) {
-            var b = new PlanningBudget(0, 2000, 64L << 20, () -> false, System::nanoTime);
-            try { run(compiler, "K0", 1, Map.of(), Set.of(), Map.of(), Set.of(), b); }
-            catch (PlanningBudget.Exhausted expected) { check(b.reservedBytes() == 0, "Exhausted request leaked"); }
+            var b = budget();
+            try (var pass = new ConservationAnalysis<>(compiler, "K0", 1, Map.of(), Set.of(), Map.of(), Set.of(), b)) {
+                // Consume the remaining account during the matrix build. A
+                // fixed work cap can outlive a faster, complete elimination.
+                while (!pass.eliminating()) check(!pass.step(), "Expected an active elimination");
+                b.charge(b.remainingWork());
+                while (!pass.step()) {}
+                throw new AssertionError("Unfunded elimination completed");
+            } catch (PlanningBudget.Exhausted expected) {
+                check(b.reservedBytes() == 0, "Exhausted request leaked");
+            }
         }
         check(ConservationCacheChecks.read(compiler, "K0") == null, "Partial elimination was retained as complete");
         check(run(compiler, "K0", 1, Map.of(), Set.of(), Map.of(), Set.of(), budget()).blocked, "Fresh complete analysis lost proof");

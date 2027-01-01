@@ -65,7 +65,7 @@ public final class ConservationCacheScopeTest {
         scope.addAll(names);
         try (var request = cache.lookup(a, scope, b)) {
             drive(b, request);
-            try (var copy = request.retain(List.of(a), Collections.singletonList(new BigInteger[]{BigInteger.ONE}))) {
+            try (var copy = request.retain(List.of(a), ConservationCacheChecks.sparse(Collections.singletonList(new BigInteger[]{BigInteger.ONE})))) {
                 check(copy != null);
                 while (!copy.step(b)) {}
             }

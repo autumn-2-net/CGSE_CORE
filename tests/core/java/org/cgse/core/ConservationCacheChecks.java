@@ -9,6 +9,18 @@ import java.util.*;
 final class ConservationCacheChecks {
     private ConservationCacheChecks() {}
 
+    static List<ConservationRay> sparse(List<BigInteger[]> rows) {
+        var result = new ArrayList<ConservationRay>();
+        for (var row : rows) {
+            int n = 0;
+            for (var x : row) if (x.signum() != 0) n++;
+            var builder = new ConservationRay.Builder(row.length, n);
+            for (int i = 0; i < row.length; i++) if (row[i].signum() != 0) builder.append(i, row[i]);
+            result.add(builder.finish());
+        }
+        return result;
+    }
+
     static <K> ConservationKernel<K> read(GraphCompiler<K> compiler, K key) {
         var b = new PlanningBudget(0, 1, 1, () -> false, System::nanoTime);
         try (var lookup = compiler.conservation.lookup(key, Set.of(), b)) {
@@ -22,7 +34,7 @@ final class ConservationCacheChecks {
                                                  List<BigInteger[]> rows, PlanningBudget budget) {
         try (var lookup = compiler.conservation.lookup(key, Set.of(), budget)) {
             while (!lookup.step()) {}
-            return lookup.retain(keys, rows);
+            return lookup.retain(keys, sparse(rows));
         }
     }
 }
