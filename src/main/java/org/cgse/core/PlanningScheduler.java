@@ -432,7 +432,7 @@ public final class PlanningScheduler implements AutoCloseable {
                                 boolean renew;
                                 try (var timing = account.work(phase); var costs = account.trace(context);
                                      var visit = new WorkerVisit(stepsPerSlice, nanosPerSlice)
-                                             .beginPartition(account, allowance, resumed ? null : receipt);
+                                             .beginPartition(account, allowance, resumed ? null : receipt, stream);
                                      var service = route == null ? null : route.enter(allowance);
                                      var origin = producer == null ? null : algorithms.enter(producer)) {
                                     checkOwner();

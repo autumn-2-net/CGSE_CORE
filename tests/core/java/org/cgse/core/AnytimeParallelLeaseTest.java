@@ -14,7 +14,8 @@ public final class AnytimeParallelLeaseTest {
     private static final int SCALE = PlanningBudget.WORK_SCALE;
 
     public static void main(String[] args) throws Exception {
-        renewBeforeDrain();
+        renewBeforeDrain(true);
+        renewBeforeDrain(false);
         transfer(false);
         transfer(true);
         overlap(2);
@@ -46,7 +47,7 @@ public final class AnytimeParallelLeaseTest {
 
     // The second slice of one independent algorithm must run before a
     // slower sibling releases its first lease. No extra order or permit.
-    private static void renewBeforeDrain() throws Exception {
+    private static void renewBeforeDrain(boolean handoff) throws Exception {
         var budget = new PlanningBudget(0, 9, () -> false);
         var queue = new AnytimeQueue(budget);
         var fast = queue.add("fast");
@@ -66,12 +67,15 @@ public final class AnytimeParallelLeaseTest {
                             budget.charge(1);
                             started.countDown();
                             await(renewed);
+                            if (budget.workerYieldRequested() != handoff)
+                                throw new AssertionError("Wrong preemption for handoff=" + handoff);
                             return;
                         }
                         await(started);
                         budget.charge(4);
                         if (++calls == 2) {
-                            signal.requestOwner();
+                            if (handoff) signal.requestOwner();
+                            else signal.stopRenewals();
                             renewed.countDown();
                         }
                     });

@@ -34,6 +34,7 @@ final class WorkerVisit implements AutoCloseable {
     }
 
     private boolean partition;
+    private PlanningWave.Exchange stream;
     private AtomicLong issued, reply;
 
     // Children overlap in time. Their shortest unused duration is the
@@ -43,8 +44,10 @@ final class WorkerVisit implements AutoCloseable {
         return issued;
     }
 
-    WorkerVisit beginPartition(PlanningBudget account, long ticks, AtomicLong reply) {
+    WorkerVisit beginPartition(PlanningBudget account, long ticks, AtomicLong reply,
+                               PlanningWave.Exchange stream) {
         partition = true;
+        this.stream = stream;
         carried = (long) limit * WORK_SCALE - ticks;
         this.reply = reply;
         return begin(account);
@@ -104,7 +107,9 @@ final class WorkerVisit implements AutoCloseable {
         if (left > pollAt && --polls > 0) return false;
         pollAt = left - (long) pollSpan * WORK_SCALE;
         polls = pollSpan;
-        return expired = System.nanoTime() - deadline >= 0;
+        // New evidence needs the owner. A sibling merely returning its
+        // lane is not evidence and must not truncate another cursor.
+        return expired = (stream != null && stream.changed()) || System.nanoTime() - deadline >= 0;
     }
 
     // Forward a duration, never a reference to this worker's mutable clocks.
@@ -166,6 +171,7 @@ final class WorkerVisit implements AutoCloseable {
             service += used;
         }
         meter.visit(steps - startSteps, service - grant, System.nanoTime() - deadline);
+        stream = null;
         meter = null;
         long remaining = Math.max(0, grant - service);
         // An empty wave cannot turn uncharged parent admissions into work.

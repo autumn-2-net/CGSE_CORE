@@ -122,7 +122,7 @@ public final class GraphSelectionKeyTest {
                 var nested = new AnytimeQueue.Route(new AnytimeQueue(b).add("child"), outer);
                 var receipt = new java.util.concurrent.atomic.AtomicLong(ticks);
                 try (var work = begin(c, Field.ROOTS, b);
-                     var visit = partition ? new WorkerVisit(64, 1_000_000_000L).beginPartition(b, ticks, receipt) : null;
+                     var visit = partition ? new WorkerVisit(64, 1_000_000_000L).beginPartition(b, ticks, receipt, null) : null;
                      var owner = outer.enter(partition ? 1_024 : ticks);
                      var child = nested.enter(1_024)) {
                     check(!work.step(), "large key completed before yielding");
