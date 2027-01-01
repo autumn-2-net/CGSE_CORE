@@ -74,7 +74,7 @@ public final class RequestAfterSchedulerTest {
             throw new AssertionError("ownership or outcome changed");
         if(mode.endsWith("Cancel") || mode.endsWith("Host")) {
             if(!(late instanceof CancellationException)) throw new AssertionError("explicit cancel not honored",late);
-        } else if(outcome!=PlanningFailure.status(late) || late!=original)
+        } else if(!outcome.equals(PlanningFailure.status(late)) || late!=original)
             throw new AssertionError("scheduler disposal overwrote the original terminal outcome",late);
     }
     public static void main(String[] args) throws Exception {
