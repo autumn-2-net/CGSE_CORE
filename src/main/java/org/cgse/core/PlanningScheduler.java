@@ -366,6 +366,18 @@ public final class PlanningScheduler implements AutoCloseable {
 
         private <R, T> CompletableFuture<T> fork(PlanningBudget.Phase phase, List<? extends Supplier<R>> partitions,
                                                   Function<List<R>, T> project) {
+            return fork(phase, partitions, project, null);
+        }
+
+        // Only uncontested, one-cursor-per-lane portfolios can renew. They
+        // use the same FIFO and cancellation owner as the initial admission.
+        CompletableFuture<?> stream(List<Supplier<Boolean>> tasks, PlanningWave.Exchange exchange) {
+            if (account.forkRoom() != Long.MAX_VALUE) throw new IllegalStateException("Competing turn");
+            return fork(PlanningBudget.Phase.SOLVE, tasks, ignored -> null, exchange);
+        }
+
+        private <R, T> CompletableFuture<T> fork(PlanningBudget.Phase phase, List<? extends Supplier<R>> partitions,
+                                                 Function<List<R>, T> project, PlanningWave.Exchange stream) {
             int size = partitions.size();
             if (size > workers) throw new IllegalArgumentException("Too many parallel partitions");
             // Capture the producer independently of the ticket receiving
@@ -409,23 +421,41 @@ public final class PlanningScheduler implements AutoCloseable {
                     if (!owner.schedule(new QueuedTask() {
                         public Job<?> owner() { return owner; }
 
+                        private boolean resumed;
+
                         @Override
                         public void run() {
                             long start = enter();
                             try {
                                 R value;
+                                long allowance = resumed ? (long) stepsPerSlice * PlanningBudget.WORK_SCALE : grant;
+                                boolean renew;
                                 try (var timing = account.work(phase); var costs = account.trace(context);
                                      var visit = new WorkerVisit(stepsPerSlice, nanosPerSlice)
-                                             .beginPartition(account, grant, receipt);
-                                     var service = route == null ? null : route.enter(grant);
+                                             .beginPartition(account, allowance, resumed ? null : receipt);
+                                     var service = route == null ? null : route.enter(allowance);
                                      var origin = producer == null ? null : algorithms.enter(producer)) {
                                     checkOwner();
                                     account.checkPartition(phase);
+                                    long before = stream == null ? 0 : account.turnTicks();
                                     value = partition.get();
+                                    renew = stream != null && stream.renewable() && before != account.turnTicks()
+                                            && visit.shouldYield() && account.remainingWork() > 0
+                                            && account.remainingCompilationWork() > 0;
                                 }
+                                // Requeue only after releasing every thread-bound scope.
+                                // No new future, reservation, grant against a competitor
+                                // or parent wakeup on an ordinary slice boundary.
+                                if (renew && stream.renewable()) {
+                                    if (!resumed && receipt != null) receipt.set(0);
+                                    resumed = true;
+                                    if (owner.schedule(this)) return;
+                                }
+                                if (stream != null) stream.stopRenewals();
                                 // A completed partition must have published its exclusive costs.
                                 child.complete(value);
                             } catch (Throwable failure) {
+                                if (stream != null) stream.stopRenewals();
                                 owner.recordHardStop(account, failure);
                                 child.completeExceptionally(failure);
                             } finally {
@@ -435,12 +465,18 @@ public final class PlanningScheduler implements AutoCloseable {
 
                         @Override
                         public void abandon() {
+                            if (stream != null) stream.stopRenewals();
                             child.cancel(false);
                         }
-                    })) child.cancel(false);
+                    })) {
+                        if (stream != null) stream.stopRenewals();
+                        child.cancel(false);
+                    }
                 } catch (RuntimeException rejected) {
+                    if (stream != null) stream.stopRenewals();
                     child.completeExceptionally(rejected);
                 } catch (Error failed) {
+                    if (stream != null) stream.stopRenewals();
                     for (; i < size; i++) children.get(i).completeExceptionally(failed);
                     throw failed;
                 }

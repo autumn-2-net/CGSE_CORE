@@ -150,7 +150,7 @@ final class CountPayments<K> implements AutoCloseable {
     PlanningWave prepare(PlanningScheduler.Slice slice, PlanningSnapshot.Source<?> outcomes) {
         if (!active || done || diagnostics != null || awaiting != null || carry != null ||
                 book.busy() || book.complete() || order != null && !ranked) return null;
-        return queue.parallel(slice, outcomes, ticket -> {
+        return queue.stream(slice, outcomes, ticket -> {
             var trial = trial(ticket);
             // Initialising a displaced order consults the live source cursor.
             return trial.canStage() &&

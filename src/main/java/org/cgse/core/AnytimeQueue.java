@@ -144,6 +144,20 @@ final class AnytimeQueue {
 
     PlanningWave parallel(PlanningScheduler.Slice slice, PlanningSnapshot.Source<?> channel,
                           Predicate<Ticket> eligible, BiConsumer<Ticket, PlanningWave.Exchange> advance) {
+        return parallel(slice, channel, eligible, advance, false);
+    }
+
+    // Each independent cursor may request repeated visits. The owner must
+    // signal any newly available work or change to the read set at a safe
+    // boundary. One-turn clients always get exactly their original visit.
+    PlanningWave stream(PlanningScheduler.Slice slice, PlanningSnapshot.Source<?> channel,
+                        Predicate<Ticket> eligible, BiConsumer<Ticket, PlanningWave.Exchange> advance) {
+        return parallel(slice, channel, eligible, advance, true);
+    }
+
+    private PlanningWave parallel(PlanningScheduler.Slice slice, PlanningSnapshot.Source<?> channel,
+                                  Predicate<Ticket> eligible, BiConsumer<Ticket, PlanningWave.Exchange> advance,
+                                  boolean resume) {
         if (variants || slice.budget() != budget) return null;
         int available = slice.availableWidth();
         if (available < 2) return null;
@@ -155,6 +169,31 @@ final class AnytimeQueue {
         if (grant == 0) return null;
         var exchange = new PlanningWave.Exchange(channel);
         var work = new ArrayList<Supplier<Boolean>>(width);
+        if (resume && width == independent && width == readyPeers() && budget.forkRoom() == Long.MAX_VALUE) {
+            for (int i = 0; i < width; i++) {
+                var ticket = select(round);
+                work.add(new Supplier<>() {
+                    private boolean issued;
+
+                    public Boolean get() {
+                        if (issued) {
+                            if (!exchange.renewable() || !ticket.reacquire()) return true;
+                        } else issued = true;
+                        if (exchange.changed()) {
+                            ticket.release();
+                            return true;
+                        }
+                        ticket.quantum = budget.measuredWorker().visit.donationTicks();
+                        ticket.hasPeer = true;
+                        try (var turn = ticket.begin()) {
+                            advance.accept(ticket, exchange);
+                        }
+                        return true;
+                    }
+                });
+            }
+            return new PlanningWave(slice, work, exchange);
+        }
         for (int i = 0; i < width; i++) {
             var first = select(round);
             work.add(() -> {
@@ -423,6 +462,14 @@ final class AnytimeQueue {
             done = true;
             ready = false;
             if (probe != null) probe.pending(false, false);
+        }
+
+        private boolean reacquire() {
+            synchronized (AnytimeQueue.this) {
+                if (leased || !ready || returning) return false;
+                leased = true;
+                return true;
+            }
         }
 
         void release() {

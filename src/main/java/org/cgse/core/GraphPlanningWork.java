@@ -697,7 +697,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
         private boolean prepare(PlanningScheduler.Slice slice) {
             if (slice == null || slice.parallelism() == 1 || budget.proofJournal() != null ||
                     captureExcludesStock()) return false;
-            preparation = queue.parallel(slice, outcomes, this::independent, this::advance);
+            preparation = queue.stream(slice, outcomes, this::independent, this::advance);
             return preparation != null;
         }
 
@@ -709,6 +709,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
                             prepareProposal(ticket, exchange, solving::step);
                         } else {
                             balance.prepare(exchange);
+                            exchange.stopRenewals();
                             if (!balance.canPrepare()) {
                                 ticket.returnToOwner();
                                 exchange.requestOwner();
@@ -734,6 +735,8 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
                         countReturned = countSearch.step();
                     } while (!countReturned && !exchange.changed() && countSearch.singleLane() && budget.continueTurn());
                     if (countReturned) exchange.requestOwner();
+                    // The owner imports new conflicts and releases split branches.
+                    exchange.stopRenewals();
                 }
                 case QUANTITY -> {
                     quantityAdvanced = true;
@@ -743,6 +746,8 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
                             break;
                         }
                     } while (!exchange.changed() && !quantities.readyToShare() && budget.continueTurn());
+                    if (quantities.completed() || quantities.readyToShare() || quantities.eliminating())
+                        exchange.stopRenewals();
                 }
                 default -> throw new IllegalStateException("Unexpected preparation peer");
             }

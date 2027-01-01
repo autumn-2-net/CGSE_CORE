@@ -23,13 +23,17 @@ final class PlanningWave {
     static final class Exchange {
         private final PlanningSnapshot.Source<?> channel;
         private final PlanningSnapshot<?> opening;
-        private volatile boolean handoff;
+        private volatile boolean handoff, returning;
 
         Exchange(PlanningSnapshot.Source<?> channel) {
             this.channel = channel;
             opening = channel.latest();
         }
 
+        // Returning a lane closes future renewals. Siblings can finish
+        // their current visit unless an actual handoff preempts them.
+        void stopRenewals() { returning = true; }
+        boolean renewable() { return !returning && !changed(); }
         void requestOwner() { handoff = true; }
         boolean changed() { return handoff || channel.latest() != opening; }
     }
@@ -40,6 +44,11 @@ final class PlanningWave {
     PlanningWave(PlanningScheduler.Slice owner, PlanningBudget.Phase phase, List<Supplier<Boolean>> tasks) {
         this.owner = owner;
         completion = owner.forkStealing(phase, tasks);
+    }
+
+    PlanningWave(PlanningScheduler.Slice owner, List<Supplier<Boolean>> tasks, Exchange exchange) {
+        this.owner = owner;
+        completion = owner.stream(tasks, exchange);
     }
 
     boolean isDone() { return completion.isDone(); }

@@ -14,6 +14,7 @@ public final class AnytimeParallelLeaseTest {
     private static final int SCALE = PlanningBudget.WORK_SCALE;
 
     public static void main(String[] args) throws Exception {
+        renewBeforeDrain();
         transfer(false);
         transfer(true);
         overlap(2);
@@ -40,6 +41,49 @@ public final class AnytimeParallelLeaseTest {
                 donated(workers, wrapped, true, 3L * SCALE, 1);
                 donated(workers, wrapped, true, 3L * SCALE, 3);
             }
+        }
+    }
+
+    // The second slice of one independent algorithm must run before a
+    // slower sibling releases its first lease. No extra order or permit.
+    private static void renewBeforeDrain() throws Exception {
+        var budget = new PlanningBudget(0, 9, () -> false);
+        var queue = new AnytimeQueue(budget);
+        var fast = queue.add("fast");
+        queue.add("slow");
+        var started = new CountDownLatch(1);
+        var renewed = new CountDownLatch(1);
+        var results = new PlanChannel<String>(1);
+        try (var scheduler = new PlanningScheduler(2, 1, 4, Long.MAX_VALUE)) {
+            var job = scheduler.submit(new PlanningScheduler.Work<Integer>() {
+                PlanningWave pending;
+                int calls;
+
+                public boolean advance(PlanningScheduler.Slice slice) {
+                    if (pending != null) return true;
+                    pending = queue.stream(slice, results, t -> true, (ticket, signal) -> {
+                        if (ticket != fast) {
+                            budget.charge(1);
+                            started.countDown();
+                            await(renewed);
+                            return;
+                        }
+                        await(started);
+                        budget.charge(4);
+                        if (++calls == 2) {
+                            signal.requestOwner();
+                            renewed.countDown();
+                        }
+                    });
+                    if (pending == null) throw new AssertionError("No concurrent visit");
+                    return false;
+                }
+
+                public CompletableFuture<?> waitingFor() { return PlanningWave.observe(pending); }
+                public Integer result() { pending.join(); return calls; }
+            }, budget);
+            if (job.get(10, TimeUnit.SECONDS) != 2 || budget.searchWork() != 9)
+                throw new AssertionError("Lost continuation or duplicate work");
         }
     }
 
